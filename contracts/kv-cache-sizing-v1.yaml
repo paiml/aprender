@@ -1,8 +1,16 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-18'
   author: PAIML Engineering
-  description: KV cache memory sizing and bias absence invariants
+  description: |
+    KV cache memory sizing and bias absence invariants, for memory_breakdown and hybrid_layers of
+    crates/aprender-core/src/format/model_arithmetic.rs and, in crates/aprender-serve/src/, the caches of
+    gpu/streaming_kv.rs, required_roles of arch_requirements.rs and Linear of layers/linear.rs.
+
+    Changed in 1.0.1. KV-EQ-006 (SIMD sizing equals scalar sizing) is removed with its test and harness:
+    the size is one product of a few integers, and there is no SIMD version of it to compare. The other
+    obligations are now proved for the Rust code. KV-INV-001 and KV-MON-002 say what happens at the end
+    of u64, where memory_breakdown stops at the largest number: two lengths can give the same size there.
   references:
   - Qwen3 Performance Parity Spec — KV cache analysis
   - Qwen3.5 Fine-Tune Spec — hybrid layer accounting
@@ -18,7 +26,7 @@ equations:
     preconditions:
     - 'input.len() > 0'
     - vocab_size > 0
-    lean_theorem: Theorems.Per_Token_Per_Layer
+    lean_theorem: ProvableContracts.Serving.KvCacheBytes.bytes_per_token
   total_kv_memory:
     formula: kv_total = L * S * 2 * n_kv * d_k * bytes_per_element
     domain: L=layers, S=sequence_length
@@ -27,7 +35,7 @@ equations:
     - Linear in layer count
     preconditions:
     - capacity > 0
-    lean_theorem: Theorems.Total_Kv_Memory
+    lean_theorem: ProvableContracts.Serving.KvCacheBytes.longer_sequence_takes_more
   hybrid_accounting:
     formula: kv_layers = count(layer_type == 'attention')
     domain: Hybrid architecture with mixed layer types
@@ -36,7 +44,7 @@ equations:
     - kv_layers <= total_layers
     preconditions:
     - capacity > 0
-    lean_theorem: Theorems.Hybrid_Accounting
+    lean_theorem: ProvableContracts.Serving.KvCacheBytes.attention_layers_counted
   bias_absence:
     formula: has_bias=false => count(bias_tensors) == 0
     domain: Model configuration
@@ -44,7 +52,7 @@ equations:
     - No bias in projection when config says no bias
     preconditions:
     - capacity > 0
-    lean_theorem: Theorems.Bias_Absence
+    lean_theorem: ProvableContracts.Serving.KvCacheBytes.no_bias_weight_without_bias
   zero_input_identity:
     formula: W @ zeros = zeros when no bias
     domain: W ∈ ℝ^{m×n}, bias-free projection
@@ -52,69 +60,95 @@ equations:
     - Matmul with zero input produces zero output
     preconditions:
     - capacity > 0
-    lean_theorem: Theorems.Zero_Input_Identity
+    lean_theorem: ProvableContracts.Serving.KvCacheBytes.zero_input_gives_the_bias
 proof_obligations:
 - id: KV-INV-001
   type: invariant
-  property: Per-token KV bytes
-  formal: kv_bytes = 2 * n_kv * d_k * bpe
+  property: 'one position in one layer takes 2 * n_kv * d_k * bpe bytes and the cache L * S times that; memory_breakdown gives this number, or u64::MAX if it is larger'
   applies_to: all
+  lean_theorem: ProvableContracts.Serving.KvCacheBytes.bytes_per_token
+  lean:
+    theorem: Serving.KvCacheBytes.bytes_per_token
+    module: ProvableContracts.Theorems.Serving.KvCacheBytes
+    status: proved
+    notes: >-
+      For the f16 and f32 caches. A quantized cache takes whole blocks and is not covered. The streaming caches multiply in usize; their overflow is not covered.
 - id: KV-MON-002
   type: monotonicity
-  property: KV total monotonic in sequence length
-  formal: S1 < S2 => kv_total(S1) < kv_total(S2)
+  property: 'for L, n_kv, d_k, bpe > 0: S1 < S2 => kv_total(S1) < kv_total(S2); memory_breakdown never falls, and strictly grows if and only if kv_total(S1) < u64::MAX'
   applies_to: all
+  lean_theorem: ProvableContracts.Serving.KvCacheBytes.longer_sequence_takes_more
+  lean:
+    theorem: Serving.KvCacheBytes.longer_sequence_takes_more
+    module: ProvableContracts.Theorems.Serving.KvCacheBytes
+    status: proved
+    notes: >-
+      The streaming caches multiply in usize; their overflow is not covered.
 - id: KV-BND-003
   type: bound
-  property: Hybrid KV layers bounded
-  formal: kv_layers <= total_layers
+  property: 'Hybrid KV layers bounded'
   applies_to: all
+  formal: kv_layers <= total_layers
+  lean_theorem: ProvableContracts.Serving.KvCacheBytes.attention_layers_counted
+  lean:
+    theorem: Serving.KvCacheBytes.attention_layers_counted
+    module: ProvableContracts.Theorems.Serving.KvCacheBytes
+    status: proved
+    notes: >-
+      kv_layers counts the attention layers of hybrid_layers. Proved too: there are L / interval of them. memory_breakdown takes the number from its caller.
 - id: KV-INV-004
   type: invariant
-  property: Bias absence
-  formal: has_bias=false => 0 bias tensors
+  property: 'has_bias = false => required_roles names no bias weight, with or without QK norm; has_bias = true => it names three (query, key, value)'
   applies_to: all
+  lean_theorem: ProvableContracts.Serving.KvCacheBytes.no_bias_weight_without_bias
+  lean:
+    theorem: Serving.KvCacheBytes.no_bias_weight_without_bias
+    module: ProvableContracts.Theorems.Serving.KvCacheBytes
+    status: proved
+    notes: >-
+      About the weights that an architecture requires. A file may hold more tensors than that.
 - id: KV-INV-005
   type: invariant
-  property: Zero input identity
-  formal: W @ 0 = 0 for bias-free projection
+  property: 'W @ 0 = b for a projection with bias b, so the output is zero if and only if the projection has no bias'
   applies_to: all
-- id: KV-EQ-006
-  type: equivalence
-  property: SIMD KV equivalence
-  tolerance: 0.0
-  applies_to: simd
+  lean_theorem: ProvableContracts.Serving.KvCacheBytes.zero_input_gives_the_bias
+  lean:
+    theorem: Serving.KvCacheBytes.zero_input_gives_the_bias
+    module: ProvableContracts.Theorems.Serving.KvCacheBytes
+    status: proved
+    notes: >-
+      For one input row, over any commutative semiring. In floats it needs finite weights. Linear keeps a zero vector when it has no bias.
 falsification_tests:
 - id: FALSIFY-KV-001
-  rule: Per-token KV bytes
-  prediction: Formula matches expected byte count
-  test: proptest with random n_kv, d_k, dtype
-  if_fails: Missing factor of 2 (K+V) or wrong bpe
+  rule: 'Per-token KV bytes'
+  prediction: 'the KV term of memory_breakdown is L * S * 2 * n_kv * d_k * bpe for f16 and f32'
+  test: cargo test -p aprender-core --lib falsify_kv_001_memory_breakdown_kv_term
+  if_fails: 'Missing factor of 2 (K+V) or wrong bpe'
 - id: FALSIFY-KV-002
-  rule: KV total monotonic
-  prediction: Longer sequence => more KV cache
-  test: proptest comparing two sequence lengths
-  if_fails: Non-linear component in formula
+  rule: 'KV total monotonic'
+  prediction: 'the same test: more bytes for each longer sequence'
+  test: cargo test -p aprender-core --lib falsify_kv_001_memory_breakdown_kv_term
+  if_fails: 'Non-linear component in formula'
 - id: FALSIFY-KV-003
-  rule: Hybrid accounting
-  prediction: Only attention layers counted
-  test: proptest with random layer type arrays
-  if_fails: Linear layers incorrectly counted
+  rule: 'Hybrid accounting'
+  prediction: 'for 0 to 40 layers and intervals of 1 to 9, hybrid_layers has L / interval attention layers'
+  test: cargo test -p aprender-core --lib falsify_kv_003_hybrid_attention_layer_count
+  if_fails: 'Linear layers incorrectly counted'
 - id: FALSIFY-KV-004
-  rule: Bias absence
-  prediction: has_bias=false => 0 bias tensors
-  test: proptest with random configs, verify bias count
-  if_fails: Bias present despite config setting
+  rule: 'Bias absence'
+  prediction: 'has_bias = false => no required bias weight'
+  test: cargo test -p aprender-serve --lib falsify_kv_004_no_bias_weight_without_bias
+  if_fails: 'Bias required despite config setting'
 - id: FALSIFY-KV-005
-  rule: Zero input identity
-  prediction: W @ zeros = zeros for bias-free projection
-  test: proptest with random W dimensions
-  if_fails: Bias term leaking into zero-input result
-- id: FALSIFY-KV-006
-  rule: SIMD KV equivalence
-  prediction: SIMD KV sizing matches scalar
-  test: 'proptest: compare scalar vs SIMD KV byte calc'
-  if_fails: SIMD path uses different byte formula
+  rule: 'Zero input identity'
+  prediction: 'a Linear without bias maps zeros to zeros, exactly, for weights up to 1e33; with bias 1.5 it gives 1.5'
+  test: cargo test -p aprender-serve --lib falsify_kv_005b_zero_in_zero_out
+  if_fails: 'Bias term leaking into zero-input result'
+- id: FALSIFY-KV-007
+  rule: 'Streaming cache bytes'
+  prediction: 'StreamingKVCache::memory_bytes is L * S * n * d_k * 2 * 4'
+  test: cargo test -p aprender-serve --lib falsify_kv_001_memory_formula
+  if_fails: 'The two size formulas disagree'
 kani_harnesses:
 - id: KANI-KV-001
   obligation: KV-INV-001
@@ -124,12 +158,12 @@ kani_harnesses:
   solver: cadical
   harness: verify_kv_bytes_positive
 - id: KANI-KV_CAC-002
-  obligation: Per-token KV bytes
+  obligation: KV-INV-001
   property: Per-token KV bytes
   bound: 8
   strategy: exhaustive
 - id: KANI-KV_CAC-003
-  obligation: KV total monotonic in sequence length
+  obligation: KV-MON-002
   property: KV total monotonic in sequence length
   bound: 8
   strategy: exhaustive
@@ -139,18 +173,13 @@ kani_harnesses:
   bound: 8
   strategy: stub_float
 - id: KANI-KV_CAC-005
-  obligation: Bias absence
+  obligation: KV-INV-004
   property: Bias absence
   bound: 8
   strategy: exhaustive
 - id: KANI-KV_CAC-006
-  obligation: Zero input identity
+  obligation: KV-INV-005
   property: Zero input identity
-  bound: 8
-  strategy: exhaustive
-- id: KANI-KV_CAC-007
-  obligation: SIMD KV equivalence
-  property: SIMD KV equivalence
   bound: 8
   strategy: exhaustive
 qa_gate:

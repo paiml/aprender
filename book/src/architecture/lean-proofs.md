@@ -1232,6 +1232,15 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_swa_001_who_sees_whom`.
 - Not proved: rounding, and causal attention with more queries than keys.
 
+**`ProvableContracts.Theorems.Serving.KvCacheBytes`** (`contracts/kv-cache-sizing-v1.yaml`)
+- Proved: the bytes of a KV cache per position and layer, and that a longer sequence takes more, up to
+  `u64::MAX`; a hybrid model has `L / interval` attention layers; an architecture without bias requires
+  no bias weight; a projection gives its bias on a zero input.
+- Code: `crates/aprender-core/src/format/model_arithmetic.rs`, and in `crates/aprender-serve/src/`
+  `gpu/streaming_kv.rs`, `arch_requirements.rs` and `layers/linear.rs`.
+- Test: `falsify_kv_001_memory_breakdown_kv_term`.
+- Not proved: quantized caches, and overflow of `usize` in the streaming caches.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

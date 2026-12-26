@@ -511,6 +511,42 @@ mod kv_contract_tests {
         );
     }
 
+    /// FALSIFY-KV-004: an architecture without bias requires no bias weight, with or without QK norm.
+    #[test]
+    fn falsify_kv_004_no_bias_weight_without_bias() {
+        use crate::arch_requirements::{required_roles, WeightRole};
+        let mut arch = crate::gguf::ArchConstraints::from_architecture("llama");
+        for has_qk_norm in [false, true] {
+            for has_bias in [false, true] {
+                (arch.has_qk_norm, arch.has_bias) = (has_qk_norm, has_bias);
+                let biases = required_roles(&arch)
+                    .iter()
+                    .filter(|role| role.field_name().ends_with("bias"))
+                    .count();
+                assert_eq!(biases, if has_bias { 3 } else { 0 });
+            }
+        }
+        arch.has_bias = true;
+        assert!(required_roles(&arch).contains(&WeightRole::AttnQBias));
+    }
+
+    /// FALSIFY-KV-005: a projection without bias maps zero to zero, exactly.
+    #[test]
+    fn falsify_kv_005b_zero_in_zero_out() {
+        for (rows, cols) in [(1, 1), (3, 7), (40, 33)] {
+            let mut layer = crate::layers::Linear::new(rows, cols).expect("layer");
+            for (i, w) in layer.weight_mut().iter_mut().enumerate() {
+                *w = (i as f32 - 50.0) * 1e30;
+            }
+            let zeros = crate::tensor::Tensor::from_vec(vec![2, rows], vec![0.0; 2 * rows]);
+            let zeros = zeros.expect("input");
+            let output = layer.forward(&zeros).expect("output");
+            assert!(output.data().iter().all(|&y| y == 0.0));
+            layer.bias_mut()[0] = 1.5;
+            assert_eq!(layer.forward(&zeros).expect("output").data()[0], 1.5);
+        }
+    }
+
     /// Resident set size in KiB. `VmRSS` is the counter `/proc/self/statm` reports in pages,
     /// already in KiB, so no page size is assumed.
     #[cfg(target_os = "linux")]

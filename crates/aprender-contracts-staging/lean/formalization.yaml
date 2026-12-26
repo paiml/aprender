@@ -734,3 +734,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/sliding_window_02.rs::falsify_swa_001_who_sees_whom
       evidence: FALSIFY-SWA-001 (contracts/sliding-window-attention-v1.yaml), every query and key for 1 to 9 positions and 20 windows in both modes (the companions falsify_swa_005 and falsify_swa_006 check layers in a row and the sums of the weights)
+  - module: ProvableContracts/Theorems/Serving/KvCacheBytes.lean
+    model_of: aprender::format::model_arithmetic::memory_breakdown
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/format/model_arithmetic_tests.rs::falsify_kv_001_memory_breakdown_kv_term
+      evidence: FALSIFY-KV-001 (contracts/kv-cache-sizing-v1.yaml), the KV term for three shapes, two precisions and five lengths (the companions falsify_kv_003, falsify_kv_004 and falsify_kv_005b check the hybrid schedule, the bias weights and Linear)

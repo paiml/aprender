@@ -481,6 +481,51 @@ fn worked_example_memory_breakdown() {
     assert_eq!(m.total, 872);
 }
 
+/// FALSIFY-KV-001 and 002 (kv-cache-sizing-v1): the KV term is `2 * n_kv * d_k * bpe` per layer and
+/// position, for f16 and f32, and grows with every position.
+#[test]
+fn falsify_kv_001_memory_breakdown_kv_term() {
+    for (kv_cache, bpe) in [(Precision::F16, 2), (Precision::F32, 4)] {
+        for (n_kv, d_k, kv_layers) in [(1, 1, 1), (8, 128, 32), (3, 64, 6)] {
+            let mut size = toy_size();
+            (size.num_kv_heads, size.head_dim) = (n_kv, d_k);
+            let mut before = 0;
+            for seq_len in [1u64, 2, 3, 4096, 131_072] {
+                let plan = InferencePlan {
+                    seq_len,
+                    kv_layers,
+                    kv_cache,
+                    ..toy_plan()
+                };
+                let kv = memory_breakdown(&size, 0, &plan).kv;
+                assert_eq!(kv, kv_layers * seq_len * 2 * (n_kv * d_k) as u64 * bpe);
+                assert!(kv > before);
+                before = kv;
+            }
+        }
+    }
+}
+
+/// FALSIFY-KV-003 (kv-cache-sizing-v1): a hybrid model of `L` layers has `L / interval` attention
+/// layers, which alone hold a KV cache.
+#[test]
+fn falsify_kv_003_hybrid_attention_layer_count() {
+    let mut size = qwen35_0_8b_size();
+    let mut constraints = qwen35_0_8b_constraints();
+    let attention = attention_layer_params(&size, &constraints);
+    for interval in 1..=9 {
+        let mut shape = constraints.deltanet.expect("declared");
+        shape.full_attention_interval = interval;
+        constraints.deltanet = Some(shape);
+        for num_layers in 0..=40 {
+            size.num_layers = num_layers;
+            let layers = hybrid_layers(&size, &constraints);
+            let count = layers.iter().filter(|l| **l == attention).count();
+            assert_eq!((layers.len(), count), (num_layers, num_layers / interval));
+        }
+    }
+}
+
 #[test]
 fn worked_example_precision_bytes() {
     // Two whole K-quant super-blocks.
