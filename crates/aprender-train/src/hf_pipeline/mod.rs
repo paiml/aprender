@@ -40,8 +40,8 @@ mod tests;
 
 pub use config::DistillationYamlConfig;
 pub use dataset::{
-    Batch, CacheStats, Dataset, DatasetOptions, DistillationCollator, Example, HfDatasetFetcher,
-    Split, TeacherCache,
+    Batch, CacheStats, Dataset, DatasetOptions, DistillationCollator, Example, FiveArtifactDataset,
+    FiveArtifactRecord, HfDatasetFetcher, Split, TeacherCache, TrustTierFilter,
 };
 pub use distillation::{AttentionTransfer, DistillationLoss, ProgressiveDistillation};
 pub use error::{FetchError, Result};
