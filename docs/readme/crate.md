@@ -265,6 +265,7 @@ Workspace crates:
 | `aprender-present-core` | Core types and traits for Presentar UI framework |
 | `aprender-present-layout` | Layout engine for Presentar UI framework |
 | `aprender-present-lib` | WASM-first visualization and rapid application framework |
+| `aprender-present-mvu` | Zero-dependency MVU core for Presentar: MvuApp, its FIFO controller, subscriptions and an optional BLAKE3 state digest |
 | `aprender-present-scene3d` | Zero-dependency no_std+alloc 3D scene core (Camera3D, raycast, PMATGR3D codec, RenderTier FSM, shaders, LogRing) for Presentar |
 | `aprender-present-terminal` | Terminal backend for Presentar UI framework with zero-allocation rendering |
 | `aprender-present-test` | Testing harness for Presentar applications |

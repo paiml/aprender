@@ -89,12 +89,14 @@ pub mod history;
 pub mod html;
 pub mod lifecycle;
 pub mod map;
-pub mod mvu;
 pub use mvu::{MvuApp, MvuController, MvuError, MvuStep, MAX_MVU_REENTRY};
+pub use presentar_mvu::{mvu, state_hash, subscription};
 pub mod parity_soak;
 pub mod perf_harness;
 mod runtime;
 pub mod scene3d;
+#[cfg(test)]
+mod subscription_store_tests;
 pub use presentar_scene3d;
 pub mod selection;
 pub mod shortcut;
@@ -109,9 +111,7 @@ pub use simd::{
     percentile_sorted_f64, weighted_sum_f64,
 };
 mod state;
-pub mod state_hash;
 pub mod streaming;
-pub mod subscription;
 pub mod theme;
 pub mod trace_cockpit;
 pub use trace_cockpit::{

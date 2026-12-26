@@ -13,6 +13,7 @@ rust-version.workspace = true
 name = "presentar_core"
 
 [dependencies]
+aprender-present-mvu = { workspace = true, features = ["digest"] }
 aprender-present-scene3d = { workspace = true }
 blake3 = "1"
 web-time = { workspace = true }

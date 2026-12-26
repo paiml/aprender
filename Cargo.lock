@@ -1028,6 +1028,7 @@ version = "0.83.0"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts-macros",
+ "aprender-present-mvu",
  "aprender-present-scene3d",
  "blake3",
  "criterion 0.7.0",
@@ -1078,6 +1079,14 @@ dependencies = [
  "web-sys",
  "wgpu 27.0.1",
  "zstd",
+]
+
+[[package]]
+name = "aprender-present-mvu"
+version = "0.83.0"
+dependencies = [
+ "blake3",
+ "serde",
 ]
 
 [[package]]
