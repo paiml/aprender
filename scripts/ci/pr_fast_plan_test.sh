@@ -460,7 +460,7 @@ STUB
 chmod +x "$t/pmem-bin/cargo"
 printf 'anon 1000000\nfile 500000\n' > "$t/pmem-stat"
 : > "$t/pmem-calls.txt"
-if PR_FAST_MEM_SAMPLE_SECS=0 PR_FAST_MEMSTAT="$t/pmem-stat" CALLS="$t/pmem-calls.txt" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-good.log" 2>&1 \
+if PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=0 PR_FAST_MEMSTAT="$t/pmem-stat" CALLS="$t/pmem-calls.txt" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-good.log" 2>&1 \
   && grep -qF 'BUILD-PERF-002 phase-anon-peak begin' "$t/pmem-good.log" \
   && grep -qE '  clippy: anon_peak=5000000000 file_peak=1000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
   && grep -qE '  test_build: anon_peak=17179869184 file_peak=1000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
@@ -475,7 +475,7 @@ else
   no "phase-anon-peak dynamic >2GiB/beside/order/clamp: $(tail -n 25 "$t/pmem-good.log")"
 fi
 printf 'anon 2000000\nfile 100000\n' > "$t/pmem-abc"
-if PR_FAST_MEM_SAMPLE_SECS=abc PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-abc.txt" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-abc.log" 2>&1 \
+if PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=abc PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-abc.txt" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-abc.log" 2>&1 \
   && grep -qE '  overall: anon_peak=17179869184 file_peak=3000000000 samples=[1-9]' "$t/pmem-abc.log" \
   && awk '/^  overall: /{for(i=1;i<=NF;i++) if($i~/^samples=/){sub(/^samples=/,"",$i); exit !($i+0 >= 1 && $i+0 <= 20)}}' "$t/pmem-abc.log"; then
   ok
@@ -487,13 +487,17 @@ real_sleep="$(type -P sleep)"
 cat > "$t/pmem-eof-bin/sleep" <<STUB
 #!/usr/bin/env bash
 if [ "\${1:-}" = "30" ]; then printf '%s\n' "\$\$" > "$t/sleep30.pid"; fi
+if [ "\${1:-}" = "1" ] && [ -n "\${BRK_SLEEP1_OVERRIDE:-}" ]; then
+  printf '%s\n' "\$\$" > "$t/brk-sleep1.pid"
+  exec "$real_sleep" "\$BRK_SLEEP1_OVERRIDE"
+fi
 exec "$real_sleep" "\$@"
 STUB
 chmod +x "$t/pmem-eof-bin/sleep"
 rm -f "$t/sleep30.pid"
 cat > "$t/run-eof.sh" <<STUB
 #!/usr/bin/env bash
-PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-eof.txt" PATH="$t/pmem-eof-bin:$t/pmem-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | cat
+PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-eof.txt" PATH="$t/pmem-eof-bin:$t/pmem-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | cat
 STUB
 chmod +x "$t/run-eof.sh"
 sleep30_pid=""
@@ -521,6 +525,108 @@ if PR_FAST_MEMSTAT="$t/no-such-memstat" CALLS="$t/pmem-calls3.txt" PATH="$t/bin:
 else
   no "phase-anon-peak missing memstat: $(tail -n 20 "$t/pmem-miss.log")"
 fi
+
+# --- test_build / integration_build CARGO_BUILD_JOBS cap + 10 GB brake (#9931)
+mkdir -p "$t/cap-bin" "$t/plan-all"
+echo ALL > "$t/plan-all/mode.txt"; : > "$t/plan-all/crates.txt"
+cat > "$t/cap-bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${CARGO_BUILD_JOBS-unset}" "$*" >> "$CAP_LOG"
+STUB
+chmod +x "$t/cap-bin/cargo"
+cap_run() { # log plan env_args...
+  local log="$1" pl="$2"; shift 2; : > "$log"
+  env -u PR_FAST_TEST_BUILD_JOBS -u PR_FAST_SIDE_LIMIT "$@" PR_FAST_MEMSTAT="$t/no-such-memstat" CAP_LOG="$log" PATH="$t/cap-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$pl" > "$log.out" 2>&1
+}
+if cap_run "$t/cap-all.log" "$t/plan-all" CARGO_BUILD_JOBS=8 \
+  && grep -qxE "8\|clippy --workspace $X --lib --bins --locked -- -D warnings" "$t/cap-all.log" \
+  && grep -qxE "4\|test --workspace $X --lib --bins --locked --no-run" "$t/cap-all.log" \
+  && grep -qxE "8\|nextest run --profile ci --workspace $X --lib --bins --locked" "$t/cap-all.log"; then ok
+else no "ALL test_build_jobs default=4: $(head -n 10 "$t/cap-all.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-def.log" "$t/plan-pmem" CARGO_BUILD_JOBS=8 \
+  && grep -qxE '8\|clippy -p leaf --lib --locked -- -D warnings' "$t/cap-def.log" \
+  && grep -qxE '4\|test -p leaf --lib --locked --no-run' "$t/cap-def.log" \
+  && grep -qxE '8\|nextest run --profile ci -p leaf --lib --locked --no-tests=pass' "$t/cap-def.log" \
+  && grep -qxE '4\|test -p leaf --tests --no-run --locked' "$t/cap-def.log"; then ok
+else no "SOME test_build_jobs default=4: $(head -n 10 "$t/cap-def.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-unset.log" "$t/plan-pmem" -u CARGO_BUILD_JOBS && grep -qxE '4\|test -p leaf --lib --locked --no-run' "$t/cap-unset.log"; then ok
+else no "test_build_jobs unset CARGO_BUILD_JOBS=4: $(head -n 10 "$t/cap-unset.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-c1.log" "$t/plan-pmem" CARGO_BUILD_JOBS=2 && grep -qxE '2\|test -p leaf --lib --locked --no-run' "$t/cap-c1.log"; then ok
+else no "test_build_jobs default clamped <=2: $(head -n 10 "$t/cap-c1.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-c2.log" "$t/plan-pmem" CARGO_BUILD_JOBS=2 PR_FAST_TEST_BUILD_JOBS=6 && grep -qxE '2\|test -p leaf --tests --no-run --locked' "$t/cap-c2.log"; then ok
+else no "test_build_jobs override clamped <=2: $(head -n 10 "$t/cap-c2.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-ovr.log" "$t/plan-pmem" CARGO_BUILD_JOBS=8 PR_FAST_TEST_BUILD_JOBS=3 && grep -qxE '3\|test -p leaf --lib --locked --no-run' "$t/cap-ovr.log"; then ok
+else no "test_build_jobs explicit override=3: $(head -n 10 "$t/cap-ovr.log" 2>/dev/null)"; fi
+for bad_j in abc 0 -1 04 99999999999999999999; do
+  if cap_run "$t/cap-bad.log" "$t/plan-pmem" CARGO_BUILD_JOBS=8 PR_FAST_TEST_BUILD_JOBS="$bad_j" && grep -qxE '4\|test -p leaf --lib --locked --no-run' "$t/cap-bad.log"; then ok
+  else no "test_build_jobs invalid ($bad_j) fallback=4: $(head -n 10 "$t/cap-bad.log" 2>/dev/null)"; fi
+done
+mkdir -p "$t/brk-bin"
+cat > "$t/brk-bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BRK_LOG"
+case "${1:-}" in
+  check)
+    if [[ "$*" == *"--jobs 4"* ]]; then
+      if [ -n "${BRK_WAIT_PID_FILE:-}" ]; then
+        for _ in $(seq 1 40); do [ -s "$BRK_WAIT_PID_FILE" ] && break; sleep 0.05; done
+      else
+        sleep "${BRK_CHK_SLEEP:-5}"
+      fi
+      [ -z "${BRK_CHK_DONE_FILE:-}" ] || : > "$BRK_CHK_DONE_FILE"
+    elif [ "${BRK_FAIL_ALONE:-0}" = 1 ]; then exit 9; fi
+    ;;
+  clippy)
+    if [ -n "${BRK_WAIT_DONE_FILE:-}" ]; then
+      for _ in $(seq 1 40); do [ -f "$BRK_WAIT_DONE_FILE" ] && break; sleep 0.05; done
+      sleep 0.2
+    fi
+    printf 'anon %s\nfile 1000000\n' "${BRK_ANON:-11000000000}" > "$PR_FAST_MEMSTAT"
+    sleep "${BRK_CLIP_SLEEP:-2}"
+    ;;
+  test)
+    [ -z "${BRK_TEST_SLEEP:-}" ] || sleep "$BRK_TEST_SLEEP"
+    ;;
+esac
+STUB
+chmod +x "$t/brk-bin/cargo"
+brk_run() { # out log env_args...
+  local out="$1" log="$2"; shift 2; : > "$log"; printf 'anon 1000000\nfile 1000000\n' > "$t/brk-stat"
+  env -u PR_FAST_TEST_BUILD_JOBS -u PR_FAST_SIDE_LIMIT "$@" PR_FAST_MEMSTAT="$t/brk-stat" BRK_LOG="$log" PATH="$t/brk-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$out" 2>&1
+}
+if brk_run "$t/brk-def.out" "$t/brk-def.log" BRK_TEST_SLEEP=1.5 \
+  && grep -qF 'brake: 11000000000 bytes of anonymous memory, the check beside is stopped' "$t/brk-def.out" \
+  && grep -qE '  test_build: .*samples=[1-9][0-9]* beside_max=0' "$t/brk-def.out" \
+  && grep -qxE 'check -p leaf --all-targets --locked --jobs 4' "$t/brk-def.log" \
+  && grep -qxE 'check -p leaf --all-targets --locked' "$t/brk-def.log"; then ok
+else no "unset PR_FAST_SIDE_LIMIT 10GB brake stop+rerun: $(tail -n 15 "$t/brk-def.out")"; fi
+if brk_run "$t/brk-ovr.out" "$t/brk-ovr.log" PR_FAST_SIDE_LIMIT=12000000000 BRK_CHK_SLEEP=2 \
+  && ! grep -qF 'brake:' "$t/brk-ovr.out" \
+  && ! grep -qxE 'check -p leaf --all-targets --locked' "$t/brk-ovr.log"; then ok
+else no "valid PR_FAST_SIDE_LIMIT=12GB must not fire at 11GB: $(tail -n 15 "$t/brk-ovr.out")"; fi
+if ! brk_run "$t/brk-ovf.out" "$t/brk-ovf.log" PR_FAST_SIDE_LIMIT=99999999999999999999 BRK_FAIL_ALONE=1 \
+  && grep -qF 'brake: 11000000000 bytes of anonymous memory, the check beside is stopped' "$t/brk-ovf.out" \
+  && grep -qF 'cargo check failed (exit 9)' "$t/brk-ovf.out"; then ok
+else no "overflow PR_FAST_SIDE_LIMIT fallback + check_alone exit 9: $(tail -n 15 "$t/brk-ovf.out")"; fi
+rm -f "$t/brk-zmb.done"
+if brk_run "$t/brk-zmb.out" "$t/brk-zmb.log" BRK_CHK_SLEEP=0 BRK_CHK_DONE_FILE="$t/brk-zmb.done" BRK_WAIT_DONE_FILE="$t/brk-zmb.done" BRK_CLIP_SLEEP=2 BRK_TEST_SLEEP=1.5 \
+  && ! grep -qF 'brake:' "$t/brk-zmb.out" \
+  && grep -qE '  test_build: .*samples=[1-9][0-9]* beside_max=0' "$t/brk-zmb.out"; then ok
+else no "zombie side_pid must not false-fire brake: $(tail -n 15 "$t/brk-zmb.out")"; fi
+rm -f "$t/brk-sleep1.pid"
+cat > "$t/run-brk-reap.sh" <<STUB
+#!/usr/bin/env bash
+set -o pipefail
+printf 'anon 1000000\nfile 1000000\n' > "$t/brk-reap-stat"
+env -u PR_FAST_TEST_BUILD_JOBS -u PR_FAST_SIDE_LIMIT PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/brk-reap-stat" BRK_SLEEP1_OVERRIDE=30 BRK_WAIT_PID_FILE="$t/brk-sleep1.pid" BRK_CLIP_SLEEP=0.1 BRK_ANON=1000000 BRK_LOG="$t/brk-reap.log" PATH="$t/pmem-eof-bin:$t/brk-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | head -n 200
+STUB
+chmod +x "$t/run-brk-reap.sh"
+brk_sleep_pid=""
+if timeout 5 bash "$t/run-brk-reap.sh" > "$t/brk-reap.out" \
+  && [ -s "$t/brk-sleep1.pid" ] \
+  && IFS= read -r brk_sleep_pid < "$t/brk-sleep1.pid" \
+  && ! kill -0 "$brk_sleep_pid" 2>/dev/null; then ok
+else no "brake TERM sleep1 reaping: pid=${brk_sleep_pid:-none} log=$(tail -n 15 "$t/brk-reap.out")"; fi
 
 echo "pr_fast_plan_test: $pass ok, $fail failed"
 [ "$fail" -eq 0 ]
