@@ -406,7 +406,7 @@ fn run_slice(opts: &HexOptions, bytes: &[u8], format: FileFormat) -> Result<(), 
     match format {
         FileFormat::SafeTensors => slice_safetensors(opts, bytes, tensor_filter, start, end),
         FileFormat::Gguf => slice_gguf(opts, bytes, tensor_filter, start, end),
-        FileFormat::Apr => slice_apr(opts, tensor_filter, start, end),
+        FileFormat::Apr => slice_apr(opts, bytes, tensor_filter, start, end),
     }
 }
 

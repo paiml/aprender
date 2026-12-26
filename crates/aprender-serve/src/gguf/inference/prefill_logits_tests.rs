@@ -171,3 +171,121 @@ fn a_broken_lm_head_is_still_refused() {
     let got = model.forward_hidden_states(&TOKENS).expect_err("hidden");
     assert_eq!(got.to_string(), want);
 }
+
+/// A `qwen3moe` GGUF with two layers of four experts, two of them used per token.
+fn moe_file() -> Vec<u8> {
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (hidden, vocab, experts) = (256u64, 67u64, 4u64);
+    let mut file = crate::gguf::test_factory::GGUFBuilder::new()
+        .architecture("qwen3moe")
+        .hidden_dim("qwen3moe", 256)
+        .num_layers("qwen3moe", 2)
+        .num_heads("qwen3moe", 4)
+        .num_kv_heads("qwen3moe", 2)
+        .context_length("qwen3moe", 32)
+        .rope_freq_base("qwen3moe", 10000.0)
+        .rms_epsilon("qwen3moe", 1e-6)
+        .ffn_hidden_dim("qwen3moe", 256)
+        .add_u32("qwen3moe.attention.key_length", 64)
+        .add_u32("qwen3moe.attention.value_length", 64)
+        .add_u32("qwen3moe.expert_count", 4)
+        .add_u32("qwen3moe.expert_used_count", 2)
+        .add_u32("qwen3moe.expert_feed_forward_length", 256);
+    let mut quantized = vec![("output.weight".to_string(), vec![hidden, vocab])];
+    let mut plain = vec![
+        ("token_embd.weight".to_string(), vec![hidden, vocab]),
+        ("output_norm.weight".to_string(), vec![hidden]),
+    ];
+    for layer in 0..2 {
+        let name = |part: &str| format!("blk.{layer}.{part}.weight");
+        plain.push((name("attn_norm"), vec![hidden]));
+        plain.push((name("ffn_norm"), vec![hidden]));
+        plain.push((name("attn_q_norm"), vec![64]));
+        plain.push((name("attn_k_norm"), vec![64]));
+        plain.push((name("ffn_gate_inp"), vec![hidden, experts]));
+        quantized.push((name("attn_q"), vec![hidden, 256]));
+        quantized.push((name("attn_k"), vec![hidden, 128]));
+        quantized.push((name("attn_v"), vec![hidden, 128]));
+        quantized.push((name("attn_output"), vec![256, hidden]));
+        for part in ["ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"] {
+            quantized.push((name(part), vec![hidden, hidden, experts]));
+        }
+    }
+    for (name, dims) in plain {
+        let n: u64 = dims.iter().product();
+        let norm = name.contains("norm");
+        let data: Vec<f32> = (0..n)
+            .map(|_| {
+                if norm {
+                    1.0
+                } else {
+                    (next() % 2001) as f32 / 1000.0 - 1.0
+                }
+            })
+            .collect();
+        file = file.add_f32_tensor(&name, &dims, &data);
+    }
+    for (name, dims) in quantized {
+        let n: u64 = dims.iter().product();
+        let mut data: Vec<u8> = (0..n / 256 * 144).map(|_| next() as u8).collect();
+        for block in data.chunks_exact_mut(144) {
+            // Scale and minimum: small positive halves.
+            block[1] = 0x10 | (block[1] & 3);
+            block[3] = 0x10 | (block[3] & 3);
+        }
+        file = file.add_q4_k_tensor(&name, &dims, &data);
+    }
+    file.build()
+}
+
+/// The Qwen3-MoE session skips the head of every prompt token but the last. The reference is the
+/// full forward at every position.
+#[test]
+fn moe_prefill_returns_the_last_logits_of_the_full_forwards() {
+    use crate::gguf::moe_session::Qwen3MoeForward;
+    use crate::gguf::qwen3_moe_load::load_qwen3_moe_layer;
+    use crate::session::ArchForward;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("moe.gguf");
+    std::fs::write(&path, moe_file()).expect("write");
+    let mapped = crate::gguf::MappedGGUFModel::from_path(&path).expect("map");
+    let model = OwnedQuantizedModel::from_mapped(&mapped).expect("model");
+    let experts: Vec<_> = (0..2)
+        .map(|l| load_qwen3_moe_layer(&mapped.model, mapped.data(), l).expect("experts"))
+        .collect();
+    let mut session = Qwen3MoeForward::cpu(&mapped, &model).expect("session");
+    session.reserve(32).expect("reserve");
+
+    let mut cache = OwnedQuantizedKVCache::from_config(&model.config, 32);
+    let every_position: Vec<Vec<f32>> = TOKENS
+        .iter()
+        .enumerate()
+        .map(|(pos, &token)| {
+            model
+                .forward_single_qwen3_moe_with_cache(
+                    token,
+                    &mut cache,
+                    pos,
+                    &experts,
+                    4,
+                    2,
+                    256,
+                    mapped.data(),
+                )
+                .expect("forward")
+        })
+        .collect();
+    assert_ne!(bits(&every_position[5]), bits(&every_position[6]));
+    // A prompt, a turn of several tokens on top of it, and a decode step.
+    for (start, end) in [(0, 3), (3, 6), (6, 7), (0, 7), (0, 1)] {
+        let got = session.forward(&TOKENS[..end], start).expect("session");
+        assert_eq!(bits(&got), bits(&every_position[end - 1]), "{start}..{end}");
+    }
+}

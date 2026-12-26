@@ -40,8 +40,8 @@ pub(crate) struct SafeTensorsState {
 pub(crate) struct SafeTensorsTokenizerInfo {
     /// BPE tokenizer with vocab and merge rules
     pub tokenizer: std::sync::Arc<realizar::tokenizer::BPETokenizer>,
-    /// Vocab for decode fallback
-    pub vocab: Vec<String>,
+    /// Vocab for decode fallback. Shared: each request clones the state that holds it.
+    pub vocab: std::sync::Arc<[String]>,
     pub bos_token_id: Option<u32>,
     pub eos_token_id: Option<u32>,
 }

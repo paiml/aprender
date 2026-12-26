@@ -105,7 +105,60 @@ falsification_tests:
   rule: norm_correctness
   prediction: layer_norm AVX2 matches scalar
   if_fails: Layer norm AVX2 kernel diverges from scalar reference
+- id: FALSIFY-BLIS-009
+  rule: gemm_correctness
+  prediction: gemm_small_strided_avx2 has the bits of one fused multiply-add per step and cell, for full and short tiles
+  test: cargo test -p aprender-compute --lib falsify_blis_009_small_strided_matches_one_cell_at_a_time
+  if_fails: The gathered panel of A or the order of the tiles changes a result
+- id: FALSIFY-BLIS-010
+  rule: gemm_correctness
+  prediction: An edge tile of gemm_blis_parallel_shared_b has the bits of the scalar loop, for 1 to 8 rows and 1 to 32 columns
+  test: cargo test -p aprender-compute --lib falsify_blis_010_shared_b_edge_tile_matches_scalar_loop
+  if_fails: The vector sums of an edge tile start elsewhere than at zero, run in another order or write past the tile
 proof_obligations:
+- id: BG-EQ-004
+  type: equivalence
+  property: Summing a tile step by step gives every cell the sum of the loop over that cell alone
+  formal: ∀ i, j in the tile. buffer(kc)[i, j] = fold over p of add(s, mul(a[p, i], b[p, j])), from zero
+  applies_to: gemm_correctness
+  lean_theorem: ProvableContracts.MatMul.EdgeSum.cell_of_steps
+  lean:
+    theorem: MatMul.EdgeSum.cell_of_steps
+    module: ProvableContracts.Theorems.MatMul.EdgeSum
+    status: proved
+    depends_on:
+    - MatMul.EdgeSum.tile_update
+    mathlib_imports:
+    - Mathlib.Data.List.Basic
+    notes: >-
+      For any addition and multiplication, so it holds for rounded floats, bit for bit. tile_update:
+      cells outside the tile are left alone. start_at_c_differs: starting the sum at C, as the full
+      tiles do, is another computation once the addition rounds, which is why the edge tile sums into
+      a buffer. Not proved: that the vector code follows the model.
+- id: BG-EQ-003
+  type: equivalence
+  property: Tiles may run in any order and share one gathered panel of A
+  formal: ∀ C. run(tile rows outside, tile columns inside) = run(tile columns outside, tile rows inside)
+  applies_to: gemm_correctness
+  lean_theorem: ProvableContracts.MatMul.TileOrder.swap_loops
+  lean:
+    theorem: MatMul.TileOrder.swap_loops
+    module: ProvableContracts.Theorems.MatMul.TileOrder
+    status: proved
+    depends_on:
+    - MatMul.TileOrder.run_cell
+    - MatMul.TileOrder.run_perm
+    - MatMul.TileOrder.every_cell_once
+    - MatMul.TileOrder.panel_read
+    mathlib_imports:
+    - Mathlib.Data.List.Basic
+    - Mathlib.Data.List.Nodup
+    - Mathlib.Data.List.Perm.Basic
+    notes: >-
+      For any type of values and any update of a cell, so it holds for rounded floats. run_perm:
+      schedules with the same tiles, none twice, give the same C. panel_read: lane i of step p in the
+      gathered panel is A[(ir + i) * k + p]. twice_differs shows that running a tile twice is not
+      harmless. Not proved: that the vector code follows the model.
 - id: BG-INV-001
   type: invariant
   property: GEMM numerical correctness

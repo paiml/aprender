@@ -1,5 +1,6 @@
 //! Reranking module for RAG pipelines
 
+use crate::ranking::by_score_desc;
 use crate::{retrieve::RetrievalResult, Result};
 use serde::{Deserialize, Serialize};
 
@@ -240,9 +241,9 @@ impl Reranker for CompositeReranker {
             }
         }
 
-        // Sort by combined score
+        // Sort by combined score; equal scores keep the order of the candidates
         let mut indexed: Vec<_> = combined_scores.into_iter().collect();
-        indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        indexed.sort_unstable_by(|a, b| by_score_desc(a.1, b.1).then(a.0.cmp(&b.0)));
 
         Ok(indexed
             .into_iter()

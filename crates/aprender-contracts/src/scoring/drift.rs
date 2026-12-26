@@ -303,6 +303,46 @@ mod tests {
         assert!(stale.len() <= 1);
     }
 
+    /// The answer is that of asking git about one contract after the other.
+    #[test]
+    fn detect_stale_equals_one_contract_at_a_time() {
+        let contract_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts");
+        let mut names: Vec<String> = std::fs::read_dir(&contract_dir)
+            .expect("contracts/")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".yaml"))
+            .collect();
+        names.sort();
+        let mut bound: Vec<&str> = names.iter().step_by(35).map(String::as_str).collect();
+        assert!(
+            bound.len() > 32,
+            "too few for several threads: {}",
+            bound.len()
+        );
+        let times: Vec<u64> = bound
+            .iter()
+            .map(|name| last_commit_ts(&|| Command::new("git"), &contract_dir.join(name)))
+            .collect();
+        // The oldest contract stands in for the binding: whatever is newer is stale.
+        let (oldest, binding_ts) = (0..times.len())
+            .map(|i| (bound[i], times[i]))
+            .min_by_key(|(_, ts)| *ts)
+            .expect("a contract");
+        let expected: HashSet<String> = bound
+            .iter()
+            .zip(&times)
+            .filter(|(_, ts)| binding_ts > 0 && **ts > binding_ts)
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        bound.push("nonexistent-contract-v1.yaml");
+        let bound: HashSet<&str> = bound.into_iter().collect();
+        assert_eq!(
+            detect_stale_contracts(&contract_dir, &contract_dir.join(oldest), &bound),
+            expected
+        );
+    }
+
     #[test]
     fn detect_stale_no_git_binding() {
         // Binding path with no git history → early return, no stale contracts

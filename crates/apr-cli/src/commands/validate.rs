@@ -140,7 +140,7 @@ fn run_apr_validation(
     json: bool,
     skip_contract: bool,
 ) -> Result<(), CliError> {
-    let data = fs::read(path)?;
+    let data = aprender::bundle::FileBytes::open(path)?;
     let mut validator = AprValidator::new();
     let report = validator.validate_bytes(&data);
 

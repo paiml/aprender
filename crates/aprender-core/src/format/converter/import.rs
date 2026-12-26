@@ -110,7 +110,7 @@ pub fn apr_import<P: AsRef<Path>>(
     warn_unverified_architecture(&effective_arch, options.strict)?;
 
     // Step 3: Map tensor names to canonical APR names
-    let mut mapped_tensors = map_tensor_names(&load_result.tensors, effective_arch);
+    let mut mapped_tensors = map_tensor_names(load_result.tensors, effective_arch);
 
     // GH-233: Split fused QKV tensors for GPT-2 after name mapping
     if effective_arch == Architecture::Gpt2 {
@@ -159,14 +159,7 @@ pub fn apr_import<P: AsRef<Path>>(
     }
 
     // GH-205 + GH-353: Also map F16/BF16 raw tensor names for passthrough
-    let mapped_f16_raw: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = load_result
-        .f16_raw_tensors
-        .iter()
-        .map(|(name, (bytes, shape, is_bf16))| {
-            let mapped_name = effective_arch.map_name(name);
-            (mapped_name, (bytes.clone(), shape.clone(), *is_bf16))
-        })
-        .collect();
+    let mapped_f16_raw = map_tensor_names(load_result.f16_raw_tensors, effective_arch);
 
     // Step 4: ENFORCE CONTRACT (P0 - contracts/tensor-layout-v1.yaml)
     // The contract is the SOURCE OF TRUTH for tensor shapes.

@@ -1428,6 +1428,46 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ont/code-bound")
     }
 
+    /// One walker for all symbols answers what a new walker for each of them answers, asked twice.
+    #[test]
+    fn a_walker_that_is_used_again_answers_the_same() {
+        let ws = Workspace::scan(&fixture());
+        let mut shared = Resolver::new(&ws);
+        let modules = [
+            "kern",
+            "kern::nn",
+            "kern::nn::functional",
+            "kern_crate::nn",
+            "kern::none",
+            "none",
+        ];
+        let names = [
+            "softmax",
+            "relu",
+            "forward",
+            "helper",
+            "gated_rmsnorm",
+            "no_such_function",
+            "nn",
+        ];
+        let mut resolved = 0;
+        for _ in 0..2 {
+            for (module, name) in modules
+                .iter()
+                .flat_map(|m| names.iter().map(move |n| (m, n)))
+            {
+                let alone = Resolver::new(&ws).resolve(module, name);
+                resolved += usize::from(alone.is_ok());
+                assert_eq!(
+                    format!("{:?}", shared.resolve(module, name)),
+                    format!("{alone:?}"),
+                    "{module}::{name}"
+                );
+            }
+        }
+        assert!(resolved >= 10, "only {resolved} symbols resolved");
+    }
+
     #[test]
     fn the_manifest_scan_indexes_package_and_lib_names() {
         let ws = Workspace::scan(&fixture());

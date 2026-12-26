@@ -251,7 +251,25 @@ impl GgufReader {
                 offset: tensor_offset,
             });
         }
+        Self::refuse_duplicate_names(&tensors)?;
         Ok((tensors, offset))
+    }
+
+    /// Refuse a tensor table that names one tensor twice, as the APR v2 reader does.
+    ///
+    /// A lookup by name returns the first entry, so nothing would ever read or check the
+    /// second one, and a conversion would drop it.
+    fn refuse_duplicate_names(tensors: &[GgufTensorMeta]) -> Result<()> {
+        let mut seen = std::collections::HashSet::with_capacity(tensors.len());
+        match tensors.iter().find(|t| !seen.insert(t.name.as_str())) {
+            None => Ok(()),
+            Some(twice) => Err(AprenderError::FormatError {
+                message: format!(
+                    "GGUF tensor table names tensor '{}' twice (corrupt file)",
+                    twice.name
+                ),
+            }),
+        }
     }
 
     /// Get vocabulary tokens from metadata

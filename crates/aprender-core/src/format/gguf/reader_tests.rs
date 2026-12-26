@@ -481,3 +481,43 @@ mod builder;
 mod reader_tests_accessors;
 #[path = "reader_tests_ggml_sizes.rs"]
 mod reader_tests_ggml_sizes;
+
+/// Two tensors of one name: a lookup would only ever see the first. Every way to open the
+/// file refuses it, and so do lint and validate.
+#[test]
+fn a_tensor_named_twice_is_refused() {
+    use crate::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor, MappedGguf};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("m.gguf");
+    let write = |names: &[&str]| {
+        let tensors: Vec<GgufTensor> = (0u8..)
+            .zip(names)
+            .map(|(i, name)| GgufTensor {
+                name: (*name).to_string(),
+                shape: vec![4],
+                dtype: GgmlType::F32,
+                data: vec![i + 1; 16],
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        export_tensors_to_gguf(&mut bytes, &tensors, &[]).expect("write GGUF");
+        std::fs::write(&path, bytes).expect("write file");
+    };
+
+    write(&["blk.0.a.weight", "blk.0.b.weight", "blk.0.a.weight"]);
+    let validate = || crate::format::rosetta::RosettaStone::new().validate(&path);
+    for (how, err) in [
+        ("from_file", GgufReader::from_file(&path).err()),
+        ("header", GgufReader::from_file_header(&path).err()),
+        ("mapped", MappedGguf::open(&path).err()),
+        ("lint", crate::format::lint::lint_model_file(&path).err()),
+        ("validate", validate().err()),
+    ] {
+        let err = err.unwrap_or_else(|| panic!("{how} accepted it")).to_string();
+        assert!(err.contains("'blk.0.a.weight' twice"), "{how}: {err}");
+    }
+
+    write(&["blk.0.a.weight", "blk.0.b.weight", "blk.0.a.weigh"]);
+    assert_eq!(GgufReader::from_file(&path).expect("distinct").tensors.len(), 3);
+    assert!(validate().is_ok());
+}

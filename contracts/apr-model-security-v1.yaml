@@ -139,7 +139,7 @@ proof_obligations:
   applies_to: encryption_roundtrip
   lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.encryption_roundtrip
   lean:
-    theorem: encryption_roundtrip
+    theorem: Theorems.Security.AprModelSecurity.encryption_roundtrip
     module: ProvableContracts.Theorems.Security.AprModelSecurity
     status: proved
 - id: AMS-INV-002
@@ -149,7 +149,7 @@ proof_obligations:
   applies_to: authentication_integrity
   lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.authentication_integrity
   lean:
-    theorem: authentication_integrity
+    theorem: Theorems.Security.AprModelSecurity.authentication_integrity
     module: ProvableContracts.Theorems.Security.AprModelSecurity
     status: proved
 - id: AMS-POST-003
@@ -159,7 +159,7 @@ proof_obligations:
   applies_to: publish_manifest_integrity
   lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.publish_manifest_integrity
   lean:
-    theorem: publish_manifest_integrity
+    theorem: Theorems.Security.AprModelSecurity.publish_manifest_integrity
     module: ProvableContracts.Theorems.Security.AprModelSecurity
     status: proved
 - id: AMS-DET-004

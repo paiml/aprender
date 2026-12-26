@@ -31,7 +31,8 @@ pub struct CrossEncoder {
 }
 
 impl CrossEncoder {
-    /// Construct a cross-encoder with zero-initialized weights.
+    /// Construct a cross-encoder with random (Xavier) linear layers and zero
+    /// embedding tables.
     ///
     /// `num_labels` is typically 1 (regression head) for reranking;
     /// pass 2 for binary classification heads.
@@ -51,6 +52,21 @@ impl CrossEncoder {
                 None
             },
             classifier: Linear::zeroed(h, num_labels),
+            hidden_dim: h,
+            num_labels,
+        }
+    }
+
+    /// Construct a cross-encoder whose linear layers hold no weights yet, for
+    /// `load_from_reader`, which sets all of them. `forward` panics until then.
+    #[must_use]
+    pub fn placeholder(config: &BertConfig, num_labels: usize, with_pooler: bool) -> Self {
+        let h = config.hidden_dim;
+        Self {
+            embeddings: BertEmbeddings::new(config),
+            encoder: BertEncoder::placeholder(config),
+            pooler: with_pooler.then(|| Linear::placeholder(h, h)),
+            classifier: Linear::placeholder(h, num_labels),
             hidden_dim: h,
             num_labels,
         }

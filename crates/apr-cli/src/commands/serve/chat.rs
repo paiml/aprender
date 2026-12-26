@@ -135,7 +135,7 @@ pub(crate) fn load_safetensors_tokenizer(path: &Path) -> Option<SafeTensorsToken
 
     Some(SafeTensorsTokenizerInfo {
         tokenizer: std::sync::Arc::new(tokenizer),
-        vocab,
+        vocab: vocab.into(),
         bos_token_id,
         eos_token_id,
     })

@@ -31,6 +31,8 @@ on:
     - cron: "55 3 * * *"
     # fleet-toolset
     - cron: "35 4 * * *"
+    # perf-growth
+    - cron: "20 4 * * *"
   workflow_dispatch:
     inputs:
       lane:
@@ -42,6 +44,7 @@ on:
           - guards-nightly
           - coverage
           - toolchain-ceiling
+          - perf-growth
           - provable-ladder
           - conleche
           - nightly-bench
@@ -979,6 +982,54 @@ jobs:
           export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
           setsid --wait bash scripts/check_clippy_feature_matrix.sh
     if: ((github.event_name == 'schedule' && github.event.schedule == '0 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'toolchain-ceiling'))
+    permissions:
+      contents: read
+  # `make perf`: 21 hot calls at two sizes; red when the work grows faster than declared, or when one of
+  # its three planted slow functions is not refused. It counts instructions, so a busy runner does not
+  # change the answer. Without valgrind it would fall back to wall time: the last step refuses that.
+  perf-growth:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: false
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Pinned valgrind in the job's own directory (sha256-checked, never a host install)
+        env:
+          VALGRIND_URL: https://snapshot.ubuntu.com/ubuntu/20241001T000000Z/pool/main/v/valgrind/valgrind_3.22.0-0ubuntu3_amd64.deb
+          VALGRIND_SHA256: 744e081e5cf3d5c598b499dbb7d2250ea3f2869dde4a4d7b231fe6114f347d7d
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/valgrind-3.22.0"
+          mkdir -p "$d"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$d.deb" "$VALGRIND_URL"
+          printf '%s  %s\n' "$VALGRIND_SHA256" "$d.deb" | sha256sum -c -
+          dpkg-deb -x "$d.deb" "$d"
+          v=$(VALGRIND_LIB="$d/usr/libexec/valgrind" "$d/usr/bin/valgrind" --version)
+          [ "$v" = "valgrind-3.22.0" ] || { echo "::error::the pinned valgrind reports '$v'"; exit 1; }
+          echo "VALGRIND_LIB=$d/usr/libexec/valgrind" >> "$GITHUB_ENV"
+          echo "$d/usr/bin" >> "$GITHUB_PATH"
+      - name: make perf (work grows no faster than declared)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          log="$RUNNER_TEMP/make-perf.log"
+          rc=0
+          setsid --wait make perf > "$log" 2>&1 || rc=$?
+          cat "$log"
+          [ "$rc" -eq 0 ] || { echo "::error::make perf exited $rc"; exit 1; }
+          grep -qF 'instructions (valgrind)' "$log" || { echo "::error::make perf did not count instructions: no verdict, so not a pass"; exit 1; }
+    if: ((github.event_name == 'schedule' && github.event.schedule == '20 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'perf-growth'))
     permissions:
       contents: read
   provable-ladder-nightly:

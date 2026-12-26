@@ -1,0 +1,37 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['GGUF tensor types IQ2_XXS to IQ4_XS: https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-quants.c']
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: Matrix-vector product of an IQ weight, several rows side by side
+equations:
+  matvec:
+    formula: out[r] = (..((0 + w[r][0]*x[0]) + w[r][1]*x[1]) + ..) + w[r][n-1]*x[n-1]
+    domain: a row-major weight in one of the six IQ types and a vector of n numbers
+    codomain: one 32-bit float for each row
+    note: the additions of one row are done from the first column to the last, each one rounded
+    invariants:
+    - 'out[r] does not depend on which rows are computed together'
+proof_obligations:
+- id: IQMV-EQ-001
+  type: equivalence
+  property: Rows summed side by side give the sums of the rows alone
+  formal: '∀ step ∀ i: group_sums(i / g)[i % g] = row_sum(i)'
+  applies_to: matvec
+  lean_theorem: ProvableContracts.Quantization.RowGroups.squared_matvec_eq
+  lean:
+    theorem: ProvableContracts.Quantization.RowGroups.squared_matvec_eq
+    module: ProvableContracts.Theorems.Quantization.RowGroups
+    status: proved
+    mathlib_imports: []
+    notes: >-
+      Core-only. The step that multiplies and adds is arbitrary, so rounding is covered. The columns are
+      read in squares of eight and then the rest; squareColumns_eq: that is the order 0, 1, .., n-1.
+      split_columns_is_wrong: several sums over the columns of one row do change the result.
+falsification_tests:
+- id: FALSIFY-IQ-MATVEC-001
+  description: 'IQMV-EQ-001: groups of rows against single rows'
+  test: cargo test -p aprender-serve --lib grouped_rows_equal_rows_computed_one_by_one
+  prediction: 'for all six types, 1, 7, 8 and 19 rows and a padded last block, every output has the bits of a loop over that row alone'
+  if_fails: 'a group reads the block of another row, or the additions of a row changed their order'

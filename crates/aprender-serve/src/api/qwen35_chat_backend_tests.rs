@@ -955,6 +955,69 @@ fn a_stream_delta_holds_back_half_characters_and_possible_stops() {
     );
 }
 
+/// The stream decodes each token once and looks for a stop sequence only at the end of the
+/// text. Every step must be the one the old loop took, which decoded the whole reply again
+/// and searched all of it.
+#[test]
+fn falsify_stream_decode_002_stream_steps_equal_the_whole_reply_decoded_again() {
+    use crate::api::realize_handlers::{qwen35_stream_delta, Qwen35StreamStep, Qwen35StreamText};
+    let vocab = [
+        "a", "b", "ab", "Ġ", "Ċ", "Ã", "©", "ä", "¸", "Ń", "ð", "ŁĴ", "ÿ", "<|", "end", "|>",
+    ];
+    let bytes = crate::gguf::test_factory::GGUFBuilder::new()
+        .architecture("qwen2")
+        .add_string("tokenizer.ggml.model", "gpt2")
+        .add_string_array("tokenizer.ggml.tokens", &vocab)
+        .build();
+    let model = crate::gguf::GGUFModel::from_bytes(&bytes).expect("synthetic GGUF");
+    let stop_sets: [&[&str]; 7] = [
+        &[],
+        &[""],
+        &["b a"],
+        &["<|end|>", "aba"],
+        &["é中"],
+        &["中\n", "x"],
+        &["a\u{FFFD}"],
+    ];
+    let (mut stopped, mut sent, mut held) = (0, 0, 0);
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    for round in 0..3000 {
+        let stops: Vec<String> = stop_sets[round % stop_sets.len()]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let mut stream = Qwen35StreamText::new(&model, &stops);
+        let (mut generated, mut emitted) = (Vec::new(), 0);
+        for _ in 0..60 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let token = (state >> 20) as u32 % vocab.len() as u32;
+            generated.push(token);
+            let decoded = model.decode(&generated);
+            let want = if stops.iter().any(|stop| decoded.contains(stop.as_str())) {
+                Qwen35StreamStep::Stopped
+            } else if let Some(delta) = qwen35_stream_delta(&decoded, emitted, &stops) {
+                emitted += delta.len();
+                Qwen35StreamStep::Send(delta)
+            } else {
+                Qwen35StreamStep::Hold
+            };
+            assert_eq!(stream.push(token), want, "{stops:?} {generated:?}");
+            match want {
+                Qwen35StreamStep::Stopped => {
+                    stopped += 1;
+                    break;
+                },
+                Qwen35StreamStep::Send(_) => sent += 1,
+                Qwen35StreamStep::Hold => held += 1,
+            }
+        }
+        assert_eq!(stream.finish(), (model.decode(&generated), emitted));
+    }
+    assert!(stopped > 500 && sent > 5000 && held > 5000, "{stopped} {sent} {held}");
+}
+
 /// #4272: `stream: true` on `/v1/completions` was BUFFERED — the whole completion
 /// was generated, then sliced into chunks, and no chunk carried `usage`. Now the
 /// session's `on_token` drives the stream. Measured here, on the real hybrid:

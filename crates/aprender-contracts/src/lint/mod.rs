@@ -23,6 +23,7 @@ pub use gates::{collect_yaml_files, UNWALKED_DIRS};
 pub mod bindings_gate;
 mod gates_extended;
 pub mod misleading_contract_gate;
+mod plain_lex;
 pub mod ratchet_gates;
 pub mod references_gate;
 pub mod refinement_gate;
@@ -42,7 +43,7 @@ pub mod vacuous_macros_gate;
 pub mod valid_under_gate;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -675,11 +676,12 @@ fn per_contract_timings(
     contract_timings
 }
 
-/// Cache: store findings per-contract for future runs.
+/// Cache: store findings per-contract for future runs. `paths` are the files of `contracts`.
 fn store_findings_in_cache(
     root: &std::path::Path,
     config: &LintConfig,
     contracts: &[(String, crate::schema::Contract)],
+    paths: &[PathBuf],
     all_findings: &[LintFinding],
     stats: &mut cache::CacheStats,
 ) {
@@ -697,11 +699,10 @@ fn store_findings_in_cache(
             by_stem.entry(stem).or_default().push(f);
         }
     }
-    for (stem, _) in contracts {
+    for ((stem, _), yaml_path) in contracts.iter().zip(paths) {
         stats.total += 1;
-        let yaml_path = contract_dir.join(format!("{stem}.yaml"));
-        let yaml_content = std::fs::read_to_string(&yaml_path).unwrap_or_default();
-        let doc = run_memo::document(&yaml_path);
+        let yaml_content = std::fs::read_to_string(yaml_path).unwrap_or_default();
+        let doc = run_memo::document(yaml_path);
         let hash = shared.key(&yaml_content, doc.as_deref(), &rule_cfg);
         if cache::cache_get(root, &hash).is_some() {
             stats.hits += 1;
@@ -940,6 +941,7 @@ fn run_strict_test_binding_gate_if_enabled(
 fn finalize_findings(
     config: &LintConfig,
     contracts: &[(String, crate::schema::Contract)],
+    paths: &[PathBuf],
     spent: &Spent,
     validation_passed: bool,
     cache_root: Option<&std::path::Path>,
@@ -969,7 +971,7 @@ fn finalize_findings(
 
     // Cache: store findings per-contract for future runs
     if let Some(root) = cache_root {
-        store_findings_in_cache(root, config, contracts, all_findings, stats);
+        store_findings_in_cache(root, config, contracts, paths, all_findings, stats);
     }
 
     // Apply suppressions, severity overrides, strict mode, and severity filter
@@ -1076,7 +1078,7 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         parse_errors,
     } = load_corpus(config.contract_dir);
     let contracts = Rc::new(contracts);
-    run_memo::share_contracts(paths, &contracts);
+    run_memo::share_contracts(paths.clone(), &contracts);
     let binding = load_binding(config.binding_path);
     let mut spent = Spent::over(contracts.len());
 
@@ -1119,6 +1121,7 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
     let contract_timings = finalize_findings(
         config,
         &contracts,
+        &paths,
         &spent,
         validation_passed,
         cache_root.as_deref(),

@@ -3,7 +3,7 @@
 use super::FormatType;
 use crate::bundle::MappedFile;
 use crate::error::{AprenderError, Result};
-use crate::format::dequant_ext::decode_tensor_entry;
+use crate::format::dequant_ext::{decode_tensor_entry, tied_placeholder_source};
 use crate::format::gguf::MappedGguf;
 use crate::format::v2::{AprV2ReaderRef, TensorIndexEntry};
 use crate::serialization::safetensors::MappedSafeTensors;
@@ -92,7 +92,22 @@ impl OpenModel {
                 message: format!("APR parse failed: {e}"),
             })?;
         let data_offset = reader.header().data_offset;
-        let index = reader.tensor_index().to_vec();
+        // A tied output matrix with 0 bytes gets the place of the embedding it stands for.
+        // Any other tensor without its bytes is left out, so that reading it is an error.
+        let index = reader
+            .tensor_index()
+            .iter()
+            .filter_map(|entry| {
+                if entry.size > 0 || entry.element_count() == 0 {
+                    return Some(entry.clone());
+                }
+                let name = entry.name.clone();
+                tied_placeholder_source(&reader, entry).map(|embed| TensorIndexEntry {
+                    name,
+                    ..embed.clone()
+                })
+            })
+            .collect();
         Ok(Self::Apr {
             map,
             data_offset,

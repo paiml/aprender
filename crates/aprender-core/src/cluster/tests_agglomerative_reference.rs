@@ -159,3 +159,23 @@ fn fit_of_no_samples() {
         assert_same_fit(&x, 1, linkage);
     }
 }
+
+/// These fits never returned: no pair was found, and the loop went on.
+#[test]
+fn fit_refuses_when_the_clusters_cannot_be_merged() {
+    let rows = |values: &[f32]| Matrix::from_vec(values.len(), 1, values.to_vec()).expect("shape");
+    for linkage in LINKAGES {
+        for values in [
+            [0.0, 1.0, f32::INFINITY, f32::INFINITY],
+            [0.0, 1.0, f32::NEG_INFINITY, f32::INFINITY],
+            [-1e30, -1e30, 0.0, 1e30],
+        ] {
+            let mut model = AgglomerativeClustering::new(1, linkage);
+            assert!(model.fit(&rows(&values)).is_err(), "{linkage:?} {values:?}");
+            assert!(!model.is_fitted());
+        }
+        let mut model = AgglomerativeClustering::new(0, linkage);
+        assert!(model.fit(&rows(&[0.0, 1.0, 2.0])).is_err());
+        assert!(model.fit(&rows(&[])).is_ok());
+    }
+}

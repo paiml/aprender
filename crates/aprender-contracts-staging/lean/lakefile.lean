@@ -10,9 +10,10 @@ package provableContracts where
 lean_lib ProvableContracts where
   srcDir := "."
 
+/- A library, not an executable: a native link of it would compile every Mathlib module it imports to an object
+file, and elaborating it checks the same thing. -/
 @[default_target, test_driver]
-lean_exe test where
-  root := `Test
+lean_lib Test where
   srcDir := "test"
 
 require mathlib from git

@@ -83,7 +83,7 @@ fn qwen35_completion_plan(
     // The RAW prompt, through the GGUF's own tokenizer. No chat template: this is
     // `/v1/completions`, and templating a completion prompt would change what the
     // caller asked for.
-    let input_ids = mapped.model.encode(&request.prompt).unwrap_or_default();
+    let input_ids = mapped.encode(&request.prompt).unwrap_or_default();
     if input_ids.is_empty() {
         return Err(rerr(
             state,
@@ -237,6 +237,16 @@ enum Qwen35StreamMsg {
     Failed(String),
 }
 
+/// How many bytes at the end of a text can belong to a stop sequence that is not
+/// complete yet.
+fn stop_overlap(stops: &[String]) -> usize {
+    stops
+        .iter()
+        .map(|s| s.len().saturating_sub(1))
+        .max()
+        .unwrap_or(0)
+}
+
 /// The text of `generated` that is safe to send now, given `emitted` bytes
 /// already sent: the decoded text, less a tail that could still grow into a
 /// stop sequence, less an incomplete UTF-8 character. `None`: nothing new, or
@@ -250,16 +260,61 @@ pub(crate) fn qwen35_stream_delta(
     if decoded.ends_with('\u{FFFD}') || !decoded.is_char_boundary(emitted.min(decoded.len())) {
         return None;
     }
-    let hold = stops
-        .iter()
-        .map(|s| s.len().saturating_sub(1))
-        .max()
-        .unwrap_or(0);
-    let mut safe = decoded.len().saturating_sub(hold);
-    while !decoded.is_char_boundary(safe) {
-        safe -= 1;
-    }
+    let safe = decoded.floor_char_boundary(decoded.len().saturating_sub(stop_overlap(stops)));
     (safe > emitted).then(|| decoded[emitted..safe].to_string())
+}
+
+/// What one more token means for a live stream.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Qwen35StreamStep {
+    /// The text now holds a stop sequence: the turn is over.
+    Stopped,
+    /// This text became final; send it.
+    Send(String),
+    /// Nothing to send yet.
+    Hold,
+}
+
+/// The text side of a live stream: decodes each token once, and looks for a stop
+/// sequence only where the token can have completed one.
+pub(crate) struct Qwen35StreamText<'a> {
+    decoder: crate::gguf::stream_decode::StreamDecoder<'a>,
+    stops: &'a [String],
+    emitted: usize,
+}
+
+impl<'a> Qwen35StreamText<'a> {
+    pub(crate) fn new(model: &'a crate::gguf::GGUFModel, stops: &'a [String]) -> Self {
+        Self {
+            decoder: crate::gguf::stream_decode::StreamDecoder::new(model),
+            stops,
+            emitted: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, token: u32) -> Qwen35StreamStep {
+        // No stop sequence was in the text before, so one that is there now reaches
+        // past its end and starts at most `stop_overlap` bytes before it.
+        let before = self.decoder.settled_len();
+        let decoded = self.decoder.push(token);
+        let from = decoded.floor_char_boundary(before.saturating_sub(stop_overlap(self.stops)));
+        let tail = &decoded[from..];
+        if self.stops.iter().any(|stop| tail.contains(stop.as_str())) {
+            return Qwen35StreamStep::Stopped;
+        }
+        match qwen35_stream_delta(decoded, self.emitted, self.stops) {
+            Some(delta) => {
+                self.emitted += delta.len();
+                Qwen35StreamStep::Send(delta)
+            },
+            None => Qwen35StreamStep::Hold,
+        }
+    }
+
+    /// The text of all tokens, and how much of it was sent.
+    pub(crate) fn finish(self) -> (String, usize) {
+        (self.decoder.as_str().to_string(), self.emitted)
+    }
 }
 
 /// `stream: true` on a Qwen3.5 session, LIVE (#4272): every chosen token goes
@@ -302,24 +357,20 @@ pub(crate) fn try_qwen35_completions_stream(
             let _ = tx.send(Qwen35StreamMsg::Failed(POISONED.to_string()));
             return;
         };
-        let mut generated: Vec<u32> = Vec::new();
-        let mut emitted = 0usize;
+        let mut completion_tokens = 0usize;
+        let mut stream = Qwen35StreamText::new(&mapped.model, &stops);
         let result = s.generate(&input_ids, &gen_config, &mut |token| {
             if stop_tokens.contains(&token) {
                 return true; // the session ends the turn on it
             }
-            generated.push(token);
-            let decoded = mapped.model.decode(&generated);
-            if stops.iter().any(|stop| decoded.contains(stop.as_str())) {
-                return false; // apply_stop_sequences cuts it below
+            completion_tokens += 1;
+            match stream.push(token) {
+                // apply_stop_sequences cuts it below
+                Qwen35StreamStep::Stopped => false,
+                // an error: the client went away
+                Qwen35StreamStep::Send(delta) => tx.send(Qwen35StreamMsg::Delta(delta)).is_ok(),
+                Qwen35StreamStep::Hold => true,
             }
-            if let Some(delta) = qwen35_stream_delta(&decoded, emitted, &stops) {
-                emitted += delta.len();
-                if tx.send(Qwen35StreamMsg::Delta(delta)).is_err() {
-                    return false; // the client went away
-                }
-            }
-            true
         });
         session
             .on_gpu
@@ -331,13 +382,9 @@ pub(crate) fn try_qwen35_completions_stream(
             )));
             return;
         }
-        let completion_tokens = generated.len();
-        let (text, finish) = apply_stop_sequences(
-            mapped.model.decode(&generated),
-            Some(stops.as_slice()),
-            completion_tokens,
-            budget,
-        );
+        let (decoded, emitted) = stream.finish();
+        let (text, finish) =
+            apply_stop_sequences(decoded, Some(stops.as_slice()), completion_tokens, budget);
         if text.len() > emitted && text.is_char_boundary(emitted) {
             let _ = tx.send(Qwen35StreamMsg::Delta(text[emitted..].to_string()));
         }

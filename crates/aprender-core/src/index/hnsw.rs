@@ -454,14 +454,15 @@ impl HNSWIndex {
             return f64::INFINITY;
         }
 
-        let dot: f64 = a
-            .as_slice()
-            .iter()
-            .zip(b.as_slice().iter())
-            .map(|(x, y)| x * y)
-            .sum();
-        let norm_a: f64 = a.as_slice().iter().map(|x| x * x).sum::<f64>().sqrt();
-        let norm_b: f64 = b.as_slice().iter().map(|x| x * x).sum::<f64>().sqrt();
+        // One pass for the three sums. Each still adds its terms in the order of the
+        // vector, so the result has the same bits as with a pass for each.
+        let (mut dot, mut aa, mut bb) = (0.0, 0.0, 0.0);
+        for (&x, &y) in a.as_slice().iter().zip(b.as_slice()) {
+            dot += x * y;
+            aa += x * x;
+            bb += y * y;
+        }
+        let (norm_a, norm_b) = (aa.sqrt(), bb.sqrt());
 
         if norm_a == 0.0 || norm_b == 0.0 {
             return f64::INFINITY;

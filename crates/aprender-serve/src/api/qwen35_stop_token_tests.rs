@@ -21,7 +21,7 @@ fn reference_ids() -> (Vec<u32>, Arc<MappedGGUFModel>) {
     let request: ChatCompletionRequest =
         serde_json::from_value(chat_body(false, 64)).expect("request");
     let (_, prompt) =
-        qwen35_prompt(&mapped.model, &request, mapped.model.architecture()).expect("prompt");
+        qwen35_prompt(&mapped, &request, mapped.model.architecture()).expect("prompt");
     let config = QuantizedGenerateConfig {
         max_tokens: 64,
         temperature: 0.0,

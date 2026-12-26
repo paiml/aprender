@@ -223,7 +223,7 @@ where
         );
     }
 
-    let encode = |text: &str| -> Option<Vec<u32>> { mapped.model.encode(text) };
+    let encode = |text: &str| -> Option<Vec<u32>> { mapped.encode(text) };
     let decode = |tokens: &[u32]| -> String { mapped.model.decode(tokens) };
 
     run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode)

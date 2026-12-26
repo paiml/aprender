@@ -20,7 +20,7 @@
 //! non-RNE `trueno::f32_to_f16`).
 
 use crate::format::f16_safety::F16_MIN_NORMAL;
-use crate::format::gguf::dequant::{dequantize_q4_k, dequantize_q6_k};
+use crate::format::gguf::dequant::{dequantize_q4_k_matrix, dequantize_q6_k_matrix};
 use crate::format::v2::{AprV2Reader, AprV2ReaderRef, TensorDType, TensorIndexEntry};
 
 /// Dequantize APR-native Q4 block-quantized data to f32 (issue #2231).
@@ -70,11 +70,12 @@ pub fn dequantize_q4(data: &[u8], element_count: usize) -> Vec<f32> {
     result
 }
 
-/// Decode raw container bytes of a known dtype/element-count into f32.
+/// Decode raw container bytes of a known dtype and shape into f32.
 ///
 /// Shared core of the extension so both reader types stay byte-identical.
-fn decode_tensor_bytes(dtype: TensorDType, data: &[u8], element_count: usize) -> Option<Vec<f32>> {
-    match dtype {
+fn decode_tensor_bytes(entry: &TensorIndexEntry, data: &[u8]) -> Option<Vec<f32>> {
+    let element_count = entry.element_count();
+    match entry.dtype {
         TensorDType::F32 => {
             let floats: Vec<f32> = data
                 .as_chunks::<4>()
@@ -117,8 +118,8 @@ fn decode_tensor_bytes(dtype: TensorDType, data: &[u8], element_count: usize) ->
                 .collect();
             Some(floats)
         }
-        TensorDType::Q4K => dequantize_q4_k(data, 0, element_count).ok(),
-        TensorDType::Q6K => dequantize_q6_k(data, 0, element_count).ok(),
+        TensorDType::Q4K => dequantize_q4_k_matrix(data, &entry.shape, element_count).ok(),
+        TensorDType::Q6K => dequantize_q6_k_matrix(data, &entry.shape, element_count).ok(),
         _ => None, // Other types not yet supported
     }
 }
@@ -131,12 +132,7 @@ pub(crate) fn decode_tensor_entry(
     file: &[u8],
     data_offset: u64,
 ) -> Option<Vec<f32>> {
-    let element_count = entry.element_count();
-    decode_tensor_bytes(
-        entry.dtype,
-        entry.bytes_in(file, data_offset)?,
-        element_count,
-    )
+    decode_tensor_bytes(entry, entry.bytes_in(file, data_offset)?)
 }
 
 /// Dequantizing accessor for the sovereign-leaf APR v2 readers (issue #2231).
@@ -160,6 +156,22 @@ pub(crate) const TIED_EMBED_CANDIDATES: &[&str] = &[
     "wte.weight",
     "embeddings.word_embeddings.weight",
 ];
+
+/// The stored embedding that `entry`, a tied output matrix written with 0 bytes, stands for.
+///
+/// `None` when `entry` has bytes of its own, or has none and no embedding to take them from.
+pub(crate) fn tied_placeholder_source<'r>(
+    reader: &'r AprV2ReaderRef<'_>,
+    entry: &TensorIndexEntry,
+) -> Option<&'r TensorIndexEntry> {
+    if entry.size > 0 || entry.element_count() == 0 {
+        return None;
+    }
+    let embed = resolve_tied_embed_name(reader.metadata(), &entry.name, &entry.shape, |c| {
+        reader.get_tensor(c).map(|e| (e.size, e.shape.as_slice()))
+    })?;
+    reader.get_tensor(embed)
+}
 
 pub(crate) fn resolve_tied_embed_name<'a>(
     meta: &apr_format::v2::AprV2Metadata,
@@ -196,7 +208,7 @@ impl AprV2DequantExt for AprV2Reader {
             })?;
             return self.get_tensor_as_f32(embed);
         }
-        decode_tensor_bytes(entry.dtype, data, entry.element_count())
+        decode_tensor_bytes(entry, data)
     }
 }
 
@@ -210,7 +222,7 @@ impl AprV2DequantExt for AprV2ReaderRef<'_> {
             })?;
             return self.get_tensor_as_f32(embed);
         }
-        decode_tensor_bytes(entry.dtype, data, entry.element_count())
+        decode_tensor_bytes(entry, data)
     }
 }
 
