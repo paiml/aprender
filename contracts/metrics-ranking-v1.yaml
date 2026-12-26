@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-19'
   author: PAIML Engineering
   description: Ranking metrics -- Hit@K, Reciprocal Rank, MRR, and NDCG@K
@@ -40,11 +40,11 @@ equations:
     lean_theorem: Theorems.Mrr
   ndcg_at_k:
     formula: NDCG@k = DCG@k / IDCG@k, where DCG@k = sum_{i=1}^{k} rel_i / log2(i+1)
-    domain: ranked list with relevance scores, k >= 1
+    domain: ranked list with relevance scores >= 0, k >= 1
     codomain: NDCG@k in [0, 1]
     invariants:
     - NDCG@k in [0, 1]
-    - NDCG@k = 1 for perfect ranking (items sorted by relevance)
+    - NDCG@k = 1 for perfect ranking (items sorted by relevance, at least one relevance > 0)
     - NDCG@k = 0 when all items have zero relevance
     preconditions:
     - input.len() > 0
@@ -52,24 +52,66 @@ equations:
 proof_obligations:
 - id: RANK-BND-001
   type: bound
-  property: All metrics in [0, 1]
-  formal: hit@k in {0,1}, RR in [0,1], MRR in [0,1], NDCG@k in [0,1]
+  property: All metrics in [0, 1], as exact fractions, NDCG for relevance scores that are not negative
+  formal: 'hit@k in {0,1}, RR in [0,1], MRR in [0,1], and rel_i >= 0 for all i ⇒ NDCG@k in [0,1]'
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RankingScores.ranking_scores_in_unit
+  lean:
+    theorem: Metrics.RankingScores.ranking_scores_in_unit
+    module: ProvableContracts.Theorems.Metrics.RankingScores
+    status: proved
+    notes: >-
+      Over the reals. The condition on the relevance is needed: ndcg_at_k(&[-1.0, 1.0], 2) is about
+      -1, and the code does not refuse it. f32 can lift NDCG a little above 1; RANK-BND-005 bounds
+      by how much.
 - id: RANK-INV-002
   type: invariant
   property: NDCG perfect ranking
-  formal: NDCG@k = 1.0 when items are sorted by decreasing relevance
+  formal: 'NDCG@k = 1.0 when items are sorted by decreasing relevance, rel_i >= 0 for all i and rel_1 > 0'
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RankingScores.ndcg_of_sorted_items
+  lean:
+    theorem: Metrics.RankingScores.ndcg_of_sorted_items
+    module: ProvableContracts.Theorems.Metrics.RankingScores
+    status: proved
+    notes: >-
+      For every k >= 1. If every relevance is 0 the code returns 0, which is proved too. In f32 both
+      sums run over the same numbers in the same order, so the quotient is exactly 1.
 - id: RANK-INV-003
   type: invariant
   property: hit@k binary
   formal: hit@k in {0, 1} for all k and all ranked lists
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RankingScores.hit_is_zero_or_one
+  lean:
+    theorem: Metrics.RankingScores.hit_is_zero_or_one
+    module: ProvableContracts.Theorems.Metrics.RankingScores
+    status: proved
+    notes: >-
+      For every ranked list, target and k; the values 0 and 1 are exact in f32.
 - id: RANK-INV-004
   type: invariant
   property: MRR bounded
   formal: 0 <= MRR <= 1 for any set of queries
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RankingScores.mean_recip_in_unit
+  lean:
+    theorem: Metrics.RankingScores.mean_recip_in_unit
+    module: ProvableContracts.Theorems.Metrics.RankingScores
+    status: proved
+    notes: >-
+      Over the reals. In f32 a sum of n values that are at most 1 is at most n for n up to 2^24.
+      Lists of different length give 0.
+- id: RANK-BND-005
+  type: bound
+  property: "NDCG@k in f32 is in [0, 1 + (2k + 4) * 2^-24] when no relevance is negative"
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about the rounding of f32, which the Lean model over the reals does not have.
+    test: crates/aprender-core/src/metrics/tests_ranking_contract.rs::falsify_rank_005_ndcg_stays_in_the_unit_interval_up_to_rounding
 falsification_tests:
 - id: FALSIFY-RANK-001
   rule: hit@k binary
@@ -83,14 +125,24 @@ falsification_tests:
   if_fails: Division error or reciprocal rank exceeding 1
 - id: FALSIFY-RANK-003
   rule: NDCG perfect ranking
-  prediction: NDCG@k = 1.0 for perfectly sorted ranking
+  prediction: NDCG@k = 1.0 for perfectly sorted ranking with a positive relevance
   test: 'proptest: generate relevance scores, sort descending, compute NDCG@k, check = 1.0'
   if_fails: DCG/IDCG computation mismatch or log base error
 - id: FALSIFY-RANK-004
   rule: NDCG in [0, 1]
-  prediction: NDCG@k in [0, 1] for any ranking and relevance scores
+  prediction: NDCG@k in [0, 1] for any ranking and relevance scores that are not negative, in f32 up to the margin of FALSIFY-RANK-005
   test: 'proptest: random rankings and non-negative relevance scores, compute NDCG, check bounds'
   if_fails: IDCG computed incorrectly or division by zero when all relevance = 0
+- id: FALSIFY-RANK-005
+  rule: NDCG in f32 stays in [0, 1] up to rounding
+  prediction: NDCG@k is in [0, 1 + (2k + 4) * 2^-24] for seeded relevance scores that are not negative, and some score is above 1
+  test: cargo test -p aprender-core --lib falsify_rank_005_ndcg_stays_in_the_unit_interval_up_to_rounding
+  if_fails: The ideal order is not the one by decreasing relevance, or the sums lose more than their rounding
+- id: FALSIFY-RANK-006
+  rule: hits are 0 or 1 and reciprocal ranks lie in [0, 1]
+  prediction: hit@k, RR and MRR keep their bounds for seeded lists and targets, in f32 without a margin
+  test: cargo test -p aprender-core --lib falsify_rank_006_hits_and_reciprocal_ranks_are_bounded
+  if_fails: A rank counts from 0, or MRR divides by the wrong number of queries
 enforcement:
   hit_binary:
     description: hit@k must return exactly 0 or 1
@@ -144,5 +196,5 @@ qa_gate:
   - mrr_bounded
   - ndcg_perfect
   - ndcg_bounded
-  pass_criteria: All 4 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 6 falsification tests pass + Kani harnesses verify
   falsification: NDCG exceeds 1.0 due to IDCG computation using wrong sort order

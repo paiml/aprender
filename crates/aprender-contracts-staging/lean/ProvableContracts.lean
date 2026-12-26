@@ -219,3 +219,4 @@ import ProvableContracts.Theorems.Tensor.TensorNameSearch
 import ProvableContracts.Theorems.Quantization.Int8PerRow
 import ProvableContracts.Theorems.Metrics.ClassificationCounts
 import ProvableContracts.Theorems.Metrics.RegressionScores
+import ProvableContracts.Theorems.Metrics.RankingScores
