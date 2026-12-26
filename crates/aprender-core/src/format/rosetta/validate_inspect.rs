@@ -56,7 +56,10 @@ impl RosettaStone {
 
         // A shape the stored bytes do not fill is a damaged index: the values below
         // would be judged under a shape they do not have.
-        if let Err(e) = entry.check_size() {
+        // A tied output matrix has the bytes of the embedding.
+        let stored =
+            crate::format::dequant_ext::tied_placeholder_source(reader, entry).unwrap_or(entry);
+        if let Err(e) = stored.check_size() {
             return Self::unreadable_tensor_validation(&entry.name, &e.to_string());
         }
         // get_tensor_as_f32 handles dequantization

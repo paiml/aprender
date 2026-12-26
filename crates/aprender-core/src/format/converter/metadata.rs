@@ -594,7 +594,7 @@ fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
     let reader = AprV2ReaderRef::from_bytes(&data).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to parse APR file: {e:?}"),
     })?;
-    super::check_apr_tensor_sizes(reader.tensor_index())?;
+    super::check_apr_tensor_sizes(&reader)?;
 
     let mut apr_metadata = reader.metadata().clone();
 

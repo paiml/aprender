@@ -53,7 +53,7 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
         AprV2ReaderRef::from_bytes(mapped.as_slice()).map_err(|e| AprenderError::FormatError {
             message: format!("APR v2 parse of '{}' failed: {e:?}", input.display()),
         })?;
-    check_apr_tensor_sizes(reader.tensor_index())?;
+    check_apr_tensor_sizes(&reader)?;
 
     let names: Vec<String> = reader
         .tensor_names()

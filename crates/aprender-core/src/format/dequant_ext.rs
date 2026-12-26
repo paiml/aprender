@@ -157,6 +157,22 @@ pub(crate) const TIED_EMBED_CANDIDATES: &[&str] = &[
     "embeddings.word_embeddings.weight",
 ];
 
+/// The stored embedding that `entry`, a tied output matrix written with 0 bytes, stands for.
+///
+/// `None` when `entry` has bytes of its own, or has none and no embedding to take them from.
+pub(crate) fn tied_placeholder_source<'r>(
+    reader: &'r AprV2ReaderRef<'_>,
+    entry: &TensorIndexEntry,
+) -> Option<&'r TensorIndexEntry> {
+    if entry.size > 0 || entry.element_count() == 0 {
+        return None;
+    }
+    let embed = resolve_tied_embed_name(reader.metadata(), &entry.name, &entry.shape, |c| {
+        reader.get_tensor(c).map(|e| (e.size, e.shape.as_slice()))
+    })?;
+    reader.get_tensor(embed)
+}
+
 pub(crate) fn resolve_tied_embed_name<'a>(
     meta: &apr_format::v2::AprV2Metadata,
     name: &str,
