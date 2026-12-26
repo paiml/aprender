@@ -65,12 +65,13 @@ $CRUX --version "$V" --sha "$SHA" --out "$CRUX_DIR" --require-cert || die "CRUX 
 #   (2) --no-renames diff(BASE..SHA) touches only bump/prepare_bump target paths:
 #       Cargo.toml, Cargo.lock, CHANGELOG.md, docs/roadmaps/roadmap.yaml (#6270),
 #       crates/*/Cargo.toml (excl. crates/facades/Cargo.toml), crates/*/README.md,
-#       crates/facades/*/Cargo.toml, crates/facades/Cargo.lock
+#       crates/facades/*/Cargo.toml, crates/facades/Cargo.lock,
+#       crates/aprender-serve/tests/fixtures/wasm32-engine/Cargo.lock (#7073)
 #   (3) BASE has a green push-run CI:workspace-test (while SHA passed clean-room + CRUX above).
 [ "$(git rev-parse "${SHA}^")" = "$BASE" ] || die "D-02: bump commit $SHA parent is not $BASE; no tag"
 NON_VER=$(git diff --no-renames --name-only "$BASE" "$SHA" | awk '
   /^crates\/facades\/Cargo\.toml$/ { print; next }
-  /^(Cargo\.(toml|lock)|CHANGELOG\.md|docs\/roadmaps\/roadmap\.yaml|crates\/[^/]+\/(Cargo\.toml|README\.md)|crates\/facades\/([^/]+\/Cargo\.toml|Cargo\.lock))$/ { next }
+  /^(Cargo\.(toml|lock)|CHANGELOG\.md|docs\/roadmaps\/roadmap\.yaml|crates\/[^/]+\/(Cargo\.toml|README\.md)|crates\/facades\/([^/]+\/Cargo\.toml|Cargo\.lock)|crates\/aprender-serve\/tests\/fixtures\/wasm32-engine\/Cargo\.lock)$/ { next }
   { print }
 ')
 [ -z "$NON_VER" ] || die "D-02: bump commit $SHA touched non-bump file(s): $NON_VER; no tag"
