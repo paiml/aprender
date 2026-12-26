@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.1
+  version: 1.0.2
   created: '2026-02-19'
   author: PAIML Engineering
   description: Regression metrics — error measurement for continuous predictions
@@ -124,8 +124,8 @@ proof_obligations:
     module: ProvableContracts.Theorems.Metrics.RegressionScores
     status: proved
     notes: >-
-      Over the reals. In f32 both can round, and squares below about 1e-45 become 0, so an RMSE of
-      errors that small can be below the MAE.
+      Over the reals. The code sums in f64, where no square of an f32 error is lost or overflows,
+      and then rounds to f32, so the RMSE can be one f32 step below the MAE at most.
 - id: MR-EQ-004
   type: equivalence
   property: Perfect prediction identity
@@ -222,6 +222,11 @@ falsification_tests:
   prediction: 1 to 199 targets of 0.1 give exactly 0 for a wrong prediction
   test: cargo test -p aprender-core --lib falsify_rm_009_r_squared_of_constant_targets_is_zero
   if_fails: The mean is rounded to f32, so equal targets get a variance and R² a huge negative value
+- id: FALSIFY-RM-010
+  rule: MAE, MSE and RMSE hold at every scale
+  prediction: "errors of one size from 1e-44 to 1e38 have exactly that MAE and RMSE, and for seeded errors the MAE is at most the RMSE up to one f32 step"
+  test: cargo test -p aprender-core --lib falsify_rm_010_errors_hold_at_every_scale
+  if_fails: "The squares are summed in f32, where they become 0 or infinite"
 kani_harnesses:
 - id: KANI-RM-001
   obligation: '1'

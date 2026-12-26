@@ -77,6 +77,17 @@ pub fn r_squared(y_pred: &Vector<f32>, y_true: &Vector<f32>) -> f32 {
     (1.0 - ss_res / ss_tot) as f32
 }
 
+/// The mean of `f` over the errors `y_true - y_pred`, in f64. No square of an f32 error is lost or
+/// overflows there, so the three errors below fit together at every scale.
+fn mean_error(y_pred: &Vector<f32>, y_true: &Vector<f32>, f: impl Fn(f64) -> f64) -> f64 {
+    assert_eq!(y_pred.len(), y_true.len(), "Vectors must have same length");
+    assert!(!y_true.is_empty(), "Vectors cannot be empty");
+
+    let pairs = y_true.as_slice().iter().zip(y_pred.as_slice());
+    let sum: f64 = pairs.map(|(&t, &p)| f(f64::from(t) - f64::from(p))).sum();
+    sum / y_true.len() as f64
+}
+
 /// Computes the Mean Squared Error (MSE).
 ///
 /// MSE = (1/n) * `Σ(y_true` - `y_pred)²`
@@ -100,19 +111,7 @@ pub fn r_squared(y_pred: &Vector<f32>, y_true: &Vector<f32>) -> f32 {
 #[provable_contracts_macros::contract("metrics-regression-v1", equation = "mse")]
 pub fn mse(y_pred: &Vector<f32>, y_true: &Vector<f32>) -> f32 {
     contract_pre_mse!(y_pred.as_slice());
-    assert_eq!(y_pred.len(), y_true.len(), "Vectors must have same length");
-    assert!(!y_true.is_empty(), "Vectors cannot be empty");
-
-    let n = y_true.len() as f32;
-
-    let sum_sq_error: f32 = y_true
-        .as_slice()
-        .iter()
-        .zip(y_pred.as_slice().iter())
-        .map(|(t, p)| (t - p).powi(2))
-        .sum();
-
-    sum_sq_error / n
+    mean_error(y_pred, y_true, |e| e * e) as f32
 }
 
 /// Computes the Mean Absolute Error (MAE).
@@ -138,19 +137,7 @@ pub fn mse(y_pred: &Vector<f32>, y_true: &Vector<f32>) -> f32 {
 #[provable_contracts_macros::contract("metrics-regression-v1", equation = "mae")]
 pub fn mae(y_pred: &Vector<f32>, y_true: &Vector<f32>) -> f32 {
     contract_pre_mae!(y_pred.as_slice());
-    assert_eq!(y_pred.len(), y_true.len(), "Vectors must have same length");
-    assert!(!y_true.is_empty(), "Vectors cannot be empty");
-
-    let n = y_true.len() as f32;
-
-    let sum_abs_error: f32 = y_true
-        .as_slice()
-        .iter()
-        .zip(y_pred.as_slice().iter())
-        .map(|(t, p)| (t - p).abs())
-        .sum();
-
-    sum_abs_error / n
+    mean_error(y_pred, y_true, f64::abs) as f32
 }
 
 /// Computes the Root Mean Squared Error (RMSE).
@@ -176,7 +163,14 @@ pub fn mae(y_pred: &Vector<f32>, y_true: &Vector<f32>) -> f32 {
 #[provable_contracts_macros::contract("metrics-regression-v1", equation = "rmse")]
 pub fn rmse(y_pred: &Vector<f32>, y_true: &Vector<f32>) -> f32 {
     contract_pre_rmse!(y_pred.as_slice());
-    mse(y_pred, y_true).sqrt()
+    let mse = mean_error(y_pred, y_true, |e| e * e);
+    let rounded = mse as f32;
+    if rounded.is_normal() {
+        rounded.sqrt()
+    } else {
+        // The square is too small or too large for f32, its root is not.
+        mse.sqrt() as f32
+    }
 }
 
 /// Computes the inertia (within-cluster sum of squares).

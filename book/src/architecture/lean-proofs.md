@@ -1114,8 +1114,8 @@ float rounding is not covered, except where an entry says that the values may be
   4 n M² for values up to M, so they fit f64 for all f32 values.
 - Code: `r_squared`, `mse`, `mae` and `rmse` in `crates/aprender-core/src/metrics/mod.rs`.
 - Test: `falsify_rm_008_r_squared_holds_for_every_size_of_target`.
-- Not proved: float rounding. `mse` and `rmse` take their sums in f32, where they overflow for errors above
-  about 1e19 and become 0 below about 1e-23.
+- Not proved: float rounding. The sums are in f64; the result of `mse` is f32 and overflows for errors above
+  about 1e19, that of `rmse` does not.
 
 **`ProvableContracts.Theorems.Metrics.RankingScores`** (`contracts/metrics-ranking-v1.yaml`)
 - Proved: Hit@K is 0 or 1; the reciprocal rank and MRR lie in [0, 1]; NDCG@K lies in [0, 1] if no

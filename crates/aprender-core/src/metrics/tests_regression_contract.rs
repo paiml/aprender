@@ -93,6 +93,45 @@ fn falsify_rm_009_r_squared_of_constant_targets_is_zero() {
     }
 }
 
+/// FALSIFY-RM-010: the errors keep their size and their order at every scale of f32. An RMSE is at least
+/// the MAE up to one rounding step, and all three grow with the scale.
+#[test]
+fn falsify_rm_010_errors_hold_at_every_scale() {
+    for scale in [
+        1e-44_f32, 1e-38, 1e-30, 1e-20, 1e-3, 1.0, 1e10, 1e19, 1e25, 1e38,
+    ] {
+        let zero = Vector::from_vec(vec![0.0_f32; 4]);
+        let y = Vector::from_vec(vec![scale, -scale, scale, -scale]);
+        assert_eq!(mae(&zero, &y), scale, "FALSIFIED RM-010: MAE at {scale}");
+        assert_eq!(rmse(&zero, &y), scale, "FALSIFIED RM-010: RMSE at {scale}");
+        let exact = f64::from(scale) * f64::from(scale);
+        assert_eq!(
+            mse(&zero, &y),
+            exact as f32,
+            "FALSIFIED RM-010: MSE at {scale}"
+        );
+    }
+
+    // Errors that are nearly equal, where the two are closest, and errors that are not.
+    let mut seed = 7_u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 40) as f32 / 16_777_216.0
+    };
+    for round in 0..20_000 {
+        let n = 1 + round % 9;
+        let spread = [0.0, 1e-7, 1e-3, 1.0][round % 4];
+        let scale = 10_f32.powi((round % 70) as i32 - 35) * (1.0 + next());
+        let y = Vector::from_vec((0..n).map(|_| scale * (1.0 + spread * next())).collect());
+        let zero = Vector::from_vec(vec![0.0_f32; n]);
+        let (a, r) = (f64::from(mae(&zero, &y)), f64::from(rmse(&zero, &y)));
+        assert!(
+            a <= r * (1.0 + f64::from(f32::EPSILON)),
+            "FALSIFIED RM-010: MAE {a} > RMSE {r}, {y:?}"
+        );
+    }
+}
+
 mod mr_proptest_falsify {
     use super::*;
     use proptest::prelude::*;
