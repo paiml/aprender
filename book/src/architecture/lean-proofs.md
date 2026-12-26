@@ -724,6 +724,20 @@ date and no theorem counts.
 - Test: `clone_layer_weights_tests.rs` in `crates/aprender-serve/src/gguf/cuda/`.
 - Not proved: host pointer stability across allocations, `cuda.rs:406` generic fallback, other weight-cache writers, SwiGLU FFN dispatch, or CUDA kernel numerical parity.
 
+## Training
+
+**`ProvableContracts.Theorems.Training.MoeLoadBalanceLoss`**
+- Proved: over exact reals, for valid Switch Transformer hyperparameters, the mean full-softmax router probabilities `P_i` and top-k hard dispatch fractions `f_i` lie on the probability simplex, the auxiliary loss `alpha * N * sum_i f_i * P_i` lies in `[0, alpha * N]`, uniform routing `f_i = P_i = 1 / N` attains the unique global minimum `alpha` when `f = P` and `alpha > 0`, and replacing full-softmax `P_i` with top-k-only probabilities under-counts the loss (strictly whenever any active expert has positive off-top-k router mass).
+- Code: `MixtureOfExperts::compute_load_balance_loss` in `crates/aprender-core/src/ensemble/moe.rs`.
+- Test: `test_moe_load_balance_uses_full_softmax_p_topk1` in `crates/aprender-core/src/ensemble/moe_tests.rs`.
+- Not proved: `f32` rounding, softmax temperature/noise perturbation, or training-loop optimizer updates.
+
+**`ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow`**
+- Proved: over exact reals, `flattenBackward`, `maxPool1dBackward`, `maxPool2dBackward`, `avgPool2dBackward`, `globalAvgPool2dBackward`, and `embeddingBackward` satisfy the exact VJP adjoint identity `⟨gradOut, J(dx)⟩ = ⟨backward(gradOut), dx⟩`, `maxPool1dBackward` and `globalAvgPool2dBackward` conserve total gradient mass, `embeddingBackward` sums repeated indices and zeros unused rows, and concrete mutation witnesses separate `avgPool2dBackward`, `maxPool2dBackward`, `flattenBackward`, and `embeddingBackward` from multiply-by-area, shifted-argmax, zero-grad, and overwrite bugs.
+- Code: `FlattenBackward`, `MaxPool1dBackward`, `MaxPool2dBackward`, `AvgPool2dBackward`, `GlobalAvgPool2dBackward`, and `EmbeddingBackward` in `crates/aprender-core/src/autograd/grad_fn.rs`.
+- Test: `flatten_backward_flows_grad_to_input` in `crates/aprender-core/src/nn/conv/tests_pool_flatten_backward_gradflow.rs`.
+- Not proved: `f32` finite-difference tolerances, autograd tape graph traversal, `MaxPool` tie-breaking on equal maxima, or memory/shape runtime checks in Rust.
+
 ## Inference
 
 **`ProvableContracts.Theorems.Inference.Qwen4Messages`**

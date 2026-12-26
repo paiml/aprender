@@ -1,5 +1,5 @@
 {
-  "tree_sha": "947922d3efcfd5e705222356394c9a22ceef3d72",
+  "tree_sha": "7592098c8feebdb9d37560e18bccfe29085f786d",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "395/395",
+  "challenges_closed": "407/407",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "50f8c39cd7e79d5e349f9dc32f079680ba59a6ac01c4123ade723b199ab12ae6",
+      "blake3": "b718a41b5ca0e2179f4656b6bca24d3d87d4f9b6c52ddfff2f87e0e00ef5af78",
       "theorems": []
     },
     {
@@ -1796,6 +1796,31 @@
         "ProvableContracts.Tokenizer.MergeIds.newStep_fresh",
         "ProvableContracts.Tokenizer.MergeIds.oldStep_collides",
         "ProvableContracts.Tokenizer.MergeIds.oldStep_breaks_inv"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/MoeLoadBalanceLoss.lean",
+      "blake3": "5eacb4a59bdc2faba9a36f34ef166a593cb264e38d7d86a20df81d2ce371cb04",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.valid_hyperparams_well_defined",
+        "ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.full_mean_prob_simplex",
+        "ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.switch_aux_loss_bounds",
+        "ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.uniform_routing_minimizes_loss",
+        "ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.topk_only_undercounts_loss"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/PoolFlattenEmbeddingGradflow.lean",
+      "blake3": "01d3c3d3d4de86f2b2e7eef5255210ccd007d854140ec1c93fea3cb36eaac8ce",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.scatterAdd_adjoint",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.flatten_backward_gradflow",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.maxpool1d_backward_gradflow",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.maxpool2d_backward_gradflow",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.avgpool2d_backward_gradflow",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.globalavgpool2d_backward_gradflow",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.gradflow_embedding_backward",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.mutation_separation_witnesses"
       ]
     },
     {
