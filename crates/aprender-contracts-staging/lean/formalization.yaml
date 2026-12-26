@@ -662,3 +662,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/metrics/tests_ranking_contract.rs::falsify_rank_005_ndcg_stays_in_the_unit_interval_up_to_rounding
       evidence: FALSIFY-RANK-005 (contracts/metrics-ranking-v1.yaml), NDCG of seeded relevance scores for several k (the companion falsify_rank_006_hits_and_reciprocal_ranks_are_bounded covers the other metrics)
+  - module: ProvableContracts/Theorems/Training/PreferenceLoss.lean
+    model_of: aprender::online::dpo::DpoLoss::compute
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/online/dpo_tests.rs::falsify_dpo_003_loss_falls_with_the_chosen_ratio
+      evidence: FALSIFY-DPO-003 (contracts/dpo-loss-v1.yaml), the loss along rising log ratios, also around the old cut-offs at -20 and 20 (the companions falsify_dpo_002_loss_at_the_reference_is_log_two and falsify_dpo_006_gradient_at_the_reference_is_half_beta check the reference policy)

@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-03-25'
   author: PAIML Engineering
   description: Direct Preference Optimization (DPO) loss function — aligns language models to human preferences without explicit
@@ -63,28 +63,69 @@ proof_obligations:
   property: Log-ratio is finite
   formal: '|r(x, y)| < inf when pi_theta(y_t | ...) > 0 and pi_ref(y_t | ...) > 0 for all tokens t'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.PreferenceLoss.log_ratio_bounded
+  lean:
+    theorem: Training.PreferenceLoss.log_ratio_bounded
+    module: ProvableContracts.Theorems.Training.PreferenceLoss
+    status: proved
+    notes: >-
+      With a bound: if the T tokens have probabilities of at least m, the log ratio is at most T *
+      log(1/m) in size, so below 745 * T for positive f64 probabilities. The code takes the
+      log-probabilities from its caller; it computes no logarithm of a probability itself.
 - id: DL-MON-002
   type: monotonicity
   property: Loss decreases as preferred response probability increases
   formal: dL_DPO/d(log_ratio_w) < 0 — increasing preferred log-ratio decreases loss
   prose: true
   applies_to: all
+  lean_theorem: ProvableContracts.Training.PreferenceLoss.loss_falls_with_preferred_ratio
+  lean:
+    theorem: Training.PreferenceLoss.loss_falls_with_preferred_ratio
+    module: ProvableContracts.Theorems.Training.PreferenceLoss
+    status: proved
+    notes: >-
+      For beta > 0 and no label smoothing, over the reals: the slope is what DpoLoss::gradient
+      returns, and the loss falls strictly. In f64 neighbouring ratios can give the same loss.
+      Before version 1.0.1 log_sigmoid switched formulas at -20 and the loss rose there with the
+      preferred ratio.
 - id: DL-INV-003
   type: invariant
-  property: Gradient is zero when pi_theta == pi_ref
-  formal: nabla_theta L_DPO = 0 when pi_theta = pi_ref (stationary at reference)
+  property: "At the reference policy the gradient in the two log-ratios is (-beta/2, beta/2); along a parameter it is beta/2 * (d log_ratio_l - d log_ratio_w), and 0 only where both log-ratios move alike"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.PreferenceLoss.gradient_at_reference
+  lean:
+    theorem: Training.PreferenceLoss.gradient_at_reference
+    module: ProvableContracts.Theorems.Training.PreferenceLoss
+    status: proved
+    notes: >-
+      For beta > 0 and no label smoothing, over the reals; at log-ratios of 0 the f64 values -beta/2
+      and beta/2 are exact. DpoLoss::gradient leaves out label smoothing, which compute applies.
 - id: DL-BND-004
   type: bound
   property: DPO loss is non-negative
   formal: L_DPO >= 0 for all valid inputs (since -log(sigmoid(z)) >= 0 for all z)
   applies_to: all
+  lean_theorem: ProvableContracts.Training.PreferenceLoss.dpo_loss_not_negative
+  lean:
+    theorem: Training.PreferenceLoss.dpo_loss_not_negative
+    module: ProvableContracts.Theorems.Training.PreferenceLoss
+    status: proved
+    notes: >-
+      For all log-ratios, any beta and any label smoothing below 1, over the reals. In f64 both
+      branches of log_sigmoid are at most 0 too.
 - id: DL-EQ-005
   type: equivalence
   property: DPO loss at reference policy equals log(2)
   formal: L_DPO(pi_ref; pi_ref) = -log(sigma(0)) = log(2) ≈ 0.6931
   tolerance: 1.0e-06
   applies_to: all
+  lean_theorem: ProvableContracts.Training.PreferenceLoss.dpo_loss_at_reference
+  lean:
+    theorem: Training.PreferenceLoss.dpo_loss_at_reference
+    module: ProvableContracts.Theorems.Training.PreferenceLoss
+    status: proved
+    notes: >-
+      For any beta and any label smoothing, over the reals; the tolerance is for f64.
 kernel_structure:
   phases:
   - name: compute_log_probs
@@ -108,12 +149,12 @@ falsification_tests:
 - id: FALSIFY-DPO-002
   rule: Loss at reference policy
   prediction: L_DPO = log(2) when log_ratio_w == log_ratio_l == 0 for any beta
-  test: 'Direct test: set both log-ratios to 0 for beta in {0.01, 0.1, 1.0, 10.0}; verify loss ≈ 0.6931'
+  test: cargo test -p aprender-core --lib falsify_dpo_002_loss_at_the_reference_is_log_two
   if_fails: Incorrect sigmoid or log implementation; beta scaling applied incorrectly
 - id: FALSIFY-DPO-003
   rule: Monotonicity in preferred log-ratio
   prediction: Increasing log_ratio_w while holding log_ratio_l fixed decreases loss
-  test: 'proptest: fix log_ratio_l and beta; generate pairs (r_w1, r_w2) with r_w1 < r_w2; verify L(r_w2) < L(r_w1)'
+  test: cargo test -p aprender-core --lib falsify_dpo_003_loss_falls_with_the_chosen_ratio
   if_fails: Gradient sign inverted; optimizing in wrong direction
 - id: FALSIFY-DPO-004
   rule: Numerical stability for extreme log-ratios
@@ -126,6 +167,11 @@ falsification_tests:
     for z = beta*(r_w-r_l)
   test: 'proptest: verify L(r_w,r_l) + L(r_l,r_w) = z + 2*log(1+exp(-|z|)) where z = beta*(r_w-r_l)'
   if_fails: Asymmetric implementation error in loss computation
+- id: FALSIFY-DPO-006
+  rule: Gradient at the reference policy
+  prediction: gradient(0, 0) is exactly (-beta/2, beta/2), and agrees with the difference quotient of the loss
+  test: cargo test -p aprender-core --lib falsify_dpo_006_gradient_at_the_reference_is_half_beta
+  if_fails: Sign error in the gradient, or beta is left out
 kani_harnesses:
 - id: KANI-DPO-001
   obligation: DPO loss non-negativity
@@ -159,8 +205,8 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-DPO_LO-006
-  obligation: Gradient is zero when pi_theta == pi_ref
-  property: Gradient is zero when pi_theta == pi_ref
+  obligation: DL-INV-003
+  property: The gradient in the two log-ratios is (-beta/2, beta/2) when pi_theta == pi_ref
   bound: 8
   strategy: exhaustive
 - id: KANI-DPO_LO-007
@@ -183,5 +229,5 @@ qa_gate:
   - monotonicity
   - numerical_stability
   - preference_symmetry
-  pass_criteria: All 5 falsification tests pass + 3 Kani harnesses verify
+  pass_criteria: All 6 falsification tests pass + 3 Kani harnesses verify
   falsification: Swap y_w and y_l labels to invert optimization direction

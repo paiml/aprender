@@ -202,15 +202,14 @@ impl DpoLoss {
 }
 
 /// Numerically stable log-sigmoid: log(σ(x)) = -log(1 + exp(-x))
+///
+/// The exponent is never positive, so nothing overflows, and there is no cut-off at which the value
+/// would jump.
 fn log_sigmoid(x: f64) -> f64 {
-    if x > 20.0 {
-        // For large x: log(σ(x)) ≈ 0
-        -(-x).exp()
-    } else if x < -20.0 {
-        // For very negative x: log(σ(x)) ≈ x
-        x
+    if x >= 0.0 {
+        -(-x).exp().ln_1p()
     } else {
-        -(1.0 + (-x).exp()).ln()
+        x - x.exp().ln_1p()
     }
 }
 
