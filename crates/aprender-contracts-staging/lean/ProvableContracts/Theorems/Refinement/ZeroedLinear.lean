@@ -204,6 +204,17 @@ theorem unloaded_differs_from_before (zero : α) (draw : Nat → α) (inF outF :
 #check @random_start_eq_zero_start
 #check @loadAll_ignores_start
 #check @forward_after_load
+-- Status: proved
+/-- REF-20: one layer, and a list of layers with its first error or panic. -/
+theorem layer_and_list (zero : α) (draw : Nat → α) :
+    (∀ (inF outF : Nat) (l : Linear α), withSeed draw inF outF = some l →
+      ∀ w b : Tensor α, load (zeroed zero inF outF) w b = load l w b) ∧
+    ∀ {E : Type _} (read : Nat → Bool → Except E (Tensor α)) (i : Nat) (ls₁ ls₂ : List (Linear α)),
+      ls₁.map (fun l => (l.inF, l.outF)) = ls₂.map (fun l => (l.inF, l.outF)) →
+      loadAll read i ls₁ = loadAll read i ls₂ :=
+  ⟨fun inF outF l hl w b => random_start_eq_zero_start zero draw inF outF l hl w b,
+   fun read i ls₁ ls₂ h => loadAll_ignores_start read i ls₁ ls₂ h⟩
+
 #check @unloaded_differs_from_before
 
 end ProvableContracts.Refinement.ZeroedLinear

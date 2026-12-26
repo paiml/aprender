@@ -320,6 +320,22 @@ theorem forward_new_eq_old (add mul : α → α → α) (zero negZero scale dflt
 #check @sum_without_zero_differs
 #check @scores_new_eq_old
 #check @new_output_eq_old
+-- Status: proved
+/-- REF-07: the scores and the output of `Attention::forward`, both at once. The two laws of zero are the ones
+`scores_new_eq_old` needs; IEEE 754 addition has them. -/
+theorem scores_and_output (add mul : α → α → α) (zero negZero scale dflt : α)
+    (softmax : List α → List α) (hsoft : ∀ l, (softmax l).length = l.length)
+    (zero_assoc : ∀ x y, add zero (add x y) = add (add zero x) y)
+    (zero_negZero : add zero negZero = zero) (hd qn kn : Nat) (q k v : List α)
+    (hhd : 0 < hd) (hkn : 0 < kn) (hq : qn * hd ≤ q.length) (hk : kn * hd ≤ k.length)
+    (hv : kn * hd ≤ v.length) :
+    newScores add mul zero negZero scale hd qn kn q k = oldScores add mul zero scale dflt hd qn kn q k ∧
+    newOutput add mul zero hd qn kn (softmax (newScores add mul zero negZero scale hd qn kn q k)) v =
+      oldOutput add mul zero dflt hd qn kn (softmax (oldScores add mul zero scale dflt hd qn kn q k)) v :=
+  ⟨scores_new_eq_old add mul zero negZero scale dflt zero_assoc zero_negZero hd qn kn q k hhd hkn hq hk,
+   forward_new_eq_old add mul zero negZero scale dflt softmax hsoft zero_assoc zero_negZero hd qn kn q k v
+     hhd hkn hq hk hv⟩
+
 #check @forward_new_eq_old
 
 end ProvableContracts.Refinement.AttentionScores

@@ -384,6 +384,18 @@ theorem cuda_builder_same_result {E F T : Type _} (wrap : E → F) (report : Lis
 #check @zero_start_eq_random_start
 #check @builder_when_file_is_good
 #check @builder_when_file_is_bad
+-- Status: proved
+/-- REF-19: the same weights, flags and count or the same errors, and the same result of the builder. -/
+theorem populate_and_builder {E T : Type _} (report : List Problem → E) (seed current : Nat) (zero : α)
+    (draw : String → Nat → α) (config : List (String × Nat × Start α)) (load : Except E T)
+    (check : T → Except E Unit) (lookup : T → String → Option (List α))
+    (hnodup : (config.map Prod.fst).Nodup) :
+    (∀ file, populate (build true zero draw config) file = populate (build false zero draw config) file) ∧
+    (newBuilder report seed false zero draw config load check lookup current).map Prod.fst =
+      (oldBuilder report seed false zero draw config load check lookup current).map Prod.fst :=
+  ⟨fun file => zero_start_eq_random_start zero draw config file hnodup,
+   builder_same_result report seed current zero draw config load check lookup hnodup⟩
+
 #check @builder_same_result
 
 end ProvableContracts.Refinement.ZeroStartInit

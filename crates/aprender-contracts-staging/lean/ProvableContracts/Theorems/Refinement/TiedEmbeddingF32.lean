@@ -267,6 +267,18 @@ theorem convert_eq_old (lt : Key → Key → Bool) (zeroF : List α → Bool) (z
 #check @flags_of_needs
 #check @view_eq_old
 #check @owned_eq_old
+-- Status: proved
+/-- REF-22: the borrowed view, the by-value map, and the map that `apr_convert` goes on with. -/
+theorem view_owned_and_convert (lt : Key → Key → Bool) (bor : Entry α → W) (zeroF : List α → Bool)
+    (zeroRaw : List β → Bool) (tensors : List (Key × Entry α)) (raw : List (Key × RawEntry β)) :
+    (f32View lt bor tensors (tiedSource zeroF zeroRaw tensors raw).1, (tiedSource zeroF zeroRaw tensors raw).2) =
+      (borrowAll bor (oldResolve lt zeroF zeroRaw tensors raw).1.val, (oldResolve lt zeroF zeroRaw tensors raw).2) ∧
+    resolveOwned lt zeroF zeroRaw tensors =
+      ((oldResolve lt zeroF zeroRaw tensors []).1.val, (oldResolve lt zeroF zeroRaw tensors []).2) ∧
+    (resolveOwned lt zeroF zeroRaw tensors).1 = oldConvert lt zeroF zeroRaw tensors :=
+  ⟨view_eq_old lt bor zeroF zeroRaw tensors raw, owned_eq_old lt zeroF zeroRaw tensors,
+   convert_eq_old lt zeroF zeroRaw tensors⟩
+
 #check @convert_eq_old
 
 end ProvableContracts.Refinement.TiedEmbeddingF32

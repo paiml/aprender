@@ -178,6 +178,17 @@ theorem resolve_eq_old (lt : Key → Key → Bool) (bor : V → W) (tensors : Li
           rw [he, Option.map_some] at hkey
           simp [get_view, hl, ho, hkey, get_insert_self, view_insert]
 
+-- Status: proved
+/-- REF-24: the map and the flag, and that the flag is false when no tensor is an embedding. -/
+theorem resolve_and_no_embedding (lt : Key → Key → Bool) (bor : V → W) (tensors : List (Key × V)) :
+    resolve lt bor tensors = (ggufRawView bor (oldResolve lt tensors).1, (oldResolve lt tensors).2) ∧
+    ((∀ e ∈ tensors, isEmbed e.1 = false) → (resolve lt bor tensors).2 = false) := by
+  refine ⟨resolve_eq_old lt bor tensors, fun h => ?_⟩
+  have hn : tensors.find? (fun e => isEmbed e.1) = none :=
+    List.find?_eq_none.mpr fun e he => by simp [h e he]
+  simp only [resolve, hn]
+  split <;> rfl
+
 #check @resolve_eq_old
 
 end ProvableContracts.Refinement.TiedEmbeddingGguf
