@@ -602,3 +602,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-fft/src/tests.rs::falsify_fft_f32_size_4_exact_forward_and_inverse
       evidence: FALSIFY-FFTF32-002 (contracts/fft-f32-v1.yaml), verifies exact 4-point forward/inverse DFT and size-1 identity (companion twiddle, plan-error, r2c/c2r, 2D/3D/batched, and Bluestein tests live in crates/aprender-fft/src/tests.rs)
+  - module: ProvableContracts/Theorems/Training/CrossEntropyKernel.lean
+    model_of: aprender::nn::loss::CrossEntropyLoss::forward
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/loss_tests_ce_contract.rs::falsify_ce_reduction_001_sum_grad_not_divided_by_batch
+      evidence: F-AUTOGRAD-CE-REDUCTION-001 (contracts/cross-entropy-kernel-v1.yaml), verifies reduction modes and label-smoothing parity (companions in loss_tests.rs)
