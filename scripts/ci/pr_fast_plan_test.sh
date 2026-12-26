@@ -436,5 +436,91 @@ else
   no "BP-28 extracted verify step empty"
 fi
 
+# --- phase anonymous memory sampler (BUILD-PERF-002 phase-anon-peak)
+mkdir -p "$t/plan-pmem" "$t/pmem-bin"
+echo SOME > "$t/plan-pmem/mode.txt"
+printf 'leaf direct lib\n' > "$t/plan-pmem/crates.txt"
+: > "$t/plan-pmem/tests.txt"
+cat > "$t/pmem-bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS"
+case "${1:-}" in
+  check) sleep 0.3 ;;
+  clippy) printf 'anon 5000000000\nfile 1000000000\n' > "$PR_FAST_MEMSTAT" ;;
+  test)
+    if [[ "$*" == *"--lib"* ]]; then
+      printf 'anon 17179869184\n' > "$PR_FAST_MEMSTAT"
+    else
+      printf 'anon 4000000000\nfile 2000000000\n' > "$PR_FAST_MEMSTAT"
+    fi
+    ;;
+  nextest) printf 'anon 9000000000\nfile 3000000000\n' > "$PR_FAST_MEMSTAT" ;;
+esac
+STUB
+chmod +x "$t/pmem-bin/cargo"
+printf 'anon 1000000\nfile 500000\n' > "$t/pmem-stat"
+: > "$t/pmem-calls.txt"
+if PR_FAST_MEM_SAMPLE_SECS=0 PR_FAST_MEMSTAT="$t/pmem-stat" CALLS="$t/pmem-calls.txt" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-good.log" 2>&1 \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak begin' "$t/pmem-good.log" \
+  && grep -qE '  clippy: anon_peak=5000000000 file_peak=1000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
+  && grep -qE '  test_build: anon_peak=17179869184 file_peak=1000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
+  && grep -qE '  nextest_run: anon_peak=17179869184 file_peak=3000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
+  && grep -qE '  integration_build: anon_peak=9000000000 file_peak=3000000000 samples=[1-9][0-9]* beside_max=0' "$t/pmem-good.log" \
+  && grep -qE '  overall: anon_peak=17179869184 file_peak=3000000000 samples=[1-9]' "$t/pmem-good.log" \
+  && awk '/^  overall: /{for(i=1;i<=NF;i++) if($i~/^samples=/){sub(/^samples=/,"",$i); exit !($i+0 >= 1 && $i+0 <= 20)}}' "$t/pmem-good.log" \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak end' "$t/pmem-good.log" \
+  && awk '/^test -p leaf --lib --locked --no-run$/{b=NR} /^nextest run /{r=NR} END{exit !(b>0 && r>b)}' "$t/pmem-calls.txt"; then
+  ok
+else
+  no "phase-anon-peak dynamic >2GiB/beside/order/clamp: $(tail -n 25 "$t/pmem-good.log")"
+fi
+printf 'anon 2000000\nfile 100000\n' > "$t/pmem-abc"
+if PR_FAST_MEM_SAMPLE_SECS=abc PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-abc.txt" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-abc.log" 2>&1 \
+  && grep -qE '  overall: anon_peak=17179869184 file_peak=3000000000 samples=[1-9]' "$t/pmem-abc.log" \
+  && awk '/^  overall: /{for(i=1;i<=NF;i++) if($i~/^samples=/){sub(/^samples=/,"",$i); exit !($i+0 >= 1 && $i+0 <= 20)}}' "$t/pmem-abc.log"; then
+  ok
+else
+  no "phase-anon-peak non-numeric PR_FAST_MEM_SAMPLE_SECS: $(tail -n 20 "$t/pmem-abc.log")"
+fi
+mkdir -p "$t/pmem-eof-bin"
+real_sleep="$(type -P sleep)"
+cat > "$t/pmem-eof-bin/sleep" <<STUB
+#!/usr/bin/env bash
+if [ "\${1:-}" = "30" ]; then printf '%s\n' "\$\$" > "$t/sleep30.pid"; fi
+exec "$real_sleep" "\$@"
+STUB
+chmod +x "$t/pmem-eof-bin/sleep"
+rm -f "$t/sleep30.pid"
+cat > "$t/run-eof.sh" <<STUB
+#!/usr/bin/env bash
+PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-eof.txt" PATH="$t/pmem-eof-bin:$t/pmem-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | cat
+STUB
+chmod +x "$t/run-eof.sh"
+sleep30_pid=""
+if timeout 5 bash "$t/run-eof.sh" > "$t/pmem-eof.log" \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak end' "$t/pmem-eof.log" \
+  && [ -s "$t/sleep30.pid" ] \
+  && IFS= read -r sleep30_pid < "$t/sleep30.pid" \
+  && ! kill -0 "$sleep30_pid" 2>/dev/null; then
+  ok
+else
+  no "phase-anon-peak piped EOF / sleep30 reaping under timeout 5: pid=${sleep30_pid:-none} log=$(tail -n 20 "$t/pmem-eof.log")"
+fi
+printf 'anon notanumber\nfile 123\n' > "$t/pmem-bad"
+if PR_FAST_MEMSTAT="$t/pmem-bad" CALLS="$t/pmem-calls2.txt" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-bad.log" 2>&1 \
+  && grep -qF 'not_measured (anon unavailable in ' "$t/pmem-bad.log"; then
+  ok
+else
+  no "phase-anon-peak malformed anon: $(tail -n 20 "$t/pmem-bad.log")"
+fi
+if PR_FAST_MEMSTAT="$t/no-such-memstat" CALLS="$t/pmem-calls3.txt" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-miss.log" 2>&1 \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak begin' "$t/pmem-miss.log" \
+  && grep -qF 'not_measured (anon unavailable in ' "$t/pmem-miss.log" \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak end' "$t/pmem-miss.log"; then
+  ok
+else
+  no "phase-anon-peak missing memstat: $(tail -n 20 "$t/pmem-miss.log")"
+fi
+
 echo "pr_fast_plan_test: $pass ok, $fail failed"
 [ "$fail" -eq 0 ]
