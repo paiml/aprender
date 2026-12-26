@@ -1,5 +1,7 @@
-//! Build script for simular
-//! Captures build environment for reproducibility
+//! Build script for simular: `APR_GIT_SHA` and the contract assertions for `#[contract]`.
+//!
+//! It prints no wall-clock value: one would change the crate on every run and every
+//! compiler cache would miss it and all that depends on it.
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -8,45 +10,8 @@ fn main() {
     // #4219: stamp APR_GIT_SHA for `--version` before anything can return early.
     build_sha::emit();
 
-    // Capture build metadata for reproducibility verification
-    println!("cargo:rerun-if-changed=Cargo.toml");
-    println!("cargo:rerun-if-changed=Cargo.lock");
-    println!("cargo:rerun-if-changed=rust-toolchain.toml");
-
-    // Embed version information
-    if let Ok(version) = std::env::var("CARGO_PKG_VERSION") {
-        println!("cargo:rustc-env=SIMULAR_VERSION={version}");
-    }
-
-    // Capture git hash for reproducibility
-    if let Ok(output) = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .output()
-    {
-        if let Ok(hash) = String::from_utf8(output.stdout) {
-            println!("cargo:rustc-env=GIT_HASH={}", hash.trim());
-        }
-    }
-
-    // Capture build timestamp (ISO 8601)
-    println!(
-        "cargo:rustc-env=BUILD_TIMESTAMP={}",
-        chrono_lite_timestamp()
-    );
-
     // Emit contract assertions from YAML
     emit_contract_assertions();
-}
-
-/// Simple ISO 8601 timestamp without external crate
-fn chrono_lite_timestamp() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = duration.as_secs();
-    // Approximate UTC timestamp (not leap-second accurate, but sufficient)
-    format!("{secs}")
 }
 
 #[derive(Deserialize, Default)]
@@ -120,7 +85,7 @@ fn emit_contract_file(path: &Path, total_pre: &mut usize, total_post: &mut usize
         return;
     };
     for (eq_name, equation) in &contract.equations {
-        let key = provable_contracts::build_helper::env_key(stem, eq_name);
+        let key = build_sha::env_key(stem, eq_name);
         emit_pre_post(&key, equation, total_pre, total_post);
     }
 }
@@ -185,10 +150,7 @@ fn enforce_provable_binding() {
 fn emit_binding_vars(bf: &BindingFile) -> Vec<String> {
     let mut gaps = Vec::new();
     for b in &bf.bindings {
-        let var = provable_contracts::build_helper::env_key(
-            b.contract.trim_end_matches(".yaml"),
-            &b.equation,
-        );
+        let var = build_sha::env_key(b.contract.trim_end_matches(".yaml"), &b.equation);
         println!("cargo:rustc-env={var}={}", b.status);
         if b.status != "implemented" {
             gaps.push(var);

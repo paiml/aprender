@@ -84,7 +84,7 @@ fn build_fused_tensors_f32(
                         fused_shape[1]
                     );
                 }
-                let f32_bytes: Vec<u8> = all_data.iter().flat_map(|f| f.to_le_bytes()).collect();
+                let f32_bytes = apr_format::f32s_to_le_bytes(&all_data);
                 (GgmlType::F32, f32_bytes)
             };
 

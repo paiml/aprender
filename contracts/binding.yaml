@@ -1,6 +1,13 @@
 version: 1.0.0
 target_crate: aprender
 bindings:
+- contract: tied-embeddings-v1.yaml
+  equation: zero_byte_tied_read
+  module_path: aprender::format::dequant_ext
+  function: resolve_tied_embed_name
+  signature: 'fn resolve_tied_embed_name(meta: &AprV2Metadata, name: &str, shape: &[usize], find: impl Fn(&str) -> Option<(u64, &[usize])>) -> Option<&str>'
+  status: implemented
+  notes: Zero-byte tied output layer resolution (lm_head.weight / output.weight) backed by ProvableContracts.Embedding.zero_byte_tied_output_reads_embedding
 - contract: softmax-kernel-v1.yaml
   equation: softmax
   module_path: aprender::nn::functional::softmax

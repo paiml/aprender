@@ -9,7 +9,8 @@ words what is proved, for which code, which test ties the two together, and what
   find a file, its change is not merged, and its test and new behaviour are not there either.
 - **The proofs are about the method, not about the program.** They speak about real numbers, lists
   of rows or positions in memory. That the Rust code follows the method is tested where an entry
-  names a test, and never proved. What the rounding of floats does is not proved either.
+  names a test, and never proved. What the rounding of floats does is not proved either, except in
+  the section *Faster Code, Same Result*.
 - **Where the files are.** The module `ProvableContracts.Theorems.Table.Unique` is the file
   `crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Table/Unique.lean`.
 
@@ -21,6 +22,184 @@ A new Lean file gets its entry here **in the same commit**, with its full module
 test `repo_tree_pv` accepts exactly the number recorded in `contracts/lint-baseline.json`. One new
 file without an entry makes it fail. So does an entry for an old file, unless the same commit lowers
 the recorded number with `make lint-ratchet`. The number never goes up.
+
+## Faster Code, Same Result
+
+These files compare a function with the slower code it replaced. They do not speak about real numbers:
+the numbers may be of any type with any operations, so what is proved holds for rounded floats too.
+The order in which numbers are added is part of the proof.
+
+### Vector and Matrix Kernels
+
+**`ProvableContracts.Theorems.Refinement.VecMat`**
+- Proved: reading the weights row by row gives every output the same sum, in the same order, as a
+  loop down its column.
+- Code: `vecmat_accumulate` in `crates/aprender-compute/src/scalar_kernels.rs`.
+- Test: `vecmat_accumulate_equals_the_column_at_a_time_sum`.
+- Not proved: what the compiler does with the loop.
+
+**`ProvableContracts.Theorems.Refinement.DotRows`**
+- Proved: choosing the kernel once and then taking all rows gives the same values as choosing it
+  again for every row.
+- Code: `dot_rows` in `crates/aprender-compute/src/scalar_kernels.rs`.
+- Test: `dot_rows_equals_the_per_row_rule`.
+- Not proved: the body of the AVX2 kernel, which moved here. Its one changed line is proved.
+
+**`ProvableContracts.Theorems.Refinement.AddWeightedRows`**
+- Proved: adding all weighted rows in one call gives the same output as one call for each row.
+- Code: `add_weighted_rows` in `crates/aprender-compute/src/scalar_kernels.rs`.
+- Test: `add_weighted_rows_equals_the_per_row_rule`.
+- Not proved: the body of the AVX2 kernel, which moved here unchanged.
+
+**`ProvableContracts.Theorems.Refinement.BlockedMatmul`**
+- Proved: a matrix product cut into blocks equals the plain triple loop, for every block size above
+  0.
+- Code: `blocked_matmul` in `crates/aprender-compute/src/scalar_kernels.rs`.
+- Test: `blocked_matmul_equals_naive_matmul`.
+- Not proved: that the two loops are the ones from before the move. That was checked by comparing
+  the text.
+
+**`ProvableContracts.Theorems.Refinement.CpuVectorMatmul`**
+- Proved: a vector-matrix product gives each output its ordered sum, in one piece or in chunks of
+  1024.
+- Code: `cpu_vector_matmul` in `crates/aprender-serve/src/cpu_matvec.rs`.
+- Test: `cpu_vector_matmul_equals_the_output_by_output_sum`.
+- Not proved: the thread pool.
+
+**`ProvableContracts.Theorems.Refinement.MatvecChunks`**
+- Proved: giving each thread its own part of the weights gives the same output as one dot product
+  for each row.
+- Code: `f32_matvec_parallel` in `crates/aprender-serve/src/apr_transformer/helpers.rs`.
+- Test: `test_f32_matmul_equals_simd_dot_f32_per_output`.
+- Not proved: the thread pool.
+
+### Inference
+
+**`ProvableContracts.Theorems.Refinement.AttentionScores`**
+- Proved: attention that works on a whole row at a time gives the scores and outputs of the loops
+  over single elements. Two facts about adding `0.0` are assumed, and a test checks them.
+- Code: `Attention::forward` in `crates/aprender-serve/src/layers/errors.rs`.
+- Test: `test_attention_forward_equals_the_element_by_element_rule`.
+- Not proved: the bits of a NaN.
+
+**`ProvableContracts.Theorems.Refinement.CachedAttention`**
+- Proved: attention over the key-value cache gives the same output as the code that took one
+  position at a time.
+- Code: `AprTransformer::compute_attention_with_cache` in
+  `crates/aprender-serve/src/apr_transformer/cache_attention.rs`.
+- Test: `parallel_heads_equal_one_head_after_the_other`.
+- Not proved: what `exp` computes, and the thread pool.
+
+**`ProvableContracts.Theorems.Refinement.LinearForward`**
+- Proved: adding one weight row at a time gives the sums of the loop over the outputs.
+- Code: `Linear::forward` in `crates/aprender-serve/src/layers/linear.rs`.
+- Test: `test_linear_forward_equals_the_output_by_output_sum`.
+- Not proved: the shape checks, which did not change.
+
+**`ProvableContracts.Theorems.Refinement.FusedLayerNormRow`**
+- Proved: normalizing each feature once gives the same output as normalizing it again for every
+  output.
+- Code: `FusedLayerNormLinear::forward` in
+  `crates/aprender-serve/src/layers/fused_layer_norm_linear.rs`.
+- Test: `test_fused_layer_norm_linear_equals_the_output_by_output_sum`.
+- Not proved: the thread pool.
+
+**`ProvableContracts.Theorems.Refinement.LastLogits`**
+- Proved: projecting only the last position gives the last row of the full projection. A debug build
+  no longer stops at an earlier position that is not finite.
+- Code: `Model::last_logits` in `crates/aprender-serve/src/layers/model_model.rs`.
+- Test: `test_last_logits_are_the_last_row_of_forward`.
+- Not proved: the sampling after it.
+
+### Training
+
+**`ProvableContracts.Theorems.Refinement.SmallAdam`**
+- Proved: the step of Adam and AdamW in place gives the same numbers as the array expressions. It
+  panics exactly when a length does not match, where the old code could stretch a single value.
+- Code: `SmallAdamStep::apply` in `crates/aprender-train/src/optim/small_tensor.rs`.
+- Test: `in_place_step_matches_array_expressions_bit_for_bit`.
+- Not proved: tensors of 16 elements and up, whose code moved unchanged.
+
+**`ProvableContracts.Theorems.Refinement.SmallSgd`**
+- Proved: the step of SGD in place, with and without momentum, gives the same numbers as the array
+  expressions. Lengths are treated as in `SmallAdam`.
+- Code: `SGD::momentum_step_small` in `crates/aprender-train/src/optim/sgd.rs`.
+- Test: `test_sgd_small_tensor_matches_array_expressions`.
+- Not proved: tensors of 16 elements and up, whose code moved unchanged.
+
+**`ProvableContracts.Theorems.Refinement.GridAxes`**
+- Proved: the grid search builds its configurations one by one in the order of the full list.
+- Code: `GridAxes::configuration` in `crates/aprender-train/src/optim/hpo/grid.rs`.
+- Test: `test_grid_search_order_matches_recursive_product`.
+- Not proved: how the points of one axis are chosen.
+
+**`ProvableContracts.Theorems.Refinement.GeneratorLastLayer`**
+- Proved: finding the last layer by its number gives the same network exactly when no earlier layer
+  has the same weights and the last one holds no NaN. Otherwise the results differ.
+- Code: `Generator::forward_logits` in `crates/aprender-train/src/generative/code_gan/generator.rs`.
+- Test: `test_generator_last_layer_by_index_matches_weight_compare`.
+- Not proved: that random weights always meet this condition.
+
+**`ProvableContracts.Theorems.Refinement.KdLossAndGrad`**
+- Proved: one call that returns loss and gradient of the distillation gives what two calls gave.
+- Code: `kd_loss_and_grad` in `crates/aprender-train-distill/src/kd_step.rs`.
+- Test: `kd_loss_and_grad_equals_separate_calls_bit_for_bit`.
+- Not proved: the loop over the batches.
+
+**`ProvableContracts.Theorems.Refinement.StudentStep`**
+- Proved: a step that borrows the rows of the gradient gives the same student as one that copies
+  them.
+- Code: `FixtureStudent` in `crates/aprender-train-distill/src/student_provider.rs`.
+- Test: `fixture_student_per_position_step_equals_default_step`.
+- Not proved: other students, which keep the old step.
+
+**`ProvableContracts.Theorems.Refinement.DoubleQuantScales`**
+- Proved: quantizing the base weight once gives the same layer as quantizing it twice, however the
+  weight lies in memory.
+- Code: `QLoRALayer::from_lora_double_quant` in `crates/aprender-train/src/lora/qlora.rs`.
+- Test: `test_ent_lora_008_double_quant_equals_quantizing_the_weights_again`.
+- Not proved: the arithmetic of the 4-bit format.
+
+**`ProvableContracts.Theorems.Refinement.ZeroStartInit`**
+- Proved: a model filled from an init file does not depend on its start weights, on the CPU and on
+  CUDA. After a bad file the global seed is now left alone.
+- Code: `trainer_from_init_tensors` in `crates/aprender-train/src/train/pretrain_real.rs`.
+- Test: `init_from_zero_start_equals_init_from_random_start`.
+- Not proved: LoRA layers that copy the start weights. The CUDA path has no test of its own.
+
+**`ProvableContracts.Theorems.Refinement.ZeroedLinear`**
+- Proved: a layer that starts at zero and is then loaded equals one that starts at random. A layer
+  that is never loaded is zero now, and was random before.
+- Code: `Linear` in `crates/aprender-core/src/nn/linear.rs`.
+- Test: `test_loaded_layer_does_not_depend_on_its_start`.
+- Not proved: embeddings and layer norms.
+
+### Reading and Writing Models
+
+**`ProvableContracts.Theorems.Refinement.F32Bytes`**
+- Proved: filling a buffer in one pass gives the bytes of the conversion number by number.
+- Code: `f32s_to_le_bytes` in `crates/apr-format/src/le_bytes.rs`.
+- Test: `test_bulk_conversions_equal_per_byte_iteration`.
+- Not proved: sizes too large for the integer type.
+
+**`ProvableContracts.Theorems.Refinement.TiedEmbeddingF32`**
+- Proved: borrowing the tensors instead of copying them gives the same tensors in the same order,
+  with the shared embedding added where it was.
+- Code: `resolve_f32_tied_embeddings` in `crates/aprender-core/src/format/converter/write.rs`.
+- Test: `test_tied_f32_resolution_equals_cloning_rule`.
+- Not proved: the writer that reads them.
+
+**`ProvableContracts.Theorems.Refinement.TiedRawF16`**
+- Proved: the same for tensors kept in 16 bits.
+- Code: `raw_f16_view` in `crates/aprender-core/src/format/converter/write.rs`.
+- Test: `test_raw_f16_view_equals_cloning_rule`.
+- Not proved: the writer that reads them.
+
+**`ProvableContracts.Theorems.Refinement.TiedEmbeddingGguf`**
+- Proved: the same for tensors from a GGUF file.
+- Code: `resolve_tied_embeddings` in `crates/aprender-core/src/format/converter/write.rs`.
+- Test: `test_resolve_tied_raw_equals_cloning_rule`.
+- Not proved: the writer that reads them.
 
 ## Tables
 
@@ -91,6 +270,33 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `best_first` and `draw` in `crates/aprender-serve/src/sampling.rs`.
 - Test: `falsify_sampler_nan_001_draws_as_if_the_nan_tokens_were_not_there`.
 - Not proved: the probabilities, the draw itself, and the other samplers of the workspace.
+**`ProvableContracts.Theorems.Sampling.SeededDraw`**
+- Proved: a token is drawn exactly when the random number lies in the part of the line from 0 to 1
+  that belongs to it. That part is as long as the probability of the token among those top-k and
+  top-p keep: the softmax of its logit at the temperature. A token they leave out is never drawn.
+- Proved: top-k keeps the first `k` tokens, all of them at 0. Top-p keeps the shortest leading part
+  of those whose probabilities reach it, and is off at 0 and at 1. If rounding leaves the sum below
+  the random number, the last kept token is drawn.
+- Proved for temperature 0: the pick is a largest logit, and the first of them if there are several.
+- Code: `draw` in `crates/aprender-serve/src/sampling.rs`, and `greedy_argmax` in
+  `crates/apr-cli/src/commands/qwen4_bench_metrics.rs`, the greedy pick for Qwen4 files.
+- Tests: `falsify_sa_012_draw_gives_the_rows_of_the_lean_table` and
+  `falsify_sa_013_greedy_argmax_gives_the_rows_of_the_lean_table` read their tables out of the Lean
+  file, where the rows are proved for the model. The table of draws covers everything but the
+  exponential, which Lean cannot compute: it gives the weights, and the test takes logarithms.
+  `falsify_sa_012_a_token_is_drawn_in_its_own_part_of_the_line` and
+  `falsify_sa_013_the_greedy_pick_is_the_first_largest_logit` compare many more cases.
+- Not proved: the rounding of 32-bit sums, how evenly the random numbers are spread, and logits that
+  are not finite.
+
+**`ProvableContracts.Theorems.Sampling.TopKSelect`**
+- Proved: finding the best `k` tokens first and sorting only those gives the same tokens in the same
+  order as sorting all of them and cutting. Equal logits at the edge stay in the order of the tokens.
+- Code: `sort_best_first` in `crates/aprender-serve/src/sampling.rs`.
+- Tests: `falsify_sa_014_the_selection_gives_the_rows_of_the_lean_table` reads its table out of the
+  Lean file, and `selecting_the_top_k_equals_sorting_everything` compares 600 longer lists.
+- Not proved: that the sort and the selection of the standard library do what they promise. With a
+  NaN among the logits everything is sorted, as before.
 
 ## 8-Bit Storage
 
@@ -311,6 +517,12 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `test_arima_with_ma_component`.
 - Not proved: that `fit` refuses them. This is tested.
 
+**`ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor`**
+- Proved: symmetric kernel matrix, row/column decision equivalence, SMO box bounds `0 ≤ L ≤ H ≤ C`, SMO box+equality preservation, and `DualProblem::second_index` (`j ≠ i`, `|E_i - E_j| > 0`) via `svc_rbf_smo_refactor_sound`.
+- Code: `SVCRbf::fit` in `crates/aprender-core/src/classification/svc_rbf.rs`.
+- Test: `tests_svc_smo_reference::fit_matches_the_repeating_solver` (`SR-INV-006`).
+- Not proved: IEEE-754 floating-point rounding and argmax optimality across ties (tested in Rust).
+
 **`ProvableContracts.Theorems.Classification.ConstantColumn`**
 - Proved: a column with the same value in every training row, and one variance for all classes, does
   not change the probability of any class. So the code may leave it out.
@@ -440,6 +652,82 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `falsify_template_get_8079_dict_get_is_that_of_the_lean_model`. It reads the table of cases
   out of the Lean file, where each row is proved for the model.
 - Not proved: that the template asks for the right keys.
+
+**`ProvableContracts.Theorems.Inference.RequestFields`**
+- Proved: a field of a request that neither the route nor the table names is refused, whatever its
+  value. Four names pass with every value: `user`, `stream_options`, `repeat_last_n` and `stream`;
+  `stream` has a refusal of its own behind the table.
+- Proved for a body that passes: the four penalties, the bias and `min_p` change no logit and drop no
+  token. A temperature is at least 0 and a `top_p` lies between 0 and 1.
+- Code: `qwen4_obeys` and `qwen4_refused_field` in
+  `crates/apr-cli/src/commands/serve/handler_qwen4.rs`.
+- Test: `falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model` reads the 34 rows out
+  of the Lean file, where each is proved for the model, and asks the server for each value.
+- Not proved: that the accepted values of the other names, such as `store` and `tools`, ask for
+  nothing. The reason stands beside each in the code. The fields of a message are checked elsewhere.
+- Proved too: `max_tokens`, `top_k`, `seed`, `top_logprobs`, `n` and `best_of` take whole numbers
+  only, so `1.0` is refused there. `max_tokens` and `seed` also take -1, for "not set".
+- Proved for a chat: it answers no more tokens than each of `max_tokens` and `max_completion_tokens`
+  allows, and 32 if neither is given. `developer` is read as `system`, and no other two roles are
+  taken for one another. Code: `qwen4_chat_prompt`. Test:
+  `falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model`, 14 and 6 rows.
+
+**`ProvableContracts.Theorems.Inference.ChatHistory`**
+- Proved: a Qwen4 chat sends the system text, every kept pair of question and answer since the
+  last `/clear`, in order, and the question. A turn that fails or ends inside its thinking changes
+  nothing.
+- Proved: with thinking on, the kept answer is what follows the first end mark, without the line
+  ends in front. Without a mark there is no answer. With thinking off the whole reply is the
+  answer.
+- Code: `Memory`, `answer_part` and `Conversation` in `crates/apr-cli/src/commands/chat/chat_qwen4.rs`.
+- Tests: the two `falsify_chat_history_8079_*` read their tables out of the Lean file, where the
+  rows are proved for the model. `apr_chat_does_not_keep_a_reply_that_ended_while_thinking` types
+  into the binary.
+- Not proved: that `turn` and `repl` call `Memory` as the model says. The tests that type into the
+  binary show it for `/clear`, `/system`, a turn lost in its thinking and a question that is too
+  long.
+
+**`ProvableContracts.Theorems.Inference.RunOptions`**
+- Proved: which options of `apr run` pass for a Qwen4 file, as a plain condition on each. What is
+  refused asked for something the decoder does not do, and the first such check gives the name.
+- Proved: at a value that passes, the penalty for repeated tokens leaves every logit as it is.
+- Code: `refuse_unbuilt_options` in `crates/apr-cli/src/commands/qwen4_run.rs`.
+- Test: `falsify_qwen4_options_8079_the_rows_of_the_lean_table` reads its table out of the Lean
+  file, where each row is proved for the model, and compares the refused name.
+- Not proved here: that no option is forgotten. The compiler sees to that: the function takes the
+  options apart field by field, so a new one does not compile until it is named there. That an
+  option on the list of the obeyed ones is obeyed is shown by tests. A temperature that is not a
+  number is refused too; the model has real numbers only.
+
+## Formats and Embeddings
+
+**`ProvableContracts.Theorems.Embedding.TiedZeroByte`**
+- Proved: for the container's output-layer names (`lm_head.weight`, `output.weight`), canonical
+  embedding candidates (`TIED_EMBED_CANDIDATES`), 2-D `[vocab, hidden]` shape check, and non-empty
+  embedding payload check, a 0-byte tied output layer resolves to the matching embedding table,
+  while any untied, non-output, non-2D, dimension-mismatched, or empty-embedding layer is refused.
+- Code: `resolve_tied_embed_name` in `crates/aprender-core/src/format/dequant_ext.rs` and
+  `AprReader::read_tensor_as_f32` in `crates/aprender-core/src/serialization/apr/mod.rs`.
+- Test: `test_tied_placeholder_readers_and_all_export_formats`.
+- Not proved: byte-level dequantization of the resolved embedding tensor.
+
+**`ProvableContracts.Theorems.Inference.Wasm32InferenceParity`**
+- Proved: 4 GiB WASM32 ceiling, combined weights+KV+reserve budget with exact deficit, forced-WebGPU refusal, WebGPU binding-split ceiling cover, `dequant_verdict` 80% (`5*peak ≤ 4*m`) fail-closed RAM guard, and serial-vs-chunked Q4K GEMV parity (`wasm32_uma_budget_and_dequant_sound`).
+- Code: `validate_wasm_runtime_budget` in `crates/aprender-train-common/src/wasm_budget.rs` and `dequant_verdict` in `crates/aprender-serve/src/contract_gate.rs`.
+- Test: `wasm_budget_tests::p10_weights_kv_reserve_over_limit_refused` (`FALSIFY-UMA-WASM-003`).
+- Not proved: WASM host-import trapping and `wasmi` runtime execution (verified by `wasm32_engine_parity_expanded_and_packed`).
+
+**`ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy`**
+- Proved: exact 6-branch dispatch of `validate_apr_q4k_lm_head` (quantized `lm_head` never falls back to tied embeddings), F32 upload skip guard, and 4-way forward LM-head dispatch (`apr_q4k_lmhead_policy_sound`).
+- Code: `validate_apr_q4k_lm_head` in `crates/aprender-serve/src/gpu/adapters/apr_q4k_lmhead.rs`.
+- Test: `apr_q4k_lmhead_tests::untied_f32_lm_head_refused_in_apr_q4k` (`ALFCC-INV-003`).
+- Not proved: raw tensor byte equality and CUDA kernel numeric output (tested in Rust).
+
+**`ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits`**
+- Proved: 0-byte non-empty rank-2 metadata-matching tied `lm_head.weight`/`output.weight` resolution soundness and unconditional `logitsValid` iff non-empty, finite, and not all-zero (`tied_lmhead_and_zero_logits_sound`).
+- Code: `AprV2Model::get_tensor_f32` in `crates/aprender-serve/src/apr/loading_mmap.rs` and `check.rs`/`stage.rs`.
+- Test: `vocab_lmhead_parity::apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head` (`ALFCC-INV-004`).
+- Not proved: mmap byte decoding and floating-point NaN/Inf bit encoding (tested in Rust).
 
 ## Definitions Without a Proof
 

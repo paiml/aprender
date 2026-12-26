@@ -198,6 +198,32 @@ impl Linear {
         }
     }
 
+    /// Create a Linear layer whose weight and bias are zero and track no gradient.
+    ///
+    /// For models that overwrite every parameter from a checkpoint right after
+    /// construction, where random values would be drawn only to be dropped. The
+    /// result is the state that `set_weight` and `set_bias` leave for zero
+    /// tensors: `weight_t` is cached and `forward` takes the inference path.
+    /// Unlike [`Linear::placeholder`], the layer can run `forward` as it is.
+    ///
+    /// Do not train a layer built this way; use [`Linear::new`] for that.
+    #[must_use]
+    pub(crate) fn zeroed(in_features: usize, out_features: usize) -> Self {
+        // `vec![0.0; n]` asks for zeroed pages, so an unread weight costs no work,
+        // and the transpose of a zero matrix is a zero matrix of the swapped shape.
+        let numel = in_features * out_features;
+        Self {
+            weight: Tensor::from_vec(vec![0.0; numel], &[out_features, in_features]),
+            weight_t: Some(Tensor::from_vec(
+                vec![0.0; numel],
+                &[in_features, out_features],
+            )),
+            bias: Some(Tensor::from_vec(vec![0.0; out_features], &[out_features])),
+            in_features,
+            out_features,
+        }
+    }
+
     /// Get reference to weight tensor.
     #[must_use]
     pub fn weight(&self) -> &Tensor {

@@ -11,6 +11,7 @@ use super::{
 };
 use crate::crc32::Crc32;
 use crate::f16::f32_to_f16;
+use crate::le_bytes::{f32s_to_f16_le_bytes, f32s_to_le_bytes};
 use std::io::{Read, Write};
 
 /// Streaming APR v2 writer — writes tensors to disk incrementally (realizar#136).
@@ -120,8 +121,7 @@ impl AprV2StreamingWriter {
     ) -> Result<(), V2FormatError> {
         let name = name.into();
         Self::check_elements(&name, &shape, data.len())?;
-        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        self.add_tensor(name, TensorDType::F32, shape, &bytes)
+        self.add_tensor(name, TensorDType::F32, shape, &f32s_to_le_bytes(data))
     }
 
     /// Add raw BF16/F16 bytes directly (zero conversion, streaming).
@@ -168,11 +168,7 @@ impl AprV2StreamingWriter {
     ) -> Result<(), V2FormatError> {
         let name = name.into();
         Self::check_elements(&name, &shape, data.len())?;
-        let bytes: Vec<u8> = data
-            .iter()
-            .flat_map(|&f| f32_to_f16(f).to_le_bytes())
-            .collect();
-        self.add_tensor(name, TensorDType::F16, shape, &bytes)
+        self.add_tensor(name, TensorDType::F16, shape, &f32s_to_f16_le_bytes(data))
     }
 
     /// Add Q8 tensor (8-bit symmetric quantization, streaming).

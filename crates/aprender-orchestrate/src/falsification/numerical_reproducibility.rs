@@ -14,6 +14,7 @@ use std::time::Instant;
 
 /// Evaluate all Numerical Reproducibility checks.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = super::helpers::enter_scan_cache();
     vec![
         check_ieee754_compliance(project_path),
         check_cross_platform_determinism(project_path),

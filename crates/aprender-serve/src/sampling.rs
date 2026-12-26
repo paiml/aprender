@@ -58,6 +58,12 @@ pub fn is_stop(token: u32, stop_tokens: &[u32]) -> bool {
     stop_tokens.contains(&token)
 }
 
+/// The RNG a decode loop outside this crate hands to [`draw_seeded`] (#8079).
+#[must_use]
+pub fn seeded_rng(seed: u64) -> StdRng {
+    <StdRng as rand::SeedableRng>::seed_from_u64(seed)
+}
+
 /// One draw from the seeded RNG: the draw every sampled decode step makes.
 ///
 /// The same `(logits, temperature, top_k, top_p)` and the same RNG state give
@@ -214,6 +220,10 @@ pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) 
 }
 
 #[cfg(test)]
+#[path = "sampling_seeded_draw_tests.rs"]
+mod seeded_draw_tests;
+
+#[cfg(test)]
 #[path = "sampling_tiny_temperature_tests.rs"]
 mod tiny_temperature_tests;
 
@@ -348,7 +358,7 @@ mod tests {
     /// ("does not correctly implement a total order") and could return a NaN token on
     /// short ones. Now the draw is the one from the same logits without those tokens.
     #[test]
-    fn falsify_sa_012_draws_as_if_the_nan_tokens_were_not_there() {
+    fn falsify_sa_015_draws_as_if_the_nan_tokens_were_not_there() {
         let mut rng = StdRng::seed_from_u64(26);
         for case in 0..2000_usize {
             let len: usize = [1, 2, 3, 15, 40, 60, 500, 3000][case % 8];

@@ -494,7 +494,7 @@ fn encode_gguf_data(
                 gguf_name, shape[0], shape[1], shape[1]
             );
         }
-        let f32_bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let f32_bytes = apr_format::f32s_to_le_bytes(data);
         (GgmlType::F32, f32_bytes)
     }
 }

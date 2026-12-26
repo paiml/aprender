@@ -70,10 +70,78 @@ fn softmax(logits: &[f32]) -> Vec<f32> {
 /// reduces to this clean form, which is the standard derivation).
 fn ce_logit_gradient(student_logits: &[f32], label: usize) -> Vec<f32> {
     let mut grad = softmax(student_logits);
-    if label < grad.len() {
-        grad[label] -= 1.0;
-    }
+    subtract_one_hot(&mut grad, label);
     grad
+}
+
+/// Subtract 1 at `label`. A label outside the vocabulary changes nothing.
+fn subtract_one_hot(probs: &mut [f32], label: usize) {
+    if label < probs.len() {
+        probs[label] -= 1.0;
+    }
+}
+
+/// CE loss of `label` under `probs`, or 0 for a label outside the vocabulary.
+fn ce_loss(probs: &[f32], label: usize) -> f32 {
+    if label < probs.len() {
+        -(probs[label].max(1e-9).ln())
+    } else {
+        0.0
+    }
+}
+
+/// The temperature-scaled distributions that both the KD loss and its gradient use.
+struct SoftTargets {
+    temperature: f32,
+    student: Vec<f32>,
+    teacher: Vec<f32>,
+}
+
+impl SoftTargets {
+    fn new(student_logits: &[f32], teacher_logits: &[f32], temperature: f32) -> Self {
+        let t_safe = temperature.max(1e-6);
+        let scaled_s: Vec<f32> = student_logits.iter().map(|x| x / t_safe).collect();
+        let scaled_t: Vec<f32> = teacher_logits.iter().map(|x| x / t_safe).collect();
+        Self {
+            temperature: t_safe,
+            student: softmax(&scaled_s),
+            teacher: softmax(&scaled_t),
+        }
+    }
+
+    /// FORWARD KL — `KL(P_t || P_s) = sum_i p_t[i] * (log p_t[i] - log p_s[i])`.
+    ///
+    /// This is the knowledge-distillation objective from Hinton et al. 2015 and
+    /// PyTorch `KLDivLoss(log_softmax(student/T), softmax(teacher/T))` (which
+    /// computes `sum p_t·(ln p_t − ln p_s)`). It is mean-seeking — the student
+    /// is pulled to cover all of the teacher's mass — whereas reverse KL
+    /// `KL(P_s || P_t)` is mode-seeking and is the WRONG direction for KD.
+    /// It is also the antiderivative of `kd_logit_gradient`'s KD term
+    /// `T·(p_s − p_t)`, keeping the logged loss consistent with the gradient.
+    fn forward_kl(&self) -> f32 {
+        let (p_s, p_t) = (&self.student, &self.teacher);
+        let mut kl = 0.0_f32;
+        for i in 0..p_t.len() {
+            if p_t[i] > 0.0 {
+                kl += p_t[i] * (p_t[i].max(1e-9).ln() - p_s[i].max(1e-9).ln());
+            }
+        }
+        kl
+    }
+
+    /// `α · ce + (1-α) · T² · KL`
+    fn mix_loss(&self, alpha: f32, ce: f32) -> f32 {
+        alpha * ce + (1.0 - alpha) * self.temperature * self.temperature * self.forward_kl()
+    }
+
+    /// `α · ce_grad + (1-α) · T · (p_s - p_t)`
+    fn mix_gradient(&self, alpha: f32, mut ce_grad: Vec<f32>) -> Vec<f32> {
+        for i in 0..ce_grad.len() {
+            let kd_term = self.temperature * (self.student[i] - self.teacher[i]);
+            ce_grad[i] = alpha * ce_grad[i] + (1.0 - alpha) * kd_term;
+        }
+        ce_grad
+    }
 }
 
 /// Compute the combined KD logit gradient.
@@ -105,7 +173,6 @@ pub fn kd_logit_gradient(
         teacher_logits.len(),
         "kd_logit_gradient: student and teacher logits must have the same vocab size"
     );
-    let n = student_logits.len();
     let ce_grad = ce_logit_gradient(student_logits, label);
 
     if alpha >= 1.0 {
@@ -113,19 +180,7 @@ pub fn kd_logit_gradient(
         return ce_grad;
     }
 
-    // Temperature-scaled softmaxes.
-    let t_safe = temperature.max(1e-6);
-    let scaled_s: Vec<f32> = student_logits.iter().map(|x| x / t_safe).collect();
-    let scaled_t: Vec<f32> = teacher_logits.iter().map(|x| x / t_safe).collect();
-    let p_s = softmax(&scaled_s);
-    let p_t = softmax(&scaled_t);
-
-    let mut out = vec![0.0_f32; n];
-    for i in 0..n {
-        let kd_term = t_safe * (p_s[i] - p_t[i]);
-        out[i] = alpha * ce_grad[i] + (1.0 - alpha) * kd_term;
-    }
-    out
+    SoftTargets::new(student_logits, teacher_logits, temperature).mix_gradient(alpha, ce_grad)
 }
 
 /// Compute the scalar combined KD loss for a single (student, teacher,
@@ -152,39 +207,46 @@ pub fn kd_loss(
     temperature: f32,
     alpha: f32,
 ) -> f32 {
-    let p_s_hard = softmax(student_logits);
-    let ce = if label < p_s_hard.len() {
-        -(p_s_hard[label].max(1e-9).ln())
-    } else {
-        0.0
-    };
+    let ce = ce_loss(&softmax(student_logits), label);
 
     if alpha >= 1.0 {
         return ce;
     }
 
-    let t_safe = temperature.max(1e-6);
-    let scaled_s: Vec<f32> = student_logits.iter().map(|x| x / t_safe).collect();
-    let scaled_t: Vec<f32> = teacher_logits.iter().map(|x| x / t_safe).collect();
-    let p_s = softmax(&scaled_s);
-    let p_t = softmax(&scaled_t);
+    SoftTargets::new(student_logits, teacher_logits, temperature).mix_loss(alpha, ce)
+}
 
-    // FORWARD KL — KL(P_t || P_s) = sum_i p_t[i] * (log p_t[i] - log p_s[i]).
-    // This is the knowledge-distillation objective from Hinton et al. 2015 and
-    // PyTorch `KLDivLoss(log_softmax(student/T), softmax(teacher/T))` (which
-    // computes `sum p_t·(ln p_t − ln p_s)`). It is mean-seeking — the student
-    // is pulled to cover all of the teacher's mass — whereas reverse KL
-    // `KL(P_s || P_t)` is mode-seeking and is the WRONG direction for KD.
-    // It is also the antiderivative of `kd_logit_gradient`'s KD term
-    // `T·(p_s − p_t)`, keeping the logged loss consistent with the gradient.
-    let mut kl = 0.0_f32;
-    for i in 0..p_t.len() {
-        if p_t[i] > 0.0 {
-            kl += p_t[i] * (p_t[i].max(1e-9).ln() - p_s[i].max(1e-9).ln());
-        }
+/// [`kd_loss`] and [`kd_logit_gradient`] of the same triple in one pass.
+///
+/// A training step needs both, and both start from the same three softmaxes,
+/// which are nearly all of the cost at a real vocabulary size. The values are
+/// bit-identical to the two separate calls.
+///
+/// # Panics
+///
+/// Panics if the two logit slices differ in length.
+pub fn kd_loss_and_grad(
+    student_logits: &[f32],
+    teacher_logits: &[f32],
+    label: usize,
+    temperature: f32,
+    alpha: f32,
+) -> (f32, Vec<f32>) {
+    assert_eq!(
+        student_logits.len(),
+        teacher_logits.len(),
+        "kd_logit_gradient: student and teacher logits must have the same vocab size"
+    );
+    let mut ce_grad = softmax(student_logits);
+    let ce = ce_loss(&ce_grad, label);
+    subtract_one_hot(&mut ce_grad, label);
+
+    if alpha >= 1.0 {
+        return (ce, ce_grad);
     }
 
-    alpha * ce + (1.0 - alpha) * t_safe * t_safe * kl
+    let soft = SoftTargets::new(student_logits, teacher_logits, temperature);
+    (soft.mix_loss(alpha, ce), soft.mix_gradient(alpha, ce_grad))
 }
 
 /// Run a single KD orchestration step.
@@ -240,14 +302,9 @@ where
                 ),
             });
         }
-        total_loss += kd_loss(&s_logits, t_logits, label, temperature, alpha);
-        grads.push(kd_logit_gradient(
-            &s_logits,
-            t_logits,
-            label,
-            temperature,
-            alpha,
-        ));
+        let (loss, grad) = kd_loss_and_grad(&s_logits, t_logits, label, temperature, alpha);
+        total_loss += loss;
+        grads.push(grad);
     }
     let avg_loss = if input_ids.is_empty() {
         0.0
@@ -324,10 +381,10 @@ where
                     ),
                 });
             }
-            let label = row_labels[p];
-            total_loss += kd_loss(s, t, label, temperature, alpha);
+            let (loss, grad) = kd_loss_and_grad(s, t, row_labels[p], temperature, alpha);
+            total_loss += loss;
             prediction_count += 1;
-            row_grads.push(kd_logit_gradient(s, t, label, temperature, alpha));
+            row_grads.push(grad);
         }
         grads.push(row_grads);
     }
@@ -506,6 +563,66 @@ mod tests {
         let loss = kd_loss(&s, &t, 2, 4.0, 1.0);
         // Uniform softmax → p[label] = 0.25 → CE = -ln(0.25) = ln(4)
         assert!((loss - 4.0_f32.ln()).abs() < 1e-5);
+    }
+
+    /// The loss and gradient as they were computed before they shared their
+    /// softmaxes, written out in full.
+    fn reference_loss_and_grad(
+        s: &[f32],
+        t: &[f32],
+        label: usize,
+        temperature: f32,
+        alpha: f32,
+    ) -> (f32, Vec<f32>) {
+        let p_hard = softmax(s);
+        let ce = p_hard.get(label).map_or(0.0, |p| -(p.max(1e-9).ln()));
+        let mut ce_grad = p_hard;
+        if let Some(g) = ce_grad.get_mut(label) {
+            *g -= 1.0;
+        }
+        if alpha >= 1.0 {
+            return (ce, ce_grad);
+        }
+        let t_safe = temperature.max(1e-6);
+        let p_s = softmax(&s.iter().map(|x| x / t_safe).collect::<Vec<_>>());
+        let p_t = softmax(&t.iter().map(|x| x / t_safe).collect::<Vec<_>>());
+        let mut kl = 0.0_f32;
+        let mut grad = Vec::new();
+        for i in 0..s.len() {
+            if p_t[i] > 0.0 {
+                kl += p_t[i] * (p_t[i].max(1e-9).ln() - p_s[i].max(1e-9).ln());
+            }
+            let kd_term = t_safe * (p_s[i] - p_t[i]);
+            grad.push(alpha * ce_grad[i] + (1.0 - alpha) * kd_term);
+        }
+        (alpha * ce + (1.0 - alpha) * t_safe * t_safe * kl, grad)
+    }
+
+    #[test]
+    fn kd_loss_and_grad_equals_separate_calls_bit_for_bit() {
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let s: Vec<f32> = (0..13).map(|i| (i as f32 * 1.7).sin() * 4.0).collect();
+        let mut t: Vec<f32> = (0..13).map(|i| (i as f32 * 0.9).cos() * 6.0).collect();
+        t[5] = f32::NEG_INFINITY; // a token the teacher rules out: p_t = 0
+
+        // Label 13 is outside the vocabulary; temperature 0 is clamped.
+        for label in [0, 5, 12, 13] {
+            for temperature in [0.0, 0.7, 1.0, 4.0] {
+                for alpha in [0.0, 0.3, 0.5, 1.0, 1.5] {
+                    let case = format!("label {label}, T {temperature}, alpha {alpha}");
+                    let (loss, grad) = kd_loss_and_grad(&s, &t, label, temperature, alpha);
+                    let (ref_loss, ref_grad) =
+                        reference_loss_and_grad(&s, &t, label, temperature, alpha);
+                    assert_eq!(loss.to_bits(), ref_loss.to_bits(), "{case}");
+                    assert_eq!(bits(&grad), bits(&ref_grad), "{case}");
+
+                    let separate_loss = kd_loss(&s, &t, label, temperature, alpha);
+                    let separate_grad = kd_logit_gradient(&s, &t, label, temperature, alpha);
+                    assert_eq!(loss.to_bits(), separate_loss.to_bits(), "{case}");
+                    assert_eq!(bits(&grad), bits(&separate_grad), "{case}");
+                }
+            }
+        }
     }
 
     #[test]

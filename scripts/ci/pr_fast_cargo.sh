@@ -10,11 +10,11 @@
 #       crates and their direct normal-dependency users (scripts/ci_test_tier.sh). A full-tier push (e.g. a
 #       Cargo.lock change) runs only the integration targets listed in ci/explicit-test-commands.d.
 # SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (includes
-#       aprender-compute; a selection with no unit test passes nextest); compile-only check --all-targets
-#       (every target, examples and benches included); compile every test target (--tests --no-run); run the
-#       integration tests of the DIRECTLY changed packages; a direct apr-cli also runs the root e2e tests, as in ALL.
+#       aprender-compute; a selection with no unit test passes nextest); compile-only check of the examples
+#       and benches (--all-targets when the plan has no bench list, or no lib or bin for clippy to
+#       type-check); compile every test target (--tests --no-run); run the integration tests of the DIRECTLY changed packages; a direct apr-cli also runs the root e2e tests, as in ALL.
 # NONE: nothing.
-# ALL and SOME: the check --all-targets runs BESIDE the steps after it. ALL reads it before the first test, SOME after
+# ALL and SOME: the check runs BESIDE the steps after it. ALL reads it before the first test, SOME after
 # the unit tests: where it stood in each.
 # set -e and no pipes around cargo: the first non-zero exit is the script's. stdin is /dev/null for every cargo call.
 set -euo pipefail
@@ -92,10 +92,13 @@ brake() { # $1 the check's process group. A kill that hits nothing (before setsi
     sleep 2
   done
 }
+# Two cargo calls start in check_beside's callers. Where the pinned toolchain is missing both install it and collide (job
+# 160045497563), so one call installs it first, before any other cargo call.
+install_toolchain() {
+  mark rustup_start; cargo --version </dev/null || { echo "::error::rustup could not install the toolchain of rust-toolchain.toml; nothing was compiled" >&2; exit 1; }; mark rustup_end
+}
 check_beside() {
   check_args=("$@")
-  # Two cargo calls start here. Where the pinned toolchain is missing both install it and collide (job 160045497563): first one does.
-  mark rustup_start; cargo --version </dev/null || { echo "::error::rustup could not install the toolchain of rust-toolchain.toml; nothing was compiled" >&2; exit 1; }; mark rustup_end
   mark check_start
   [ -n "$(anon_bytes)" ] || { echo "no anon figure in $memstat: the check does not run beside"; return 0; }
   echo "== cargo check $* (runs beside the next steps; its output follows)"
@@ -115,7 +118,7 @@ check_read() { # the check's output and exit code; a second call does nothing
   fi
   if [ "$alone" -eq 1 ]; then rc=0; CARGO_TARGET_DIR="$side_dir" run check "${check_args[@]}" || rc=$?; fi
   check_args=()
-  [ "$rc" -eq 0 ] || { echo "::error::cargo check --all-targets failed (exit $rc)" >&2; exit "$rc"; }
+  [ "$rc" -eq 0 ] || { echo "::error::cargo check failed (exit $rc)" >&2; exit "$rc"; }
   mark check_end
 }
 count_nextest_junit() {
@@ -156,10 +159,48 @@ strip_row() { REPLY="$1"; while [ "${REPLY%$'\r'}" != "$REPLY" ]; do REPLY="${RE
 plan_fail() { echo "::error::$plan/$1 line $2: $3" >&2; exit 1; }
 name_ok() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; }              # a cargo package or target name; never a leading `-` (a flag)
 kinds_ok() { [[ "$1" =~ ^(lib|bin|test)(,(lib|bin|test))*$ ]]; }        # comma-joined, no empty token, no CR
+# Set check_targets to the examples and every bench of benches.txt that --all-targets would compile. A bench whose
+# required-features are off is skipped by --all-targets and refused by --bench <name>, so cargo is asked which features
+# the planned set has on (defaults and unification included). When it does not say, or when a name is on in one crate
+# and off in another, check_targets stays --all-targets.
+bench_targets() {
+  local raw lineno=0 c b need extra f names=() rows=() on
+  local -A feats=() on_n=() off_n=()
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    lineno=$((lineno + 1))
+    strip_row "$raw"
+    [ -n "$REPLY" ] || continue
+    read -r c b need extra <<< "$REPLY" || true
+    name_ok "$c" || plan_fail benches.txt "$lineno" "bad package name '$c'"
+    name_ok "$b" || plan_fail benches.txt "$lineno" "bad bench name '$b'"
+    [ -z "$extra" ] || plan_fail benches.txt "$lineno" "extra field '$extra'"
+    rows+=("$c $b $need")
+  done < "$plan/benches.txt"
+  if grep -qE '^[^ ]+ [^ ]+ [^ ]' "$plan/benches.txt"; then
+    raw="$(cargo tree "${all[@]}" --locked --depth 0 --prefix none -f '{p}|{f}' </dev/null)" || return 0
+    while IFS='|' read -r c f; do [ -z "$c" ] || feats["${c%% *}"]=",$f,"; done <<< "$raw"
+  fi
+  for raw in ${rows[@]+"${rows[@]}"}; do
+    read -r c b need <<< "$raw" || true
+    on=1
+    if [ -n "$need" ]; then
+      [ -n "${feats[$c]+x}" ] || return 0
+      for f in ${need//,/ }; do
+        # "dep/feature" is not in cargo's list for the package
+        case "$f" in */*) return 0 ;; esac
+        case "${feats[$c]}" in *",$f,"*) ;; *) on=0 ;; esac
+      done
+    fi
+    if [ "$on" = 1 ]; then [ -n "${on_n[$b]+x}" ] || names+=(--bench "$b"); on_n[$b]=1; else off_n[$b]=1; fi
+  done
+  for b in "${!off_n[@]}"; do [ -z "${on_n[$b]+x}" ] || return 0; done
+  check_targets=(--examples ${names[@]+"${names[@]}"})
+}
 gpu=(--exclude aprender-gpu --exclude aprender-cuda-edge)
 case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
   ALL)
+    install_toolchain
     check_beside --workspace "${gpu[@]}" --all-targets --locked
     run_phase clippy clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
     run test --workspace "${gpu[@]}" --lib --bins --locked --no-run   # what nextest runs next, built meanwhile
@@ -218,7 +259,14 @@ case "$mode" in
     targets=()
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
-    check_beside "${all[@]}" --all-targets --locked
+    install_toolchain
+    # Type-check what no other phase compiles: the examples and the benches. clippy below type-checks every lib and
+    # bin, nextest builds their unit tests, and integration_build compiles every test target, all for this same
+    # package set, so --all-targets checked those a second time. The plan names the benches (--benches would pull every
+    # lib and bin back in, in test mode); without that list, or when clippy will not run, check everything.
+    check_targets=(--all-targets)
+    if [ -f "$plan/benches.txt" ] && [ "${#targets[@]}" -ne 0 ]; then bench_targets; fi
+    check_beside "${all[@]}" "${check_targets[@]}" --locked
     if [ "${#targets[@]}" -ne 0 ]; then
       run_phase clippy clippy "${all[@]}" "${targets[@]}" --locked -- -D warnings
       # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call

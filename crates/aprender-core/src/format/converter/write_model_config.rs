@@ -208,7 +208,7 @@ pub(crate) fn write_apr_file_raw(
     // APR-EMBED-001 EG-6b: a file recorded for verbatim GGUF export keeps
     // exactly the source tensors, so no lm_head is synthesized.
     let (tensors, has_tied_embeddings) = match gguf_kv {
-        Some(_) => (std::borrow::Cow::Borrowed(tensors), false),
+        Some(_) => (gguf_raw_view(tensors), false),
         None => resolve_tied_embeddings(tensors),
     };
 
@@ -229,7 +229,7 @@ pub(crate) fn write_apr_file_raw(
                 .iter()
                 .map(|&dim| serde_json::Value::Number(serde_json::Number::from(dim as u64)))
                 .collect();
-            (name.clone(), serde_json::Value::Array(shape_array))
+            ((*name).to_string(), serde_json::Value::Array(shape_array))
         })
         .collect();
 
@@ -320,9 +320,9 @@ pub(crate) fn write_apr_file_raw(
     // GH-202/GH-208: Add tensors with native quantization format.
     // Shape is ALREADY in APR format after enforce_import_contract().
     // GGML data layout is row-major when shape is reversed — no transpose needed.
-    for (name, tensor) in tensors.iter() {
+    for (name, tensor) in &tensors {
         let apr_dtype = map_gguf_dtype(tensor.dtype, name)?;
-        writer.add_tensor(name, apr_dtype, tensor.shape.clone(), tensor.data.clone());
+        writer.add_tensor(*name, apr_dtype, tensor.shape.clone(), tensor.data.clone());
     }
 
     // Write to file

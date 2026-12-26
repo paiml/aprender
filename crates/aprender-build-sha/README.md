@@ -24,6 +24,11 @@ fn main() {
 #[command(version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("APR_GIT_SHA"), ")"))]
 ```
 
+`build_sha::env_key(contract, equation)` builds the `CONTRACT_<contract>_<equation>`
+variable name a build script emits and `#[contract]` reads (#4369). It lives here, in a
+crate with no dependencies, so a build script can use it without compiling
+`aprender-contracts` a second time for the host.
+
 ## Resolution order
 
 1. `APR_GIT_SHA_OVERRIDE` env var (CI/release hook)

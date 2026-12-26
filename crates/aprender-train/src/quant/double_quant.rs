@@ -13,7 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::quant4bit::{quantize_4bit, BLOCK_SIZE};
+use super::quant4bit::{quantize_4bit, Quantized4Bit, BLOCK_SIZE};
 
 /// Block size for second-level scale quantization (256 scales per super-block)
 pub const DOUBLE_QUANT_BLOCK_SIZE: usize = 256;
@@ -69,11 +69,15 @@ impl DoubleQuantized4Bit {
 /// First applies standard 4-bit quantization, then quantizes the resulting
 /// FP32 scale factors to 8-bit with a second-level block size of 256.
 pub fn quantize_4bit_double(values: &[f32]) -> DoubleQuantized4Bit {
-    // Step 1: Standard 4-bit quantization
-    let single = quantize_4bit(values);
-    let num_blocks = single.scales.len();
+    double_quantize_scales(quantize_4bit(values))
+}
 
-    // Step 2: Double-quantize the scale factors
+/// Quantize the FP32 scales of an already 4-bit quantized tensor to 8 bits.
+///
+/// The second half of [`quantize_4bit_double`], for a caller that already holds
+/// the 4-bit form.
+pub(crate) fn double_quantize_scales(single: Quantized4Bit) -> DoubleQuantized4Bit {
+    let num_blocks = single.scales.len();
     let num_super_blocks = num_blocks.div_ceil(DOUBLE_QUANT_BLOCK_SIZE);
     let mut quantized_scales = Vec::with_capacity(num_blocks);
     let mut super_scales = Vec::with_capacity(num_super_blocks);

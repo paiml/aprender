@@ -187,11 +187,13 @@ This serves the demo at `http://localhost:8080/tsp.html` and auto-opens your bro
 #### Building from Source
 
 ```bash
-# Build WASM package
-wasm-pack build --target web --no-default-features --features wasm
+# Build the wasm module (the crate declares only an rlib, so ask for the cdylib by name)
+cargo rustc -p aprender-simulate --lib --crate-type cdylib \
+    --target wasm32-unknown-unknown --release --no-default-features --features wasm
 
-# Copy to web directory
-cp pkg/* web/pkg/
+# Write the JS bindings into the web directory
+wasm-bindgen --target web --out-dir crates/aprender-simulate/web/pkg \
+    target/wasm32-unknown-unknown/release/simular.wasm
 ```
 
 ### Features

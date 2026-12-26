@@ -1015,10 +1015,11 @@ fn load_apr_cuda_model(
         if verbose { eprintln!("[APR-CUDA] MappedAprModel::from_path failed: {}", e); }
     }).ok()?;
 
-    let model = OwnedQuantizedModel::from_apr(&mapped).map_err(|e| {
+    let mut model = OwnedQuantizedModel::from_apr(&mapped).map_err(|e| {
         if verbose { eprintln!("[APR-CUDA] OwnedQuantizedModel::from_apr failed: {}", e); }
     }).ok()?;
 
+    model.materialize_aprq8_lm_head_for_gpu();
     if let Some(notice) = apr_cuda_decline_notice(&model) {
         eprintln!("{notice}");
         return None;

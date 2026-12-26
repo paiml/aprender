@@ -16,7 +16,14 @@
 //! | ont-consistency | `ont5_consistency_gate` | Pass, listed in `not_armed` (R-8 full-run) |
 //!
 //! `pv extract contracts --check` (R-18, the tracked graph is fresh) is the one other repo-tree command.
+//!
+//! The checks of the lint report are plain functions, run by ONE test, [`the_repo_corpus_passes_every_gate`].
+//! nextest runs each test in its own process, where the `OnceLock` below shares nothing, so as eight tests they
+//! ran the same lint eight times (each one timed on a CI shard took over 180 s). A result file shared between
+//! the processes would also save that, but a stale file could be read; one process has no file to read. Every
+//! check still runs and is still reported under its own name: a failing one never hides the others.
 
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -86,18 +93,15 @@ fn gate(name: &str) -> serde_json::Value {
     g
 }
 
-#[test]
 fn the_repo_corpus_passes_the_sigma_gate() {
     gate("sigma");
 }
 
-#[test]
 fn the_repo_corpus_passes_the_evidence_gate() {
     let g = gate("evidence");
     assert_eq!(g["passed"], true, "{g}");
 }
 
-#[test]
 fn the_repo_corpus_passes_the_valid_under_gate() {
     let g = gate("valid-under");
     assert_eq!(g["passed"], true, "{g}");
@@ -117,7 +121,6 @@ fn the_repo_corpus_passes_the_valid_under_gate() {
     );
 }
 
-#[test]
 fn the_repo_corpus_computes_ont_consistency_unarmed() {
     let v = report();
     let g = gate("ont-consistency");
@@ -129,7 +132,6 @@ fn the_repo_corpus_computes_ont_consistency_unarmed() {
     assert!(not_armed.contains(&"ont-consistency"), "{not_armed:?}");
 }
 
-#[test]
 fn the_repo_corpus_passes_the_relations_gate() {
     let g = gate("relations");
     // R-2 by construction: the real corpus must carry typed relations, or this would be a decline
@@ -144,7 +146,6 @@ fn the_repo_corpus_passes_the_relations_gate() {
     );
 }
 
-#[test]
 fn the_repo_corpus_passes_with_the_plant_fired_and_the_whole_corpus_as_focus_nodes() {
     let g = gate("shapes");
     let x = &g["extra"];
@@ -195,7 +196,6 @@ fn the_repo_corpus_passes_with_the_plant_fired_and_the_whole_corpus_as_focus_nod
     assert_eq!(x["shapes_n"], 77, "{g}");
 }
 
-#[test]
 fn the_spec_probe_holds_on_the_repo_corpus() {
     // ONT-001 §5 ONT-4e probe: `lint contracts/ --gate refines` reports liskov_pairs_checked>0, pc_checker fired, Pass.
     let g = gate("refines");
@@ -209,7 +209,6 @@ fn the_spec_probe_holds_on_the_repo_corpus() {
 }
 
 /// PVL-001 EV-11's probe on the real corpus: both ratchets Pass at the recorded baseline, and no gate writes it.
-#[test]
 fn the_ratchet_probe_passes_on_the_real_corpus_and_writes_nothing() {
     let (_, before, after) = full_run();
     let doc: serde_json::Value = serde_json::from_slice(before).expect("baseline is JSON");
@@ -227,6 +226,88 @@ fn the_ratchet_probe_passes_on_the_real_corpus_and_writes_nothing() {
         doc["contracts_without_depends_on"]
     );
     assert_eq!(after, before, "a gate wrote the baseline");
+}
+
+/// A check and the name its failure is reported under.
+type Check = (&'static str, fn());
+
+/// Each function paired with its own name, so the two cannot disagree.
+macro_rules! named {
+    ($($check:ident),+ $(,)?) => { [$((stringify!($check), $check as fn())),+] };
+}
+
+/// The first line of a panic message.
+fn first_line(payload: &(dyn Any + Send)) -> &str {
+    let text = match payload.downcast_ref::<String>() {
+        Some(s) => s.as_str(),
+        None => payload
+            .downcast_ref::<&'static str>()
+            .copied()
+            .unwrap_or("a panic without a text message"),
+    };
+    text.lines().next().unwrap_or("an empty panic message")
+}
+
+/// Run every check, whatever the ones before it did, and name each one that panicked.
+fn failures_of(checks: &[Check]) -> Vec<String> {
+    checks
+        .iter()
+        .filter_map(|&(name, check)| {
+            let payload = std::panic::catch_unwind(check).err()?;
+            Some(format!("{name}: {}", first_line(payload.as_ref())))
+        })
+        .collect()
+}
+
+/// Every check of the ONE `pv lint contracts` report.
+#[test]
+fn the_repo_corpus_passes_every_gate() {
+    // Before the checks: when `pv` cannot be started there is one failure to read, not eight.
+    full_run();
+    let checks: [Check; 8] = named![
+        the_repo_corpus_passes_the_sigma_gate,
+        the_repo_corpus_passes_the_evidence_gate,
+        the_repo_corpus_passes_the_valid_under_gate,
+        the_repo_corpus_computes_ont_consistency_unarmed,
+        the_repo_corpus_passes_the_relations_gate,
+        the_repo_corpus_passes_with_the_plant_fired_and_the_whole_corpus_as_focus_nodes,
+        the_spec_probe_holds_on_the_repo_corpus,
+        the_ratchet_probe_passes_on_the_real_corpus_and_writes_nothing,
+    ];
+    let failed = failures_of(&checks);
+    assert!(
+        failed.is_empty(),
+        "{} of {} checks failed; each panic is printed in full above:\n{}",
+        failed.len(),
+        checks.len(),
+        failed.join("\n")
+    );
+}
+
+/// The runner's own control: a failing check is reported under its name, and the checks after it still run.
+#[test]
+fn a_failing_check_is_named_and_does_not_stop_the_next_one() {
+    fn passes() {}
+    fn fails_with_a_literal() {
+        panic!("literal message");
+    }
+    fn fails_with_a_formatted_message() {
+        assert_eq!(1 + 1, 3, "formatted message\nsecond line");
+    }
+    let checks: [Check; 4] = named![
+        fails_with_a_literal,
+        passes,
+        fails_with_a_formatted_message,
+        passes,
+    ];
+    let failed = failures_of(&checks);
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    assert_eq!(failed[0], "fails_with_a_literal: literal message");
+    assert!(
+        failed[1].starts_with("fails_with_a_formatted_message: "),
+        "{failed:?}"
+    );
+    assert!(failed[1].ends_with("formatted message"), "{failed:?}");
 }
 
 /// The tracked graph in this repository IS a fresh extraction (R-18), and `shapes.ttl` is the export.

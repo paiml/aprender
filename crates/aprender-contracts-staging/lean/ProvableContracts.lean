@@ -66,6 +66,7 @@ import ProvableContracts.Theorems.Embedding.Determinism
 import ProvableContracts.Theorems.Embedding.Finite
 import ProvableContracts.Theorems.Embedding.Rows
 import ProvableContracts.Theorems.Embedding.Shape
+import ProvableContracts.Theorems.Embedding.TiedZeroByte
 import ProvableContracts.Theorems.FFT.Parseval
 import ProvableContracts.Theorems.FP8.Interchange
 import ProvableContracts.Theorems.GEMV.Correctness
@@ -80,9 +81,12 @@ import ProvableContracts.Theorems.Gqa.HeadMapping
 import ProvableContracts.Theorems.Inference.LayerDecode
 import ProvableContracts.Theorems.Inference.PrefillHead
 import ProvableContracts.Theorems.Inference.StepUndo
+import ProvableContracts.Theorems.Inference.ChatHistory
 import ProvableContracts.Theorems.Inference.DecodeLoop
 import ProvableContracts.Theorems.Inference.DictGet
 import ProvableContracts.Theorems.Inference.Qwen4Messages
+import ProvableContracts.Theorems.Inference.RequestFields
+import ProvableContracts.Theorems.Inference.RunOptions
 import ProvableContracts.Theorems.LU.Existence
 import ProvableContracts.Theorems.LayerNorm.Centering
 import ProvableContracts.Theorems.LayerNorm.DenominatorPositive
@@ -108,6 +112,7 @@ import ProvableContracts.Theorems.SVD.NonNegative
 import ProvableContracts.Theorems.Sampling.BlockArgmax
 import ProvableContracts.Theorems.Sampling.NanDropped
 import ProvableContracts.Theorems.Sampling.RepeatPenalty
+import ProvableContracts.Theorems.Sampling.SeededDraw
 import ProvableContracts.Theorems.Sampling.TemperatureScaling
 import ProvableContracts.Theorems.Sampling.TinyTemperature
 import ProvableContracts.Theorems.Sampling.TopK
@@ -115,6 +120,7 @@ import ProvableContracts.Theorems.Serving.PerModelTokenizer
 import ProvableContracts.Theorems.Serving.PrefillLastLogits
 import ProvableContracts.Theorems.Serving.StopWindow
 import ProvableContracts.Theorems.Serving.StreamDecode
+import ProvableContracts.Theorems.Sampling.TopKSelect
 import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
 import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
 import ProvableContracts.Theorems.Sigmoid.SiluLowerBound
@@ -141,3 +147,33 @@ import ProvableContracts.Defs.GPU
 import ProvableContracts.Defs.Image
 import ProvableContracts.Defs.Rand
 import ProvableContracts.Defs.Tensor
+
+-- Perf refinements: old code = new code over any scalar type (contracts/perf-refinement-v1.yaml).
+import ProvableContracts.Theorems.Refinement.VecMat
+import ProvableContracts.Theorems.Refinement.DotRows
+import ProvableContracts.Theorems.Refinement.AddWeightedRows
+import ProvableContracts.Theorems.Refinement.MatvecChunks
+import ProvableContracts.Theorems.Refinement.CachedAttention
+import ProvableContracts.Theorems.Refinement.BlockedMatmul
+import ProvableContracts.Theorems.Refinement.AttentionScores
+import ProvableContracts.Theorems.Refinement.LinearForward
+import ProvableContracts.Theorems.Refinement.FusedLayerNormRow
+import ProvableContracts.Theorems.Refinement.LastLogits
+import ProvableContracts.Theorems.Refinement.CpuVectorMatmul
+import ProvableContracts.Theorems.Refinement.SmallAdam
+import ProvableContracts.Theorems.Refinement.SmallSgd
+import ProvableContracts.Theorems.Refinement.GridAxes
+import ProvableContracts.Theorems.Refinement.GeneratorLastLayer
+import ProvableContracts.Theorems.Refinement.KdLossAndGrad
+import ProvableContracts.Theorems.Refinement.StudentStep
+import ProvableContracts.Theorems.Refinement.DoubleQuantScales
+import ProvableContracts.Theorems.Refinement.ZeroStartInit
+import ProvableContracts.Theorems.Refinement.ZeroedLinear
+import ProvableContracts.Theorems.Refinement.F32Bytes
+import ProvableContracts.Theorems.Refinement.TiedEmbeddingF32
+import ProvableContracts.Theorems.Refinement.TiedRawF16
+import ProvableContracts.Theorems.Refinement.TiedEmbeddingGguf
+import ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor
+import ProvableContracts.Theorems.Inference.Wasm32InferenceParity
+import ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy
+import ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits

@@ -126,7 +126,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { workspace = true }
 serde_json = { workspace = true }
 
-[dev-dependencies]
+# Not for wasm32: Cargo builds the dev-dependencies of an example too, and proptest does not compile there.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Testing
 proptest = "1.4"
 criterion = { version = "0.6", features = ["html_reports"] }
@@ -217,7 +218,10 @@ full = ["gpu", "parallel", "ml", "graph", "db", "terminal", "svg", "text-path", 
 
 [lib]
 name = "trueno_viz"
-crate-type = ["cdylib", "rlib"]
+# rlib only. A cdylib here would stop Cargo from pipelining this crate: it could not start until
+# every dependency had finished codegen, everything above it would wait too, and sccache would
+# never cache it. The .wasm is the example `trueno_viz_web`, which no native build compiles.
+crate-type = ["rlib"]
 
 [[bench]]
 name = "scatter_benchmark"
@@ -242,6 +246,13 @@ harness = false
 [[bench]]
 name = "encoder_benchmark"
 harness = false
+
+# The browser artifact. An example, so that `cargo build` makes it and a native build does not.
+# Cargo runs no LTO on a target that is an rlib too; LTO makes this .wasm 8% larger (gzip).
+[[example]]
+name = "trueno_viz_web"
+crate-type = ["cdylib", "rlib"]
+required-features = ["wasm"]
 
 [[example]]
 name = "aprender_integration"

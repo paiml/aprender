@@ -5,6 +5,7 @@
 
 use crate::lora::{LoRALayer, QLoRALayer};
 use crate::Tensor;
+use std::collections::HashMap;
 
 /// Memory usage statistics for a single layer
 #[derive(Debug, Clone)]
@@ -175,11 +176,16 @@ pub fn benchmark_model(
 ) -> BenchmarkResults {
     let mut lora_stats = Vec::new();
     let mut qlora_stats = Vec::new();
+    // Every base weight holds the same constant, so the byte counts depend only
+    // on the shape. Quantize each shape once and rename the stats for repeats.
+    let mut by_shape = HashMap::new();
 
     for (name, d_out, d_in, rank, alpha) in layers {
-        let (lora, qlora) = benchmark_single_layer(name, *d_out, *d_in, *rank, *alpha);
-        lora_stats.push(lora);
-        qlora_stats.push(qlora);
+        let (lora, qlora) = by_shape
+            .entry((*d_out, *d_in, *rank, alpha.to_bits()))
+            .or_insert_with(|| benchmark_single_layer(name, *d_out, *d_in, *rank, *alpha));
+        lora_stats.push(LayerMemoryStats { name: (*name).to_string(), ..lora.clone() });
+        qlora_stats.push(LayerMemoryStats { name: (*name).to_string(), ..qlora.clone() });
     }
 
     BenchmarkResults::new(model_name.to_string(), lora_stats, qlora_stats)
@@ -387,6 +393,25 @@ mod tests {
         assert_eq!(results.qlora_stats.len(), 2);
         assert!(results.total_qlora_bytes < results.total_lora_bytes);
         assert!(results.savings_percent > 50.0);
+    }
+
+    /// A repeated shape must report what a fresh LoRA/QLoRA pair of that shape reports.
+    #[test]
+    fn test_benchmark_model_repeats_match_fresh_layers() {
+        let layers = [
+            ("a", 64, 32, 4, 8.0),
+            ("b", 64, 32, 4, 8.0),
+            ("c", 32, 64, 4, 8.0),
+            ("d", 64, 32, 8, 8.0),
+            ("e", 64, 32, 4, 8.0),
+        ];
+        let results = benchmark_model("Repeats", &layers);
+
+        for (i, (name, d_out, d_in, rank, alpha)) in layers.into_iter().enumerate() {
+            let (lora, qlora) = benchmark_single_layer(name, d_out, d_in, rank, alpha);
+            assert_eq!(format!("{:?}", results.lora_stats[i]), format!("{lora:?}"));
+            assert_eq!(format!("{:?}", results.qlora_stats[i]), format!("{qlora:?}"));
+        }
     }
 
     #[test]

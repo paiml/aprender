@@ -285,6 +285,38 @@ impl AprReader {
             .collect())
     }
 
+    /// Resolve a 0-byte tied output layer (`lm_head.weight` / `output.weight`) to
+    /// its canonical non-empty embedding tensor when `tied_embeddings = true`.
+    pub fn resolve_tied_embed_name(&self, name: &str, shape: &[usize]) -> Option<&'static str> {
+        let is_tied = self
+            .get_metadata("tied_embeddings")
+            .and_then(JsonValue::as_bool)
+            == Some(true);
+        if !is_tied || !matches!(name, "lm_head.weight" | "output.weight") || shape.len() != 2 {
+            return None;
+        }
+        let vocab_mismatch = self
+            .get_metadata("vocab_size")
+            .and_then(JsonValue::as_u64)
+            .is_some_and(|v| v as usize != shape[0]);
+        let hidden_mismatch = self
+            .get_metadata("hidden_size")
+            .and_then(JsonValue::as_u64)
+            .is_some_and(|h| h as usize != shape[1]);
+        if vocab_mismatch || hidden_mismatch {
+            return None;
+        }
+        crate::format::dequant_ext::TIED_EMBED_CANDIDATES
+            .iter()
+            .copied()
+            .find(|&cand| {
+                self.tensors
+                    .iter()
+                    .find(|t| t.name == cand)
+                    .is_some_and(|e| e.size > 0 && e.shape == shape)
+            })
+    }
+
     /// Read tensor data as f32, dequantizing from any supported dtype (F32, F16, Q4K, Q6K, Q8, Q4).
     ///
     /// Unlike `read_tensor_f32` which only handles F32 dtype, this method handles
@@ -297,6 +329,15 @@ impl AprReader {
 
         let (desc, bytes) = self.get_tensor_bytes(name)?;
         let element_count: usize = desc.shape.iter().product();
+        if bytes.is_empty() && element_count > 0 {
+            let embed = self.resolve_tied_embed_name(name, &desc.shape).ok_or_else(|| {
+                format!(
+                    "Tensor '{name}' has 0 payload bytes for shape {:?} without a valid tied embedding",
+                    desc.shape
+                )
+            })?;
+            return self.read_tensor_as_f32(embed);
+        }
 
         match desc.dtype.as_str() {
             "F32" => Ok(bytes
@@ -320,7 +361,7 @@ impl AprReader {
                     f32::from_bits(u32::from(bits) << 16)
                 })
                 .collect()),
-            "Q8" => {
+            "Q8" | "AprQ8" => {
                 if bytes.len() < 4 {
                     return Err(format!("Tensor '{name}' Q8 data too short"));
                 }
@@ -330,7 +371,7 @@ impl AprReader {
                     .map(|&b| f32::from(b as i8) * scale)
                     .collect())
             }
-            "Q4" => Ok(Self::dequantize_q4_inline(bytes, element_count)),
+            "Q4" | "AprQ4" => Ok(Self::dequantize_q4_inline(bytes, element_count)),
             "Q4K" => dequantize_q4_k_matrix(bytes, &desc.shape, element_count)
                 .map_err(|e| format!("Tensor '{name}' Q4K dequant failed: {e}")),
             "Q6K" => dequantize_q6_k_matrix(bytes, &desc.shape, element_count)

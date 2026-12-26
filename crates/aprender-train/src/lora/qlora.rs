@@ -9,10 +9,19 @@
 use crate::autograd::matmul;
 use crate::lora::LoRALayer;
 use crate::quant::{
-    dequantize_4bit, dequantize_4bit_double, quantize_4bit, quantize_4bit_double,
+    dequantize_4bit, dequantize_4bit_double, double_quantize_scales, quantize_4bit,
     DoubleQuantized4Bit, Quantized4Bit,
 };
 use crate::Tensor;
+
+/// Quantize a layer's frozen base weight to 4 bits, reading it in place when it is contiguous.
+fn quantize_base(lora_layer: &LoRALayer) -> Quantized4Bit {
+    let base_weight = lora_layer.base_weight().data();
+    match base_weight.as_slice() {
+        Some(values) => quantize_4bit(values),
+        None => quantize_4bit(&base_weight.to_vec()),
+    }
+}
 
 /// QLoRA layer with 4-bit quantized base weight
 ///
@@ -49,8 +58,7 @@ impl QLoRALayer {
     /// # Returns
     /// QLoRALayer with quantized base weight
     pub fn from_lora(lora_layer: LoRALayer) -> Self {
-        let base_weight_data = lora_layer.base_weight().data().to_vec();
-        let base_weight_quantized = quantize_4bit(&base_weight_data);
+        let base_weight_quantized = quantize_base(&lora_layer);
 
         Self {
             base_weight_quantized,
@@ -67,9 +75,9 @@ impl QLoRALayer {
 
     /// Create QLoRA layer from LoRALayer with double quantization (ENT-LoRA-008)
     pub fn from_lora_double_quant(lora_layer: LoRALayer) -> Self {
-        let base_weight_data = lora_layer.base_weight().data().to_vec();
-        let base_weight_quantized = quantize_4bit(&base_weight_data);
-        let base_weight_double = Some(quantize_4bit_double(&base_weight_data));
+        let base_weight_quantized = quantize_base(&lora_layer);
+        // Both forms hold the same 4-bit data; only the scales are quantized again.
+        let base_weight_double = Some(double_quantize_scales(base_weight_quantized.clone()));
 
         Self {
             base_weight_quantized,
@@ -625,6 +633,50 @@ mod tests {
         assert!(qlora.is_double_quantized());
         assert_eq!(qlora.d_out(), 2);
         assert_eq!(qlora.d_in(), 2);
+    }
+
+    /// Reusing the single-quantized form must give what quantizing twice gave. The scale
+    /// pass is written out here, because `quantize_4bit_double` now shares it. 130 * 130
+    /// values make 265 scales, so the second super-block is a short one.
+    #[test]
+    fn test_a_reversed_base_weight_is_quantized_in_its_own_order() {
+        let mut reversed: ndarray::Array1<f32> =
+            (0..256).map(|i| (i as f32 * 0.37).sin()).collect();
+        reversed.invert_axis(ndarray::Axis(0));
+        assert!(reversed.as_slice().is_none(), "the weight must have no slice to borrow");
+        let expected = quantize_4bit(&reversed.to_vec());
+
+        let lora = || LoRALayer::new(Tensor::new(reversed.clone(), false), 16, 16, 2, 4.0);
+        for qlora in [QLoRALayer::from_lora(lora()), QLoRALayer::from_lora_double_quant(lora())] {
+            assert_eq!(qlora.base_weight_quantized.scales, expected.scales);
+            assert_eq!(qlora.base_weight_quantized.data, expected.data);
+        }
+    }
+
+    #[test]
+    fn test_ent_lora_008_double_quant_equals_quantizing_the_weights_again() {
+        let weights: Vec<f32> =
+            (0..130 * 130).map(|i| (i as f32 * 0.37).sin() * i as f32).collect();
+        let lora = LoRALayer::new(Tensor::from_vec(weights.clone(), false), 130, 130, 2, 4.0);
+        let qlora = QLoRALayer::from_lora_double_quant(lora);
+
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let single = quantize_4bit(&weights);
+        assert_eq!(bits(&qlora.base_weight_quantized.scales), bits(&single.scales));
+        assert_eq!(qlora.base_weight_quantized.data, single.data);
+
+        let (mut scales, mut super_scales) = (Vec::new(), Vec::new());
+        for block in single.scales.chunks(256) {
+            let max = block.iter().copied().max_by(f32::total_cmp).unwrap_or(1e-8).max(1e-8);
+            super_scales.push(max);
+            scales.extend(block.iter().map(|s| (s / max * 255.0).round().clamp(0.0, 255.0) as u8));
+        }
+        assert_eq!((scales.len(), super_scales.len()), (265, 2));
+        let double = qlora.base_weight_double.as_ref().expect("double quantization is on");
+        assert_eq!(double.quantized_scales, scales);
+        assert_eq!(bits(&double.super_scales), bits(&super_scales));
+        assert_eq!(double.data, single.data);
+        assert_eq!((double.len, double.num_blocks), (weights.len(), 265));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! and each expected number is counted off a golden rendering of the template in the file.
 use super::tiny_qwen4::{tokens_of, write_model, Ends};
 use crate::commands::serve::handlers::{build_qwen4_router, qwen4_chat_prompt};
-use crate::commands::serve::ServerConfig;
+use crate::commands::serve::{GpuLayerRequest, ServerConfig};
 use serde_json::{json, Value};
 
 /// The published template, and the one a public Qwen4 GGUF carries.
@@ -37,6 +37,34 @@ fn router(dir: &std::path::Path, chat_template: Option<&str>, ends: Ends) -> axu
     build_qwen4_router(&path, &config)
         .expect("router builds")
         .into_router()
+}
+
+/// `--no-gpu` and `--gpu-layers 0` are stronger than `--backend`. Without them a backend this
+/// server cannot use is refused by name.
+#[test]
+fn a_backend_is_refused_unless_the_cpu_was_asked_for() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_model(dir.path(), None, Ends::Never);
+    let start = |backend: &str, no_gpu: bool, gpu_layers: Option<GpuLayerRequest>| {
+        let config = ServerConfig {
+            backend: Some(backend.to_string()),
+            no_gpu,
+            gpu_layers,
+            ..Default::default()
+        };
+        let built = build_qwen4_router(&path, &config);
+        built.map(|_| ()).map_err(|e| e.to_string())
+    };
+    for backend in ["cuda", "wgpu"] {
+        assert_eq!(start(backend, true, None), Ok(()), "{backend}");
+        assert_eq!(start(backend, true, Some(GpuLayerRequest::All)), Ok(()));
+        assert_eq!(start(backend, false, Some(GpuLayerRequest::None)), Ok(()));
+    }
+    assert_eq!(start("cpu", false, None), Ok(()));
+    let said = start("wgpu", false, None).expect_err("refused");
+    assert!(said.contains("--backend is not built for"), "{said}");
+    let said = start("cuda", false, Some(GpuLayerRequest::All)).expect_err("refused");
+    assert!(said.contains("--backend cuda"), "{said}");
 }
 
 async fn send(app: &axum::Router, method: &str, path: &str, body: &Value) -> (u16, Value) {
@@ -217,7 +245,7 @@ async fn these_requests_are_refused_by_name() {
         (
             chat,
             json!({"messages": hi, "max_tokens": "4"}),
-            422,
+            400,
             "`max_tokens`",
         ),
         (
@@ -305,7 +333,6 @@ async fn a_field_that_asks_for_nothing_is_no_error() {
             "length",
         ),
         (json!({"seed": -1, "repeat_last_n": -1}), "stop"),
-        (json!({"stop": "\n"}), "stop"),
     ] {
         let mut body = fields.clone();
         body["messages"] = system_and_user();
@@ -360,5 +387,406 @@ async fn a_plain_prompt_stays_as_typed() {
     for name in ["q4.gguf", "q4-instruct.gguf", "Q4-Chat.gguf"] {
         let text = session.prompt_text(std::path::Path::new(name), "Hi", false, None);
         assert_eq!(text.expect("text"), "Hi", "{name}");
+    }
+}
+
+/// A body for each route that answers, which a case adds a field to.
+fn bodies() -> [(&'static str, Value); 2] {
+    let messages = json!([{"role": "user", "content": "Hi"}]);
+    [
+        ("/v1/completions", json!({"prompt": "Hi"})),
+        ("/v1/chat/completions", json!({"messages": messages})),
+    ]
+}
+
+/// The status and the `error` of the answer, which must name what was refused.
+async fn assert_refused(app: &axum::Router, path: &str, body: &Value, named: &str) {
+    let (status, reply) = send(app, "POST", path, body).await;
+    assert_eq!(status, 501, "{path} {body}: {reply}");
+    let why = reply["error"].as_str().unwrap_or_default();
+    assert!(why.contains(&format!("`{named}`")), "{path}: {reply}");
+}
+
+/// One row for each field the server would drop.
+#[tokio::test]
+async fn each_field_that_is_not_built_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let tool = json!([{"type": "function", "function": {"name": "now"}}]);
+    for (field, value) in [
+        ("repeat_penalty", json!(1.3)),
+        ("repetition_penalty", json!(1.3)),
+        ("presence_penalty", json!(0.5)),
+        ("frequency_penalty", json!(0.5)),
+        ("min_p", json!(0.1)),
+        ("logit_bias", json!({"2": 5})),
+        ("stop", json!(["a"])),
+        ("stop", json!("\n")),
+        ("tools", tool),
+        ("tool_choice", json!("required")),
+        ("functions", json!([{"name": "now"}])),
+        ("response_format", json!({"type": "json_object"})),
+        ("logprobs", json!(true)),
+        ("top_logprobs", json!(2)),
+        ("ignore_eos", json!(true)),
+        ("echo", json!(true)),
+        ("best_of", json!(2)),
+        ("n", json!(2)),
+        ("stream", json!(true)),
+        ("temprature", json!(0.5)),
+        ("service_tier", json!("flex")),
+        ("modalities", json!(["text", "audio"])),
+    ] {
+        for (path, mut body) in bodies() {
+            body[field] = value.clone();
+            assert_refused(&app, path, &body, field).await;
+        }
+    }
+}
+
+/// The rows of a table in the Lean model. There a value stands with its kind in front, `.int 5` or
+/// `.obj [("a", .str "b")]`.
+fn lean_rows<T: serde::de::DeserializeOwned>(name: &str) -> Vec<T> {
+    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/RequestFields.lean");
+    let mut lean = LEAN.to_string();
+    for (kind, json) in [
+        (".obj []", r#"["obj"]"#),
+        (".obj [", r#"["obj", "#),
+        (".null", "null"),
+        (".arr ", ""),
+        (".str ", ""),
+        (".bool ", ""),
+        (".int ", ""),
+        (".num ", ""),
+        ("negInt ", "-"),
+        ("neg ", "-"),
+    ] {
+        lean = lean.replace(kind, json);
+    }
+    crate::commands::lean_cases::rows(&lean, name)
+}
+
+/// A name, values it takes, and values it does not.
+fn lean_field_cases() -> Vec<(String, Vec<Value>, Vec<Value>)> {
+    let rows: Vec<(String, Vec<Value>, Vec<Value>)> = lean_rows("cases");
+    let values = |list: Vec<Value>| list.into_iter().map(objects).collect();
+    rows.into_iter()
+        .map(|(name, taken, refused)| (name, values(taken), values(refused)))
+        .collect()
+}
+
+/// `["obj", ["a", 1]]` is the object `{"a": 1}`.
+fn objects(value: Value) -> Value {
+    let Value::Array(list) = value else {
+        return value;
+    };
+    if list.first() != Some(&json!("obj")) {
+        return list.into_iter().map(objects).collect();
+    }
+    let field = |pair: &Value| {
+        let name = pair[0].as_str().expect("a name").to_string();
+        (name, objects(pair[1].clone()))
+    };
+    Value::Object(list[1..].iter().map(field).collect())
+}
+
+/// The names `qwen4_obeys` has a rule for, read out of its source.
+fn names_in_the_source() -> std::collections::BTreeSet<String> {
+    const SOURCE: &str = include_str!("serve/handler_qwen4.rs");
+    let rules = SOURCE.split("\nfn qwen4_obeys(").nth(1);
+    let rules = rules.and_then(|rest| rest.split("match field {").nth(1));
+    let rules = rules.and_then(|rest| rest.split("\n        _ => ").next());
+    let lines = rules.expect("the rules").lines().map(str::trim_start);
+    lines
+        .filter(|line| line.starts_with(['"', '|']))
+        .filter_map(|line| line.split("=>").next())
+        .flat_map(|names| names.split('"').skip(1).step_by(2))
+        .map(String::from)
+        .collect()
+}
+
+/// FALSIFY-QWEN4-LIMIT-8079: the token limit of a chat, and the role each message is given to the
+/// template with, are those of the Lean model. `/v1/completions` reads `max_tokens` alone.
+#[tokio::test]
+async fn falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let roles = "{% for m in messages %}{{ m.role }}{% endfor %}";
+    let path = write_model(dir.path(), Some(roles), Ends::Never);
+    let session = crate::commands::qwen4_run::Qwen4CpuSession::open(&path).expect("session opens");
+    for (role, read) in lean_rows::<(String, String)>("roleCases") {
+        let body = json!({"messages": [{"role": role, "content": "Hi"}]});
+        let (text, _) = qwen4_chat_prompt(&session, &body).expect("prompt");
+        assert_eq!(text, read, "{role}");
+    }
+    let plain = tempfile::tempdir().expect("tempdir");
+    let app = router(plain.path(), None, Ends::Never);
+    for (tokens, completion, limit) in lean_rows::<(Value, Value, usize)>("limitCases") {
+        let body = json!({"messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": tokens, "max_completion_tokens": completion});
+        let (_, found) = qwen4_chat_prompt(&session, &body).expect("prompt");
+        assert_eq!(found, limit, "{tokens} and {completion}");
+        if completion.is_null() {
+            let body = json!({"prompt": "Hi", "max_tokens": tokens});
+            let (status, reply) = send(&app, "POST", "/v1/completions", &body).await;
+            assert_eq!(status, 200, "{tokens}: {reply}");
+            assert_eq!(reply["usage"]["completion_tokens"], limit, "{tokens}");
+        }
+    }
+}
+
+/// FALSIFY-QWEN4-FIELDS-8079: the server takes and refuses what the Lean model does. Asked on the
+/// route that reads `prompt` alone, so that every name goes through the table.
+#[tokio::test]
+async fn falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), None, Ends::AtZ);
+    let table = lean_field_cases();
+    assert_eq!(table.len(), 34, "a row for each name");
+    let names = table.iter().map(|row| row.0.clone()).collect();
+    assert_eq!(names_in_the_source(), names, "a name only one of them has");
+    for (name, taken, refused) in &table {
+        for value in taken {
+            assert_table_row(&app, name, value, false).await;
+        }
+        for value in refused {
+            assert_table_row(&app, name, value, true).await;
+        }
+    }
+    // `true` passes the table and is refused by the check for streaming.
+    assert_table_row(&app, "stream", &json!(true), true).await;
+    for value in [json!(4), json!(0), json!(false), json!(""), json!([])] {
+        assert_table_row(&app, "beam_width", &value, true).await;
+    }
+    assert_table_row(&app, "beam_width", &Value::Null, false).await;
+}
+
+/// The field is accepted, or refused with an error that names it.
+async fn assert_table_row(app: &axum::Router, name: &str, value: &Value, refused: bool) {
+    let mut body = json!({"prompt": "Hi", "max_tokens": 1});
+    body[name] = value.clone();
+    let (status, reply) = send(app, "POST", "/v1/completions", &body).await;
+    let error = reply["error"].as_str().unwrap_or_default();
+    let named = error.contains(&format!("`{name}`"));
+    assert_eq!(status != 200, refused, "{name}: {value}: {reply}");
+    assert_eq!(named, refused, "{name}: {value}: {reply}");
+}
+
+/// What asks for nothing the server does not do is accepted: client libraries send it.
+#[tokio::test]
+async fn a_default_that_changes_nothing_is_accepted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let defaults = json!({"temperature": 0, "top_p": 1, "top_k": 1, "n": 1, "best_of": 1,
+        "stream": false, "stream_options": {"include_usage": true}, "user": "u", "stop": [],
+        "tools": [], "tool_choice": "none", "response_format": {"type": "text"},
+        "logit_bias": {}, "logprobs": false, "ignore_eos": false, "echo": false,
+        "repeat_penalty": 1.0, "repeat_last_n": 8, "presence_penalty": 0,
+        "frequency_penalty": 0, "min_p": 0, "max_tokens": 4, "seed": null, "store": false,
+        "functions": [], "function_call": "none", "top_logprobs": 0, "metadata": {"run": "1"},
+        "service_tier": "auto", "modalities": ["text"], "parallel_tool_calls": true,
+        "prompt_cache_key": "k"});
+    let others = json!({"parallel_tool_calls": false, "metadata": {}, "service_tier": "default",
+        "user": 5, "seed": -1, "max_tokens": -1, "repeat_last_n": -1, "stream": null,
+        "n": null, "stop": null});
+    for (path, body) in bodies() {
+        let (status, bare) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 200, "{path}: {bare}");
+        for fields in [&defaults, &others] {
+            let mut full = body.clone();
+            let fields = fields.as_object().expect("an object").clone();
+            full.as_object_mut().expect("an object").extend(fields);
+            let (status, reply) = send(&app, "POST", path, &full).await;
+            assert_eq!(status, 200, "{path}: {reply}");
+            assert_eq!(reply["choices"], bare["choices"], "{path}");
+        }
+    }
+}
+
+/// In an earlier message only `role` and `content` reach the chat template.
+#[tokio::test]
+async fn each_other_field_of_a_message_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (field, value) in [
+        ("function_call", json!({"name": "now", "arguments": "{}"})),
+        ("tool_call_id", json!("c")),
+        ("refusal", json!("no")),
+        ("audio", json!({"id": "a"})),
+    ] {
+        let mut message = json!({"role": "assistant", "content": "4"});
+        message[field] = value;
+        let body = json!({"messages": [message]});
+        let named = format!("messages[].{field}");
+        assert_refused(&app, "/v1/chat/completions", &body, &named).await;
+    }
+    // Empty ones, as a client library echoes them back, are accepted.
+    let echoed = json!({"messages": [{"role": "assistant", "content": "4", "refusal": null,
+        "function_call": null, "tool_calls": [], "reasoning_content": ""},
+        {"role": "user", "content": "Hi", "name": "ann"}]});
+    let (status, reply) = chat(&app, echoed).await;
+    assert_eq!(status, 200, "{reply}");
+}
+
+/// The rule of the APR server: the listed name, `apr` or none.
+#[tokio::test]
+async fn a_model_this_server_does_not_serve_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (path, mut body) in bodies() {
+        body["model"] = json!(5);
+        let (status, reply) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 400, "{path}: {reply}");
+        let why = reply["error"].as_str().unwrap_or_default();
+        assert!(why.contains("`model` must be a string"), "{path}: {reply}");
+        body["model"] = json!("gpt-4");
+        let (status, reply) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 404, "{path}: {reply}");
+        assert_eq!(reply["error"]["code"], "model_not_found", "{reply}");
+        for served in ["q4", "apr"] {
+            body["model"] = json!(served);
+            let (status, reply) = send(&app, "POST", path, &body).await;
+            assert_eq!(status, 200, "{path} {served}: {reply}");
+        }
+    }
+}
+
+/// An unreadable budget is the caller's mistake, not a field that is not built.
+#[tokio::test]
+async fn an_unreadable_max_tokens_is_refused_not_replaced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (path, mut body) in bodies() {
+        body["max_tokens"] = json!("four");
+        let (status, reply) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 400, "{path}: {reply}");
+        let why = reply["error"].as_str().unwrap_or_default();
+        assert!(why.contains("`max_tokens`"), "{path}: {reply}");
+    }
+}
+
+/// A template that sends the message as typed, so both routes give the model the same two tokens.
+const AS_TYPED: &str = "{% for m in messages %}{{ m.content }}{% endfor %}";
+
+/// What apr 0.82.0 answers to "Hi" on the file with no end mark: the greedy tokens 4, 11, 9, 7.
+const TODAY: &str = "</think>\u{6}\u{4}\u{2}";
+
+/// The text of the answer to "Hi", with the given fields added.
+async fn answer_to_hi(app: &axum::Router, chat_route: bool, extra: &Value) -> Value {
+    let (path, mut body) = bodies()[usize::from(chat_route)].clone();
+    body["max_tokens"] = json!(4);
+    let fields = extra.as_object().expect("an object").clone();
+    body.as_object_mut().expect("an object").extend(fields);
+    let (status, reply) = send(app, "POST", path, &body).await;
+    assert_eq!(status, 200, "{path} {body}: {reply}");
+    reply["choices"][0]["text"].clone()
+}
+
+#[tokio::test]
+async fn temperature_zero_is_byte_equal_to_the_greedy_answer_of_today() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(AS_TYPED), Ends::Never);
+    for fields in [
+        json!({}),
+        json!({"temperature": 0}),
+        json!({"temperature": 0, "seed": 7, "top_p": 0.5, "top_k": 5}),
+    ] {
+        for chat_route in [false, true] {
+            assert_eq!(
+                answer_to_hi(&app, chat_route, &fields).await,
+                TODAY,
+                "{fields}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn temperature_top_k_top_p_and_seed_reach_the_server_decoder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(AS_TYPED), Ends::Never);
+    let seed_one = json!({"temperature": 100, "top_k": 0, "seed": 1});
+    let seed_two = json!({"temperature": 100, "top_k": 0, "seed": 2});
+    for chat_route in [false, true] {
+        let one = answer_to_hi(&app, chat_route, &seed_one).await;
+        assert_ne!(one, TODAY, "temperature, chat {chat_route}");
+        assert_eq!(
+            one,
+            answer_to_hi(&app, chat_route, &seed_one).await,
+            "one seed"
+        );
+        assert_ne!(one, answer_to_hi(&app, chat_route, &seed_two).await, "seed");
+        for narrow in [
+            json!({"temperature": 100, "top_k": 1}),
+            json!({"temperature": 100, "top_p": 0.000_001}),
+        ] {
+            assert_eq!(
+                answer_to_hi(&app, chat_route, &narrow).await,
+                TODAY,
+                "{narrow}"
+            );
+        }
+    }
+}
+
+/// Without `top_k` the draw is among the 40 likeliest tokens, and without `seed`, or with -1, it
+/// is that of seed 42.
+#[tokio::test]
+async fn the_server_draws_with_top_k_40_and_seed_42_unless_told() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(AS_TYPED), Ends::Never);
+    let told = json!({"temperature": 100, "top_k": 40, "seed": 42});
+    for chat_route in [false, true] {
+        let told = answer_to_hi(&app, chat_route, &told).await;
+        for (fields, same) in [
+            (json!({"temperature": 100}), true),
+            (json!({"temperature": 100, "top_k": null, "seed": -1}), true),
+            (json!({"temperature": 100, "top_k": 0}), false),
+            (json!({"temperature": 100, "seed": 0}), false),
+        ] {
+            let drawn = answer_to_hi(&app, chat_route, &fields).await;
+            assert_eq!(drawn == told, same, "{fields}: {drawn}, {told}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sampling_value_that_cannot_be_used_is_refused_by_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    for (field, value) in [
+        ("temperature", json!(-1)),
+        ("temperature", json!("hot")),
+        ("top_p", json!(5)),
+        ("top_k", json!(-1)),
+        ("seed", json!(1.5)),
+        ("seed", json!(-2)),
+        ("max_tokens", json!(-2)),
+    ] {
+        for (path, mut body) in bodies() {
+            body[field] = value.clone();
+            let (status, reply) = send(&app, "POST", path, &body).await;
+            assert_eq!(status, 400, "{path} {body}: {reply}");
+            let why = reply["error"].as_str().unwrap_or_default();
+            assert!(why.contains(&format!("`{field}`")), "{path}: {reply}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_answer_says_what_it_is_and_which_model_gave_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = router(dir.path(), Some(AS_TYPED), Ends::Never);
+    let kinds = [
+        ("cmpl-", "text_completion"),
+        ("chatcmpl-", "chat.completion"),
+    ];
+    for ((path, body), (id, object)) in bodies().into_iter().zip(kinds) {
+        let (status, reply) = send(&app, "POST", path, &body).await;
+        assert_eq!(status, 200, "{reply}");
+        let said = reply["id"].as_str().unwrap_or_default();
+        assert!(said.starts_with(id), "{reply}");
+        assert_eq!(reply["object"], object, "{reply}");
+        assert_eq!(reply["model"], "q4", "{reply}");
+        assert!(reply["created"].as_i64() > Some(0), "{reply}");
     }
 }

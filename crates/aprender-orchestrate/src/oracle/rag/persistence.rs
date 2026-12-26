@@ -135,6 +135,12 @@ pub enum PersistenceError {
 pub struct RagPersistence {
     /// Cache path
     cache_path: PathBuf,
+    /// Flush each prepared file to disk before any rename. Always true outside unit tests.
+    ///
+    /// It must stay on in production. `load_fingerprints_only` trusts `fingerprints.json`, which
+    /// has no checksum. If a power loss kept that file and tore `index.json`, the index would be
+    /// reported as current while `load` rejects it, and only a forced rebuild would repair it.
+    flush_before_rename: bool,
 }
 
 impl RagPersistence {
@@ -142,12 +148,20 @@ impl RagPersistence {
     ///
     /// Default path: `~/.cache/batuta/rag/`
     pub fn new() -> Self {
-        Self { cache_path: Self::default_cache_path() }
+        Self::with_path(Self::default_cache_path())
     }
 
     /// Create persistence manager with custom cache path
     pub fn with_path(path: PathBuf) -> Self {
-        Self { cache_path: path }
+        Self { cache_path: path, flush_before_rename: true }
+    }
+
+    /// Skip only the flush, which no test can observe and which dominates a small save on a busy
+    /// disk. The files, their order and the renames stay the same.
+    #[cfg(test)]
+    fn without_flush(mut self) -> Self {
+        self.flush_before_rename = false;
+        self
     }
 
     /// Get default cache path
@@ -393,7 +407,9 @@ impl RagPersistence {
 
         let mut file = fs::File::create(&tmp_path)?;
         file.write_all(data)?;
-        file.sync_all()?;
+        if self.flush_before_rename {
+            file.sync_all()?;
+        }
 
         Ok(())
     }

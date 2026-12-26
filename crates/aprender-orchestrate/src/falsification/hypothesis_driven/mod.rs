@@ -34,6 +34,7 @@ pub use hdd_scientific::{
 
 /// Evaluate all Hypothesis-Driven Development checks.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = crate::falsification::helpers::enter_scan_cache();
     vec![
         check_hypothesis_statement(project_path),
         check_baseline_comparison(project_path),

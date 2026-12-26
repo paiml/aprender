@@ -5,6 +5,11 @@ use crate::Tensor;
 /// Trait for optimization algorithms
 pub trait Optimizer {
     /// Perform a single optimization step
+    ///
+    /// # Panics
+    ///
+    /// `SGD`, `Adam` and `AdamW` panic if a gradient does not have the length of its parameter.
+    /// Tensors under 16 elements used to broadcast a length-1 gradient or parameter instead.
     fn step(&mut self, params: &mut [Tensor]);
 
     /// Perform optimization step on referenced parameters

@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use provable_contracts::binding::BindingRegistry;
 use provable_contracts::query::ContractIndex;
-use provable_contracts::schema::parse_contract;
+use provable_contracts::schema::{parse_contract, Contract};
 use provable_contracts::scoring;
 use provable_contracts::scoring::drift;
 use provable_contracts::scoring::pvscore_10dim;
@@ -92,11 +92,7 @@ fn run_single(
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    clippy::cast_precision_loss
-)]
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
 fn run_directory(
     dir: &Path,
     binding: Option<&BindingRegistry>,
@@ -112,24 +108,7 @@ fn run_directory(
     collect_yaml_files(dir, &mut yaml_paths);
     yaml_paths.sort();
 
-    let mut scores = Vec::new();
-    let mut parsed = Vec::new();
-    for path in &yaml_paths {
-        let Ok(contract) = parse_contract(path) else {
-            continue;
-        };
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("unknown");
-        scores.push(scoring::score_contract_weighted(
-            &contract, binding, stem, weights,
-        ));
-        if binding.is_some() {
-            let file_name = path.file_name().and_then(|s| s.to_str());
-            parsed.push((file_name.unwrap_or("unknown").to_string(), contract));
-        }
-    }
+    let (scores, parsed) = score_contracts(&yaml_paths, binding, weights);
 
     let mean: f64 = if scores.is_empty() {
         0.0
@@ -150,60 +129,8 @@ fn run_directory(
 
     // Codebase scoring if binding is provided
     if let Some(binding) = binding {
-        let refs: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
-
-        // Build pagerank from contract index for impact-weighted gap analysis
-        let pagerank = ContractIndex::from_directory(dir).ok().map(|idx| {
-            idx.entries
-                .iter()
-                .filter_map(|e| idx.cached_pagerank(&e.stem).map(|s| (e.stem.clone(), s)))
-                .collect::<std::collections::HashMap<String, f64>>()
-        });
-
-        // CD5: Detect stale contracts via git timestamps
-        let drift_score = binding_path.map(|bp| {
-            let bound_stems: HashSet<&str> = binding
-                .bindings
-                .iter()
-                .map(|b| b.contract.as_str())
-                .collect();
-            let stale = drift::detect_stale_contracts(dir, bp, &bound_stems);
-            drift::compute_drift(stale.len(), bound_stems.len())
-        });
-
-        let codebase = scoring::score_codebase_full(&refs, binding, pagerank.as_ref(), drift_score);
-
-        match format {
-            "json" => {
-                let output = obj([("codebase", serde_json::to_value(&codebase)?)]);
-                println!("{}", serde_json::to_string_pretty(&output)?);
-            }
-            "markdown" => {
-                let p = |v: Option<f64>| {
-                    v.map_or_else(|| "not measured".into(), |x| format!("{:.0}%", x * 100.0))
-                };
-                let d =
-                    |v: Option<f64>| v.map_or_else(|| "not measured".into(), |x| format!("{x:.2}"));
-                println!("\n## Codebase Score\n");
-                println!("| Dimension | Value |");
-                println!("|-----------|-------|");
-                println!("| Coverage | {} |", p(codebase.contract_coverage));
-                println!("| Binding | {} |", p(codebase.binding_completeness));
-                println!(
-                    "| Mean Score | {} |",
-                    codebase
-                        .mean_contract_score
-                        .map_or_else(|| "not measured".to_string(), |v| format!("{v:.2}"))
-                );
-                println!("| Proof Depth | {} |", d(codebase.proof_depth_dist));
-                println!("| Drift | {} |", d(codebase.drift));
-                println!(
-                    "\n**Composite:** {:.2} (Grade {})",
-                    codebase.composite, codebase.grade
-                );
-            }
-            _ => println!("\n{codebase}"),
-        }
+        let codebase = score_codebase(dir, binding, binding_path, &parsed);
+        print_codebase_score(&codebase, format)?;
 
         if pvscore {
             print!("{}", format_pvscore(&codebase));
@@ -216,6 +143,103 @@ fn run_directory(
         }
     }
 
+    Ok(())
+}
+
+/// Score every file that parses as a contract, in the order given.
+///
+/// With a binding the contracts come back too, as `(file name, contract)`: the codebase score reads
+/// all of them again, and a second parse of the directory gave the same contracts.
+fn score_contracts(
+    yaml_paths: &[std::path::PathBuf],
+    binding: Option<&BindingRegistry>,
+    weights: &ScoringWeights,
+) -> (Vec<ContractScore>, Vec<(String, Contract)>) {
+    let mut scores = Vec::new();
+    let mut parsed = Vec::new();
+    for path in yaml_paths {
+        let Ok(contract) = parse_contract(path) else {
+            continue;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown");
+        scores.push(scoring::score_contract_weighted(
+            &contract, binding, stem, weights,
+        ));
+        if binding.is_some() {
+            let file_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_string();
+            parsed.push((file_name, contract));
+        }
+    }
+    (scores, parsed)
+}
+
+/// The codebase score over the contracts of `dir`, given as `(file name, contract)`.
+fn score_codebase(
+    dir: &Path,
+    binding: &BindingRegistry,
+    binding_path: Option<&Path>,
+    parsed: &[(String, Contract)],
+) -> CodebaseScore {
+    let refs: Vec<_> = parsed.iter().map(|(s, c)| (s.clone(), c)).collect();
+
+    // Build pagerank from contract index for impact-weighted gap analysis
+    let pagerank = ContractIndex::from_directory(dir).ok().map(|idx| {
+        idx.entries
+            .iter()
+            .filter_map(|e| idx.cached_pagerank(&e.stem).map(|s| (e.stem.clone(), s)))
+            .collect::<HashMap<String, f64>>()
+    });
+
+    // CD5: Detect stale contracts via git timestamps
+    let drift_score = binding_path.map(|bp| {
+        let bound_stems: HashSet<&str> = binding
+            .bindings
+            .iter()
+            .map(|b| b.contract.as_str())
+            .collect();
+        let stale = drift::detect_stale_contracts(dir, bp, &bound_stems);
+        drift::compute_drift(stale.len(), bound_stems.len())
+    });
+
+    scoring::score_codebase_full(&refs, binding, pagerank.as_ref(), drift_score)
+}
+
+fn print_codebase_score(
+    codebase: &CodebaseScore,
+    format: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match format {
+        "json" => {
+            let output = obj([("codebase", serde_json::to_value(codebase)?)]);
+            println!("{}", serde_json::to_string_pretty(&output)?);
+        }
+        "markdown" => {
+            let p = |v: Option<f64>| {
+                v.map_or_else(|| "not measured".into(), |x| format!("{:.0}%", x * 100.0))
+            };
+            let d = |v: Option<f64>| v.map_or_else(|| "not measured".into(), |x| format!("{x:.2}"));
+            println!("\n## Codebase Score\n");
+            println!("| Dimension | Value |");
+            println!("|-----------|-------|");
+            println!("| Coverage | {} |", p(codebase.contract_coverage));
+            println!("| Binding | {} |", p(codebase.binding_completeness));
+            println!("| Mean Score | {} |", d(codebase.mean_contract_score));
+            println!("| Proof Depth | {} |", d(codebase.proof_depth_dist));
+            println!("| Drift | {} |", d(codebase.drift));
+            println!(
+                "\n**Composite:** {:.2} (Grade {})",
+                codebase.composite, codebase.grade
+            );
+        }
+        _ => println!("\n{codebase}"),
+    }
     Ok(())
 }
 
@@ -437,6 +461,49 @@ fn collect_yaml_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The contracts handed to the codebase score are the ones a second parse of the same files
+    /// would give, under the same names, and none are kept when no binding asks for them.
+    #[test]
+    fn score_contracts_keeps_what_the_codebase_score_would_parse_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, text) in [
+            ("a-v1.yaml", "metadata: {version: \"1\", description: a}\n"),
+            ("b-v1.yaml", "not: a contract\n"),
+            ("c-v1.yaml", "metadata: {version: \"2\", description: c}\n"),
+        ] {
+            std::fs::write(dir.path().join(name), text).expect("write fixture");
+        }
+        let mut paths = Vec::new();
+        collect_yaml_files(dir.path(), &mut paths);
+        paths.sort();
+        let weights = ScoringWeights::default();
+        let binding = BindingRegistry {
+            version: "1.0.0".into(),
+            target_crate: "t".into(),
+            critical_path: Vec::new(),
+            bindings: Vec::new(),
+        };
+
+        let (scores, parsed) = score_contracts(&paths, Some(&binding), &weights);
+        let (unbound_scores, unbound) = score_contracts(&paths, None, &weights);
+        let again: Vec<(String, String)> = paths
+            .iter()
+            .filter_map(|p| {
+                let name = p.file_name()?.to_str()?.to_string();
+                Some((name, format!("{:?}", parse_contract(p).ok()?)))
+            })
+            .collect();
+        let kept: Vec<(String, String)> = parsed
+            .iter()
+            .map(|(name, c)| (name.clone(), format!("{c:?}")))
+            .collect();
+        assert_eq!(kept, again);
+        assert_eq!(kept.len(), 2, "b-v1.yaml is not a contract");
+        assert_eq!(scores.len(), 2);
+        assert_eq!(unbound_scores.len(), 2);
+        assert!(unbound.is_empty());
+    }
 
     #[test]
     fn pvscore_output_reports_unmeasured_dimensions_and_measured_zero() {

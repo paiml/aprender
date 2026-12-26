@@ -107,6 +107,92 @@ equations:
     formula: 'what get gives in each row of the table: entries, key, default'
     domain: 21 rows in DictGet.lean; the Rust test reads them too
     lean_theorem: ProvableContracts.Inference.DictGet.cases_hold
+  qwen4_unknown_field:
+    formula: 'a field with a value other than null, which neither the route nor the table names, is refused'
+    domain: any body, any value; the table is the one of RequestFields.lean, 34 names
+    lean_theorem: ProvableContracts.RequestFields.unknown_field_is_refused
+  qwen4_names_that_always_pass:
+    formula: 'the names that pass with every value: user, stream_options, repeat_last_n, stream'
+    domain: |
+      the table alone. `stream` has a refusal of its own behind it, stream_options belongs to it,
+      and repeat_last_n is the window of a penalty that is refused unless it is 1
+    lean_theorem: ProvableContracts.RequestFields.names_that_always_pass
+  qwen4_penalties_ask_nothing:
+    formula: |
+      in a body that passes, logit_bias is empty and adjust(x) = x for every logit x: repeat_penalty,
+      repetition_penalty, frequency_penalty and presence_penalty change nothing
+    domain: any window and any number of repeats
+    lean_theorem: ProvableContracts.RequestFields.nothing_is_dropped
+  qwen4_min_p_keeps_all:
+    formula: 'in a body that passes, min_p * p_max <= p for every token'
+    domain: 'p >= 0'
+    lean_theorem: ProvableContracts.RequestFields.min_p_keeps_all
+  qwen4_sampler_values:
+    formula: 'a temperature that passes is in [0, f32::MAX], a top_p in [0, 1]'
+    domain: any body that passes
+    lean_theorem: ProvableContracts.RequestFields.sampler_values
+  qwen4_counts_are_whole:
+    formula: '1.0 is refused for max_tokens, top_k, seed, top_logprobs, n and best_of'
+    domain: a number that is not written as a whole number that fits 64 bits
+    lean_theorem: ProvableContracts.RequestFields.counts_are_whole
+  qwen4_field_cases:
+    formula: 'for each of the 34 names of the table: values that pass, and values that do not'
+    domain: 34 rows in RequestFields.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.RequestFields.cases_hold
+  qwen4_field_cases_are_complete:
+    formula: 'the rows have the names of the table, in its order'
+    domain: a name added to the table alone turns this red, one added to the server alone the Rust test
+    lean_theorem: ProvableContracts.RequestFields.cases_are_complete
+  qwen4_field_names:
+    formula: 'the names written in the theorems above are those of the table'
+    domain: the eight sampler names, the four that always pass, the six that take whole numbers only
+    lean_theorem: ProvableContracts.RequestFields.the_names
+  qwen4_token_limit:
+    formula: |
+      a chat answers at most max_tokens and at most max_completion_tokens tokens, where they are
+      whole numbers; the limit is one of them, and 32 if neither is
+    domain: null and -1 count as not set; other values are refused before
+    lean_theorem: ProvableContracts.RequestFields.limit_keeps_to_both
+  qwen4_token_limit_cases:
+    formula: 'the limit for each row of max_tokens and max_completion_tokens'
+    domain: 14 rows in RequestFields.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.RequestFields.limit_cases_hold
+  qwen4_roles:
+    formula: 'read(a) = read(b) exactly when a = b or both are system or developer'
+    domain: any two role names of a request
+    lean_theorem: ProvableContracts.RequestFields.roles_stay_apart
+  qwen4_role_cases:
+    formula: 'the role the template reads for each role of a request'
+    domain: 6 rows in RequestFields.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.RequestFields.role_cases_hold
+  qwen4_chat_history:
+    formula: |
+      the history after any lines = the messages of the pairs (question, answer) that were kept
+      since the last /clear, in order
+    domain: |
+      any lines and any model. A question is sent with the system text, the history and itself; it is
+      kept if that gives an answer
+    lean_theorem: ProvableContracts.ChatHistory.history_is_the_kept_pairs
+  qwen4_chat_lost_turn:
+    formula: 'no answer: system text and history are as before the turn'
+    domain: the decode failed, or the reply ended inside its thinking
+    lean_theorem: ProvableContracts.ChatHistory.lost_turn_changes_nothing
+  qwen4_chat_answer:
+    formula: 'reply = thought ++ mark ++ line ends ++ answer, and no mark begins inside the thought'
+    domain: thinking on; the answer does not begin with a line end
+    lean_theorem: ProvableContracts.ChatHistory.kept_answer
+  qwen4_chat_no_answer:
+    formula: 'no mark in the reply: no answer'
+    domain: thinking on
+    lean_theorem: ProvableContracts.ChatHistory.no_mark_no_answer
+  qwen4_chat_answer_cases:
+    formula: 'the answer in each row of the table: thinking on or off, the reply'
+    domain: 9 rows in ChatHistory.lean; the Rust test reads them too
+    lean_theorem: ProvableContracts.ChatHistory.answer_cases_hold
+  qwen4_chat_history_cases:
+    formula: 'the messages of the next turn in each row of the table: system text, lines typed'
+    domain: 9 rows in ChatHistory.lean, with a model that answers Z; the Rust test reads them too
+    lean_theorem: ProvableContracts.ChatHistory.talk_cases_hold
 
 proof_obligations:
   - id: ASOC-INV-001
@@ -556,6 +642,29 @@ proof_obligations:
       TEMPLATE-DICT-GET (#8079): dict.get in a chat template gives the value under the key, a
       stored none included; for a missing key the default, or none, never undefined.
     applies_to: template_dict_get
+  - id: ASOC-INV-026
+    type: invariant
+    property: >
+      QWEN4-OBEYED-OR-REFUSED (#8079): every field of a body to a Qwen4 server is read by the
+      route, null, or has a value the table takes; every other field is refused by name. That the
+      values the table takes for the other names (store, tools and so on) ask for nothing is the
+      reason given beside each in the code, not a proof. The fields of a message have their own
+      check and are not part of it.
+    applies_to: qwen4_unknown_field
+  - id: ASOC-INV-027
+    type: invariant
+    property: >
+      QWEN4-CHAT-LIMIT-AND-ROLES (#8079): a chat to a Qwen4 server answers no more tokens than each
+      limit it names allows; a limit that is null or -1 is not set. The role developer is read as
+      system, and no other two roles are taken for one another.
+    applies_to: qwen4_token_limit
+  - id: ASOC-INV-028
+    type: invariant
+    property: >
+      QWEN4-CHAT-HISTORY (#8079): a turn of apr chat on a Qwen4 file is sent the system text, every
+      kept pair of question and answer since the last /clear, in order, and the question. A turn
+      without an answer leaves no trace.
+    applies_to: qwen4_chat_history
 
 falsification_tests:
   - id: FALSIFY-STOP-TRUNCATE-754
@@ -890,10 +999,10 @@ falsification_tests:
     if_fails: 'OpenAI SDK >= 1.40 clients lose their generation cap (the unknown key is ignored) and generation runs to the server default.'
   - id: FALSIFY-QWEN4-CHAT-8079
     name: every_message_is_sent_and_the_reason_for_the_end_is_true
-    prediction: 'On the router `apr serve run` builds for a small qwen4exp GGUF: /v1/chat/completions sends every message through the chat template in the file (46, 143 and 96 prompt tokens, read off the golden renderings) and obeys the thinking switch; finish_reason is "length" when the budget cut the answer and "stop" at an end mark; /v1/models lists the model; "stream": true, tool calls and reasoning in earlier messages are refused by name with 501; a file without a chat template refuses a chat request and still completes a prompt.'
+    prediction: 'On the router `apr serve run` builds for a small qwen4exp GGUF: /v1/chat/completions sends every message through the chat template in the file (46, 143 and 96 prompt tokens, read off the golden renderings) and obeys the thinking switch; finish_reason is "length" when the budget cut the answer and "stop" at an end mark; /v1/models lists the model; "stream": true and every other field it does not act on are refused by name with 501, unless the value changes nothing; a file without a chat template refuses a chat request and still completes a prompt.'
     test_harness: 'cargo test -p apr-cli --lib qwen4_run::tests::serve'
     expected_output: "test result: ok"
-    if_fails: 'A Qwen4 server answers from the last message only, calls a cut answer "stop", or ignores "stream" or an earlier tool call.'
+    if_fails: 'A Qwen4 server answers from the last message only, calls a cut answer "stop", or drops a field without a word.'
   - id: FALSIFY-QWEN4-PROMPT-8079
     name: every_message_is_in_the_prompt
     prediction: 'For every conversation of up to two messages out of fifteen, and 400 longer ones, the template of a public Qwen4 GGUF gives the prompt of the Lean model (Inference/Qwen4Messages.lean), and the messages read back from it are the ones sent. A role the template does not know is an error.'
@@ -918,3 +1027,21 @@ falsification_tests:
     test: 'cargo test -p aprender-serve --lib falsify_template_get_8079_dict_get_is_that_of_the_lean_model'
     expected_output: "test result: ok"
     if_fails: 'A template of a model file reads a missing or empty field of a message as another value than Python does, and the prompt changes.'
+  - id: FALSIFY-QWEN4-FIELDS-8079
+    name: the_table_of_the_lean_model_is_the_one_of_the_server
+    prediction: 'For each of the 34 rows of the table of cases in the Lean file (Inference/RequestFields.lean), where they are proved for the model, the router of a small qwen4exp GGUF answers a value the model takes with 200 and one it does not take with an error that names the field; "stream": true is refused by a check of its own. A name that is not in the table is refused, whatever its value, and the names in the source of qwen4_obeys are those of the table.'
+    test: 'cargo test -p apr-cli --lib falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model'
+    expected_output: "test result: ok"
+    if_fails: 'The server takes a value or a name the proof does not know, and drops it without a word, or the table has a name the proof has not.'
+  - id: FALSIFY-QWEN4-LIMIT-8079
+    name: limits_and_roles_are_those_of_the_lean_model
+    prediction: 'For the 14 rows of limits and the 6 rows of roles in the Lean file (Inference/RequestFields.lean), where they are proved for the model, the chat route of a Qwen4 server gives the token limit and the role of the row; /v1/completions, which reads max_tokens alone, answers that many tokens.'
+    test: 'cargo test -p apr-cli --lib falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model'
+    expected_output: "test result: ok"
+    if_fails: 'A chat runs past a limit it was given, stops short of it, or a message reaches the template in another role.'
+  - id: FALSIFY-CHAT-HISTORY-8079
+    name: the_history_and_the_answers_are_those_of_the_lean_table
+    prediction: 'For the 9 replies and the 9 conversations of the tables in the Lean file (Inference/ChatHistory.lean), where they are proved for the model, answer_part and Memory of chat_qwen4.rs give the answer and the messages of the next turn. A lost turn is decided in turn(), which the tests that type into the binary show (qwen4_chat_format).'
+    test: 'cargo test -p apr-cli --lib falsify_chat_history_8079'
+    expected_output: "test result: ok"
+    if_fails: 'A chat forgets a turn, keeps one after /clear, or sends the thinking of an earlier answer back.'

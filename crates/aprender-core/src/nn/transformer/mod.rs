@@ -228,6 +228,27 @@ impl MultiHeadAttention {
     /// Panics if `embed_dim` is not divisible by `num_heads`.
     #[must_use]
     pub fn new(embed_dim: usize, num_heads: usize) -> Self {
+        Self::with_projections(embed_dim, num_heads, Linear::new)
+    }
+
+    /// Create a Multi-Head Attention layer with zero projections that track no
+    /// gradient, for models that load every parameter from a checkpoint right
+    /// after construction. See [`Linear::zeroed`]; not for training.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `embed_dim` is not divisible by `num_heads`.
+    #[must_use]
+    pub(crate) fn zeroed(embed_dim: usize, num_heads: usize) -> Self {
+        Self::with_projections(embed_dim, num_heads, Linear::zeroed)
+    }
+
+    /// Shared constructor body: `make_linear(in, out)` builds each projection.
+    fn with_projections(
+        embed_dim: usize,
+        num_heads: usize,
+        make_linear: fn(usize, usize) -> Linear,
+    ) -> Self {
         assert!(
             embed_dim.is_multiple_of(num_heads),
             "embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})"
@@ -240,10 +261,10 @@ impl MultiHeadAttention {
             num_heads,
             head_dim,
             dropout_p: 0.0,
-            q_proj: Linear::new(embed_dim, embed_dim),
-            k_proj: Linear::new(embed_dim, embed_dim),
-            v_proj: Linear::new(embed_dim, embed_dim),
-            out_proj: Linear::new(embed_dim, embed_dim),
+            q_proj: make_linear(embed_dim, embed_dim),
+            k_proj: make_linear(embed_dim, embed_dim),
+            v_proj: make_linear(embed_dim, embed_dim),
+            out_proj: make_linear(embed_dim, embed_dim),
             attention_dropout_masks: None,
             training: true,
         }

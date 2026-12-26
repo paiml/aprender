@@ -390,10 +390,30 @@ fn compute_class_with(
 /// bytes that were actually fed to the model loader.
 fn file_sha256(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
+    use std::io::Read;
     let mut f = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut f, &mut hasher).ok()?;
-    Some(format!("{:x}", hasher.finalize()))
+    let mut buf = vec![0u8; SHA256_CHUNK_BYTES];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => return Some(format!("{:x}", hasher.finalize())),
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Bytes hashed per read. `std::io::copy` hands the hasher 8 KiB at a time, and the calls
+/// around such small updates cost more than the hash itself in an unoptimised build.
+const SHA256_CHUNK_BYTES: usize = 1 << 20;
+
+/// [`file_sha256`] of the running executable, taken once per process: a file that replaces
+/// it on disk later is not the binary that ran the benchmark.
+fn current_exe_sha256() -> Option<&'static str> {
+    static SHA: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SHA.get_or_init(|| file_sha256(&std::env::current_exe().ok()?))
+        .as_deref()
 }
 
 /// PARITY-001 — the provenance block: which binary produced this receipt.
@@ -407,7 +427,7 @@ fn file_sha256(path: &Path) -> Option<String> {
 /// two binaries both printed 3.32.0 and only the commit differed.
 fn provenance_json(no_gpu: bool) -> serde_json::Value {
     let exe = std::env::current_exe().ok();
-    let binary_sha256 = exe.as_deref().and_then(file_sha256);
+    let binary_sha256 = current_exe_sha256();
     let mut features: Vec<&'static str> = Vec::new();
     if cfg!(feature = "inference") {
         features.push("inference");
@@ -1135,6 +1155,20 @@ mod parity_001_receipt_tests {
             "a missing model must yield no digest — never a placeholder"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file is hashed in chunks; the digest is still that of the whole.
+    #[test]
+    fn file_sha256_of_several_chunks_equals_the_digest_of_the_whole() {
+        use sha2::{Digest, Sha256};
+        let bytes: Vec<u8> = (0..2 * SHA256_CHUNK_BYTES + 4099)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let f = std::env::temp_dir().join(format!("apr_sha_chunks_{}.bin", std::process::id()));
+        std::fs::write(&f, &bytes).expect("write fixture");
+        let got = file_sha256(&f);
+        let _ = std::fs::remove_file(&f);
+        assert_eq!(got, Some(format!("{:x}", Sha256::digest(&bytes))));
     }
 }
 
