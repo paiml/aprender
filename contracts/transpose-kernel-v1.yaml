@@ -53,6 +53,29 @@ proof_obligations:
   formal: '|transpose_avx2(A) - transpose_scalar(A)| = 0 (bitwise exact)'
   tolerance: 0.0
   applies_to: simd
+  lean_theorem: ProvableContracts.Transpose.BlockedKernel.simd_eq_scalar
+  lean:
+    theorem: Transpose.BlockedKernel.simd_eq_scalar
+    module: ProvableContracts.Theorems.Transpose.BlockedKernel
+    status: proved
+    depends_on:
+    - Transpose.BlockedKernel.phases_transpose
+    - Transpose.BlockedKernel.mem_tiledBlocks
+    - Transpose.BlockedKernel.scalarPath_eq
+    - Transpose.BlockedKernel.simdPath_eq
+    mathlib_imports:
+    - Mathlib.Logic.ExistsUnique
+    - Mathlib.Tactic.IntervalCases
+    - Mathlib.Tactic.Ring
+    notes: >-
+      Both functions leave the same buffer at every position, for every shape, input and old content.
+      The values are of any type, so the equality is bitwise. The kernel is modelled register by
+      register. Covered are transpose_avx2 against transpose_scalar in
+      crates/aprender-contracts/src/kernels/transpose.rs, and transpose_avx2_impl (64 x 64 tiles, column
+      first for tall matrices) against transpose_scalar_impl in
+      crates/aprender-compute/src/blis/transpose.rs. Assumes: the slices have rows * cols values, which
+      the Rust functions check, and the CPU follows the lane rules of the four intrinsics. Not covered:
+      the parallel path for 1,000,000 values and more.
 - id: TPB2E0-INV-004
   type: invariant
   property: Element correctness
@@ -72,24 +95,29 @@ proof_obligations:
   formal: No element lost or duplicated — bijection on index pairs
   prose: true
   applies_to: all
-  # Not proved: the theorem says that no two index pairs collide; it does not say that every pair is reached.
+  lean_theorem: ProvableContracts.Transpose.BlockedKernel.every_element_once
   lean:
-    theorem: TensorTranspose.swapIdx_injective
-    module: ProvableContracts.TensorTranspose
-    status: wip
+    theorem: Transpose.BlockedKernel.every_element_once
+    module: ProvableContracts.Theorems.Transpose.BlockedKernel
+    status: proved
     depends_on:
-    - TensorTranspose.swapIdx_surjective
-    mathlib_imports: []
-    notes: Core-only (no Mathlib). The index swap (i,j)↦(j,i) is a bijection on
-      Nat×Nat — injective (no duplication) + surjective (no loss). Both proved in
-      Theorems/TensorTranspose/Roundtrip.lean
+    - Transpose.BlockedKernel.pos_unique
+    - Transpose.BlockedKernel.simdPath_eq
+    mathlib_imports:
+    - Mathlib.Logic.ExistsUnique
+    - Mathlib.Tactic.IntervalCases
+    - Mathlib.Tactic.Ring
+    notes: >-
+      Every index pair of the matrix has a place in A and one in B, every place of A and every place of
+      B belongs to exactly one pair, and transpose_avx2 moves the value of the pair from the one place
+      to the other. Not covered: the parallel path.
 verification_summary:
   total_obligations: 5
   l2_property_tested: 5
   l3_kani_proved: 2
-  l4_lean_proved: 3
-  l4_sorry_count: 1
-  l4_not_applicable: 1
+  l4_lean_proved: 5
+  l4_sorry_count: 0
+  l4_not_applicable: 0
 kernel_structure:
   phases:
   - name: outer_blocking
