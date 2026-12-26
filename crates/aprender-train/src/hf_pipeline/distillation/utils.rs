@@ -9,7 +9,7 @@ use ndarray::{Array1, Array2};
 pub(crate) fn softmax(logits: &Array1<f32>) -> Array1<f32> {
     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let exp: Array1<f32> = logits.mapv(|x| (x - max).exp());
-    let sum = exp.sum();
+    let sum = exp.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
     exp / sum
 }
 
@@ -17,7 +17,8 @@ pub(crate) fn softmax(logits: &Array1<f32>) -> Array1<f32> {
 pub(crate) fn log_softmax(logits: &Array1<f32>) -> Array1<f32> {
     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let shifted = logits.mapv(|x| x - max);
-    let log_sum_exp = shifted.mapv(f32::exp).sum().max(f32::MIN_POSITIVE).ln();
+    let sum = shifted.iter().map(|x| f64::from(x.exp())).sum::<f64>();
+    let log_sum_exp = (sum as f32).max(f32::MIN_POSITIVE).ln();
     shifted.mapv(|x| x - log_sum_exp)
 }
 

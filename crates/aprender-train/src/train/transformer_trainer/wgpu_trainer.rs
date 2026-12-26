@@ -689,7 +689,7 @@ impl WgpuTransformerTrainer {
         for si in 0..s as usize {
             let row = &logits[si * v as usize..(si + 1) * v as usize];
             let max_val = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let sum_exp: f32 = row.iter().map(|&x| (x - max_val).exp()).sum();
+            let sum_exp = row.iter().map(|&x| f64::from((x - max_val).exp())).sum::<f64>() as f32;
             let lse = max_val + sum_exp.ln();
             let t = target_ids[si] as usize;
             if t < v as usize {
@@ -972,7 +972,7 @@ impl WgpuTransformerTrainer {
         for i in 0..m as usize {
             let row = &logits[i * n as usize..(i + 1) * n as usize];
             let max_val = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let sum_exp: f32 = row.iter().map(|&x| (x - max_val).exp()).sum();
+            let sum_exp = row.iter().map(|&x| f64::from((x - max_val).exp())).sum::<f64>() as f32;
             let log_sum_exp = max_val + sum_exp.ln();
 
             let target = target_ids[i] as usize;

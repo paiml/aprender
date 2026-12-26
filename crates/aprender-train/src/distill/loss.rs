@@ -130,7 +130,7 @@ fn softmax_2d(x: &Array2<f32>) -> Array2<f32> {
         row.mapv_inplace(|v| (v - max_val).exp());
 
         // Normalize
-        let sum: f32 = row.sum();
+        let sum = row.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
         row.mapv_inplace(|v| v / sum);
     }
 

@@ -155,7 +155,7 @@ fn softmax_2d(x: &Array2<f32>) -> Array2<f32> {
     for mut row in result.axis_iter_mut(Axis(0)) {
         let max_val = row.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
         row.mapv_inplace(|v| (v - max_val).exp());
-        let sum: f32 = row.sum();
+        let sum = row.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
         row.mapv_inplace(|v| v / sum);
     }
 

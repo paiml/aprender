@@ -62,12 +62,12 @@ fn qsa_head_fwd(
         })
         .collect();
     let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum_e = 0.0_f32;
+    let mut sum_e = 0.0_f64;
     for l in &mut logits {
         *l = (*l - max_l).exp();
-        sum_e += *l;
+        sum_e += f64::from(*l);
     }
-    let inv_sum = sum_e.recip();
+    let inv_sum = (sum_e as f32).recip();
     for l in &mut logits {
         *l *= inv_sum;
     }

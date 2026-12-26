@@ -18,7 +18,7 @@
 mod attention;
 mod loss;
 mod progressive;
-mod utils;
+pub(crate) mod utils;
 
 #[cfg(test)]
 mod tests;

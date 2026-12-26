@@ -29,7 +29,7 @@ impl CrossEntropyLoss {
     pub(crate) fn softmax(x: &Array1<f32>) -> Array1<f32> {
         let max = x.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
         let exp_x: Array1<f32> = x.mapv(|v| (v - max).exp());
-        let sum: f32 = exp_x.sum();
+        let sum = exp_x.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
         exp_x / sum
     }
 }

@@ -107,7 +107,7 @@ fn attention_impl(
         // Softmax for numerical stability
         let max_val = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let exp_vals: Vec<f32> = row.iter().map(|&x| (x - max_val).exp()).collect();
-        let sum_exp: f32 = exp_vals.iter().sum();
+        let sum_exp = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
 
         for (j, &exp_val) in exp_vals.iter().enumerate() {
             attention_weights[row_start + j] = exp_val / sum_exp;
