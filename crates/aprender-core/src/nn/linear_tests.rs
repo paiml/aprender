@@ -462,3 +462,29 @@ fn falsify_lp_bias_878_reproducible() {
         "FALSIFIED LP-BIAS-878-repro: same seed produced different bias"
     );
 }
+
+/// FALSIFY-LP-BIAS-878-zero: a component is 0 exactly for the middle one of the 2^23 draws, here
+/// followed draw by draw, so the bias is not set to zero and a zero is one draw in 2^23.
+#[test]
+fn falsify_lp_bias_878_zero_only_for_the_middle_draw() {
+    use rand::{Rng, SeedableRng};
+    // The first draw of this seed is the middle one: a layer with one output has the bias 0.
+    let unlucky = 23_806_674_u64;
+    let mut zeros_seen = 0;
+    for seed in (0..2000).chain([unlucky]) {
+        for (in_features, out_features) in [(1, 1), (3, 2), (64, 5)] {
+            let layer = Linear::with_seed(in_features, out_features, Some(seed));
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed + 1);
+            for (i, &value) in layer.bias().expect("bias").data().iter().enumerate() {
+                let draw = rng.random::<u32>() >> 9;
+                assert_eq!(
+                    value == 0.0,
+                    draw == 1 << 22,
+                    "FALSIFIED LP-BIAS-878-zero: seed {seed}, bias[{i}] = {value}, draw {draw}"
+                );
+                zeros_seen += usize::from(value == 0.0);
+            }
+        }
+    }
+    assert_eq!(zeros_seen, 3, "the unlucky seed gives one zero per layer");
+}

@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-21'
   author: PAIML Engineering
   description: |
@@ -23,7 +23,7 @@ metadata:
   - 'crates/aprender-core/src/nn/init.rs — uniform(shape, low, high, seed)'
 
 name: linear-bias-init
-version: 1.0.0
+version: 1.0.1
 scope: aprender-core Linear layer bias initialization (nn/linear.rs Linear::with_seed)
 
 equations:
@@ -35,7 +35,7 @@ equations:
     codomain: bias in R^{out_features}
     invariants:
     - 'Bounded: -1/sqrt(fan_in) <= bias[i] <= 1/sqrt(fan_in) for all i'
-    - 'Not degenerate: bias is NOT identically zero for in_features > 0'
+    - 'Not degenerate: for in_features > 0 a component is 0 only for the middle one of 2^23 draws, so the bias is identically zero with probability 2^(-23 * out_features)'
     - 'Reproducible: same seed produces the same bias vector'
     - 'Shape: bias.len() = out_features'
     lean_theorem: Theorems.Linear_Bias_Init
@@ -46,17 +46,39 @@ proof_obligations:
   property: bias is within the PyTorch bound
   formal: |
     for all i: bias[i] in [-1/sqrt(in_features), +1/sqrt(in_features)] when in_features > 0.
+  lean_theorem: ProvableContracts.Training.UniformBiasInit.bias_within_bound
+  lean:
+    theorem: Training.UniformBiasInit.bias_within_bound
+    module: ProvableContracts.Theorems.Training.UniformBiasInit
+    status: proved
+    notes: >-
+      For in_features > 0 and every draw. Over the reals; in f32 the sampler returns v * (2 * bound)
+      - bound with v in [0, 1), where the product and the difference round to at most the bound in
+      size.
 - id: LBI-INV-002
   type: invariant
-  property: bias is not all-zero
-  formal: |
-    exists i: bias[i] != 0  for a seeded Linear with in_features > 0
-    (falsifies the old zeros() initialization).
+  property: "bias is drawn, not set to zero: for in_features > 0 a component is 0 exactly if its draw is the middle one of 2^23, so exactly one of the (2^23)^out_features draws gives a bias of zeros"
+  lean_theorem: ProvableContracts.Training.UniformBiasInit.zero_bias_is_one_draw
+  lean:
+    theorem: Training.UniformBiasInit.zero_bias_is_one_draw
+    module: ProvableContracts.Theorems.Training.UniformBiasInit
+    status: proved
+    notes: >-
+      Over the reals, for the sampler of the rand crate, which turns 23 random bits into a value;
+      the test follows it draw by draw in f32. That the bits are uniform is a property of the
+      generator, not proved. Models with in_features = 0 get a bias of zeros.
 - id: LBI-INV-003
   type: invariant
   property: bias initialization is reproducible
   formal: |
     with_seed(in, out, Some(s)).bias() == with_seed(in, out, Some(s)).bias().
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is that a seeded random number generator starts anew from its seed. In Lean the
+      same function of the same draws is equal to itself, which says nothing about the code.
+    test: crates/aprender-core/src/nn/linear_tests.rs::falsify_lp_bias_878_reproducible
 
 falsification_tests:
 - id: FT-LBI-001
@@ -79,6 +101,15 @@ falsification_tests:
     Two Linear::with_seed(16, 8, Some(7)) layers produce byte-identical bias vectors.
   if_fails: 'the bias seed is non-deterministic or derived from entropy.'
   test: cargo test -p aprender-core --lib falsify_lp_bias_878_reproducible
+
+- id: FT-LBI-004
+  rule: a component is 0 exactly for the middle draw
+  prediction: |
+    For the seeds 0 to 1999 and 23806674 and three shapes, bias[i] == 0 exactly if
+    the i-th draw of the bias stream, u32 >> 9, is 2^22. Seed 23806674 gives such a
+    draw first, so Linear::with_seed(1, 1, Some(23806674)) has the bias [0.0].
+  if_fails: 'the bias is set to zeros(), or drawn by another rule than U(-bound, bound).'
+  test: cargo test -p aprender-core --lib falsify_lp_bias_878_zero_only_for_the_middle_draw
 
 kani_harnesses:
 - id: KANI-LBI-001

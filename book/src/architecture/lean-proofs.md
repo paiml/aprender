@@ -1163,6 +1163,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_lmpl_005_merge_agrees_with_the_qlora_twin`.
 - Not proved: float rounding; `falsify_lmpl_004_forward_error_is_relative_to_the_terms` bounds it.
 
+**`ProvableContracts.Theorems.Training.UniformBiasInit`** (`contracts/linear-bias-init-v1.yaml`)
+- Proved: every entry of the first bias is at most 1 / sqrt(in_features) in size. An entry is 0 exactly
+  for the middle one of the 2^23 draws, so exactly one of all draws gives a bias of zeros.
+- Code: `Linear::with_seed` in `crates/aprender-core/src/nn/linear.rs` and `uniform` in
+  `crates/aprender-core/src/nn/init.rs`.
+- Test: `falsify_lp_bias_878_zero_only_for_the_middle_draw`.
+- Not proved: that the generator draws uniformly.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

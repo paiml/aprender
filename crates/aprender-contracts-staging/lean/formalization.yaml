@@ -686,3 +686,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-train-lora/src/merge.rs::falsify_lmpl_005_merge_agrees_with_the_qlora_twin
       evidence: FT-MERGE-003 (contracts/lora-merge-peft-layout-v1.yaml), merge against QLoRALayer::merge_to_f32 bit for bit (the companions merge_uses_peft_layout and falsify_lmpl_004_forward_error_is_relative_to_the_terms check the layout and the forward pass)
+  - module: ProvableContracts/Theorems/Training/UniformBiasInit.lean
+    model_of: aprender::nn::Linear::with_seed
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/linear_tests.rs::falsify_lp_bias_878_zero_only_for_the_middle_draw
+      evidence: FT-LBI-004 (contracts/linear-bias-init-v1.yaml), the zeros of the bias against the draws of the generator (the companion falsify_lp_bias_878_uniform_init checks the bound)
