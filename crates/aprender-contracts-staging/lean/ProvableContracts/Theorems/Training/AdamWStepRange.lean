@@ -23,6 +23,10 @@ infinite `√v̂ + ε`, and that sum stays finite: `√v̂ < 2^64` is lost besid
 
 The AVX2 version multiplies `(1 - β₂) * (g * g)` instead of `((1 - β₂) * g) * g` and takes a lane
 that overflows through the code modelled here.
+
+Not modelled: the Adam and AdamW optimizers of `aprender-train` and `aprender-core`. They use other
+expressions (a bias-corrected learning rate, or a division by `1 - β^t`) and redo an overflowing
+element in f64 the same way; the Rust tests FALSIFY-AW-014 to 022 check them.
 -/
 
 namespace ProvableContracts.Training.AdamWStepRange

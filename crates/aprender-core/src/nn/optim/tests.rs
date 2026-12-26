@@ -451,6 +451,8 @@ mod tests_adam;
 mod tests_adamw_contract;
 #[path = "tests_large_tensors.rs"]
 mod tests_large_tensors;
+#[path = "tests_overflow.rs"]
+mod tests_overflow;
 #[path = "tests_state_resize.rs"]
 mod tests_state_resize;
 

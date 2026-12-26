@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.1
+  version: 1.0.2
   created: '2026-02-18'
   author: PAIML Engineering
   description: AdamW kernel — Adam optimizer with decoupled weight decay
@@ -201,6 +201,16 @@ verification_summary:
     overflowing step is computed again in f64, and invalid input panics. AW-EQ-011 asked for weights
     within 8 ULP; where the weight and the step cancel the two versions differ by more.
     ProvableContracts/Theorems/AdamW/ holds older theorems on the equations.
+    Version 1.0.2: the Adam and AdamW optimizers of aprender-train (entrenar::optim, fused kernels
+    and the small-tensor path) and of aprender-core (nn::optim) had the same defects: g = 1e20 stored
+    v = inf, which froze the weight for good, and t >= 2^31 gave NaN. They now compute 16 elements
+    at a time with the unchanged f32 expressions and write them only if the sum of the new weights
+    and second moments is finite; otherwise each element of the group whose f32 step is not finite
+    is redone in f64. FALSIFY-AW-014 to 022 test them.
+    The Lean theorems model this kernel, not those optimizers. Limit of all versions: a v above
+    f32::MAX is stored as f32::MAX, so once (1 - beta2) g^2 passes f32::MAX the later steps of that
+    weight are larger than exact Adam's: finite, but with lr = 0.001 about 1e6 per step after
+    g = 1e30 and about 3e14 after g = f32::MAX, where exact Adam moves the weight by about lr.
 kernel_structure:
   phases:
   - name: update_first_moment
@@ -298,6 +308,51 @@ falsification_tests:
   prediction: 'the PTX text, interpreted instruction by instruction, stores finite values and the moments of the scalar step'
   test: cargo test -p aprender-contracts --lib falsify_aw_013_the_ptx_program_takes_the_same_step
   if_fails: The f64 branch of the PTX kernel is missing or wrong
+- id: FALSIFY-AW-014
+  rule: The training AdamW survives a huge gradient
+  prediction: 'entrenar AdamW, through step and step_refs, on 9 weights (small path) and 40 (SIMD path): after g = 1e20 or f32::MAX at t = 1 and five ordinary steps, weights, m and v are finite and v >= 0; the first step and, for 1e20, every step is within 1e-5 of the f64 step'
+  test: cargo test -p aprender-train --lib falsify_aw_014_huge_gradient_then_ordinary_steps
+  if_fails: g * g overflows f32, v becomes infinite and the weight never moves again
+- id: FALSIFY-AW-015
+  rule: The training AdamW takes steps past i32::MAX
+  prediction: 'entrenar AdamW with a step count of 2^31, 2^32 or u64::MAX takes the bit-identical step of t = 10^6, where both bias factors are 1'
+  test: cargo test -p aprender-train --lib falsify_aw_015_step_count_above_i32_max
+  if_fails: t as i32 wraps to a negative exponent and the weights become NaN
+- id: FALSIFY-AW-016
+  rule: The fused kernels stay finite
+  prediction: 'simd_adam_update and simd_adamw_update store finite weights and moments, and v >= 0, for every finite gradient, weight and state, including f32::MAX, in full groups of 16 and in the short last one'
+  test: cargo test -p aprender-train --lib falsify_aw_016_fused_kernels_stay_finite
+  if_fails: an overflowing element is stored as infinity or NaN
+- id: FALSIFY-AW-017
+  rule: The fused kernels keep the old bits
+  prediction: 'on random data, an element whose old f32 step was finite gets the same bits from the new kernels; one whose old step was not gets finite values'
+  test: cargo test -p aprender-train --lib falsify_aw_017_fused_kernels_keep_the_old_bits
+  if_fails: the overflow check changed an ordinary step, or let an overflow through
+- id: FALSIFY-AW-018
+  rule: The nn optimizers survive a huge gradient
+  prediction: 'aprender nn::optim Adam (with and without L2) and AdamW: after g = 1e20 or f32::MAX at t = 1 and five ordinary steps, weights, m and v are finite and v >= 0; the first step and, for 1e20, every step is within 1e-5 of the f64 step'
+  test: cargo test -p aprender-core --lib falsify_aw_018_nn_huge_gradient_then_ordinary_steps
+  if_fails: v or v_hat overflows f32 and the step is lost, or the weight becomes NaN
+- id: FALSIFY-AW-019
+  rule: The nn optimizers take steps past i32::MAX
+  prediction: 'nn::optim Adam and AdamW with t = 2^31, 2^32 or usize::MAX take the bit-identical step of t = 10^6'
+  test: cargo test -p aprender-core --lib falsify_aw_019_nn_step_count_above_i32_max
+  if_fails: t as i32 wraps to a negative exponent
+- id: FALSIFY-AW-020
+  rule: The nn optimizers keep the old bits
+  prediction: 'on random data, an element where no value of the old loop overflowed, m_hat and v_hat included, gets the same bits from step_with_params; any other element gets finite values'
+  test: cargo test -p aprender-core --lib falsify_aw_020_nn_optimizers_keep_the_old_bits
+  if_fails: the overflow check changed an ordinary step, or let an overflow through
+- id: FALSIFY-AW-021
+  rule: The training Adam survives a huge gradient
+  prediction: 'entrenar Adam on 9 and 40 weights: after g = 1e20 or f32::MAX at t = 1 and five ordinary steps, weights, m and v are finite and v >= 0; the first step and, for 1e20, every step is within 1e-5 of the f64 step'
+  test: cargo test -p aprender-train --lib falsify_aw_021_adam_huge_gradient_then_ordinary_steps
+  if_fails: g * g overflows f32, v becomes infinite and the weight never moves again
+- id: FALSIFY-AW-022
+  rule: The training Adam takes steps past i32::MAX
+  prediction: 'entrenar Adam with a step count of 2^31, 2^32 or u64::MAX takes the bit-identical step of t = 10^6'
+  test: cargo test -p aprender-train --lib falsify_aw_022_adam_step_count_above_i32_max
+  if_fails: t as i32 wraps to a negative exponent and the weights become NaN
 kani_harnesses:
 - id: KANI-AW-001
   obligation: AW-INV-007
@@ -384,5 +439,5 @@ qa_gate:
   - moment_positivity
   - update_finiteness
   - simd_equivalence
-  pass_criteria: All 13 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 22 falsification tests pass + Kani harnesses verify
   falsification: Move weight decay inside gradient (L2 instead of decoupled)

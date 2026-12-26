@@ -1,5 +1,6 @@
 //! Adam optimizer
 
+use super::finite_step::beta_power;
 use super::small_tensor::SmallAdamStep;
 use super::Optimizer;
 use crate::Tensor;
@@ -77,7 +78,7 @@ impl Adam {
             epsilon: self.epsilon,
             param_factor: 1.0,
         };
-        step.apply(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
+        step.apply_finite(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
     }
 }
 
@@ -88,8 +89,8 @@ impl Optimizer for Adam {
 
         // Bias adjust factors
         let lr_t = self.lr
-            * ((1.0 - self.beta2.powi(self.t as i32)).sqrt()
-                / (1.0 - self.beta1.powi(self.t as i32)));
+            * ((1.0 - beta_power(self.beta2, self.t)).sqrt()
+                / (1.0 - beta_power(self.beta1, self.t)));
 
         for (i, param) in params.iter_mut().enumerate() {
             self.update_param(i, param, lr_t);
@@ -130,3 +131,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "adam_overflow_tests.rs"]
+mod overflow_tests;

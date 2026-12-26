@@ -37,6 +37,9 @@
 //! - Loshchilov, I., & Hutter, F. (2019). Decoupled weight decay regularization. ICLR.
 
 use crate::autograd::{get_grad, Tensor, TensorId};
+use finite_step::beta_power;
+
+mod finite_step;
 
 /// Common trait for all optimizers.
 pub trait Optimizer {
@@ -320,30 +323,46 @@ impl Adam {
         let v = &mut self.v[idx];
 
         // Bias correction factors
-        let bias_correction1 = 1.0 - self.beta1.powi(self.t as i32);
-        let bias_correction2 = 1.0 - self.beta2.powi(self.t as i32);
+        let t = u64::try_from(self.t).unwrap_or(u64::MAX);
+        let bias_correction1 = 1.0 - beta_power(self.beta1, t);
+        let bias_correction2 = 1.0 - beta_power(self.beta2, t);
 
-        for i in 0..param_data.len() {
-            let mut g = grad_data[i];
-
+        let (beta1, beta2, lr, eps, weight_decay) =
+            (self.beta1, self.beta2, self.lr, self.eps, self.weight_decay);
+        let step = move |g: f32, m: f32, v: f32, p: f32| {
+            let mut g = g;
             // L2 regularization (applied to gradient, not decoupled)
-            if self.weight_decay != 0.0 {
-                g += self.weight_decay * param_data[i];
+            if weight_decay != 0.0 {
+                g += weight_decay * p;
             }
-
-            // Update biased first moment estimate
-            m[i] = self.beta1 * m[i] + (1.0 - self.beta1) * g;
-
-            // Update biased second moment estimate
-            v[i] = self.beta2 * v[i] + (1.0 - self.beta2) * g * g;
-
-            // Compute bias-corrected estimates
-            let m_hat = m[i] / bias_correction1;
-            let v_hat = v[i] / bias_correction2;
-
-            // Update parameter
-            param_data[i] -= self.lr * m_hat / (v_hat.sqrt() + self.eps);
-        }
+            // Biased first and second moment estimates
+            let m = beta1 * m + (1.0 - beta1) * g;
+            let v = beta2 * v + (1.0 - beta2) * g * g;
+            // Bias-corrected estimates
+            let m_hat = m / bias_correction1;
+            let v_hat = v / bias_correction2;
+            [m, v, p - lr * m_hat / (v_hat.sqrt() + eps), v_hat]
+        };
+        let [b1, b2, bc1, bc2, lr64, eps64, wd] = [
+            beta1,
+            beta2,
+            bias_correction1,
+            bias_correction2,
+            lr,
+            eps,
+            weight_decay,
+        ]
+        .map(f64::from);
+        let wide = move |g: f64, m: f64, v: f64, p: f64| {
+            let g = g + wd * p;
+            let m = b1 * m + (1.0 - b1) * g;
+            let v = b2 * v + (1.0 - b2) * g * g;
+            [m, v, p - lr64 * (m / bc1) / ((v / bc2).sqrt() + eps64)]
+        };
+        // The old loop ran over the parameter and indexed the other buffers with it.
+        let n = param_data.len();
+        let (grad_data, m, v) = (&grad_data[..n], &mut m[..n], &mut v[..n]);
+        finite_step::update(grad_data, m, v, param_data, step, wide);
     }
 
     /// Perform optimization step with direct tensor access.

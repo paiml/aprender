@@ -8,7 +8,11 @@
 //! - **Precondition**: All slices have equal length
 //! - **Postcondition**: m, v, param updated in-place per Adam equations
 //! - **Invariant**: v[i] >= 0 for all i (squared gradient accumulation)
-//! - **Invariant**: All outputs finite for finite inputs
+//! - **Invariant**: All outputs finite for finite inputs and coefficients. A step that
+//!   overflows in f32 is computed in f64 and stored as the nearest finite f32
+//!   (`super::super::finite_step`); every other step keeps its f32 bits.
+
+use super::super::finite_step::update;
 
 /// Fused Adam parameter update.
 ///
@@ -35,20 +39,24 @@ pub fn simd_adam_update(
     lr_t: f32,
     epsilon: f32,
 ) {
-    assert_eq!(grad.len(), m.len(), "Gradient and momentum lengths must match");
-    assert_eq!(grad.len(), v.len(), "Gradient and variance lengths must match");
-    assert_eq!(grad.len(), param.len(), "Gradient and parameter lengths must match");
-
     let one_minus_beta1 = 1.0 - beta1;
     let one_minus_beta2 = 1.0 - beta2;
 
-    // Single fused pass — compiler auto-vectorizes this loop
-    for i in 0..grad.len() {
-        // m_t = β1 * m_{t-1} + (1 - β1) * g
-        m[i] = beta1 * m[i] + one_minus_beta1 * grad[i];
-        // v_t = β2 * v_{t-1} + (1 - β2) * g²
-        v[i] = beta2 * v[i] + one_minus_beta2 * grad[i] * grad[i];
-        // θ_t = θ_{t-1} - lr_t * m_t / (√v_t + ε)
-        param[i] -= lr_t * m[i] / (v[i].sqrt() + epsilon);
-    }
+    // m_t = β1 * m_{t-1} + (1 - β1) * g
+    // v_t = β2 * v_{t-1} + (1 - β2) * g²
+    // θ_t = θ_{t-1} - lr_t * m_t / (√v_t + ε)
+    let step = move |g: f32, m: f32, v: f32, p: f32| {
+        let m = beta1 * m + one_minus_beta1 * g;
+        let v = beta2 * v + one_minus_beta2 * g * g;
+        [m, v, p - lr_t * m / (v.sqrt() + epsilon), v]
+    };
+    let [b1, c1, b2, c2, lr, eps] =
+        [beta1, one_minus_beta1, beta2, one_minus_beta2, lr_t, epsilon].map(f64::from);
+    let wide = move |g: f64, m: f64, v: f64, p: f64| {
+        let m = b1 * m + c1 * g;
+        let v = b2 * v + c2 * g * g;
+        [m, v, p - lr * m / (v.sqrt() + eps)]
+    };
+    // One vectorised loop; a group that overflows is redone element by element
+    update(grad, m, v, param, step, wide);
 }

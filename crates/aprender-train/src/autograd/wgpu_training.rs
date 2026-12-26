@@ -417,8 +417,8 @@ impl WgpuTrainer {
     ) {
         self.step += 1;
         let n = (params.size() / 4) as u32;
-        let bc1 = 1.0 - beta1.powi(self.step as i32);
-        let bc2 = 1.0 - beta2.powi(self.step as i32);
+        let bc1 = 1.0 - crate::optim::finite_step::beta_power(beta1, u64::from(self.step));
+        let bc2 = 1.0 - crate::optim::finite_step::beta_power(beta2, u64::from(self.step));
 
         let cfg = AdamWConfig {
             lr,
