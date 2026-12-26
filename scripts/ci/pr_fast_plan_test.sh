@@ -491,13 +491,20 @@ exec "$real_sleep" "\$@"
 STUB
 chmod +x "$t/pmem-eof-bin/sleep"
 rm -f "$t/sleep30.pid"
-if timeout 5 bash -c 'PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$1" CALLS="$2" PATH="$3:$4:$PATH" bash "$5" "$6" 2>&1 | cat > "$7"' _ "$t/pmem-abc" "$t/pmem-calls-eof.txt" "$t/pmem-eof-bin" "$t/pmem-bin" "$here/pr_fast_cargo.sh" "$t/plan-pmem" "$t/pmem-eof.log" \
+cat > "$t/run-eof.sh" <<STUB
+#!/usr/bin/env bash
+PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-eof.txt" PATH="$t/pmem-eof-bin:$t/pmem-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | cat
+STUB
+chmod +x "$t/run-eof.sh"
+sleep30_pid=""
+if timeout 5 bash "$t/run-eof.sh" > "$t/pmem-eof.log" \
   && grep -qF 'BUILD-PERF-002 phase-anon-peak end' "$t/pmem-eof.log" \
   && [ -s "$t/sleep30.pid" ] \
-  && ! kill -0 "$(cat "$t/sleep30.pid")" 2>/dev/null; then
+  && IFS= read -r sleep30_pid < "$t/sleep30.pid" \
+  && ! kill -0 "$sleep30_pid" 2>/dev/null; then
   ok
 else
-  no "phase-anon-peak piped EOF / sleep30 reaping under timeout 5: pid=$(cat "$t/sleep30.pid" 2>/dev/null || echo none) log=$(tail -n 20 "$t/pmem-eof.log")"
+  no "phase-anon-peak piped EOF / sleep30 reaping under timeout 5: pid=${sleep30_pid:-none} log=$(tail -n 20 "$t/pmem-eof.log")"
 fi
 printf 'anon notanumber\nfile 123\n' > "$t/pmem-bad"
 if PR_FAST_MEMSTAT="$t/pmem-bad" CALLS="$t/pmem-calls2.txt" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-bad.log" 2>&1 \
