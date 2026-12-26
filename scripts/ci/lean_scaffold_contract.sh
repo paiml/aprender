@@ -28,16 +28,20 @@ sanitize_doc() {
 extract_obligations() {
   local yaml_file="$1"
   awk '
-    function parse_val(raw,    q, rest, idx) {
+    function parse_val(raw,    q, rest, idx, val) {
       sub(/^[[:space:]]+/, "", raw)
       if (substr(raw, 1, 1) == "\"" || substr(raw, 1, 1) == "\047") {
         q = substr(raw, 1, 1)
         rest = substr(raw, 2)
         idx = index(rest, q)
-        if (idx > 0) return substr(rest, 1, idx - 1)
-        return rest
+        val = (idx > 0) ? substr(rest, 1, idx - 1) : rest
+        if (val ~ /^[[:space:]]*$/) {
+          print "blank quoted obligation id" > "/dev/stderr"
+          exit 2
+        }
+        return val
       }
-      sub(/[[:space:]]+#.*$/, "", raw)
+      sub(/(^|[[:space:]]+)#.*$/, "", raw)
       sub(/[[:space:]]+$/, "", raw)
       return raw
     }
@@ -59,24 +63,28 @@ extract_obligations() {
       }
       if ((line ~ /^-[[:space:]]+/ || line == "-") && (item_ind == -1 || ind == item_ind)) {
         item_ind=ind; field_ind=-1; seen_id=0
-        rest=line; sub(/^-[[:space:]]*/, "", rest)
-        if (rest ~ /^id:[[:space:]]*/) {
-          sub(/^id:[[:space:]]*/, "", rest)
-          v = parse_val(rest)
-          if (v != "") { print v; seen_id=1 }
-        } else if (rest ~ /:[[:space:]]*[|>][+-]?[[:space:]]*(#.*)?$/) {
-          block_ind = ind
+        if (line ~ /^-[[:space:]]+/) {
+          match(line, /^-[[:space:]]+/)
+          rest=substr(line, RLENGTH + 1)
+          if (rest != "" && rest !~ /^#/) field_ind = ind + RLENGTH
+          if (rest ~ /^id:([[:space:]]+|$)/) {
+            sub(/^id:[[:space:]]*/, "", rest)
+            v = parse_val(rest)
+            if (v != "") { print v; seen_id=1 }
+          } else if (rest ~ /:[[:space:]]*[|>]([1-9][+-]?|[+-][1-9]?)?[[:space:]]*(#.*)?$/) {
+            block_ind = field_ind
+          }
         }
         next
       }
       if (item_ind != -1 && ind > item_ind) {
         if (field_ind == -1) field_ind = ind
         if (ind == field_ind) {
-          if (!seen_id && line ~ /^id:[[:space:]]*/) {
+          if (!seen_id && line ~ /^id:([[:space:]]+|$)/) {
             rest=line; sub(/^id:[[:space:]]*/, "", rest)
             v = parse_val(rest)
             if (v != "") { print v; seen_id=1 }
-          } else if (line ~ /:[[:space:]]*[|>][+-]?[[:space:]]*(#.*)?$/) {
+          } else if (line ~ /:[[:space:]]*[|>]([1-9][+-]?|[+-][1-9]?)?[[:space:]]*(#.*)?$/) {
             block_ind = ind
           }
         }
@@ -90,7 +98,7 @@ to_ident() {
   out="$(printf '%s' "$raw" | tr '[:upper:]-.' '[:lower:]__' | sed 's/[^a-z0-9_]/_/g; s/__*/_/g; s/^_//; s/_$//')"
   [ -n "$out" ] || die "obligation id produces empty Lean identifier: $raw"
   case "$out" in
-    [0-9]*|end|def|theorem|lemma|match|by|where|let|in|if|then|else|do|fun|forall|exists|class|structure|inductive|namespace|open|import|section|variable|axiom|opaque|partial|unsafe|private|protected|instance|deriving|mutual|return|have|show|from|with|for|unless|try|catch|finally|macro|syntax|elab|attribute|example|abbrev|constant|noncomputable|universe|set_option)
+    [0-9]*|end|def|theorem|lemma|match|by|where|let|in|if|then|else|do|fun|forall|exists|class|structure|inductive|namespace|open|import|section|variable|axiom|opaque|partial|unsafe|private|protected|instance|deriving|mutual|return|have|show|from|with|for|unless|try|catch|finally|macro|syntax|elab|attribute|example|abbrev|constant|noncomputable|universe|set_option|export|extends|prefix|postfix|infix|infixl|infixr|notation|local|scoped|calc|suffices|nomatch|nofun|prelude|macro_rules|elab_rules|initialize|builtin_initialize|termination_by|decreasing_by)
       out="po_${out}" ;;
   esac
   printf '%s' "$out"
@@ -123,7 +131,7 @@ generate_lean() {
 }
 
 run_self_test() {
-  local good empty dup out_dir out_txt leaked
+  local good empty dup blank_q out_dir out_txt leaked
   _SELF_TEST_TMP="$(mktemp -d)"
   [ -n "$_SELF_TEST_TMP" ] && [ "$_SELF_TEST_TMP" != "/" ] || die "mktemp failed"
 
@@ -132,16 +140,19 @@ run_self_test() {
 metadata:
   version: 1.0.0
 proof_obligations:
-- id: DEMO-INV-001 # inline comment
-  type: invariant
-  metadata:
+- metadata:
     id: NESTED-BOGUS
-  description: |
+  id: REAL-AFTER-NESTED # inline comment
+- description: |
     id: BLOCK-BOGUS
+  id: REAL-AFTER-BLOCK
+- id: # comment-only
+  type: invariant
 - type: invariant
   id: 002-DIGIT
 - id: "PO #3"
-- id: end
+- id: "DOC-/-SAFE"
+- id: export
 ---
 - id: AFTER-DOC-SEP
 YAML
@@ -149,15 +160,19 @@ YAML
   printf 'metadata:\n  version: 1.0.0\n' > "$empty"
   dup="$_SELF_TEST_TMP/dup-v1.yaml"
   printf 'proof_obligations:\n- id: A-1\n- id: a_1\n' > "$dup"
+  blank_q="$_SELF_TEST_TMP/blank-v1.yaml"
+  printf 'proof_obligations:\n- id: "   "\n' > "$blank_q"
   out_dir="$_SELF_TEST_TMP/out"; mkdir -p "$out_dir"
 
   ! bash "$0" --contract "$_SELF_TEST_TMP/missing.yaml" --domain Demo --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: missing accepted"
   ! bash "$0" --contract "$empty" --domain Demo --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: empty accepted"
+  ! bash "$0" --contract "$blank_q" --domain Demo --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: blank quoted id accepted"
   ! bash "$0" --contract "$good" --domain "../bad" --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: bad domain accepted"
   ! bash "$0" --contract "$good" --domain Demo --stem "bad/stem" --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: bad stem accepted"
   ! bash "$0" --contract "$good" --domain Demo --stem Foo --out-dir "" >/dev/null 2>&1 || die "self-test: empty --out-dir accepted"
   ! bash "$0" --contract "$good" --domain Demo --stem Foo --out-dir "../bad" >/dev/null 2>&1 || die "self-test: traversal --out-dir accepted"
-  ! bash "$0" --contract "$dup" --domain Demo --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: duplicate id accepted"
+  ! bash "$0" --contract "$dup" --domain Demo --stem Foo --out-dir "$_SELF_TEST_TMP/never-created" >/dev/null 2>&1 || die "self-test: duplicate id accepted"
+  [ ! -e "$_SELF_TEST_TMP/never-created" ] || die "self-test: created --out-dir before validation failed"
   leaked="$(find "$out_dir" -maxdepth 1 -name '.lean-scaffold*' -print)"
   [ -z "$leaked" ] || die "self-test: leaked temp file after failed run: $leaked"
 
@@ -170,17 +185,21 @@ YAML
   grep -qF 'import: import ProvableContracts.Theorems.Demo.Foo' <<< "$out_txt" || die "self-test: missing import line"
   grep -qF 'formalization: - module: ProvableContracts/Theorems/Demo/Foo.lean' <<< "$out_txt" || die "self-test: missing formalization line"
   grep -qF 'book: **`ProvableContracts.Theorems.Demo.Foo`**' <<< "$out_txt" || die "self-test: missing book line"
-  grep -qF 'theorem demo_inv_001' "$out_dir/Foo.lean" || die "self-test: missing demo_inv_001"
+  grep -qF 'theorem real_after_nested' "$out_dir/Foo.lean" || die "self-test: missing real_after_nested"
+  grep -qF 'theorem real_after_block' "$out_dir/Foo.lean" || die "self-test: missing real_after_block"
   grep -qF 'theorem po_002_digit' "$out_dir/Foo.lean" || die "self-test: missing po_002_digit"
   grep -qF 'theorem po_3' "$out_dir/Foo.lean" || die "self-test: missing quoted # id po_3"
-  grep -qF 'theorem po_end' "$out_dir/Foo.lean" || die "self-test: missing keyword-escaped po_end"
+  grep -qF 'theorem doc_safe' "$out_dir/Foo.lean" || die "self-test: missing doc_safe"
+  ! grep -qF 'DOC-/-SAFE' "$out_dir/Foo.lean" || die "self-test: unsanitized doc comment"
+  grep -qF 'theorem po_export' "$out_dir/Foo.lean" || die "self-test: missing keyword-escaped po_export"
   ! grep -qF 'nested_bogus' "$out_dir/Foo.lean" || die "self-test: extracted nested id"
   ! grep -qF 'block_bogus' "$out_dir/Foo.lean" || die "self-test: extracted block-scalar id"
+  ! grep -qF 'theorem comment' "$out_dir/Foo.lean" || die "self-test: extracted comment-only id"
   ! grep -qF 'after_doc_sep' "$out_dir/Foo.lean" || die "self-test: extracted id after ---"
 
   ! bash "$0" --contract "$good" --domain Demo --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: overwrite without --force accepted"
   bash "$0" --contract "$good" --domain Demo --stem Foo --out-dir "$out_dir" --force >/dev/null
-  printf 'lean_scaffold_contract: self-test ok (14 checks passed)\n'
+  printf 'lean_scaffold_contract: self-test ok\n'
 }
 
 CONTRACT="" DOMAIN="" STEM="" OUT_DIR="" OUT_DIR_SET=0 FORCE=0 SELF_TEST=0
