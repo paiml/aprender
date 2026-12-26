@@ -5,15 +5,125 @@
 //! v <- beta2*v + (1-beta2)*g^2
 //! theta <- theta - lr*(m_hat/(sqrt(v_hat)+eps) + lambda*theta)
 
+/// The numbers one step uses for every parameter, checked once.
+#[derive(Clone, Copy)]
+struct StepCoeffs {
+    lr: f32,
+    beta1: f32,
+    beta2: f32,
+    eps: f32,
+    weight_decay: f32,
+    /// `1 / (1 - beta1^t)`
+    bc1: f32,
+    /// `1 / (1 - beta2^t)`
+    bc2: f32,
+}
+
+impl StepCoeffs {
+    /// Checks what AW-PRE-001 asks for. Runs before anything is written.
+    #[allow(clippy::too_many_arguments)]
+    fn checked(
+        params: &[f32],
+        grads: &[f32],
+        m: &[f32],
+        v: &[f32],
+        lr: f32,
+        beta1: f32,
+        beta2: f32,
+        eps: f32,
+        weight_decay: f32,
+        t: u32,
+    ) -> Self {
+        let n = params.len();
+        assert_eq!(n, grads.len(), "params/grads length mismatch");
+        assert_eq!(n, m.len(), "params/m length mismatch");
+        assert_eq!(n, v.len(), "params/v length mismatch");
+        assert!(t > 0, "timestep t must be >= 1");
+        // Written so that NaN fails each check.
+        assert!(lr > 0.0 && lr.is_finite(), "lr must be finite and > 0");
+        assert!(beta1 > 0.0 && beta1 < 1.0, "beta1 must be in (0, 1)");
+        assert!(beta2 > 0.0 && beta2 < 1.0, "beta2 must be in (0, 1)");
+        assert!(eps > 0.0 && eps.is_finite(), "eps must be finite and > 0");
+        assert!(
+            weight_decay >= 0.0 && weight_decay.is_finite(),
+            "weight_decay must be finite and >= 0"
+        );
+        assert!(grads.iter().all(|x| x.is_finite()), "grads must be finite");
+        assert!(
+            params.iter().all(|x| x.is_finite()),
+            "params must be finite"
+        );
+        assert!(m.iter().all(|x| x.is_finite()), "m must be finite");
+        assert!(
+            v.iter().all(|x| x.is_finite() && *x >= 0.0),
+            "v must be finite and >= 0"
+        );
+
+        // `t as i32` is negative from 2^31 on. For every f32 beta < 1, beta^(2^31) is below
+        // 2^-184, which is 0 in f32, so the cap changes no value.
+        let exponent = i32::try_from(t).unwrap_or(i32::MAX);
+        Self {
+            lr,
+            beta1,
+            beta2,
+            eps,
+            weight_decay,
+            bc1: 1.0 / (1.0 - beta1.powi(exponent)),
+            bc2: 1.0 / (1.0 - beta2.powi(exponent)),
+        }
+    }
+
+    /// One parameter: the new `(param, m, v)`. Finite for all checked inputs.
+    fn step(&self, p: f32, g: f32, m: f32, v: f32) -> (f32, f32, f32) {
+        // Update biased first moment estimate
+        let new_m = self.beta1 * m + (1.0 - self.beta1) * g;
+        // Update biased second moment estimate
+        let new_v = self.beta2 * v + (1.0 - self.beta2) * g * g;
+        // Bias-corrected estimates
+        let m_hat = new_m * self.bc1;
+        let v_hat = new_v * self.bc2;
+        // AdamW update: adaptive gradient + decoupled weight decay
+        let new_p = p - self.lr * (m_hat / (v_hat.sqrt() + self.eps) + self.weight_decay * p);
+        // An overflow anywhere above leaves one of these three infinite or NaN: a new_v of
+        // infinity stays infinite in v_hat, although the weight would look fine.
+        if m_hat.is_finite() && v_hat.is_finite() && new_p.is_finite() {
+            (new_p, new_m, new_v)
+        } else {
+            self.step_wide(p, g, m, v)
+        }
+    }
+
+    /// The same step in f64, where nothing overflows: no value passes 2^600. A result
+    /// outside the range of f32 becomes the nearest finite f32.
+    fn step_wide(&self, p: f32, g: f32, m: f32, v: f32) -> (f32, f32, f32) {
+        let [p, g, m, v] = [p, g, m, v].map(f64::from);
+        let (beta1, beta2) = (f64::from(self.beta1), f64::from(self.beta2));
+        let new_m = beta1 * m + (1.0 - beta1) * g;
+        let new_v = beta2 * v + (1.0 - beta2) * g * g;
+        let m_hat = new_m * f64::from(self.bc1);
+        let v_hat = new_v * f64::from(self.bc2);
+        let adaptive = m_hat / (v_hat.sqrt() + f64::from(self.eps));
+        let new_p = p - f64::from(self.lr) * (adaptive + f64::from(self.weight_decay) * p);
+        let narrow = |x: f64| (x as f32).clamp(f32::MIN, f32::MAX);
+        (narrow(new_p), narrow(new_m), narrow(new_v))
+    }
+}
+
 /// Scalar reference implementation of the AdamW optimizer step.
 ///
 /// Updates parameters in-place using the AdamW update rule with
 /// bias-corrected first and second moment estimates.
 ///
+/// Every finite gradient gives finite weights and moments. A step that would overflow in
+/// f32 is computed in f64, and a result outside the range of f32 is stored as the nearest
+/// finite f32.
+///
 /// # Panics
 ///
-/// Panics if `params`, `grads`, `m`, and `v` do not all have the same length,
-/// or if `t` is zero.
+/// Panics, before anything is written, if `params`, `grads`, `m`, and `v` do not all have
+/// the same length, if one of their values is not finite, if a value of `v` is negative, or
+/// unless `t >= 1`, `lr > 0`, `eps > 0`, `weight_decay >= 0` (all finite) and `beta1` and
+/// `beta2` lie strictly between 0 and 1.
 #[allow(clippy::too_many_arguments)]
 pub fn adamw_step_scalar(
     params: &mut [f32],
@@ -27,34 +137,16 @@ pub fn adamw_step_scalar(
     weight_decay: f32,
     t: u32,
 ) {
-    let n = params.len();
-    assert_eq!(n, grads.len(), "params/grads length mismatch");
-    assert_eq!(n, m.len(), "params/m length mismatch");
-    assert_eq!(n, v.len(), "params/v length mismatch");
-    assert!(t > 0, "timestep t must be >= 1");
-
-    let beta1_t = beta1.powi(t as i32);
-    let beta2_t = beta2.powi(t as i32);
-    let bc1 = 1.0 / (1.0 - beta1_t);
-    let bc2 = 1.0 / (1.0 - beta2_t);
-
-    for i in 0..n {
-        // Update biased first moment estimate
-        m[i] = beta1 * m[i] + (1.0 - beta1) * grads[i];
-        // Update biased second moment estimate
-        v[i] = beta2 * v[i] + (1.0 - beta2) * grads[i] * grads[i];
-        // Bias-corrected estimates
-        let m_hat = m[i] * bc1;
-        let v_hat = v[i] * bc2;
-        // AdamW update: adaptive gradient + decoupled weight decay
-        params[i] -= lr * (m_hat / (v_hat.sqrt() + eps) + weight_decay * params[i]);
+    let coeffs = StepCoeffs::checked(params, grads, m, v, lr, beta1, beta2, eps, weight_decay, t);
+    for i in 0..params.len() {
+        (params[i], m[i], v[i]) = coeffs.step(params[i], grads[i], m[i], v[i]);
     }
 }
 
 /// AVX2 SIMD implementation of the AdamW optimizer step.
 ///
 /// Processes 8 parameters at a time using 256-bit AVX2 vectors.
-/// Falls back to scalar for the tail elements.
+/// Falls back to scalar for the tail elements, and for a lane that overflows.
 ///
 /// # Safety
 ///
@@ -62,8 +154,7 @@ pub fn adamw_step_scalar(
 ///
 /// # Panics
 ///
-/// Panics if `params`, `grads`, `m`, and `v` do not all have the same length,
-/// or if `t` is zero.
+/// As [`adamw_step_scalar`].
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
@@ -81,26 +172,20 @@ pub unsafe fn adamw_step_avx2(
 ) {
     use std::arch::x86_64::*;
 
+    let coeffs = StepCoeffs::checked(params, grads, m, v, lr, beta1, beta2, eps, weight_decay, t);
     let n = params.len();
-    assert_eq!(n, grads.len(), "params/grads length mismatch");
-    assert_eq!(n, m.len(), "params/m length mismatch");
-    assert_eq!(n, v.len(), "params/v length mismatch");
-    assert!(t > 0, "timestep t must be >= 1");
-
-    let beta1_t = beta1.powi(t as i32);
-    let beta2_t = beta2.powi(t as i32);
-    let bc1 = 1.0 / (1.0 - beta1_t);
-    let bc2 = 1.0 / (1.0 - beta2_t);
 
     let beta1_vec = _mm256_set1_ps(beta1);
     let one_minus_beta1_vec = _mm256_set1_ps(1.0 - beta1);
     let beta2_vec = _mm256_set1_ps(beta2);
     let one_minus_beta2_vec = _mm256_set1_ps(1.0 - beta2);
-    let bc1_vec = _mm256_set1_ps(bc1);
-    let bc2_vec = _mm256_set1_ps(bc2);
+    let bc1_vec = _mm256_set1_ps(coeffs.bc1);
+    let bc2_vec = _mm256_set1_ps(coeffs.bc2);
     let lr_vec = _mm256_set1_ps(lr);
     let eps_vec = _mm256_set1_ps(eps);
     let wd_vec = _mm256_set1_ps(weight_decay);
+    // x - x is 0 for a finite x and NaN otherwise.
+    let is_finite = |x: __m256| _mm256_cmp_ps::<_CMP_ORD_Q>(_mm256_sub_ps(x, x), x);
 
     let chunks = n / 8;
     for c in 0..chunks {
@@ -122,9 +207,6 @@ pub unsafe fn adamw_step_avx2(
             _mm256_mul_ps(one_minus_beta2_vec, g_sq),
         );
 
-        _mm256_storeu_ps(m.as_mut_ptr().add(base), new_m);
-        _mm256_storeu_ps(v.as_mut_ptr().add(base), new_v);
-
         // Bias-corrected estimates
         let m_hat = _mm256_mul_ps(new_m, bc1_vec);
         let v_hat = _mm256_mul_ps(new_v, bc2_vec);
@@ -138,21 +220,44 @@ pub unsafe fn adamw_step_avx2(
         let delta = _mm256_mul_ps(lr_vec, update);
         let new_p = _mm256_sub_ps(p, delta);
 
+        // A lane that overflowed is computed again from the old values, by the scalar step.
+        let good = _mm256_movemask_ps(_mm256_and_ps(
+            _mm256_and_ps(is_finite(m_hat), is_finite(v_hat)),
+            is_finite(new_p),
+        ));
+        let mut redone = [None; 8];
+        if good != 0xFF {
+            for (lane, slot) in redone.iter_mut().enumerate() {
+                if good & (1 << lane) == 0 {
+                    let i = base + lane;
+                    *slot = Some(coeffs.step(params[i], grads[i], m[i], v[i]));
+                }
+            }
+        }
+
+        _mm256_storeu_ps(m.as_mut_ptr().add(base), new_m);
+        _mm256_storeu_ps(v.as_mut_ptr().add(base), new_v);
         _mm256_storeu_ps(params.as_mut_ptr().add(base), new_p);
+        if good != 0xFF {
+            for (lane, slot) in redone.iter().enumerate() {
+                if let Some(new) = *slot {
+                    (params[base + lane], m[base + lane], v[base + lane]) = new;
+                }
+            }
+        }
     }
 
     // Scalar tail
-    let start = chunks * 8;
-    for i in start..n {
-        m[i] = beta1 * m[i] + (1.0 - beta1) * grads[i];
-        v[i] = beta2 * v[i] + (1.0 - beta2) * grads[i] * grads[i];
-        let m_hat = m[i] * bc1;
-        let v_hat = v[i] * bc2;
-        params[i] -= lr * (m_hat / (v_hat.sqrt() + eps) + weight_decay * params[i]);
+    for i in chunks * 8..n {
+        (params[i], m[i], v[i]) = coeffs.step(params[i], grads[i], m[i], v[i]);
     }
 }
 
 include!("adamw_ptx.rs");
+
+#[cfg(test)]
+#[path = "adamw_contract_tests.rs"]
+mod contract_tests;
 
 #[cfg(test)]
 mod tests {

@@ -212,3 +212,4 @@ import ProvableContracts.Theorems.Serving.TensorRange
 import ProvableContracts.Theorems.Softmax.RoundedSum
 import ProvableContracts.Theorems.Softmax.ChosenAxis
 import ProvableContracts.Theorems.Training.LearnedPositions
+import ProvableContracts.Theorems.Training.AdamWStepRange

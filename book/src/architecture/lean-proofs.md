@@ -1043,6 +1043,17 @@ float rounding is not covered, except where an entry says that the values may be
   `add_learned_positions` in `crates/aprender-serve/src/gguf/ops.rs`.
 - Test: `falsify_pos_001_a_sequence_past_the_table_is_an_error`.
 - Not proved: that every forward pass calls the function. One model is tested as a whole.
+**`ProvableContracts.Theorems.Training.AdamWStepRange`** (`contracts/adamw-kernel-v1.yaml`)
+- Proved, with rounding: a step runs exactly if its hyperparameters are valid and its inputs finite. Then
+  the new weight and both moments are finite, whatever the size of the gradient, and the second moment is
+  never negative, after any number of steps. The f64 step that replaces an overflowing one cannot
+  overflow. The f32 bias factors lie between 1 and 2^24.
+- Proved without rounding: the moments are moving averages, and weight decay reaches the weight only.
+- Code: `adamw_step_scalar` and `StepCoeffs` in `crates/aprender-contracts/src/kernels/adamw.rs`.
+- Test: `falsify_aw_004_finite_inputs_give_finite_weights_and_moments`.
+- Not proved: the AVX2 and PTX versions, which tests compare with the scalar one, and the size of the
+  rounding error. The PTX text was run by an interpreter in the test, not on a GPU. The AdamW optimizers
+  of `aprender-core` and `aprender-train` are other code.
 
 ## Definitions Without a Proof
 
