@@ -1005,8 +1005,7 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `PagedKvCache::update_tokens` and `get_page_mut` in
   `crates/aprender-serve/src/paged_kv/mod_paged.rs`.
 - Test: `falsify_pku_001_update_leaves_other_sequences_alone`.
-- Not proved: that the other methods keep the cache valid, which the proof assumes at the start.
-  `allocate_blocks` hands out pages that belong to no sequence.
+- Assumed: that the cache is valid at the start. `PagePool` below proves it.
 
 **`ProvableContracts.Theorems.Serving.TensorRange`** (`contracts/gguf-tensor-range-v1.yaml`)
 - Proved: a tensor gets a byte range exactly if its true bytes lie in the file, whatever size and offset
@@ -1186,6 +1185,17 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `MixtureOfExperts::compute_load_balance_loss` in `crates/aprender-core/src/ensemble/moe.rs`.
 - Test: `falsify_moe_lb_006_loss_bounds_and_a_loss_below_alpha`.
 - Not proved: float rounding. A model loaded from a file does not go through the checks of the builder.
+**`ProvableContracts.Theorems.Serving.PagePool`** (`contracts/paged-kv-cache-v1.yaml` and
+`contracts/paged-attention-v1.yaml`)
+- Proved, for every cache that the methods of `PagedKvCache` can give: a page is free or held, not both,
+  and the two add up to the pool; `ref_count` counts the sequences that hold a page; no sequence holds a
+  page twice; two positions have one slot only in a page that a fork shares; `get_page_mut` gives a page
+  that no other sequence holds. The blocks of `allocate_blocks` come back when their sequence is freed.
+  Before December 2026 they belonged to no sequence and were lost.
+- Code: `crates/aprender-serve/src/paged_kv/mod_paged.rs` and `contiguous.rs` beside it.
+- Test: `falsify_pkv_005_pool_stays_sound_in_mixed_runs`.
+- Not proved: attention over pages, for no attention code reads a page table yet. `QuantizedPagedKvCache`
+  is not modelled.
 
 ## Definitions Without a Proof
 

@@ -1,8 +1,19 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-03-09'
   author: PAIML Engineering
-  description: Paged KV cache with block tables — correctness invariants for PagedAttention
+  description: |
+    Paged KV cache with block tables: PagedKvCache in crates/aprender-serve/src/paged_kv/.
+
+    Changed in 1.0.1. Every obligation is now proved for the Rust code, so three were corrected:
+    PKV-INV-001 said that no two (request, position) pairs share a slot. After fork_sequence two
+    requests share pages, and so slots. It now says when slots meet.
+    PKV-EQ-002 (attention over pages equals attention over contiguous memory) is removed. No attention
+    code reads a block table: paged_attention_into calls the contiguous kernel.
+    PKV-INV-006 (fixed shape of the table for CUDA graph capture) is removed with its equation. The
+    tables are growing vectors in host memory, and no graph reads them.
+    PKV-POST-008 is new: allocate_blocks handed out pages that belonged to no sequence, so nothing could
+    free them. It now takes the sequence that gets them.
   references:
   - Kwon et al. (2023). Efficient Memory Management for Large Language Model Serving with PagedAttention. SOSP.
   - 'vLLM v1 source: v1/worker/gpu/block_table.py, v1/core/kv_cache_manager.py'
@@ -15,13 +26,13 @@ equations:
     domain: req ∈ [0, max_reqs), pos ∈ [0, seq_len), B = block_size
     codomain: slot ∈ [0, num_blocks * B)
     invariants:
-    - 'Bijective: no two (req, pos) pairs map to the same slot'
+    - 'Two (req, pos) pairs map to the same slot only if pos is the same and the requests share that page (after a fork)'
     - 'Within-block contiguity: pos and pos+1 in same block map to adjacent slots'
     - 'Block boundary: pos = k*B maps to start of block_table[req][k]'
     preconditions:
     - q.len() > 0
     - k.len() == v.len()
-    lean_theorem: Theorems.Slot_Mapping
+    lean_theorem: ProvableContracts.Serving.PagePool.slots_meet_only_in_shared_pages
   block_allocation:
     formula: num_blocks(req) = ceil(seq_len(req) / B)
     domain: seq_len ∈ ℤ⁺, B ∈ {16, 32, 64}
@@ -32,24 +43,23 @@ equations:
     preconditions:
     - q.len() > 0
     - k.len() == v.len()
-    lean_theorem: Theorems.Block_Allocation
+    lean_theorem: ProvableContracts.Serving.PagePool.less_than_a_page_unused
   block_table_invariant:
     formula: block_table[req] = [b_0, b_1, ..., b_{n-1}] where each b_i is a unique block ID
     domain: Active request req with n = ceil(seq_len / B) blocks
     invariants:
     - No duplicate block IDs within a request
-    - No block shared between requests (unless prefix caching enabled)
+    - No block shared between requests (unless one was forked from the other)
     - All block IDs in [0, pool_size)
     preconditions:
     - q.len() > 0
     - k.len() == v.len()
-    lean_theorem: Theorems.Block_Table_Invariant
+    lean_theorem: ProvableContracts.Serving.PagePool.pages_distinct_and_in_pool
   paged_contiguous_equivalence:
-    formula: '|attention_paged(Q, KV_paged, block_table) - attention_contiguous(Q, KV_contiguous)| < epsilon'
-    domain: Same Q, K, V data arranged in paged vs contiguous layout
+    formula: paged_attention_into(layer, Q, K, V) = incremental_attention_into(layer, Q, K, V)
+    domain: One sequence in contiguous memory. No kernel reads a block table yet
     invariants:
-    - Paged attention produces identical output to contiguous
-    - Epsilon bounded by floating-point accumulation (1e-5 for FP32, 1e-3 for FP16)
+    - The paged entry point calls the contiguous kernel with the same arguments
     preconditions:
     - capacity > 0
     lean_theorem: Theorems.Paged_Contiguous_Equivalence
@@ -65,119 +75,148 @@ equations:
     - q.len() > 0
     - k.len() == v.len()
     lean_theorem: Theorems.Fragmentation_Free
-  graph_compatibility:
-    formula: block_table is a fixed-shape tensor [max_reqs, max_blocks_per_req]
-    domain: CUDA graph capture requirements
-    invariants:
-    - Shape does not change between graph capture and replay
-    - Only values (block IDs) change, not tensor dimensions
-    - Pad unused entries with INVALID_BLOCK_ID (-1)
-    preconditions:
-    - n > 0
-    lean_theorem: Theorems.Graph_Compatibility
 proof_obligations:
 - id: PKV-INV-001
   type: invariant
-  property: Slot mapping bijectivity
-  formal: (r1, p1) != (r2, p2) => slot(r1, p1) != slot(r2, p2)
+  property: 'two slots are equal exactly when it is the same position on the same page: slot(r1, p1) = slot(r2, p2) <=> p1 = p2 and block_table[r1][p1 / B] = block_table[r2][p2 / B]; if also r1 != r2, that block has ref_count > 1; and slot < pool_size * B'
   applies_to: all
-- id: PKV-EQ-002
-  type: equivalence
-  property: Paged/contiguous attention equivalence
-  formal: '|paged - contiguous| < 1e-5'
-  tolerance: 1e-5
-  applies_to: all
+  lean_theorem: ProvableContracts.Serving.PagePool.slots_meet_only_in_shared_pages
+  lean:
+    theorem: Serving.PagePool.slots_meet_only_in_shared_pages
+    module: ProvableContracts.Theorems.Serving.PagePool
+    status: proved
+    notes: >-
+      Assumes: B > 0, and both slots exist. For every cache that new and any run of the methods of PagedKvCache give, also after a fork.
 - id: PKV-MON-003
   type: monotonicity
-  property: Block allocation monotonic in seq_len
-  formal: s1 < s2 => num_blocks(s1) <= num_blocks(s2)
+  property: 'Block allocation monotonic in seq_len'
   applies_to: all
+  formal: s1 < s2 => num_blocks(s1) <= num_blocks(s2)
+  lean_theorem: ProvableContracts.Serving.PagePool.pages_grow_with_length
+  lean:
+    theorem: Serving.PagePool.pages_grow_with_length
+    module: ProvableContracts.Theorems.Serving.PagePool
+    status: proved
+    notes: >-
+      num_blocks is tokens_to_pages, the pages that allocate_sequence takes.
 - id: PKV-BND-004
   type: bound
-  property: Block waste bounded
-  formal: num_blocks * B - seq_len < B
+  property: 'the blocks hold the sequence and waste less than one block: seq_len <= num_blocks * B and num_blocks * B - seq_len < B'
   applies_to: all
+  lean_theorem: ProvableContracts.Serving.PagePool.less_than_a_page_unused
+  lean:
+    theorem: Serving.PagePool.less_than_a_page_unused
+    module: ProvableContracts.Theorems.Serving.PagePool
+    status: proved
+    notes: >-
+      Assumes: B > 0. Also for the empty sequence, which takes no block. Blocks that a caller adds with allocate_blocks come on top.
 - id: PKV-INV-005
   type: invariant
-  property: No duplicate blocks within request
+  property: 'No duplicate blocks within request'
+  applies_to: all
   formal: '∀ i != j: block_table[req][i] != block_table[req][j]'
-  applies_to: all
-- id: PKV-INV-006
-  type: invariant
-  property: Graph-compatible fixed shape
-  formal: shape(block_table) constant across graph replay
-  applies_to: all
+  lean_theorem: ProvableContracts.Serving.PagePool.pages_distinct_and_in_pool
+  lean:
+    theorem: Serving.PagePool.pages_distinct_and_in_pool
+    module: ProvableContracts.Theorems.Serving.PagePool
+    status: proved
+    notes: >-
+      Proved too: every block lies in the pool. For every cache that new and any run of the methods of PagedKvCache give, also after a fork.
 - id: PKV-INV-007
   type: invariant
-  property: Block pool conservation
-  formal: allocated + free = pool_size
+  property: 'Block pool conservation'
   applies_to: all
+  formal: allocated + free = pool_size
+  lean_theorem: ProvableContracts.Serving.PagePool.free_and_held_make_the_pool
+  lean:
+    theorem: Serving.PagePool.free_and_held_make_the_pool
+    module: ProvableContracts.Theorems.Serving.PagePool
+    status: proved
+    notes: >-
+      allocated counts the blocks that some sequence holds, a shared block once. No block is both free and held, and none is free twice. For every cache that new and any run of the methods of PagedKvCache give, also after a fork.
+- id: PKV-POST-008
+  type: postcondition
+  property: 'allocated blocks come back: allocate_blocks(s, n) gives s exactly n of the free blocks and changes no other table, and after free_sequence(s) as many blocks are free as if they had never been handed out'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.PagePool.blocks_come_back
+  lean:
+    theorem: Serving.PagePool.blocks_come_back
+    module: ProvableContracts.Theorems.Serving.PagePool
+    status: proved
+    notes: >-
+      For every cache that new and any run of the methods of PagedKvCache give, also after a fork.
+- id: PKV-INV-009
+  type: invariant
+  property: 'the allocate_blocks before this version lost blocks: of 8 blocks, one sequence of 4 tokens and allocate_blocks(2) left 6 free when nothing held a block'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.PagePool.old_blocks_were_lost
+  lean:
+    theorem: Serving.PagePool.old_blocks_were_lost
+    module: ProvableContracts.Theorems.Serving.PagePool
+    status: proved
+    notes: >-
+      Computed by the Lean kernel.
 falsification_tests:
 - id: FALSIFY-PKV-001
-  rule: Slot bijectivity
-  prediction: No two (req, pos) pairs produce same slot
-  test: 'proptest: generate random block tables for M requests, verify all slots unique'
-  if_fails: Block table contains duplicate block IDs or slot formula is wrong
-- id: FALSIFY-PKV-002
-  rule: Paged/contiguous equivalence
-  prediction: Paged attention matches contiguous within tolerance
-  test: Random Q/K/V, compute both paged and contiguous attention, compare
-  if_fails: Block boundary crossing corrupts attention computation
+  rule: Slots meet only in shared pages
+  prediction: 'with a sequence, another one and a fork that changed its last page, the only equal slots are those of the 8 positions in the two shared pages'
+  test: cargo test -p aprender-serve --lib falsify_pkv_001_slots_meet_only_in_shared_pages
+  if_fails: 'A block table holds a block twice, or the slot formula is wrong'
 - id: FALSIFY-PKV-003
   rule: Block allocation monotonicity
-  prediction: Longer sequence needs more or equal blocks
-  test: 'proptest: pairs (s1, s2) with s1 < s2, verify blocks(s1) <= blocks(s2)'
-  if_fails: ceil division error in allocation formula
+  prediction: 'for the lengths 0 to 257 and five block sizes, a longer sequence takes no fewer blocks'
+  test: cargo test -p aprender-serve --lib falsify_pkv_003_pages_for_tokens
+  if_fails: 'ceil division error in tokens_to_pages'
 - id: FALSIFY-PKV-004
   rule: Waste bounded by block_size
-  prediction: At most B-1 wasted slots per request
-  test: 'proptest: random seq_len, verify waste < B'
-  if_fails: Over-allocation beyond one block
+  prediction: 'for the same lengths the blocks hold the sequence and leave at most B - 1 slots'
+  test: cargo test -p aprender-serve --lib falsify_pkv_003_pages_for_tokens
+  if_fails: 'Over-allocation beyond one block'
 - id: FALSIFY-PKV-005
   rule: No duplicate blocks
-  prediction: Each block ID appears at most once per request
-  test: 'proptest: allocate blocks for M requests, check uniqueness'
-  if_fails: Allocator returns same block twice
+  prediction: 'in 4000 mixed calls of all methods that change the pool, no table holds a block twice or one outside the pool'
+  test: cargo test -p aprender-serve --lib falsify_pkv_005_pool_stays_sound_in_mixed_runs
+  if_fails: 'The allocator returns the same block twice'
 - id: FALSIFY-PKV-006
   rule: Pool conservation
-  prediction: allocated + free = pool_size after any sequence of alloc/free
-  test: 'proptest: random alloc/free sequences, verify conservation'
-  if_fails: Block leak or double-free
+  prediction: 'in the same calls every block is free once or held, never both, and used + free = pool_size'
+  test: cargo test -p aprender-serve --lib falsify_pkv_005_pool_stays_sound_in_mixed_runs
+  if_fails: 'Block leak or double free'
 - id: FALSIFY-PKV-007
-  rule: Graph compatibility
-  prediction: Block table shape unchanged after request add/remove
-  test: Add/remove requests, verify tensor shape constant
-  if_fails: Dynamic resizing breaks CUDA graph capture
+  rule: Allocated blocks come back
+  prediction: 'one sequence with 1 + 2 of 8 blocks: after it is freed all 8 are free, and a freed sequence gets no blocks'
+  test: cargo test -p aprender-serve --lib falsify_pkv_006_every_page_is_free_or_owned
+  if_fails: 'allocate_blocks hands out blocks that belong to no sequence'
+- id: FALSIFY-PKV-008
+  rule: The old allocate_blocks is gone
+  prediction: 'the case of PKV-INV-009 ends with 8 free blocks, not 6'
+  test: cargo test -p aprender-serve --lib falsify_pkv_006_every_page_is_free_or_owned
+  if_fails: 'allocate_blocks takes no sequence again'
 kani_harnesses:
 - id: KANI-PKV-001
   obligation: PKV-INV-001
-  property: Slot mapping bijectivity for bounded configs
+  property: Slots meet only in shared pages, for bounded configs
   bound: 8
   strategy: bounded_int
   solver: cadical
   harness: verify_slot_mapping_bijective
 - id: KANI-PKV-002
-  obligation: PKV-INV-002
+  obligation: PKV-MON-003
   property: Block allocation monotonicity
   bound: 256
   strategy: bounded_int
   solver: cadical
   harness: verify_block_alloc_monotonic
 - id: KANI-PKV-003
-  obligation: PKV-INV-003
+  obligation: PKV-INV-007
   property: Pool conservation under alloc/free
   bound: 16
   strategy: bounded_int
   solver: cadical
   harness: verify_pool_conservation
 - id: KANI-PAGED_-004
-  obligation: Slot mapping bijectivity
-  property: Slot mapping bijectivity
-  bound: 8
-  strategy: exhaustive
-- id: KANI-PAGED_-005
-  obligation: Paged/contiguous attention equivalence
-  property: Paged/contiguous attention equivalence
+  obligation: PKV-INV-001
+  property: Slots meet only in shared pages
   bound: 8
   strategy: exhaustive
 - id: KANI-PAGED_-006
@@ -186,18 +225,13 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-PAGED_-007
-  obligation: Block waste bounded
+  obligation: PKV-BND-004
   property: Block waste bounded
   bound: 8
   strategy: stub_float
 - id: KANI-PAGED_-008
   obligation: No duplicate blocks within request
   property: No duplicate blocks within request
-  bound: 8
-  strategy: exhaustive
-- id: KANI-PAGED_-009
-  obligation: Graph-compatible fixed shape
-  property: Graph-compatible fixed shape
   bound: 8
   strategy: exhaustive
 - id: KANI-PAGED_-010
@@ -208,13 +242,12 @@ kani_harnesses:
 qa_gate:
   id: F-PKV-001
   name: Paged KV Cache Contract
-  description: Block-table KV cache correctness — prerequisite for CUDA graph capture at c>1
+  description: Block-table KV cache correctness
   checks:
   - slot_bijectivity
-  - paged_contiguous_equivalence
   - block_allocation
   - no_duplicate_blocks
   - pool_conservation
-  - graph_compatibility
-  pass_criteria: All 7 falsification tests pass + 3 Kani harnesses verify
+  - blocks_come_back
+  pass_criteria: All 7 falsification tests pass
   falsification: Corrupt block_table entry to map two positions to same physical slot

@@ -704,3 +704,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/ensemble/moe_tests.rs::falsify_moe_lb_006_loss_bounds_and_a_loss_below_alpha
       evidence: FT-MOE-LB-006 (contracts/moe-load-balance-loss-v1.yaml), losses of chosen router probabilities worked out by hand, one of them below alpha (the companion test_moe_load_balance_uses_full_softmax_p_topk2 compares with the formula)
+  - module: ProvableContracts/Theorems/Serving/PagePool.lean
+    model_of: realizar::paged_kv::PagedKvCache
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/paged_kv/tests_seq.rs::falsify_pkv_005_pool_stays_sound_in_mixed_runs
+      evidence: FALSIFY-PKV-005 (contracts/paged-kv-cache-v1.yaml), 4000 mixed calls of every method of the model with the whole pool checked after each (the companions falsify_pkv_001, falsify_pkv_006 and falsify_pa_001 check slots, blocks and writes)

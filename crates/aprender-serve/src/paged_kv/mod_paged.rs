@@ -492,21 +492,40 @@ impl PagedKvCache {
         Ok(result)
     }
 
-    /// Allocate a contiguous block of pages from the free list.
+    /// Append `num_blocks` free pages to a sequence, and return them.
+    ///
+    /// The pages belong to the sequence, so `free_sequence` gives them back. They are empty and held
+    /// by this sequence alone. They need not be neighbours.
     ///
     /// Contract: paged-kv-cache-v1 / block_allocation
-    pub fn allocate_blocks(&mut self, num_blocks: usize) -> Result<Vec<PageId>, PagedCacheError> {
+    ///
+    /// # Errors
+    /// The sequence is unknown, or too few pages are free. Then nothing has changed.
+    pub fn allocate_blocks(
+        &mut self,
+        seq_id: SeqId,
+        num_blocks: usize,
+    ) -> Result<Vec<PageId>, PagedCacheError> {
         contract_pre_block_allocation!();
+        let pages = self
+            .page_tables
+            .get_mut(&seq_id)
+            .ok_or(PagedCacheError::UnknownSequence(seq_id))?;
         if self.free_pages.len() < num_blocks {
             return Err(PagedCacheError::OutOfPages {
                 requested: num_blocks,
                 available: self.free_pages.len(),
             });
         }
-        let allocated: Vec<PageId> = (0..num_blocks)
-            .map(|_| self.free_pages.pop_front().expect("free_pages underflow: insufficient pages after capacity check"))
-            .collect();
-        self.stats.used_pages += allocated.len() as u64;
+        let allocated: Vec<PageId> = self.free_pages.drain(..num_blocks).collect();
+        for page_id in &allocated {
+            let page = &mut self.physical_pages[page_id.value() as usize];
+            page.num_tokens = 0;
+            page.ref_count = 1;
+        }
+        pages.extend(&allocated);
+        self.stats.pages_allocated += num_blocks as u64;
+        self.stats.used_pages += num_blocks as u64;
         contract_post_block_allocation!(&allocated);
         Ok(allocated)
     }

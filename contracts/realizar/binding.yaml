@@ -227,16 +227,16 @@ bindings:
   equation: slot_mapping
   module_path: realizar::paged_kv
   function: PagedKvCache::slot
-  signature: 'fn slot(&self, req: usize, pos: usize) -> usize'
+  signature: 'fn slot(&self, seq_id: SeqId, position: usize) -> Result<usize, PagedCacheError>'
   status: implemented
-  notes: 'PMAT-052: Requires block table allocator. Currently stride-based.'
+  notes: 'PMAT-052: page_tables[seq_id][position / block_size] * block_size + position % block_size.'
 - contract: paged-kv-cache-v1.yaml
   equation: block_allocation
   module_path: realizar::paged_kv
   function: PagedKvCache::allocate_blocks
-  signature: 'fn allocate(&mut self, num_blocks: usize) -> Result<Vec<u32>, GpuError>'
+  signature: 'fn allocate_blocks(&mut self, seq_id: SeqId, num_blocks: usize) -> Result<Vec<PageId>, PagedCacheError>'
   status: implemented
-  notes: 'PMAT-052: Free list block allocator. Currently contiguous allocation.'
+  notes: 'PMAT-052: Free list block allocator. The blocks go to the end of the table of seq_id.'
 - contract: continuous-batching-v1.yaml
   equation: token_budget
   module_path: realizar::scheduler
