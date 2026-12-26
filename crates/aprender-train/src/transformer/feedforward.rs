@@ -321,6 +321,52 @@ impl EncoderFeedForward {
 mod tests {
     use super::*;
 
+    /// FALSIFY-WGT-008 (qwen2-weight-loading-v1): for Qwen2.5-Coder-0.5B, gate and up are read
+    /// as 4864 rows of 896 values, down as 896 rows of 4864.
+    ///
+    /// The loader compares only the number of values, which is the same for both shapes. So each
+    /// weight has one value that is not zero, away from the diagonal, and the output must be
+    /// not zero in the one place where the right shapes put it.
+    #[test]
+    fn falsify_wgt_008_qwen2_ffn_weights_are_rows_of_inputs() {
+        let config = TransformerConfig::qwen2_0_5b();
+        let (hidden, inter) = (896, 4864);
+        assert_eq!((config.hidden_size, config.intermediate_size), (hidden, inter));
+        let (input, middle, out) = (700, 4001, 33);
+
+        let one_value = |at: usize, value: f32| {
+            let mut data = vec![0.0; hidden * inter];
+            data[at] = value;
+            Tensor::from_vec(data, false)
+        };
+        let params = HashMap::from([
+            ("mlp.gate_proj.weight".to_string(), one_value(middle * hidden + input, 2.0)),
+            ("mlp.up_proj.weight".to_string(), one_value(middle * hidden + input, 3.0)),
+            ("mlp.down_proj.weight".to_string(), one_value(out * inter + middle, 5.0)),
+        ]);
+        let ffn = FeedForward::from_params(&config, &params, "mlp").expect("sizes match");
+
+        let mut x = vec![0.0; hidden];
+        x[input] = 1.0;
+        let y = ffn.forward(&Tensor::from_vec(x, false), 1);
+
+        // SiLU(2) * 3 * 5
+        let expected = 2.0 / (1.0 + (-2.0f32).exp()) * 15.0;
+        assert_eq!(y.len(), hidden);
+        for (i, &v) in y.data().iter().enumerate() {
+            let want = if i == out { expected } else { 0.0 };
+            assert!((v - want).abs() < 1e-4, "output {i}: {v}, expected {want}");
+        }
+
+        // One row too few is refused.
+        let mut short = params;
+        short.insert(
+            "mlp.gate_proj.weight".to_string(),
+            Tensor::from_vec(vec![0.0; (inter - 1) * hidden], false),
+        );
+        assert!(FeedForward::from_params(&config, &short, "mlp").is_none());
+    }
+
     #[test]
     fn test_feed_forward_tiny() {
         let config = TransformerConfig::tiny();

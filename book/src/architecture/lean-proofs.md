@@ -925,6 +925,16 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `ReduceLROnPlateau` in `crates/aprender-core/src/nn/scheduler/improvement.rs`.
 - Test: `test_reduce_on_plateau_patience_strictly_greater`.
 - Not proved: a metric that is NaN.
+**`ProvableContracts.Theorems.Training.Qwen2WeightShapes`** (`contracts/qwen2-weight-loading-v1.yaml`)
+- Proved: for the config of Qwen2.5-Coder-0.5B, the Q weight is 896 × 896, seven query heads share one
+  key/value head, gate and up are 4864 × 896 and down is 896 × 4864. Q is square exactly if the heads
+  divide the hidden size.
+- Code: `TransformerConfig::qwen2_0_5b` in `crates/aprender-train/src/transformer/config.rs` and
+  `FeedForward` in `crates/aprender-train/src/transformer/feedforward.rs`.
+- Test: `falsify_wgt_009_qwen2_projection_sizes`, and `falsify_wgt_008_qwen2_ffn_weights_are_rows_of_inputs`
+  for the feed-forward weights.
+- Not proved: that a real file loads. The loader compares only the number of values, so it cannot see a
+  gate weight in the place of a down weight.
 
 **`ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry`** (`contracts/special-tokens-registry-v1.yaml`)
 - Proved: every special token id of the nine families is below the vocabulary size of its family; every

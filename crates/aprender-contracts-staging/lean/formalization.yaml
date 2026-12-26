@@ -536,6 +536,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/nn/scheduler/tests.rs::test_reduce_on_plateau_patience_strictly_greater
       evidence: FT-PLATEAU-PATIENCE-001 (contracts/reduce-lr-plateau-v1.yaml), rate 0.1, patience 1 and factor 0.5 over three epochs (companion min_lr and Max tests live in the same file, the improvement tests in tests_warmup_cosine.rs)
+  - module: ProvableContracts/Theorems/Training/Qwen2WeightShapes.lean
+    model_of: entrenar::transformer::TransformerConfig::qwen2_0_5b
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/transformer/config.rs::falsify_wgt_009_qwen2_projection_sizes
+      evidence: FALSIFY-WGT-009 (contracts/qwen2-weight-loading-v1.yaml), head_dim, q_dim, K/V rows and the GQA ratio that the config of Qwen2.5-Coder-0.5B derives (the FFN shapes have their own test, falsify_wgt_008_qwen2_ffn_weights_are_rows_of_inputs in feedforward.rs)
   - module: ProvableContracts/Theorems/Tokenizer/SpecialTokenRegistry.lean
     model_of: aprender::demo::SpecialTokens
     relation:

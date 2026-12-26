@@ -199,6 +199,7 @@ import ProvableContracts.Theorems.Training.LossFunctions
 import ProvableContracts.Theorems.Transpose.BlockedKernel
 import ProvableContracts.Theorems.Clustering.LloydIteration
 import ProvableContracts.Theorems.Training.PlateauScheduler
+import ProvableContracts.Theorems.Training.Qwen2WeightShapes
 import ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry
 import ProvableContracts.Theorems.Training.SgdFitModes
 import ProvableContracts.Theorems.Quantization.Q3kSuperBlock
