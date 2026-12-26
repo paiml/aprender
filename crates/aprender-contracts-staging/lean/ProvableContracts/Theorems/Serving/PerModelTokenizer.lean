@@ -36,7 +36,7 @@ def serve (cells : Model → Option Tokenizer) : List (Model × Text) → List I
 def Own (cells : Model → Option Tokenizer) : Prop :=
   ∀ m t, cells m = some t → t = build (tables m)
 
-theorem Own.update {cells : Model → Option Tokenizer} (h : Own build tables cells) (m : Model) :
+theorem Own.cache_own_tables {cells : Model → Option Tokenizer} (h : Own build tables cells) (m : Model) :
     Own build tables (Function.update cells m (some (build (tables m)))) := by
   intro k t hk
   by_cases e : k = m
@@ -57,7 +57,7 @@ theorem serve_eq_of_own (requests : List (Model × Text)) (cells : Model → Opt
     rw [serve, List.map_cons]
     split
     · next t ht => exact congrArg₂ List.cons (by rw [h m t ht]) (ih cells h)
-    · exact congrArg _ (ih _ (h.update build tables m))
+    · exact congrArg _ (ih _ (h.cache_own_tables build tables m))
 
 /-- **Keeping the tokenizer changes no answer.** -/
 theorem serve_eq (requests : List (Model × Text)) :

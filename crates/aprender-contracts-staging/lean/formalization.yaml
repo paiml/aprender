@@ -404,3 +404,27 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/apr_transformer/tests/vocab_lmhead_parity.rs::apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head
       evidence: FALSIFY-APR-TIED-ZERO-LOGITS-001 (contracts/apr-load-fail-closed-config-v1.yaml), verifies 0-byte tied lm_head resolution in AprV2Model::get_tensor_f32 (paired with apr-cli check.rs::test_logits_are_all_zero_guard for logits_are_all_zero)
+  - module: ProvableContracts/Theorems/Clustering/KMeansAssignEquiv.lean
+    model_of: aprender::cluster::kmeans::KMeans
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/cluster/tests_kmeans_reference.rs::both_assignment_loops_match_the_reference
+      evidence: FALSIFY-KM-007 (contracts/kmeans-kernel-v1.yaml), verifies exact parity of feature-major and row-major loops across 396 shapes (paired with parallel_assignment_matches_the_reference for parallel chunking)
+  - module: ProvableContracts/Theorems/Mining/AprioriSingleItemSkip.lean
+    model_of: aprender::mining::Apriori::fit
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/mining/tests_apriori_reference.rs::refit_with_one_or_no_frequent_item_drops_old_results
+      evidence: FALSIFY-PAGE-LIB-MINING-004 (contracts/apr-page-lib-mining-v1.yaml), verifies single-item fast-path parity, stale state clearing on refit, and sorted binary search
+  - module: ProvableContracts/Theorems/Quantization/GgufKQuantSize.lean
+    model_of: aprender::format::tensors::ggml_dtype_element_size
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/format/tensors_tests_stats.rs::test_kquant_element_size_exact_block_ratio_pmat869
+      evidence: FT-KQUANT-001..003 (contracts/gguf-kquant-element-size-v1.yaml), verifies exact K-quant super-block byte ratios block_bytes/256 and 256-element Q2_K = 84B reporting
+  - module: ProvableContracts/Theorems/Quantization/QuantizeRoundtrip.lean
+    model_of: trueno::brick::quant_ops::nf4::quantize_nf4
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-compute/src/brick/quant_ops/nf4.rs::test_nf4_roundtrip_exhaustive
+      evidence: FALSIFY-QROUND-004 (contracts/trueno/quantize-dequant-roundtrip-v1.yaml), exhaustive 16-code NF4 codebook bijectivity matching exact 2^-28 IEEE-754 f32 LUT and BST thresholds
