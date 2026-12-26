@@ -901,6 +901,18 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: a negative `pos_weight`, which the code accepts and which can give a negative loss. The
   stored L1 gradient and the agreement with PyTorch are tested.
 
+**`ProvableContracts.Theorems.Clustering.LloydIteration`** (`contracts/kmeans-kernel-v1.yaml`)
+- Proved: each point gets a nearest centroid; the objective is non-negative and never grows from round
+  to round, whatever centroid an empty cluster gets; the code gives it zero. For values of any type:
+  labels are below K, and the loops by feature and in parallel give the labels of the loop by row.
+- Code: `kmeans_assign_scalar` and `kmeans_update_scalar` in
+  `crates/aprender-contracts/src/kernels/kmeans.rs`, and `KMeans` in
+  `crates/aprender-core/src/cluster/kmeans_impl.rs`.
+- Test: `falsify_km_002_objective_never_grows_with_an_empty_cluster`.
+- Not proved: descent in f32. For points far from zero compared with their spread the objective can
+  grow: by up to 1 % in one round, in a run at 100000 with spread 1. That the AVX2 entry point gives the scalar labels is tested, by
+  `falsify_km_005_avx2_labels_equal_scalar`.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

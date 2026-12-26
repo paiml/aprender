@@ -408,6 +408,92 @@ mod tests {
         assert_eq!(asg_s, asg_a);
     }
 
+    /// A uniform value in 0..1, from a xorshift state.
+    fn next_unit(state: &mut u64) -> f32 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        (*state >> 40) as f32 / 16_777_216.0
+    }
+
+    /// FALSIFY-KM-005: the AVX2 entry point gives the labels of the scalar one, value for value. A
+    /// third of the cases sit on a small grid, where distances tie.
+    #[test]
+    fn falsify_km_005_avx2_labels_equal_scalar() {
+        let mut state = 0x2545_F491_4F6C_DD1D;
+        for case in 0..300 {
+            let n = 1 + case % 37;
+            let k = 1 + case % 11;
+            let d = 1 + case % 19;
+            let mut values = |len: usize| -> Vec<f32> {
+                (0..len)
+                    .map(|_| {
+                        let v = next_unit(&mut state);
+                        if case % 3 == 0 {
+                            (v * 3.0).floor()
+                        } else {
+                            v * 100.0 - 50.0
+                        }
+                    })
+                    .collect()
+            };
+            let points = values(n * d);
+            let centroids = values(k * d);
+            let mut scalar = vec![u32::MAX; n];
+            kmeans_assign_scalar(&points, &centroids, n, k, d, &mut scalar);
+            assert!(scalar.iter().all(|&label| (label as usize) < k));
+
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx2") {
+                let mut avx2 = vec![u32::MAX; n];
+                // SAFETY: AVX2 was detected.
+                unsafe { kmeans_assign_avx2(&points, &centroids, n, k, d, &mut avx2) };
+                assert_eq!(avx2, scalar, "n {n}, k {k}, d {d}");
+            }
+        }
+    }
+
+    /// FALSIFY-KM-002: over 100 rounds the objective never grows. The last centroid starts far away,
+    /// so its cluster is empty and the update puts it at zero.
+    #[test]
+    fn falsify_km_002_objective_never_grows_with_an_empty_cluster() {
+        let (n, k, d) = (200, 5, 2);
+        let mut state = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..20 {
+            let points: Vec<f32> = (0..n * d).map(|_| 10.0 + next_unit(&mut state)).collect();
+            let mut centroids = points[..k * d].to_vec();
+            centroids[(k - 1) * d..].fill(1.0e6);
+            let mut labels = vec![u32::MAX; n];
+            let objective = |centroids: &[f32], labels: &[u32]| -> f64 {
+                let mut total = 0.0;
+                for (point, &label) in points.chunks(d).zip(labels) {
+                    for (j, &v) in point.iter().enumerate() {
+                        let diff = f64::from(v) - f64::from(centroids[label as usize * d + j]);
+                        total += diff * diff;
+                    }
+                }
+                total
+            };
+
+            kmeans_assign_scalar(&points, &centroids, n, k, d, &mut labels);
+            assert!(
+                !labels.contains(&(k as u32 - 1)),
+                "the last cluster is empty"
+            );
+            let mut last = objective(&centroids, &labels);
+            for round in 0..100 {
+                kmeans_update_scalar(&points, &labels, n, k, d, &mut centroids);
+                if round == 0 {
+                    assert_eq!(centroids[(k - 1) * d..], [0.0; 2]);
+                }
+                kmeans_assign_scalar(&points, &centroids, n, k, d, &mut labels);
+                let now = objective(&centroids, &labels);
+                assert!(now >= 0.0 && now <= last, "round {round}: {last} to {now}");
+                last = now;
+            }
+        }
+    }
+
     // ---------------------------------------------------------------
     // PTX structural tests
     // ---------------------------------------------------------------
