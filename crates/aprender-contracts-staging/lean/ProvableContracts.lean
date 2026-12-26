@@ -6,6 +6,7 @@
 -- AdamW optimizer
 -- Discrete Fourier Transform
 import ProvableContracts.Basic
+import ProvableContracts.Tactics
 import ProvableContracts.Defs.AbsolutePosition
 import ProvableContracts.Defs.AdamW
 import ProvableContracts.Defs.Alibi
