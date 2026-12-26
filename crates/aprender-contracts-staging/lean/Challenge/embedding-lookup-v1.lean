@@ -191,7 +191,7 @@ end
 
 section
 namespace ProvableContracts.Embedding
-theorem _root_.PvlChallenge.ProvableContracts.Embedding.zero_byte_tied_output_reads_embedding (m : AprContainerMeta) (name : String) (v h : Nat) (htied : m.tiedEmbeddings = true) (hout : isTiedOutputName name = true) (hvocab : match m.vocabSize with | some mv => mv = v | none => True) (hhidden : match m.hiddenSize with | some mh => mh = h | none => True) (hembed : hasNonEmptyTensorWithShape m.tensors canonicalEmbedName [v, h] = true) : resolveTiedEmbedName m name [v, h] = some canonicalEmbedName := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Embedding.zero_byte_tied_output_reads_embedding (m : AprContainerMeta) (name : String) (v h : Nat) (htied : m.tiedEmbeddings = true) (hout : isTiedOutputName name = true) (hvocab : ∀ mv, m.vocabSize = some mv → mv = v) (hhidden : ∀ mh, m.hiddenSize = some mh → mh = h) (hembed : hasNonEmptyTensorWithShape m.tensors canonicalEmbedName [v, h] = true) : resolveTiedEmbedName m name [v, h] = some canonicalEmbedName := sorry
 end ProvableContracts.Embedding
 end
 
