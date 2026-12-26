@@ -650,3 +650,21 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/format/gguf/merge.rs::merge_two_part_roundtrip
       evidence: FT-MERGE-001 (contracts/sharded-gguf-merge-v1.yaml), verifies 2-part GGUF shard merge preserves all tensors and strips split.* metadata (companion non-whitelisted metadata and duplicate-tensor tests live in crates/aprender-core/src/format/gguf/merge.rs; real-loader interop test merged_sharded_gguf_loads_in_realizar lives in crates/apr-cli/src/commands/pull.rs)
+  - module: ProvableContracts/Theorems/Compute/PtxCodegenSafety.lean
+    model_of: trueno_gpu::launch_budget::validate_launch
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-gpu/src/launch_budget.rs::rejects_block_above_kernel_max
+      evidence: FALSIFY-PTX-003 (contracts/trueno/ptx-codegen-safety-v1.yaml), verifies launch_budget::validate_launch refuses oversized blocks and enforces kernel/device resource limits
+  - module: ProvableContracts/Theorems/Quantization/NeonDequant.lean
+    model_of: trueno::backends::q4k::dequant::dequantize_q4k_to_f32
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-compute/src/backends/q4k/tests_core/f16_and_dequant.rs::test_dequantize_q4k_to_f32_basic
+      evidence: FALSIFY-NEON-003 (contracts/trueno/neon-dequant-v1.yaml), verifies Q4K dequantization finiteness and non-zero output invariants matching scalar path
+  - module: ProvableContracts/Theorems/Inference/RopeExtrapolation.lean
+    model_of: realizar::layers::scaled_rope::ScaledRoPE::compute_frequencies
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling
+      evidence: FALSIFY-REXT-001 (contracts/rope-extrapolation-v1.yaml), verifies ScaledRoPE NTK/DynamicNTK/Linear/YaRN frequency scaling and rotation invariants

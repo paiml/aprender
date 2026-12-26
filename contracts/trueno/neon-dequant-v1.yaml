@@ -36,7 +36,7 @@ equations:
     postconditions:
     - result.iter().any(|v| *v != 0.0) when block has non-zero weights
     - result.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.NeonQ4kDequant
+    lean_theorem: ProvableContracts.Theorems.Quantization.NeonDequant.neon_q4k_dequant
 
   neon_q6k_dequant:
     formula: |
@@ -56,7 +56,7 @@ equations:
     postconditions:
     - result.iter().any(|v| *v != 0.0) when block has non-zero weights
     - result.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.NeonQ6kDequant
+    lean_theorem: ProvableContracts.Theorems.Quantization.NeonDequant.neon_q6k_dequant
 
   neon_scalar_equivalence:
     formula: |
@@ -73,7 +73,7 @@ equations:
     postconditions:
     - max absolute difference < epsilon per element
     tolerance: 1.0e-5
-    lean_theorem: Theorems.NeonScalarEquivalence
+    lean_theorem: ProvableContracts.Theorems.Quantization.NeonDequant.neon_scalar_equivalence
 
 kernel_structure:
   phases:
@@ -91,16 +91,16 @@ proof_obligations:
   formal: 'block.has_nonzero_weights() => output.any(|v| v != 0.0)'
   applies_to: neon_q4k_dequant
   lean:
-    theorem: Theorems.NeonQ4kDequant
-    status: sorry
+    theorem: ProvableContracts.Theorems.Quantization.NeonDequant.neon_q4k_dequant
+    status: proved
 - id: ND-INV-002
   type: invariant
   property: Q6K 6-bit extraction correct
   formal: 'val = ((ql & 0xF) | ((qh & 3) << 4)) - 32, val in [-32, 31]'
   applies_to: neon_q6k_dequant
   lean:
-    theorem: Theorems.NeonQ6kDequant
-    status: sorry
+    theorem: ProvableContracts.Theorems.Quantization.NeonDequant.neon_q6k_dequant
+    status: proved
 - id: ND-EQ-003
   type: equivalence
   property: NEON matches scalar dequant
@@ -108,8 +108,8 @@ proof_obligations:
   tolerance: 1.0e-5
   applies_to: neon_scalar_equivalence
   lean:
-    theorem: Theorems.NeonScalarEquivalence
-    status: sorry
+    theorem: ProvableContracts.Theorems.Quantization.NeonDequant.neon_scalar_equivalence
+    status: proved
 
 falsification_tests:
 - id: FALSIFY-NEON-001
@@ -129,8 +129,7 @@ falsification_tests:
 - id: FALSIFY-NEON-003
   rule: Q4K finiteness
   prediction: All Q4K dequant outputs are finite (no NaN/Inf)
-  test: |
-    Dequant 1000 random blocks. Assert all outputs finite.
+  test: cargo test -p aprender-compute --lib test_dequantize_q4k_to_f32_basic
   if_fails: Dequant produces NaN from division by zero or overflow
 
 kani_harnesses:

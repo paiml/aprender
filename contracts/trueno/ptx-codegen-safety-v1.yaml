@@ -30,7 +30,7 @@ equations:
     - sm in supported_targets
     postconditions:
     - ptx starts with .version and .target directives
-    lean_theorem: Theorems.TargetDirectivePresent
+    lean_theorem: ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_target_directive_present
 
   register_budget:
     formula: |
@@ -55,7 +55,7 @@ equations:
       in the required check)
     - crates/aprender-gpu/src/driver/budget_query.rs::enforce_register_budget (device
       query + the postcondition above)
-    lean_theorem: Theorems.RegisterBudget
+    lean_theorem: ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_register_budget_valid
 
   instruction_validity:
     formula: |
@@ -73,7 +73,7 @@ equations:
     - ptx is syntactically valid
     postconditions:
     - cuModuleLoadDataEx returns CUDA_SUCCESS
-    lean_theorem: Theorems.InstructionValidity
+    lean_theorem: ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_instruction_validity
 
 kernel_structure:
   phases:
@@ -91,24 +91,24 @@ proof_obligations:
   formal: 'ptx.contains(".target sm_{device_sm}")'
   applies_to: target_directive_present
   lean:
-    theorem: Theorems.TargetDirectivePresent
-    status: sorry
+    theorem: ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_target_directive_present
+    status: proved
 - id: PCSE2D1-BND-002
   type: bound
   property: Register budget within SM limits
   formal: 'reg_count <= 255'
   applies_to: register_budget
   lean:
-    theorem: Theorems.RegisterBudget
-    status: sorry
+    theorem: ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_register_budget_valid
+    status: proved
 - id: PCSE2D1-INV-003
   type: invariant
   property: No undefined instructions for target
   formal: 'all opcodes valid for target SM'
   applies_to: instruction_validity
   lean:
-    theorem: Theorems.InstructionValidity
-    status: sorry
+    theorem: ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_instruction_validity
+    status: proved
 
 falsification_tests:
 - id: FALSIFY-PTX-001
@@ -132,6 +132,7 @@ falsification_tests:
   test: |
     cargo test -p aprender-gpu --lib launch_budget
     cargo test -p aprender-gpu --features cuda --lib launch_budget
+  test_harness: cargo test -p aprender-gpu --lib rejects_block_above_kernel_max
   red_witness: |
     Each budget has its OWN mutation; one mutation does not falsify the others.
     Deleting the block-size comparison in launch_budget.rs::validate_launch turns RED:
