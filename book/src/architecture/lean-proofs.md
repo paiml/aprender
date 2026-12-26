@@ -1204,8 +1204,9 @@ float rounding is not covered, except where an entry says that the values may be
 - Proved, over the reals: base frequencies fall from 1 for a base above 1; the NTK base is the base at the
   trained length and grows with the target; linear scaling keeps the ratios; the YaRN ramp stays in
   `[0, 1]` and never falls, and mixes each frequency with its scaled value; every block is a rotation,
-  and the identity at position 0; `new` takes an NTK scaling only for more than two dimensions.
-  Before December 2026 it took two, and the base became infinite.
+  and the identity at position 0; `new` takes an NTK scaling only for more than two dimensions,
+  and only scales, lengths and YaRN factors for which every divisor is positive. Before December 2026 it
+  took them all, and the base or the angles could be infinite.
 - Code: `crates/aprender-serve/src/layers/scaled_rope.rs`.
 - Test: `falsify_rext_004_effective_frequencies`.
 - Not proved: rounding. `falsify_rext_005_blocks_are_rotations` checks the blocks in f32 to 2^-22.

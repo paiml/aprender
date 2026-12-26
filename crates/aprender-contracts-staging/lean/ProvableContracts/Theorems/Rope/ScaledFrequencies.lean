@@ -30,9 +30,21 @@ def Scaling.isNtk : Scaling → Prop
   | .dynamicNtk _ _ => True
   | _ => False
 
-/-- `ScaledRoPE::new` gives `Ok` -/
+/-- `check_scaling` gives `Ok`: scales and lengths are positive, and the two wavelengths of the YaRN ramp
+differ -/
+def Scaling.checked : Scaling → Prop
+  | .plain => True
+  | .linear s => 0 < s
+  | .ntk s => 0 < s
+  | .dynamicNtk o t => 0 < o ∧ 0 < t
+  | .yarn o t fast slow => 0 < o ∧ 0 < t ∧ o / fast ≠ o / slow
+
+/-- `ScaledRoPE::new` gives `Ok`, up to its check of the attention factor -/
 def accepts (dim : ℕ) (sc : Scaling) : Prop :=
-  dim ≠ 0 ∧ dim % 2 = 0 ∧ ¬(sc.isNtk ∧ dim = 2)
+  dim ≠ 0 ∧ dim % 2 = 0 ∧ ¬(sc.isNtk ∧ dim = 2) ∧ sc.checked
+
+/-- The default attention factor `(1.0 + ln(target / original) / ln(original)).sqrt()` -/
+noncomputable def defaultFactor (o t : ℕ) : ℝ := √(1 + Real.log ((t : ℝ) / o) / Real.log o)
 
 /-- `base * scale.powf(dim_f / (dim_f - 2.0))` -/
 noncomputable def ntkBase (dim : ℕ) (B s : ℝ) : ℝ := B * s ^ ((dim : ℝ) / ((dim : ℝ) - 2))
@@ -114,27 +126,28 @@ theorem linear_scaling_keeps_ratios (dim : ℕ) (B s : ℝ) (hs : s ≠ 0) (i j 
   rw [h, h, mul_one, mul_one, div_div_div_cancel_right₀ hs]
 
 -- Status: proved
-/-- **The ramp stays in `[0, 1]`** for bounds in order. -/
-theorem ramp_in_unit_interval (high low w : ℝ) (h : high < low) :
+/-- **The ramp stays in `[0, 1]`** for two different bounds. With the bounds in the wrong order it is a
+step. -/
+theorem ramp_in_unit_interval (high low w : ℝ) (h : high ≠ low) :
     0 ≤ ramp high low w ∧ ramp high low w ≤ 1 := by
   unfold ramp
-  have hp : 0 < low - high := by linarith
   split_ifs with h1 h2
   · simp
   · simp
-  · exact ⟨div_nonneg (by linarith) hp.le, (div_le_one hp).mpr (by linarith)⟩
+  · have hp : 0 < low - high := sub_pos.mpr (lt_of_le_of_ne (by linarith) h)
+    exact ⟨div_nonneg (by linarith) hp.le, (div_le_one hp).mpr (by linarith)⟩
 
 -- Status: proved
-/-- **The ramp never falls** as the wavelength grows, for bounds in order. -/
-theorem ramp_never_falls (high low : ℝ) (h : high < low) : Monotone (ramp high low) := by
+/-- **The ramp never falls** as the wavelength grows, for two different bounds. -/
+theorem ramp_never_falls (high low : ℝ) (h : high ≠ low) : Monotone (ramp high low) := by
   intro v w hvw
   have hv := ramp_in_unit_interval high low v h
   have hw := ramp_in_unit_interval high low w h
-  have hp : 0 < low - high := by linarith
   by_cases h1 : v < high
   · rw [show ramp high low v = 0 from if_pos h1]; exact hw.1
   by_cases h2 : low < w
   · rw [show ramp high low w = 1 by unfold ramp; rw [if_neg (by linarith), if_pos h2]]; exact hv.2
+  have hp : 0 < low - high := sub_pos.mpr (lt_of_le_of_ne (by linarith) h)
   unfold ramp
   rw [if_neg h1, if_neg (by linarith), if_neg (by linarith), if_neg h2]
   exact div_le_div_of_nonneg_right (by linarith) hp.le
@@ -156,7 +169,7 @@ theorem yarn_mixes_two_frequencies (dim : ℕ) (B o t fast slow : ℝ) (i : ℕ)
   have hf : 0 < f := rpow_pos_of_pos hB _
   have hscale : 1 ≤ t / o := (one_le_div ho).mpr hot
   have hlt : o / fast < o / slow := div_lt_div_of_pos_left ho hs hsf
-  have hr : 0 ≤ r ∧ r ≤ 1 := ramp_in_unit_interval _ _ _ hlt
+  have hr : 0 ≤ r ∧ r ≤ 1 := ramp_in_unit_interval _ _ _ hlt.ne
   have form : ∀ p, angle dim B (.yarn o t fast slow) p i = ((1 - r) * f + r * (f / (t / o))) * p := by
     intro p
     change f * p * (1 - r) + f * (p / (t / o)) * r = _
@@ -199,17 +212,60 @@ theorem position_zero_is_identity (dim : ℕ) (B : ℝ) (sc : Scaling) (i : ℕ)
   fin_cases a <;> fin_cases b <;> simp [rotation]
 
 -- Status: proved
-/-- **NTK needs more than two dimensions.** `new` takes an NTK scaling exactly for the even dimensions
-above 2, where the divisor `dim - 2` is positive. Dimension 2 has the divisor 0, and stays open to the
+/-- **NTK needs more than two dimensions.** `new` takes a checked NTK scaling exactly for the even
+dimensions above 2, where the divisor `dim - 2` is positive. Dimension 2 has the divisor 0, and stays open to the
 other scalings. -/
 theorem ntk_refuses_dimension_two (dim : ℕ) (sc : Scaling) :
-    (sc.isNtk → (accepts dim sc ↔ dim % 2 = 0 ∧ 2 < dim)) ∧
+    (sc.isNtk → (accepts dim sc ↔ dim % 2 = 0 ∧ 2 < dim ∧ sc.checked)) ∧
       (sc.isNtk → accepts dim sc → 0 < (dim : ℝ) - 2) ∧ ((2 : ℕ) : ℝ) - 2 = 0 ∧
-      (¬sc.isNtk → accepts 2 sc) := by
-  have h : sc.isNtk → (accepts dim sc ↔ dim % 2 = 0 ∧ 2 < dim) := by
-    intro hn; simp only [accepts, hn, true_and]; omega
-  refine ⟨h, fun hn ha => ?_, by norm_num, fun hn => ⟨by norm_num, by norm_num, fun h => hn h.1⟩⟩
-  have : (2 : ℝ) < dim := by exact_mod_cast ((h hn).mp ha).2
+      (¬sc.isNtk → (accepts 2 sc ↔ sc.checked)) := by
+  have h : sc.isNtk → (accepts dim sc ↔ dim % 2 = 0 ∧ 2 < dim ∧ sc.checked) := by
+    intro hn; simp only [accepts, hn, true_and]
+    exact ⟨fun ⟨_, a, b, c⟩ => ⟨a, by omega, c⟩, fun ⟨a, b, c⟩ => ⟨by omega, a, by omega, c⟩⟩
+  refine ⟨h, fun hn ha => ?_, by norm_num, fun hn => by simp [accepts, hn]⟩
+  have : (2 : ℝ) < dim := by exact_mod_cast ((h hn).mp ha).2.1
   linarith
+
+-- Status: proved
+/-- **What `new` takes has a value.** The base stays positive, so every frequency is; linear scaling
+divides by a positive scale; the scale of YaRN is positive, its ramp lies in `[0, 1]`, and where the
+ramp divides, the divisor is positive. -/
+theorem accepted_scalings_have_a_value (dim : ℕ) (B : ℝ) (hB : 0 < B) (sc : Scaling)
+    (h : accepts dim sc) :
+    0 < scaledBase dim B sc ∧ (∀ i, 0 < invFreq dim (scaledBase dim B sc) i) ∧
+      (∀ s, sc = .linear s → 0 < s) ∧
+      ∀ o t fast slow, sc = .yarn o t fast slow →
+        0 < t / o ∧ (∀ i, 0 ≤ yarnRamp dim B o fast slow i ∧ yarnRamp dim B o fast slow i ≤ 1) ∧
+          ∀ w, ¬w < o / fast → ¬o / slow < w → 0 < o / slow - o / fast := by
+  have hb : 0 < scaledBase dim B sc := by
+    have hc := h.2.2.2
+    cases sc with
+    | plain => exact hB
+    | linear s => exact hB
+    | ntk s => exact mul_pos hB (rpow_pos_of_pos hc _)
+    | dynamicNtk o t => exact mul_pos hB (rpow_pos_of_pos (div_pos hc.2 hc.1) _)
+    | yarn o t fast slow => exact hB
+  refine ⟨hb, fun i => rpow_pos_of_pos hb _, ?_, ?_⟩
+  · rintro s rfl; exact h.2.2.2
+  · rintro o t fast slow rfl
+    obtain ⟨ho, ht, hne⟩ := h.2.2.2
+    exact ⟨div_pos ht ho, fun i => ramp_in_unit_interval _ _ _ hne, fun w h1 h2 =>
+      sub_pos.mpr (lt_of_le_of_ne (by linarith) hne)⟩
+
+-- Status: proved
+/-- **The default attention factor** is `sqrt (ln target / ln original)`, so it is positive whenever both
+lengths are above 1. For a target of 1 it is 0, and for an original length of 1 its divisor is 0: `new`
+refuses both. -/
+theorem default_factor_is_positive (o t : ℕ) (ho : 2 ≤ o) (ht : 1 ≤ t) :
+    defaultFactor o t = √(Real.log t / Real.log o) ∧ (0 < defaultFactor o t ↔ 2 ≤ t) ∧
+      Real.log ((1 : ℕ) : ℝ) = 0 := by
+  have hlo : 0 < Real.log o := Real.log_pos (by exact_mod_cast ho)
+  have hto : (0 : ℝ) < t := by exact_mod_cast ht
+  have e : defaultFactor o t = √(Real.log t / Real.log o) := by
+    rw [defaultFactor, Real.log_div hto.ne' (by positivity)]
+    congr 1; field_simp; ring
+  refine ⟨e, ?_, by simp⟩
+  rw [e, Real.sqrt_pos, div_pos_iff_of_pos_right hlo, Real.log_pos_iff hto.le]
+  exact_mod_cast Iff.rfl
 
 end ProvableContracts.Rope.ScaledFrequencies

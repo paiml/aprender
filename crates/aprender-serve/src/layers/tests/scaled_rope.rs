@@ -577,6 +577,79 @@ fn falsify_rext_004_effective_frequencies() {
     assert!(share.iter().any(|s| (0.3..0.95).contains(s)), "{share:?}");
 }
 
+/// FALSIFY-REXT-012: `new` refuses a scale that is not finite and positive, a length of 0, and YaRN
+/// factors that leave the ramp no width. What it takes gives finite output.
+#[test]
+fn falsify_rext_012_new_refuses_scalings_without_a_value() {
+    let refused = |scaling: RopeScalingType| {
+        let text = format!("{scaling:?}");
+        let result = ScaledRoPE::new(8, 10_000.0, scaling);
+        assert!(matches!(result, Err(RealizarError::InvalidShape { .. })), "{text}: {result:?}");
+    };
+    for scale in [0.0, -0.0, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        refused(RopeScalingType::Linear { scale });
+        refused(RopeScalingType::Ntk { scale });
+    }
+    for (original, target) in [(0, 4096), (2048, 0), (0, 0)] {
+        refused(dynamic_ntk(original, target));
+        refused(yarn(original, target));
+    }
+    let with_betas = |beta_fast, beta_slow| RopeScalingType::Yarn {
+        original_max_len: 2048,
+        target_max_len: 8192,
+        attn_factor: 0.0,
+        beta_fast,
+        beta_slow,
+    };
+    for (fast, slow) in [(1.0, 1.0), (32.0, 32.0), (0.0, 0.0), (f32::NAN, 1.0), (32.0, f32::NAN)] {
+        refused(with_betas(fast, slow));
+    }
+    // What is taken gives finite numbers, also at a wavelength that lies exactly on a bound.
+    let input = Tensor::from_vec(vec![8], vec![1.0; 8]).expect("test");
+    for scaling in [
+        RopeScalingType::Linear { scale: 0.5 },
+        RopeScalingType::Ntk { scale: 0.5 },
+        dynamic_ntk(1, 1),
+        yarn(2, 2),
+        yarn(8192, 2048),
+        with_betas(1.0, 32.0),
+    ] {
+        let text = format!("{scaling:?}");
+        let rope = ScaledRoPE::new(8, 10_000.0, scaling).expect(&text);
+        assert!(rope.mscale() > 0.0 && rope.scaled_base() > 0.0, "{text}");
+        for position in [0, 1, 5000] {
+            let output = rope.forward(&input, position).expect("test");
+            assert!(output.data().iter().all(|x| x.is_finite()), "{text}");
+        }
+    }
+}
+
+/// FALSIFY-REXT-013: the default YaRN attention factor is `sqrt(ln(target) / ln(original))`. `new` refuses
+/// the lengths of 1, for which it has no value or is 0, but takes them with a given factor.
+#[test]
+fn falsify_rext_013_default_attention_factor() {
+    let scaling = |original_max_len, target_max_len, attn_factor| RopeScalingType::Yarn {
+        original_max_len,
+        target_max_len,
+        attn_factor,
+        beta_fast: 32.0,
+        beta_slow: 1.0,
+    };
+    for (original, target) in [(1, 1), (1, 4), (4, 1)] {
+        let result = ScaledRoPE::new(8, 10_000.0, scaling(original, target, 0.0));
+        assert!(matches!(result, Err(RealizarError::InvalidShape { .. })), "{result:?}");
+        assert!(ScaledRoPE::new(8, 10_000.0, scaling(original, target, 1.0)).is_ok());
+    }
+    for original in [2usize, 3, 2048, 131_072] {
+        for target in [2usize, 5, 2048, 1 << 20] {
+            let rope = ScaledRoPE::new(8, 10_000.0, scaling(original, target, 0.0)).expect("test");
+            let want = ((target as f64).ln() / (original as f64).ln()).sqrt();
+            let got = f64::from(rope.mscale());
+            assert!((got / want - 1.0).abs() < 1e-5, "{original} to {target}: {got}, {want}");
+        }
+    }
+}
+
 /// FALSIFY-YROB-001: YaRN keeps the base and the frequencies of plain RoPE, bit for bit. The NTK base gives
 /// other frequencies past the first pair, except at scale 1, where all three agree.
 #[test]

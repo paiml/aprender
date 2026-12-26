@@ -10,7 +10,9 @@ impl ScaledRoPE {
     ///
     /// # Errors
     ///
-    /// Returns error if `dim` is zero or odd, or if it is 2 with an NTK scaling
+    /// Returns error if `dim` is zero or odd, or if it is 2 with an NTK scaling. Also if a scale is
+    /// not finite and positive, if a length is zero, or if a YaRN scaling has no ramp (`beta_fast` equal
+    /// to `beta_slow`) or no positive attention factor
     pub fn new(dim: usize, base: f32, scaling: RopeScalingType) -> Result<Self> {
         if dim == 0 {
             return Err(RealizarError::InvalidShape {
@@ -33,7 +35,15 @@ impl ScaledRoPE {
             });
         }
 
+        Self::check_scaling(&scaling)?;
+
         let (scaled_base, mscale, inv_freq) = Self::compute_frequencies(dim, base, &scaling);
+        // The default YaRN factor divides by ln(original_max_len), and is 0 for a target of 1.
+        if !(mscale.is_finite() && mscale > 0.0) {
+            return Err(RealizarError::InvalidShape {
+                reason: format!("attention factor must be finite and positive, got {mscale}"),
+            });
+        }
 
         Ok(Self {
             dim,
@@ -49,9 +59,57 @@ impl ScaledRoPE {
     ///
     /// # Errors
     ///
-    /// Returns error if `dim` is zero or odd, or if it is 2 with an NTK scaling
+    /// Returns error if `dim` is zero or odd, or if it is 2 with an NTK scaling. Also if a scale is
+    /// not finite and positive, if a length is zero, or if a YaRN scaling has no ramp (`beta_fast` equal
+    /// to `beta_slow`) or no positive attention factor
     pub fn with_default_base(dim: usize, scaling: RopeScalingType) -> Result<Self> {
         Self::new(dim, 10000.0, scaling)
+    }
+
+    /// Refuse a scaling whose angles would divide by zero or have no sign
+    #[allow(clippy::cast_precision_loss)]
+    fn check_scaling(scaling: &RopeScalingType) -> Result<()> {
+        let refuse = |reason: String| Err(RealizarError::InvalidShape { reason });
+        match *scaling {
+            RopeScalingType::None => {},
+            RopeScalingType::Linear { scale } | RopeScalingType::Ntk { scale } => {
+                if !(scale.is_finite() && scale > 0.0) {
+                    return refuse(format!("scale must be finite and positive, got {scale}"));
+                }
+            },
+            RopeScalingType::DynamicNtk {
+                original_max_len,
+                target_max_len,
+            }
+            | RopeScalingType::Yarn {
+                original_max_len,
+                target_max_len,
+                ..
+            } => {
+                if original_max_len == 0 || target_max_len == 0 {
+                    return refuse(format!(
+                        "original_max_len and target_max_len must be > 0, got {original_max_len} and {target_max_len}"
+                    ));
+                }
+            },
+        }
+        if let RopeScalingType::Yarn {
+            original_max_len,
+            beta_fast,
+            beta_slow,
+            ..
+        } = *scaling
+        {
+            // The ramp of `forward` divides by the difference of these two wavelengths.
+            let low = original_max_len as f32 / beta_slow;
+            let high = original_max_len as f32 / beta_fast;
+            if low.is_nan() || high.is_nan() || low == high {
+                return refuse(format!(
+                    "beta_fast and beta_slow must give two different wavelengths, got {beta_fast} and {beta_slow}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Compute inverse frequencies with scaling applied
