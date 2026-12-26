@@ -296,3 +296,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/mining/tests_apriori_reference.rs::refit_with_one_or_no_frequent_item_drops_old_results
       evidence: FALSIFY-MINING-001 (contracts/apr-page-lib-mining-v1.yaml), verifies single-item fast-path parity, stale state clearing on refit, and sorted binary search
+  - module: ProvableContracts/Theorems/Quantization/GgufKQuantSize.lean
+    model_of: aprender::format::tensors::ggml_dtype_element_size
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/format/tensors_tests_stats.rs::test_kquant_element_size_exact_block_ratio_pmat869
+      evidence: FT-KQUANT-001..003 (contracts/gguf-kquant-element-size-v1.yaml), verifies exact K-quant super-block byte ratios block_bytes/256 and 256-element Q2_K = 84B reporting
