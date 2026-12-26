@@ -710,3 +710,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/paged_kv/tests_seq.rs::falsify_pkv_005_pool_stays_sound_in_mixed_runs
       evidence: FALSIFY-PKV-005 (contracts/paged-kv-cache-v1.yaml), 4000 mixed calls of every method of the model with the whole pool checked after each (the companions falsify_pkv_001, falsify_pkv_006 and falsify_pa_001 check slots, blocks and writes)
+  - module: ProvableContracts/Theorems/Rope/ScaledFrequencies.lean
+    model_of: realizar::layers::ScaledRoPE
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::falsify_rext_004_effective_frequencies
+      evidence: FALSIFY-REXT-004 (contracts/rope-extrapolation-v1.yaml), the angles of linear scaling and YaRN read back from forward (the companions falsify_rext_001, 002, 005 and 009 check the frequencies, the NTK base, the rotation blocks and the refused dimension)

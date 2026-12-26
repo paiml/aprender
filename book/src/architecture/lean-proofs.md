@@ -1197,6 +1197,16 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: attention over pages, for no attention code reads a page table yet. `QuantizedPagedKvCache`
   is not modelled.
 
+**`ProvableContracts.Theorems.Rope.ScaledFrequencies`** (`contracts/rope-extrapolation-v1.yaml`)
+- Proved, over the reals: base frequencies fall from 1 for a base above 1; the NTK base is the base at the
+  trained length and grows with the target; linear scaling keeps the ratios; the YaRN ramp stays in
+  `[0, 1]` and never falls, and mixes each frequency with its scaled value; every block is a rotation,
+  and the identity at position 0; `new` takes an NTK scaling only for more than two dimensions.
+  Before December 2026 it took two, and the base became infinite.
+- Code: `crates/aprender-serve/src/layers/scaled_rope.rs`.
+- Test: `falsify_rext_004_effective_frequencies`.
+- Not proved: rounding. `falsify_rext_005_blocks_are_rotations` checks the blocks in f32 to 2^-22.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

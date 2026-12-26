@@ -1,8 +1,21 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-18'
   author: PAIML Engineering
-  description: RoPE extrapolation — NTK-aware scaling and YaRN interpolation for long-context inference
+  description: |
+    RoPE extrapolation: NTK-aware scaling and YaRN interpolation for long-context inference, as in
+    ScaledRoPE of crates/aprender-serve/src/layers/scaled_rope.rs.
+
+    Changed in 1.0.1. Every obligation is now proved for the Rust code, so these were corrected:
+    REXT-INV-001 needs theta > 1. For theta = 1 all frequencies are 1.
+    REXT-INV-002: the formula had a factor alpha, with which theta' is not theta at L_new = L_orig. The
+    code has no such factor, and it is gone from the formula.
+    REXT-MON-003 needs d > 2. REXT-INV-010 is new: the exponent d / (d - 2) has no value for d = 2, and
+    ScaledRoPE::new took that dimension with an infinite base. It now refuses it.
+    REXT-BND-005 and REXT-MON-006 need lo < hi. For lo = hi the code can divide zero by zero.
+    REXT-INV-007 had the tolerance 1e-12, which f32 cannot keep. It is exact over the reals now, and
+    REXT-BND-011 states the bound for f32.
+    yarn_mixed_frequency had the two ends the wrong way round. REXT-BND-009 states what the code does.
   references:
   - 'Su et al. (2021) RoFormer: Enhanced Transformer with Rotary Position Embedding'
   - bloc97 (2023) NTK-Aware Scaled RoPE
@@ -13,7 +26,7 @@ metadata:
 equations:
   base_frequency:
     formula: freq_i = theta^(-2i/d) for i in [0, d/2)
-    domain: theta = rope_base (default 10000), d = head_dim
+    domain: theta = rope_base > 1 (default 10000), d = head_dim, even
     invariants:
     - freq_0 = 1.0
     - Strictly decreasing in i
@@ -21,10 +34,10 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Base_Frequency
+    lean_theorem: ProvableContracts.Rope.ScaledFrequencies.frequencies_fall_from_one
   ntk_scaled_base:
-    formula: theta' = theta * (alpha * L_new / L_orig)^(d / (d - 2))
-    domain: alpha = scaling factor, L_new = target length, L_orig = trained length
+    formula: theta' = theta * (L_new / L_orig)^(d / (d - 2))
+    domain: d > 2, L_new = target length, L_orig = trained length
     invariants:
     - theta' > theta when L_new > L_orig
     - theta' = theta when L_new = L_orig
@@ -32,7 +45,7 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Ntk_Scaled_Base
+    lean_theorem: ProvableContracts.Rope.ScaledFrequencies.ntk_base_grows
   linear_interpolation:
     formula: freq'_i = freq_i / scale where scale = L_new / L_orig
     domain: Naive position interpolation (PI)
@@ -42,10 +55,10 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Linear_Interpolation
+    lean_theorem: ProvableContracts.Rope.ScaledFrequencies.linear_scaling_keeps_ratios
   yarn_ramp:
     formula: s(r) = (r - lo) / (hi - lo) clamped to [0, 1]
-    domain: r = wavelength ratio, lo/hi = interpolation bounds
+    domain: r = wavelength 2 pi / freq_i, lo = L_orig / beta_fast, hi = L_orig / beta_slow, lo < hi
     invariants:
     - s(r) = 0 for r <= lo
     - s(r) = 1 for r >= hi
@@ -53,18 +66,18 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Yarn_Ramp
+    lean_theorem: ProvableContracts.Rope.ScaledFrequencies.ramp_never_falls
   yarn_mixed_frequency:
-    formula: freq'_i = (1 - s_i) * freq_i / scale + s_i * freq_i
+    formula: freq'_i = (1 - s_i) * freq_i + s_i * freq_i / scale
     domain: Per-dimension interpolation mix
     invariants:
-    - Low frequencies (small i) get interpolated
-    - High frequencies (large i) stay unchanged
+    - High frequencies (small i, wavelength below lo) stay unchanged
+    - Low frequencies (large i, wavelength above hi) are divided by scale
     - All freq'_i > 0
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Yarn_Mixed_Frequency
+    lean_theorem: ProvableContracts.Rope.ScaledFrequencies.yarn_mixes_two_frequencies
   rotation_matrix:
     formula: R(pos, i) = [[cos(pos*freq_i), -sin(pos*freq_i)], [sin(pos*freq_i), cos(pos*freq_i)]]
     domain: 2x2 rotation block for dimension pair (2i, 2i+1)
@@ -75,90 +88,186 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Rotation_Matrix
+    lean_theorem: ProvableContracts.Rope.ScaledFrequencies.blocks_are_rotations
 proof_obligations:
 - id: REXT-INV-001
   type: invariant
-  property: Base frequencies positive and decreasing
-  formal: '∀i: freq_i > 0 ∧ (i < d/2-1 → freq_i > freq_{i+1})'
+  property: 'for theta > 1 the base frequencies start at 1, are positive and strictly fall: freq_0 = 1, freq_i > 0, and i < j => freq_j < freq_i'
   applies_to: all
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.frequencies_fall_from_one
+  lean:
+    theorem: Rope.ScaledFrequencies.frequencies_fall_from_one
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. Proved too: for theta = 1 every frequency is 1, so the bound is needed.
 - id: REXT-INV-002
   type: invariant
-  property: NTK identity at original length
-  formal: L_new = L_orig → theta' = theta
+  property: 'NTK leaves the base alone at the trained length: L_new = L_orig => theta'' = theta'
   applies_to: all
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.ntk_base_at_trained_length
+  lean:
+    theorem: Rope.ScaledFrequencies.ntk_base_at_trained_length
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. Also for the plain NTK scaling with scale 1.
 - id: REXT-MON-003
   type: monotonicity
-  property: NTK base grows with target length
-  formal: L_new > L_orig → theta' > theta
+  property: 'for d > 2 the NTK base grows with the target length: 0 < L_1 < L_2 => theta''(L_1) < theta''(L_2), and L_new > L_orig => theta'' > theta'
   applies_to: all
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.ntk_base_grows
+  lean:
+    theorem: Rope.ScaledFrequencies.ntk_base_grows
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. Assumes theta > 0 and L_orig > 0.
 - id: REXT-INV-004
   type: invariant
-  property: Linear interpolation preserves ratios
-  formal: freq'_i / freq'_j = freq_i / freq_j
+  property: 'Linear interpolation preserves ratios'
   applies_to: all
+  formal: freq'_i / freq'_j = freq_i / freq_j
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.linear_scaling_keeps_ratios
+  lean:
+    theorem: Rope.ScaledFrequencies.linear_scaling_keeps_ratios
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. Assumes scale != 0. Proved too: the angle at position p is freq_i / scale * p.
 - id: REXT-BND-005
   type: bound
-  property: YaRN ramp bounded [0,1]
-  formal: '∀r: 0 <= s(r) <= 1'
+  property: 'the YaRN ramp is bounded: lo < hi => 0 <= s(r) <= 1 for all r'
   applies_to: all
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.ramp_in_unit_interval
+  lean:
+    theorem: Rope.ScaledFrequencies.ramp_in_unit_interval
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. 
 - id: REXT-MON-006
   type: monotonicity
-  property: YaRN ramp non-decreasing
-  formal: r1 < r2 → s(r1) <= s(r2)
+  property: 'the YaRN ramp never falls: lo < hi and r1 <= r2 => s(r1) <= s(r2)'
   applies_to: all
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.ramp_never_falls
+  lean:
+    theorem: Rope.ScaledFrequencies.ramp_never_falls
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. 
 - id: REXT-INV-007
   type: invariant
-  property: Rotation matrix orthogonality
-  formal: '∀pos,i: R(pos,i)^T R(pos,i) = I (tolerance 1e-12)'
-  tolerance: 1.0e-12
+  property: 'every block is a rotation: R(pos,i)^T R(pos,i) = I and det R(pos,i) = 1'
   applies_to: all
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.blocks_are_rotations
+  lean:
+    theorem: Rope.ScaledFrequencies.blocks_are_rotations
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. For every scaling. YaRN multiplies the rotated vector by its attention factor, which is not part of R. REXT-BND-011 has the bound for f32.
 - id: REXT-IDEM-008
   type: idempotency
-  property: Rotation at position 0 is identity
-  formal: R(0, i) = I for all i
+  property: 'Rotation at position 0 is identity'
   applies_to: all
+  formal: R(0, i) = I for all i
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.position_zero_is_identity
+  lean:
+    theorem: Rope.ScaledFrequencies.position_zero_is_identity
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. For every scaling.
+- id: REXT-BND-009
+  type: bound
+  property: 'YaRN mixes a frequency with its scaled value: for L_new >= L_orig, freq_i / scale <= freq''_i <= freq_i, with freq''_i = freq_i below the wavelength lo and freq''_i = freq_i / scale above hi'
+  applies_to: all
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.yarn_mixes_two_frequencies
+  lean:
+    theorem: Rope.ScaledFrequencies.yarn_mixes_two_frequencies
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. Assumes theta > 0, L_orig > 0 and 0 < beta_slow < beta_fast. Proved too: the formula of yarn_mixed_frequency at every position.
+- id: REXT-INV-010
+  type: invariant
+  property: 'ScaledRoPE::new takes an NTK scaling exactly for even d > 2, where d - 2 is positive; the other scalings also take d = 2'
+  applies_to: all
+  lean_theorem: ProvableContracts.Rope.ScaledFrequencies.ntk_refuses_dimension_two
+  lean:
+    theorem: Rope.ScaledFrequencies.ntk_refuses_dimension_two
+    module: ProvableContracts.Theorems.Rope.ScaledFrequencies
+    status: proved
+    notes: >-
+      The scale and the lengths are not checked by the code: a negative scale or a trained length 0 gives a base that is no positive number.
+- id: REXT-BND-011
+  type: bound
+  property: 'in f32 the products of R^T R and the determinant, evaluated in f64, are within 2^-22 of I and 1'
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The rounding of f32 sine and cosine is not in the Lean model.
+    test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::falsify_rext_005_blocks_are_rotations
 falsification_tests:
 - id: FALSIFY-REXT-001
-  rule: Base frequency formula
-  prediction: freq_0 = 1.0 and strictly decreasing
-  test: proptest with random theta and d
-  if_fails: Exponent sign or base computation error
+  rule: 'Base frequency formula'
+  prediction: 'freq_0 = 1 and strictly falling for four bases above 1 and four dimensions; all 1 for base 1'
+  test: cargo test -p aprender-serve --lib falsify_rext_001_code_frequencies_fall_from_one
+  if_fails: 'Exponent sign or base computation error'
 - id: FALSIFY-REXT-002
-  rule: NTK scaling identity
-  prediction: theta unchanged when L_new = L_orig
-  test: 'proptest: scale factor = 1.0'
-  if_fails: Off-by-one in NTK exponent
+  rule: 'NTK scaling identity'
+  prediction: 'theta is unchanged, bit for bit, when L_new = L_orig or scale = 1'
+  test: cargo test -p aprender-serve --lib falsify_rext_002_ntk_base_at_and_past_the_trained_length
+  if_fails: 'Off-by-one in NTK exponent'
 - id: FALSIFY-REXT-003
-  rule: Linear interpolation ratio preservation
-  prediction: freq'_i / freq'_j = freq_i / freq_j
-  test: proptest with random scale > 1
-  if_fails: Per-dimension scaling not uniform
+  rule: 'Linear interpolation ratio preservation'
+  prediction: 'the angle of every pair is freq_i / scale'
+  test: cargo test -p aprender-serve --lib falsify_rext_004_effective_frequencies
+  if_fails: 'Per-dimension scaling not uniform'
 - id: FALSIFY-REXT-004
-  rule: YaRN ramp clamping
-  prediction: Output in [0,1] for all inputs
-  test: proptest with extreme r values
-  if_fails: Missing clamp in ramp function
+  rule: 'YaRN mix'
+  prediction: 'the first pair keeps its frequency, the last one gets a quarter for scale 4, and all lie between'
+  test: cargo test -p aprender-serve --lib falsify_rext_004_effective_frequencies
+  if_fails: 'Missing clamp in the ramp, or its two ends are the wrong way round'
 - id: FALSIFY-REXT-005
-  rule: Rotation orthogonality
-  prediction: R^T R = I within 1e-12
-  test: proptest with random positions and dimensions
-  if_fails: sin/cos numerical error or formula bug
+  rule: 'Rotation orthogonality'
+  prediction: 'R^T R = I and det R = 1 within 2^-22 in f32, for five scalings and positions up to 1000003'
+  test: cargo test -p aprender-serve --lib falsify_rext_005_blocks_are_rotations
+  if_fails: 'sin/cos numerical error or formula bug'
 - id: FALSIFY-REXT-006
-  rule: Position 0 identity
-  prediction: cos(0) = 1, sin(0) = 0
-  test: 'Deterministic: R(0, i) == I'
-  if_fails: Off-by-one position indexing
+  rule: 'Position 0 identity'
+  prediction: 'R(0, i) = I exactly, for five scalings'
+  test: cargo test -p aprender-serve --lib falsify_rext_005_blocks_are_rotations
+  if_fails: 'Off-by-one position indexing'
 - id: FALSIFY-REXT-007
-  rule: NTK base monotonicity
-  prediction: Larger target length => larger base
-  test: 'proptest: L1 < L2 => base''(L1) <= base''(L2)'
-  if_fails: Exponent formula inverted in NTK scaling
+  rule: 'NTK base monotonicity'
+  prediction: 'a larger target length gives a larger base'
+  test: cargo test -p aprender-serve --lib falsify_rext_002_ntk_base_at_and_past_the_trained_length
+  if_fails: 'Exponent formula inverted in NTK scaling'
 - id: FALSIFY-REXT-008
-  rule: YaRN ramp non-decreasing
-  prediction: ramp(r1) <= ramp(r2) for r1 < r2
-  test: proptest with ordered r values
-  if_fails: Ramp function not monotonic
+  rule: 'YaRN ramp non-decreasing'
+  prediction: 'the share of the original frequency never grows with i, and some pair lies strictly between the ends'
+  test: cargo test -p aprender-serve --lib falsify_rext_004_effective_frequencies
+  if_fails: 'Ramp function not monotonic'
+- id: FALSIFY-REXT-009
+  rule: 'NTK refuses dimension 2'
+  prediction: 'new gives InvalidShape for d = 2 with both NTK scalings, and takes d = 4, and d = 2 with the others'
+  test: cargo test -p aprender-serve --lib falsify_rext_009_ntk_refuses_dimension_two
+  if_fails: 'The base is infinite again: d / (d - 2) divides by zero'
+- id: FALSIFY-REXT-010
+  rule: 'YaRN frequencies'
+  prediction: 'plain and YaRN frequencies agree bit for bit'
+  test: cargo test -p aprender-serve --lib falsify_yrob_001_yarn_keeps_the_original_base
+  if_fails: 'YaRN mixes from another base'
+- id: FALSIFY-REXT-011
+  rule: 'f32 rotation bound'
+  prediction: 'as FALSIFY-REXT-005: no product is off by more than 2^-22'
+  test: cargo test -p aprender-serve --lib falsify_rext_005_blocks_are_rotations
+  if_fails: 'The block is not made from one angle'
 kani_harnesses:
 - id: KANI-REXT-001
   obligation: REXT-INV-001
@@ -168,23 +277,23 @@ kani_harnesses:
   solver: cadical
   harness: verify_rope_frequencies
 - id: KANI-REXT-002
-  obligation: REXT-BND-001
+  obligation: REXT-BND-005
   property: YaRN ramp bounds
   bound: 32
   strategy: exhaustive
   harness: verify_yarn_ramp
 - id: KANI-ROPE_E-003
-  obligation: Base frequencies positive and decreasing
+  obligation: REXT-INV-001
   property: Base frequencies positive and decreasing
   bound: 8
   strategy: exhaustive
 - id: KANI-ROPE_E-004
-  obligation: NTK identity at original length
+  obligation: REXT-INV-002
   property: NTK identity at original length
   bound: 8
   strategy: exhaustive
 - id: KANI-ROPE_E-005
-  obligation: NTK base grows with target length
+  obligation: REXT-MON-003
   property: NTK base grows with target length
   bound: 8
   strategy: exhaustive
@@ -194,17 +303,17 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-ROPE_E-007
-  obligation: YaRN ramp bounded [0,1]
+  obligation: REXT-BND-005
   property: YaRN ramp bounded [0,1]
   bound: 8
   strategy: stub_float
 - id: KANI-ROPE_E-008
-  obligation: YaRN ramp non-decreasing
+  obligation: REXT-MON-006
   property: YaRN ramp non-decreasing
   bound: 8
   strategy: exhaustive
 - id: KANI-ROPE_E-009
-  obligation: Rotation matrix orthogonality
+  obligation: REXT-INV-007
   property: Rotation matrix orthogonality
   bound: 8
   strategy: exhaustive
@@ -224,5 +333,5 @@ qa_gate:
   - yarn_ramp
   - yarn_mixed_frequency
   - rotation_matrix
-  pass_criteria: All 8 falsification tests pass
+  pass_criteria: All 11 falsification tests pass
   falsification: Negate exponent in NTK formula to break monotonicity

@@ -10,7 +10,7 @@ impl ScaledRoPE {
     ///
     /// # Errors
     ///
-    /// Returns error if `dim` is zero or odd
+    /// Returns error if `dim` is zero or odd, or if it is 2 with an NTK scaling
     pub fn new(dim: usize, base: f32, scaling: RopeScalingType) -> Result<Self> {
         if dim == 0 {
             return Err(RealizarError::InvalidShape {
@@ -20,6 +20,16 @@ impl ScaledRoPE {
         if !dim.is_multiple_of(2) {
             return Err(RealizarError::InvalidShape {
                 reason: "dim must be even for RoPE".to_string(),
+            });
+        }
+        // The NTK exponent dim / (dim - 2) divides by zero at dim 2.
+        let ntk = matches!(
+            scaling,
+            RopeScalingType::Ntk { .. } | RopeScalingType::DynamicNtk { .. }
+        );
+        if ntk && dim == 2 {
+            return Err(RealizarError::InvalidShape {
+                reason: "dim must be > 2 for NTK scaling".to_string(),
             });
         }
 
@@ -39,7 +49,7 @@ impl ScaledRoPE {
     ///
     /// # Errors
     ///
-    /// Returns error if `dim` is zero or odd
+    /// Returns error if `dim` is zero or odd, or if it is 2 with an NTK scaling
     pub fn with_default_base(dim: usize, scaling: RopeScalingType) -> Result<Self> {
         Self::new(dim, 10000.0, scaling)
     }
