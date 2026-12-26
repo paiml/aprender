@@ -465,7 +465,6 @@
       "apr-tokenize-repair-manifest-v1.yaml",
       "apr-train-shell-model-provenance-v1.yaml",
       "aprender/apr-finetune-v1.yaml",
-      "aprender/batch-training-v1.yaml",
       "aprender/training-loop-v1.yaml",
       "attention-backward-gradflow-v1.yaml",
       "attention-backward-v1.yaml",
