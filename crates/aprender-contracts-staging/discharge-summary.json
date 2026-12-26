@@ -1,5 +1,5 @@
 {
-  "tree_sha": "4c4c1d7382de8176292ef612695392084f769b71",
+  "tree_sha": "f52de81bdab7d6605d0fff758ce878ee1de6ecc3",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "694/694",
+  "challenges_closed": "703/703",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "b8ca460eb6ee7a7cb4e2d271880469484636309f2c36ac3d2272c65e3834edef",
+      "blake3": "245299b7c8568bf3fa5d6bd792c886c409479ab3746be39c6c13e9224cbf7bb4",
       "theorems": []
     },
     {
@@ -1804,6 +1804,20 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Sampling/RepeatWindow.lean",
+      "blake3": "d41d98782020797370215bb493860a2ac66eedbb5fb46173132645fe5a2b5aac",
+      "theorems": [
+        "ProvableContracts.Sampling.RepeatWindow.lower_one",
+        "ProvableContracts.Sampling.RepeatWindow.pass_spec",
+        "ProvableContracts.Sampling.RepeatWindow.lowers_the_window_once",
+        "ProvableContracts.Sampling.RepeatWindow.no_penalty_changes_nothing",
+        "ProvableContracts.Sampling.RepeatWindow.repeated_token_falls_behind",
+        "ProvableContracts.Sampling.RepeatWindow.both_in_the_window_keep_their_order",
+        "ProvableContracts.Sampling.RepeatWindow.neutral_settings_keep_all",
+        "ProvableContracts.Sampling.RepeatWindow.temperature_one"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Sampling/SeededDraw.lean",
       "blake3": "581028446b339b0f01683ab2aa9e1f3790964088070770d784f6324eda054289",
       "theorems": [
@@ -2547,6 +2561,17 @@
         "ProvableContracts.Training.SgdFitModes.early_stop_needs_small_intercept",
         "ProvableContracts.Training.SgdFitModes.partner_in_prefix_and_pass_permutes",
         "ProvableContracts.Training.SgdFitModes.partner_is_width_portable"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/SgdMomentum.lean",
+      "blake3": "07aec2f66560977706e7b2135c3f6f59c2f106b312a7aaf350420d1434142075",
+      "theorems": [
+        "ProvableContracts.Training.SgdMomentum.buffer_succ",
+        "ProvableContracts.Training.SgdMomentum.simd_step_eq_step",
+        "ProvableContracts.Training.SgdMomentum.simd_run_eq_run",
+        "ProvableContracts.Training.SgdMomentum.each_step_takes_its_own_rate",
+        "ProvableContracts.Training.SgdMomentum.constant_rate_is_unchanged"
       ]
     },
     {
