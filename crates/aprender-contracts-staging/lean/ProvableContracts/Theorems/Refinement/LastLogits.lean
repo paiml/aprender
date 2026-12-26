@@ -159,6 +159,18 @@ theorem debug_differs (finite : α → Bool) (hd vocab seq : Nat) (project : Lis
 
 #check @release_new_eq_old
 #check @new_eq_old_of_ok
+-- Status: proved
+/-- REF-10: a row that the old code returned is returned by the new code in every build, and a release build
+returns the same in every case. -/
+theorem ok_and_release (finite : α → Bool) (hd vocab seq : Nat) (project : List α → List α)
+    (hp : ∀ row, (project row).length = vocab) (hidden : Except (Stop ε) (List α))
+    (hhd : 0 < hd) (hseq : 0 < seq) (hlen : ∀ h, hidden = .ok h → h.length = seq * hd) :
+    (∀ (check : Bool) (logits : List α), oldLast check finite hd vocab seq project hidden = .ok logits →
+      newLast check finite hd project hidden = .ok logits) ∧
+    newLast false finite hd project hidden = oldLast false finite hd vocab seq project hidden :=
+  ⟨fun check logits h => new_eq_old_of_ok check finite hd vocab seq project hp hidden hhd hseq hlen logits h,
+   release_new_eq_old finite hd vocab seq project hp hidden hhd hseq hlen⟩
+
 #check @debug_differs
 
 end ProvableContracts.Refinement.LastLogits

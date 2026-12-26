@@ -254,6 +254,19 @@ theorem forward_new_eq_old (o : Ops α) (dflt : α) (inF outF : Nat)
   exact key _ (Nat.le_refl _)
 
 #check @row_new_eq_old
+-- Status: proved
+/-- REF-09: one row, and the whole layer. -/
+theorem row_and_forward (o : Ops α) (dflt : α) (inF outF : Nat)
+    (normW normB weight bias data : List α) (hout : 0 < outF) (hb : bias.length = outF)
+    (hw : weight.length = inF * outF) :
+    (∀ row out output : List α, row.length = inF →
+      output ++ newRow o dflt outF normW normB weight bias row out =
+        oldRow o dflt outF normW normB weight bias row output) ∧
+    newForward o dflt inF outF normW normB weight bias data =
+      oldForward o dflt inF outF normW normB weight bias data :=
+  ⟨fun row out output h => row_new_eq_old o dflt outF normW normB weight bias row out output hout hb (h ▸ hw),
+   forward_new_eq_old o dflt inF outF normW normB weight bias data hout hb hw⟩
+
 #check @forward_new_eq_old
 
 end ProvableContracts.Refinement.FusedLayerNormRow

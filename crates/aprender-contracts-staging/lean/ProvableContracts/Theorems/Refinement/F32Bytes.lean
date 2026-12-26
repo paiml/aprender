@@ -94,6 +94,12 @@ theorem bulk_length (zero : β) (n : Nat) (hn : 0 < n) (le : α → List β)
 
 #check @bulk_eq_flatMap
 #check @bulk_eq_extend
+-- Status: proved
+/-- REF-21: the filled buffer, `flat_map`, and the old loop. -/
+theorem bulk_eq_both (zero : β) (n : Nat) (hn : 0 < n) (le : α → List β) (data : List α) :
+    bulkBytes zero n le data = flatMapBytes le data ∧ bulkBytes zero n le data = extendBytes le [] data :=
+  ⟨bulk_eq_flatMap zero n hn le data, bulk_eq_extend zero n hn le data⟩
+
 #check @bulk_length
 
 end ProvableContracts.Refinement.F32Bytes

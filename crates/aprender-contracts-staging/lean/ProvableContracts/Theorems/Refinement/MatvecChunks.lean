@@ -227,6 +227,17 @@ theorem sequential_eq_perOutput (c : Cpu) (fused ordered : List α → List α �
 
 #check @newParallel_eq_oldParallel
 #check @newParallel_eq_perOutput
+-- Status: proved
+/-- REF-04: the chunked product, its old form, and the sequential one are all one dot product per output. -/
+theorem all_eq_perOutput (c : Cpu) (fused ordered : List α → List α → α) (input weight : List α)
+    (inDim size n : Nat) (hin : input.length = inDim) (hs : 0 < size) :
+    newParallel c fused ordered input weight inDim size n = oldParallel c fused ordered input weight inDim size n ∧
+    newParallel c fused ordered input weight inDim size n = perOutput c fused ordered input weight inDim n ∧
+    simdDotRows c fused ordered input weight inDim n = perOutput c fused ordered input weight inDim n :=
+  ⟨newParallel_eq_oldParallel c fused ordered input weight inDim size n hin,
+   newParallel_eq_perOutput c fused ordered input weight inDim size n hin hs,
+   sequential_eq_perOutput c fused ordered input weight inDim n hin⟩
+
 #check @sequential_eq_perOutput
 
 end ProvableContracts.Refinement.MatvecChunks

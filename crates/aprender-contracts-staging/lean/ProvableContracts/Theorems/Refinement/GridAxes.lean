@@ -213,6 +213,19 @@ theorem suggest_calls_eq (ins : κ → ν → μ → μ) (empty : μ) (top : Nat
 #check @count_eq
 #check @indexed_configuration_eq_product
 #check @configurations_eq_product
+-- Status: proved
+/-- REF-14: entry by entry, as a list, and as any run of `suggest` calls. -/
+theorem entry_list_and_calls (ins : κ → ν → μ → μ) (empty : μ) (top : Nat) (h1 : 1 ≤ top)
+    (axes : List (κ × List ν)) (hfit : size axes ≤ top) :
+    (∀ idx, configuration ins empty top axes idx =
+      if idx < top then (product ins empty axes)[idx]? else none) ∧
+    configurations ins empty top axes = product ins empty axes ∧
+    ∀ n next, calls (newSuggest ins empty top axes) n next =
+      calls (oldSuggest (product ins empty axes)) n next :=
+  ⟨fun idx => indexed_configuration_eq_product ins empty top h1 axes idx,
+   configurations_eq_product ins empty top h1 axes hfit,
+   fun n next => suggest_calls_eq ins empty top h1 axes hfit n next⟩
+
 #check @suggest_calls_eq
 
 end ProvableContracts.Refinement.GridAxes

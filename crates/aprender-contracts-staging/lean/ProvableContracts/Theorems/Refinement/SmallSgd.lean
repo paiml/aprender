@@ -153,6 +153,15 @@ theorem broadcast_differs (sub mul : α → α → α) (lr x a b : α) :
 #check @newPlain_eq_old
 #check @newMomentum_eq_none_iff
 #check @newPlain_eq_none_iff
+-- Status: proved
+/-- REF-13: with momentum, on the first step (`v = none`) and later, and without. -/
+theorem momentum_and_plain (add sub mul : α → α → α) (momentum lr : α) (g : List α)
+    (v : Option (List α)) (p : List α) (hv : ∀ v', v = some v' → v'.length = g.length)
+    (hp : p.length = g.length) :
+    newMomentum add sub mul momentum lr g v p = oldMomentum add sub mul momentum lr g v p ∧
+    newPlain sub mul lr g v p = oldPlain sub mul lr g v p :=
+  ⟨newMomentum_eq_old add sub mul momentum lr g v p hv hp, newPlain_eq_old sub mul lr g v p hp⟩
+
 #check @broadcast_differs
 
 end ProvableContracts.Refinement.SmallSgd

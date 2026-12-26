@@ -289,6 +289,14 @@ theorem new_eq_sums (add mul : α → α → α) (zero dflt : α) (a b : List α
   · exact chunks 1024 (by decide)
 
 #check @new_eq_old
+-- Status: proved
+/-- REF-11: the new product is the old one, and both are the ordered sum per output. -/
+theorem new_old_and_sums (add mul : α → α → α) (zero dflt : α) (a b : List α) (n : Nat)
+    (hb : a.length * n ≤ b.length) :
+    newMatmul add mul zero a b n = oldMatmul add mul zero a b n ∧
+    newMatmul add mul zero a b n = sums add mul zero dflt a b n :=
+  ⟨new_eq_old add mul zero a b n hb, new_eq_sums add mul zero dflt a b n hb⟩
+
 #check @new_eq_sums
 
 end ProvableContracts.Refinement.CpuVectorMatmul

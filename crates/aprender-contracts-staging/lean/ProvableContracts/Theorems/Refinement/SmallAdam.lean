@@ -310,6 +310,14 @@ theorem broadcast_differs (o : Ops α) (h : Hyper α) (factor x a b : α) :
 #check @apply_eq_oldAdamW
 #check @apply_one_eq_oldAdam
 #check @apply_eq_none_iff
+-- Status: proved
+/-- REF-12: AdamW, and Adam where multiplying by one changes nothing. -/
+theorem adam_and_adamW (o : Ops α) (h : Hyper α) (g : List α) (m v : Option (List α)) (p : List α)
+    (hl : LengthsMatch g m v p) (h1 : ∀ p u, o.sub (o.mul p o.one) u = o.sub p u) :
+    (∀ factor, apply o h factor g m v p = oldAdamW o h factor g m v p) ∧
+    apply o h o.one g m v p = oldAdam o h g m v p :=
+  ⟨fun factor => apply_eq_oldAdamW o h factor g m v p hl, apply_one_eq_oldAdam o h g m v p hl h1⟩
+
 #check @broadcast_differs
 
 end ProvableContracts.Refinement.SmallAdam

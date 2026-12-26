@@ -43,6 +43,13 @@ end
 section
 namespace ProvableContracts.Refinement.AttentionScores
 variable {α : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.AttentionScores.scores_and_output (add mul : α → α → α) (zero negZero scale dflt : α) (softmax : List α → List α) (hsoft : ∀ l, (softmax l).length = l.length) (zero_assoc : ∀ x y, add zero (add x y) = add (add zero x) y) (zero_negZero : add zero negZero = zero) (hd qn kn : Nat) (q k v : List α) (hhd : 0 < hd) (hkn : 0 < kn) (hq : qn * hd ≤ q.length) (hk : kn * hd ≤ k.length) (hv : kn * hd ≤ v.length) : newScores add mul zero negZero scale hd qn kn q k = oldScores add mul zero scale dflt hd qn kn q k ∧ newOutput add mul zero hd qn kn (softmax (newScores add mul zero negZero scale hd qn kn q k)) v = oldOutput add mul zero dflt hd qn kn (softmax (oldScores add mul zero scale dflt hd qn kn q k)) v := sorry
+end ProvableContracts.Refinement.AttentionScores
+end
+
+section
+namespace ProvableContracts.Refinement.AttentionScores
+variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.AttentionScores.sum_without_zero_differs : (∀ x y, and false (and x y) = and (and false x) y) ∧ and false true = false ∧ dotOrdered and (fun x _ => x) true [true] [true] ≠ (List.zipWith (fun x _ => x) [true] [true]).foldl and false := sorry
 end ProvableContracts.Refinement.AttentionScores
 end
@@ -89,6 +96,13 @@ end ProvableContracts.Refinement.CpuVectorMatmul
 end
 
 section
+namespace ProvableContracts.Refinement.CpuVectorMatmul
+variable {α : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.CpuVectorMatmul.new_old_and_sums (add mul : α → α → α) (zero dflt : α) (a b : List α) (n : Nat) (hb : a.length * n ≤ b.length) : newMatmul add mul zero a b n = oldMatmul add mul zero a b n ∧ newMatmul add mul zero a b n = sums add mul zero dflt a b n := sorry
+end ProvableContracts.Refinement.CpuVectorMatmul
+end
+
+section
 namespace ProvableContracts.Refinement.DotRows
 variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.DotRows.dotRows_eq_perRow (c : Cpu) (fused ordered : List α → List α → α) (x rows : List α) (stride outLen : Nat) : dotRows c.detected fused ordered x rows stride c.allowed outLen = perRow c fused ordered x rows stride outLen := sorry
@@ -119,6 +133,13 @@ end
 section
 namespace ProvableContracts.Refinement.F32Bytes
 variable {α β : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.F32Bytes.bulk_eq_both (zero : β) (n : Nat) (hn : 0 < n) (le : α → List β) (data : List α) : bulkBytes zero n le data = flatMapBytes le data ∧ bulkBytes zero n le data = extendBytes le [] data := sorry
+end ProvableContracts.Refinement.F32Bytes
+end
+
+section
+namespace ProvableContracts.Refinement.F32Bytes
+variable {α β : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.F32Bytes.bulk_eq_extend (zero : β) (n : Nat) (hn : 0 < n) (le : α → List β) (data : List α) : bulkBytes zero n le data = extendBytes le [] data := sorry
 end ProvableContracts.Refinement.F32Bytes
 end
@@ -134,6 +155,13 @@ section
 namespace ProvableContracts.Refinement.FusedLayerNormRow
 variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.FusedLayerNormRow.forward_new_eq_old (o : Ops α) (dflt : α) (inF outF : Nat) (normW normB weight bias data : List α) (hout : 0 < outF) (hb : bias.length = outF) (hw : weight.length = inF * outF) : newForward o dflt inF outF normW normB weight bias data = oldForward o dflt inF outF normW normB weight bias data := sorry
+end ProvableContracts.Refinement.FusedLayerNormRow
+end
+
+section
+namespace ProvableContracts.Refinement.FusedLayerNormRow
+variable {α : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.FusedLayerNormRow.row_and_forward (o : Ops α) (dflt : α) (inF outF : Nat) (normW normB weight bias data : List α) (hout : 0 < outF) (hb : bias.length = outF) (hw : weight.length = inF * outF) : (∀ row out output : List α, row.length = inF → output ++ newRow o dflt outF normW normB weight bias row out = oldRow o dflt outF normW normB weight bias row output) ∧ newForward o dflt inF outF normW normB weight bias data = oldForward o dflt inF outF normW normB weight bias data := sorry
 end ProvableContracts.Refinement.FusedLayerNormRow
 end
 
@@ -167,6 +195,13 @@ section
 namespace ProvableContracts.Refinement.GridAxes
 variable {κ ν μ : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.GridAxes.count_eq (top : Nat) (h1 : 1 ≤ top) (axes : List (κ × List ν)) : count top axes = min top (size axes) := sorry
+end ProvableContracts.Refinement.GridAxes
+end
+
+section
+namespace ProvableContracts.Refinement.GridAxes
+variable {κ ν μ : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.GridAxes.entry_list_and_calls (ins : κ → ν → μ → μ) (empty : μ) (top : Nat) (h1 : 1 ≤ top) (axes : List (κ × List ν)) (hfit : size axes ≤ top) : (∀ idx, configuration ins empty top axes idx = if idx < top then (product ins empty axes)[idx]? else none) ∧ configurations ins empty top axes = product ins empty axes ∧ ∀ n next, calls (newSuggest ins empty top axes) n next = calls (oldSuggest (product ins empty axes)) n next := sorry
 end ProvableContracts.Refinement.GridAxes
 end
 
@@ -215,6 +250,13 @@ end
 section
 namespace ProvableContracts.Refinement.LastLogits
 variable {α ε : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.LastLogits.ok_and_release (finite : α → Bool) (hd vocab seq : Nat) (project : List α → List α) (hp : ∀ row, (project row).length = vocab) (hidden : Except (Stop ε) (List α)) (hhd : 0 < hd) (hseq : 0 < seq) (hlen : ∀ h, hidden = .ok h → h.length = seq * hd) : (∀ (check : Bool) (logits : List α), oldLast check finite hd vocab seq project hidden = .ok logits → newLast check finite hd project hidden = .ok logits) ∧ newLast false finite hd project hidden = oldLast false finite hd vocab seq project hidden := sorry
+end ProvableContracts.Refinement.LastLogits
+end
+
+section
+namespace ProvableContracts.Refinement.LastLogits
+variable {α ε : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.LastLogits.release_new_eq_old (finite : α → Bool) (hd vocab seq : Nat) (project : List α → List α) (hp : ∀ row, (project row).length = vocab) (hidden : Except (Stop ε) (List α)) (hhd : 0 < hd) (hseq : 0 < seq) (hlen : ∀ h, hidden = .ok h → h.length = seq * hd) : newLast false finite hd project hidden = oldLast false finite hd vocab seq project hidden := sorry
 end ProvableContracts.Refinement.LastLogits
 end
@@ -224,6 +266,13 @@ namespace ProvableContracts.Refinement.LinearForward
 variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.LinearForward.new_eq_old (add mul : α → α → α) (dflt : α) (inF outF : Nat) (data weight bias : List α) (hb : bias.length = outF) (hw : inF * outF ≤ weight.length) : newForward add mul inF data weight bias = oldForward add mul dflt inF outF data weight bias := sorry
 end ProvableContracts.Refinement.LinearForward
+end
+
+section
+namespace ProvableContracts.Refinement.MatvecChunks
+variable {α : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.MatvecChunks.all_eq_perOutput (c : Cpu) (fused ordered : List α → List α → α) (input weight : List α) (inDim size n : Nat) (hin : input.length = inDim) (hs : 0 < size) : newParallel c fused ordered input weight inDim size n = oldParallel c fused ordered input weight inDim size n ∧ newParallel c fused ordered input weight inDim size n = perOutput c fused ordered input weight inDim n ∧ simdDotRows c fused ordered input weight inDim n = perOutput c fused ordered input weight inDim n := sorry
+end ProvableContracts.Refinement.MatvecChunks
 end
 
 section
@@ -245,6 +294,13 @@ namespace ProvableContracts.Refinement.MatvecChunks
 variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.MatvecChunks.sequential_eq_perOutput (c : Cpu) (fused ordered : List α → List α → α) (input weight : List α) (inDim n : Nat) (hin : input.length = inDim) : simdDotRows c fused ordered input weight inDim n = perOutput c fused ordered input weight inDim n := sorry
 end ProvableContracts.Refinement.MatvecChunks
+end
+
+section
+namespace ProvableContracts.Refinement.SmallAdam
+variable {α : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.SmallAdam.adam_and_adamW (o : Ops α) (h : Hyper α) (g : List α) (m v : Option (List α)) (p : List α) (hl : LengthsMatch g m v p) (h1 : ∀ p u, o.sub (o.mul p o.one) u = o.sub p u) : (∀ factor, apply o h factor g m v p = oldAdamW o h factor g m v p) ∧ apply o h o.one g m v p = oldAdam o h g m v p := sorry
+end ProvableContracts.Refinement.SmallAdam
 end
 
 section
@@ -279,6 +335,13 @@ section
 namespace ProvableContracts.Refinement.SmallSgd
 variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.SmallSgd.broadcast_differs (sub mul : α → α → α) (lr x a b : α) : newPlain sub mul lr [x] none [a, b] = none ∧ oldPlain sub mul lr [x] none [a, b] = some (none, [sub a (mul x lr), sub b (mul x lr)]) := sorry
+end ProvableContracts.Refinement.SmallSgd
+end
+
+section
+namespace ProvableContracts.Refinement.SmallSgd
+variable {α : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.SmallSgd.momentum_and_plain (add sub mul : α → α → α) (momentum lr : α) (g : List α) (v : Option (List α)) (p : List α) (hv : ∀ v', v = some v' → v'.length = g.length) (hp : p.length = g.length) : newMomentum add sub mul momentum lr g v p = oldMomentum add sub mul momentum lr g v p ∧ newPlain sub mul lr g v p = oldPlain sub mul lr g v p := sorry
 end ProvableContracts.Refinement.SmallSgd
 end
 
@@ -346,6 +409,20 @@ end ProvableContracts.Refinement.TiedEmbeddingF32
 end
 
 section
+namespace ProvableContracts.Refinement.TiedEmbeddingF32
+variable {α β : Type _} {W : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.TiedEmbeddingF32.view_owned_and_convert (lt : Key → Key → Bool) (bor : Entry α → W) (zeroF : List α → Bool) (zeroRaw : List β → Bool) (tensors : List (Key × Entry α)) (raw : List (Key × RawEntry β)) : (f32View lt bor tensors (tiedSource zeroF zeroRaw tensors raw).1, (tiedSource zeroF zeroRaw tensors raw).2) = (borrowAll bor (oldResolve lt zeroF zeroRaw tensors raw).1.val, (oldResolve lt zeroF zeroRaw tensors raw).2) ∧ resolveOwned lt zeroF zeroRaw tensors = ((oldResolve lt zeroF zeroRaw tensors []).1.val, (oldResolve lt zeroF zeroRaw tensors []).2) ∧ (resolveOwned lt zeroF zeroRaw tensors).1 = oldConvert lt zeroF zeroRaw tensors := sorry
+end ProvableContracts.Refinement.TiedEmbeddingF32
+end
+
+section
+namespace ProvableContracts.Refinement.TiedEmbeddingGguf
+variable {V W : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.TiedEmbeddingGguf.resolve_and_no_embedding (lt : Key → Key → Bool) (bor : V → W) (tensors : List (Key × V)) : resolve lt bor tensors = (ggufRawView bor (oldResolve lt tensors).1, (oldResolve lt tensors).2) ∧ ((∀ e ∈ tensors, isEmbed e.1 = false) → (resolve lt bor tensors).2 = false) := sorry
+end ProvableContracts.Refinement.TiedEmbeddingGguf
+end
+
+section
 namespace ProvableContracts.Refinement.TiedEmbeddingGguf
 variable {V W : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.TiedEmbeddingGguf.resolve_eq_old (lt : Key → Key → Bool) (bor : V → W) (tensors : List (Key × V)) : resolve lt bor tensors = (ggufRawView bor (oldResolve lt tensors).1, (oldResolve lt tensors).2) := sorry
@@ -404,8 +481,22 @@ end
 section
 namespace ProvableContracts.Refinement.ZeroStartInit
 variable {α : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.ZeroStartInit.populate_and_builder {E T : Type _} (report : List Problem → E) (seed current : Nat) (zero : α) (draw : String → Nat → α) (config : List (String × Nat × Start α)) (load : Except E T) (check : T → Except E Unit) (lookup : T → String → Option (List α)) (hnodup : (config.map Prod.fst).Nodup) : (∀ file, populate (build true zero draw config) file = populate (build false zero draw config) file) ∧ (newBuilder report seed false zero draw config load check lookup current).map Prod.fst = (oldBuilder report seed false zero draw config load check lookup current).map Prod.fst := sorry
+end ProvableContracts.Refinement.ZeroStartInit
+end
+
+section
+namespace ProvableContracts.Refinement.ZeroStartInit
+variable {α : Type _}
 theorem _root_.PvlChallenge.ProvableContracts.Refinement.ZeroStartInit.zero_start_eq_random_start (zero : α) (draw : String → Nat → α) (config : List (String × Nat × Start α)) (file : String → Option (List α)) (hnodup : (config.map Prod.fst).Nodup) : populate (build true zero draw config) file = populate (build false zero draw config) file := sorry
 end ProvableContracts.Refinement.ZeroStartInit
+end
+
+section
+namespace ProvableContracts.Refinement.ZeroedLinear
+variable {α : Type _}
+theorem _root_.PvlChallenge.ProvableContracts.Refinement.ZeroedLinear.layer_and_list (zero : α) (draw : Nat → α) : (∀ (inF outF : Nat) (l : Linear α), withSeed draw inF outF = some l → ∀ w b : Tensor α, load (zeroed zero inF outF) w b = load l w b) ∧ ∀ {E : Type _} (read : Nat → Bool → Except E (Tensor α)) (i : Nat) (ls₁ ls₂ : List (Linear α)), ls₁.map (fun l => (l.inF, l.outF)) = ls₂.map (fun l => (l.inF, l.outF)) → loadAll read i ls₁ = loadAll read i ls₂ := sorry
+end ProvableContracts.Refinement.ZeroedLinear
 end
 
 section
