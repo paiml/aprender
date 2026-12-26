@@ -216,16 +216,51 @@ proof_obligations:
   property: Token ID within vocab
   formal: token_id < vocab_size when token_id > 0
   applies_to: all
+  lean_theorem: ProvableContracts.Tokenizer.SpecialTokenRegistry.registry_ids_lt_vocab
+  lean:
+    theorem: Tokenizer.SpecialTokenRegistry.registry_ids_lt_vocab
+    module: ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Nodup
+    notes: >-
+      For all five ids of all nine families of this file. The Lean table repeats the numbers of this
+      file; falsify_st_001_rust_constructors_match_yaml compares them with the Rust constructors,
+      and falsify_st_002_yaml_ids_within_vocab_bounds checks the bound on the file itself. Not
+      covered: that the numbers are those of the published tokenizers.
 - id: STR-INV-002
   type: invariant
   property: Architecture mapping complete
   formal: all architecture_mapping values reference valid families
   applies_to: all
+  lean_theorem: ProvableContracts.Tokenizer.SpecialTokenRegistry.mapping_targets_are_families
+  lean:
+    theorem: Tokenizer.SpecialTokenRegistry.mapping_targets_are_families
+    module: ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Nodup
+    notes: >-
+      Every value of the mapping names exactly one family. falsify_st_003_architecture_mapping_valid
+      checks the same on the file. Not covered: an architecture that is absent from the mapping.
 - id: STR-BND-003
   type: bound
   property: OBLIG-SPECIAL-TOKEN-WITHIN-VOCAB
   formal: "for every present special-token id t in {eos, bos}: t < vocab_size, enforced at ValidatedModelConfig::validate (PMAT-908)"
   applies_to: all
+  lean_theorem: ProvableContracts.Tokenizer.SpecialTokenRegistry.validate_accepts_iff
+  lean:
+    theorem: Tokenizer.SpecialTokenRegistry.validate_accepts_iff
+    module: ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry
+    status: proved
+    depends_on:
+    - Tokenizer.SpecialTokenRegistry.checkToken_ok_iff
+    mathlib_imports:
+    - Mathlib.Data.List.Nodup
+    notes: >-
+      validate accepts a config, unchanged, exactly if its other checks pass and each present eos or
+      bos id is below vocab_size. The other checks are one arbitrary predicate. An absent id is None
+      there, and 0 is an id like any other, unlike in this registry.
 
 kani_harnesses:
 - id: st-kani-001
@@ -248,6 +283,7 @@ falsification_tests:
     rule: "Rust SpecialTokens constructors match YAML registry"
     prediction: "For each family, all 5 token IDs in code == YAML"
     status: "IMPLEMENTED"
+    test: "cargo test -p aprender-core --lib falsify_st_001_rust_constructors_match_yaml"
     implementation: "src/format/special_tokens_contract_falsify.rs"
     if_fails: "Code and YAML diverged — one was updated without the other"
 
