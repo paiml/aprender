@@ -620,3 +620,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-contracts/src/kernels/adamw_contract_tests.rs::falsify_aw_004_finite_inputs_give_finite_weights_and_moments
       evidence: FALSIFY-AW-004 (contracts/adamw-kernel-v1.yaml), every combination of the smallest, usual and largest hyperparameters, states and gradients (the refusals, the averages and the PTX program have falsify_aw_007, falsify_aw_010 and falsify_aw_013 in the same file)
+  - module: ProvableContracts/Theorems/Sparse/PageRankAndReach.lean
+    model_of: trueno_graph::algorithms::pagerank::pagerank
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-graph/src/algorithms/pagerank.rs::falsify_tg_001_scores_sum_to_one
+      evidence: FALSIFY-TG-001 (contracts/trueno-graph/pagerank-kernel-v1.yaml), the f64 sum of the f32 scores against the proved bound for 63 graphs, five iteration limits and three tolerances (bfs has falsify_tg_004_bfs_returns_exactly_the_reachable_nodes in traversal.rs)
