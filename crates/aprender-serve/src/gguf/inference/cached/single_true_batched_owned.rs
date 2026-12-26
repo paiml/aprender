@@ -137,12 +137,13 @@ impl OwnedQuantizedModelCached {
             }
 
             // Compute softmax with causal mask
-            let mut sum = 0.0f32;
+            let mut sum = 0.0f64;
             for j in 0..=i {
                 let score = scores[i * seq_len + j] * scale;
                 weights[i * seq_len + j] = (score - max_val).exp();
-                sum += weights[i * seq_len + j];
+                sum += f64::from(weights[i * seq_len + j]);
             }
+            let sum = sum as f32;
 
             // Normalize
             if sum > 0.0 {

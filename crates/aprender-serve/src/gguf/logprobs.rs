@@ -27,11 +27,11 @@ pub struct GenerateResult {
 /// for numerical stability. Used for perplexity measurement (F-QUALITY-01).
 pub fn logprob_of(logits: &[f32], token_id: u32) -> f32 {
     let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let log_sum_exp: f32 = logits
+    let log_sum_exp = logits
         .iter()
-        .map(|&x| (x - max_logit).exp())
-        .sum::<f32>()
-        .ln();
+        .map(|&x| f64::from((x - max_logit).exp()))
+        .sum::<f64>()
+        .ln() as f32;
     logits[token_id as usize] - max_logit - log_sum_exp
 }
 
@@ -112,12 +112,12 @@ fn max_and_log_sum_exp(logits: &[f32]) -> (f32, f32) {
         .copied()
         .filter(|x| !x.is_nan())
         .fold(f32::NEG_INFINITY, f32::max);
-    let log_sum_exp: f32 = logits
+    let log_sum_exp = logits
         .iter()
         .filter(|x| !x.is_nan())
-        .map(|&x| (x - max_logit).exp())
-        .sum::<f32>()
-        .ln();
+        .map(|&x| f64::from((x - max_logit).exp()))
+        .sum::<f64>()
+        .ln() as f32;
     (max_logit, log_sum_exp)
 }
 

@@ -106,7 +106,7 @@ pub(super) fn gqa_multihead_attention(
                 // Fallback to scalar softmax
                 let max_score = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
                 let exp_scores: Vec<f32> = scores.iter().map(|&s| (s - max_score).exp()).collect();
-                let sum_exp: f32 = exp_scores.iter().sum();
+                let sum_exp = exp_scores.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
                 exp_scores.iter().map(|&e| e / sum_exp).collect()
             },
             |v| v.as_slice().to_vec(),

@@ -84,7 +84,7 @@ pub(crate) fn sample_from_distribution(probs: &[f32], indices: &[usize], rng_val
 pub(crate) fn logits_to_probs(indexed: &[(usize, f32)]) -> Vec<f32> {
     let max_logit = indexed[0].1;
     let exp_vals: Vec<f32> = indexed.iter().map(|(_, l)| (l - max_logit).exp()).collect();
-    let sum_exp: f32 = exp_vals.iter().sum();
+    let sum_exp = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
     exp_vals.iter().map(|e| e / sum_exp).collect()
 }
 

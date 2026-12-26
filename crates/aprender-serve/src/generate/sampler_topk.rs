@@ -83,7 +83,7 @@ impl Sampler for TopPSampler {
 
         // Calculate softmax
         let max_logit = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp_sum: f32 = data.iter().map(|x| (x - max_logit).exp()).sum();
+        let exp_sum = data.iter().map(|x| f64::from((x - max_logit).exp())).sum::<f64>() as f32;
         let mut indexed: Vec<(usize, f32, f32)> = data
             .iter()
             .enumerate()

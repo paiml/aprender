@@ -134,7 +134,7 @@ impl FusedQKVAttention {
 
                 // Compute softmax with log-sum-exp trick
                 // Using enumerate() pattern for causal attention where j <= i
-                let mut sum_exp = 0.0f32;
+                let mut sum_exp = 0.0f64;
                 let mut scores = vec![0.0f32; i + 1];
                 for (j, score) in scores.iter_mut().enumerate() {
                     let mut dot = 0.0f32;
@@ -144,8 +144,9 @@ impl FusedQKVAttention {
                         dot += q[q_idx] * k[k_idx];
                     }
                     *score = (dot * self.scale - max_score).exp();
-                    sum_exp += *score;
+                    sum_exp += f64::from(*score);
                 }
+                let sum_exp = sum_exp as f32;
 
                 // Normalize and compute weighted sum of values
                 if sum_exp > 0.0 {

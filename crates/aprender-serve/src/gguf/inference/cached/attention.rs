@@ -228,12 +228,13 @@ impl OwnedQuantizedModelCached {
                 }
 
                 // Compute exp and sum
-                let mut exp_sum = 0.0f32;
+                let mut exp_sum = 0.0f64;
                 for j in 0..=i {
                     let exp_val = (scores[row_start + j] - max_score).exp();
                     weights[row_start + j] = exp_val;
-                    exp_sum += exp_val;
+                    exp_sum += f64::from(exp_val);
                 }
+                let exp_sum = exp_sum as f32;
 
                 // Normalize
                 if exp_sum > 0.0 {

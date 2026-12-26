@@ -24,7 +24,7 @@ pub fn scalar_softmax(input: &[f32]) -> Vec<f32> {
 
     // Compute exp(x - max) and sum
     let exp_vals: Vec<f32> = input.iter().map(|&x| (x - max_val).exp()).collect();
-    let sum: f32 = exp_vals.iter().sum();
+    let sum = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
 
     // Normalize
     exp_vals.iter().map(|&e| e / sum).collect()
@@ -46,12 +46,8 @@ pub fn simd_softmax(input: &[f32]) -> Vec<f32> {
     // Compute exp(x - max) - exp is not SIMD accelerated
     let exp_vals: Vec<f32> = input.iter().map(|&x| (x - max_val).exp()).collect();
 
-    // Sum using trueno's SIMD sum (CPU fallback if SIMD fails)
-    let exp_vec = trueno::Vector::from_slice(&exp_vals);
-    let sum = exp_vec.sum().unwrap_or_else(|e| {
-        eprintln!("[WARN] SIMD softmax sum failed ({e}), using scalar fallback");
-        exp_vals.iter().sum()
-    });
+    // Sum in f64: an f32 sum, SIMD or not, drifts on long rows
+    let sum = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
 
     // Normalize
     exp_vals.iter().map(|&e| e / sum).collect()

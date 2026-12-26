@@ -128,21 +128,22 @@ mod imp {
             for i in s4..n {
                 max = max.max(*xp.add(i));
             }
-            let (vm, mut vsum) = (f32x4_splat(max), f32x4_splat(0.0));
+            // The sum is taken in f64: an f32 sum drifts on long rows.
+            let (vm, mut vsum) = (f32x4_splat(max), f64x2_splat(0.0));
             for i in (0..s4).step_by(4) {
                 let e = exp_f32x4(f32x4_sub(v128_load(xp.add(i).cast()), vm));
                 v128_store(xp.add(i).cast(), e);
-                vsum = f32x4_add(vsum, e);
+                let high = i32x4_shuffle::<2, 3, 2, 3>(e, e);
+                vsum = f64x2_add(vsum, f64x2_promote_low_f32x4(e));
+                vsum = f64x2_add(vsum, f64x2_promote_low_f32x4(high));
             }
-            let mut sum = f32x4_extract_lane::<0>(vsum)
-                + f32x4_extract_lane::<1>(vsum)
-                + f32x4_extract_lane::<2>(vsum)
-                + f32x4_extract_lane::<3>(vsum);
+            let mut sum = f64x2_extract_lane::<0>(vsum) + f64x2_extract_lane::<1>(vsum);
             for i in s4..n {
                 let e = (*xp.add(i) - max).exp();
                 *xp.add(i) = e;
-                sum += e;
+                sum += f64::from(e);
             }
+            let sum = sum as f32;
             let (inv, vinv) = (1.0 / sum, f32x4_splat(1.0 / sum));
             for i in (0..s4).step_by(4) {
                 v128_store(

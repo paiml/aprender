@@ -177,7 +177,7 @@ pub fn apply_xtc(logits: &Tensor<f32>, config: &XtcConfig, rng_value: f32) -> Te
     // Convert to probabilities
     let max_logit = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let exp_logits: Vec<f32> = data.iter().map(|&x| (x - max_logit).exp()).collect();
-    let sum: f32 = exp_logits.iter().sum();
+    let sum = exp_logits.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
     let probs: Vec<f32> = exp_logits.iter().map(|&x| x / sum).collect();
 
     // Sort by probability descending.
@@ -284,7 +284,7 @@ pub fn sample_eta(logits: &Tensor<f32>, config: &EtaConfig, rng_value: f32) -> R
     // Convert to probabilities
     let max_logit = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let exp_logits: Vec<f32> = data.iter().map(|&x| (x - max_logit).exp()).collect();
-    let sum: f32 = exp_logits.iter().sum();
+    let sum = exp_logits.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
     let probs: Vec<f32> = exp_logits.iter().map(|&x| x / sum).collect();
 
     // Compute entropy

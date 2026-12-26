@@ -252,14 +252,14 @@ pub(crate) fn softmax_scalar(x: &mut [f32]) {
     let max = x.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
 
     // Compute exp(x - max) and sum
-    let mut sum = 0.0f32;
+    let mut sum = 0.0f64;
     for v in x.iter_mut() {
         *v = (*v - max).exp();
-        sum += *v;
+        sum += f64::from(*v);
     }
 
     // Normalize
-    let inv_sum = 1.0 / sum;
+    let inv_sum = 1.0 / sum as f32;
     for v in x.iter_mut() {
         *v *= inv_sum;
     }
@@ -298,12 +298,13 @@ unsafe fn softmax_avx2(x: &mut [f32]) {
     }
 
     // ============= Phase 2: Compute exp(x - max) (scalar libm) =============
-    let mut sum_scalar = 0.0f32;
+    let mut sum_scalar = 0.0f64;
     for j in 0..n {
         let exp_v = (x[j] - max_scalar).exp();
         x[j] = exp_v;
-        sum_scalar += exp_v;
+        sum_scalar += f64::from(exp_v);
     }
+    let sum_scalar = sum_scalar as f32;
 
     // ============= Phase 3: Normalize (SIMD) =============
     let inv_sum = _mm256_set1_ps(1.0 / sum_scalar);
