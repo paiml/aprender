@@ -24,15 +24,17 @@ mod tests {
 
     /// Test GPU vs CPU parity on first token logits
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_gpu_cpu_first_token_logits_parity() {
         // Use TinyLlama Q4_K_M model
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("Skipping test: model not found at {:?}", model_path);
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         // Load model
         let mapped =
@@ -179,6 +181,7 @@ mod tests {
     /// Tests that GPU produces identical output to CPU at each position
     /// in a multi-token prompt. This is the key test for finding RoPE bugs.
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_golden_trace_multi_position() {
         eprintln!("\n╔══════════════════════════════════════════════════════════════════════╗");
         eprintln!("║  PHASE 14: THE GOLDEN TRACE - Multi-Position Parity Test            ║");
@@ -188,10 +191,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping test: model not found at {:?}", model_path);
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         // Load model
         let mapped =

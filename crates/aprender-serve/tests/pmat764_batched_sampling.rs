@@ -35,32 +35,18 @@ fn cfg(temperature: f32, top_k: usize, seed: u64) -> QuantizedGenerateConfig {
 }
 
 #[test]
+#[ignore = "requires local Qwen2.5-Coder 0.5B APR fixture and CUDA GPU"]
 fn pmat764_batched_honors_per_request_temperature() {
-    if !std::path::Path::new(MODEL).exists() {
-        eprintln!("SKIP pmat764: model missing: {MODEL}");
-        return;
-    }
-    let mapped = match MappedAprModel::from_path(MODEL) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("SKIP pmat764: MappedAprModel::from_path: {e}");
-            return;
-        },
-    };
-    let model = match OwnedQuantizedModel::from_apr(&mapped) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("SKIP pmat764: from_apr: {e}");
-            return;
-        },
-    };
-    let mut cuda = match OwnedQuantizedModelCuda::new(model, 0) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("SKIP pmat764: CUDA unavailable: {e}");
-            return;
-        },
-    };
+    assert!(
+        std::path::Path::new(MODEL).exists(),
+        "pmat764 model missing: {MODEL}"
+    );
+    let mapped = MappedAprModel::from_path(MODEL)
+        .unwrap_or_else(|e| panic!("pmat764: MappedAprModel::from_path failed: {e}"));
+    let model = OwnedQuantizedModel::from_apr(&mapped)
+        .unwrap_or_else(|e| panic!("pmat764: from_apr failed: {e}"));
+    let mut cuda = OwnedQuantizedModelCuda::new(model, 0)
+        .unwrap_or_else(|e| panic!("pmat764: CUDA unavailable: {e}"));
 
     // Same prompt for both slots (content is irrelevant to the divergence test).
     let prompt: Vec<u32> = vec![785, 11, 1879, 374];

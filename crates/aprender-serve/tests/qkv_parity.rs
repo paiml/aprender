@@ -12,6 +12,7 @@ mod tests {
 
     /// Test full forward pass comparison
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_forward_parity() {
         eprintln!("\n╔══════════════════════════════════════════════════════════════════════╗");
         eprintln!("║  PHASE 15b: CPU vs GPU FORWARD PARITY                                ║");
@@ -20,10 +21,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -141,6 +143,7 @@ mod tests {
 
     /// Single token test - should match since no KV cache involved
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_single_token_parity() {
         eprintln!("\n═══════════════════════════════════════════════════════════════════════");
         eprintln!("SINGLE TOKEN PARITY TEST");
@@ -149,10 +152,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -223,6 +227,7 @@ mod tests {
     /// This test manually computes the first layer's RMSNorm and QKV to compare
     /// CPU vs what the GPU path should be receiving.
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_phase16_rmsnorm_trace() {
         eprintln!("\n╔══════════════════════════════════════════════════════════════════════╗");
         eprintln!("║  PHASE 16: RMSNORM INPUT TRACE                                       ║");
@@ -231,10 +236,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -375,6 +381,7 @@ mod tests {
     /// Uses the exact same normed input vector and weight pointer to compare
     /// CPU fused_q4k_parallel_matvec vs GPU q4k_gemv_cached.
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_phase16b_direct_qkv_gemv() {
         use realizar::cuda::CudaExecutor;
 
@@ -385,10 +392,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -424,8 +432,7 @@ mod tests {
         let (q_data, q_in_dim, q_out_dim) = match &layer.qkv_weight {
             OwnedQKVWeights::Separate { q, .. } => (&q.data, q.in_dim, q.out_dim),
             OwnedQKVWeights::Fused(_) => {
-                eprintln!("⚠️  Skipping: model uses fused QKV");
-                return;
+                panic!("expected TinyLlama fixture to use Separate QKV weights, got Fused");
             },
         };
 
@@ -514,6 +521,7 @@ mod tests {
     ///
     /// Traces Q, K, V, attention output, FFN to find where divergence starts.
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_phase16c_layer_trace() {
         use realizar::cuda::CudaExecutor;
 
@@ -524,10 +532,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping: model not found");
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -567,8 +576,7 @@ mod tests {
                     v.out_dim, v.qtype,
                 ),
                 _ => {
-                    eprintln!("⚠️  Model uses fused QKV, skipping");
-                    return;
+                    panic!("expected TinyLlama fixture to use Separate QKV weights, got Fused");
                 },
             };
 
