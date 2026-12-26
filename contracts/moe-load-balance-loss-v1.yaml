@@ -59,35 +59,55 @@ equations:
     - 'sum_i f_i == 1 when normalized by (n_samples * top_k)'
     - 'under uniform routing (f_i = 1/N, P_i = 1/N for all i) loss == alpha (its minimum)'
     - 'an expert with f_i > 0 contributes its FULL mean softmax mass to the loss, including mass from tokens routed elsewhere'
-    lean_theorem: Theorems.Switch_Load_Balance_Loss
+    lean_theorem: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.switch_aux_loss_bounds
 
 proof_obligations:
 - id: MLBL-PRE-001
   type: precondition
   property: Hyperparameters valid, non-empty batch
   formal: 'n_samples >= 1 ∧ N >= 1 ∧ 1 <= top_k <= N ∧ alpha >= 0'
+  lean:
+    theorem: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.valid_hyperparams_well_defined
+    module: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss
+    status: proved
 - id: MLBL-INV-002
   type: invariant
   property: P_i is the mean FULL router softmax over all tokens
   formal: |
     P_i = (1/n_samples) * Σ_t softmax(router(x_t))_i, summed over ALL N experts
     on EVERY token (NOT restricted to a token's top-k set).
+  lean:
+    theorem: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.full_mean_prob_simplex
+    module: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss
+    status: proved
 - id: MLBL-POST-003
   type: postcondition
   property: Loss equals the Switch Transformer aux loss
   formal: 'loss = alpha * N * Σ_i f_i * P_i  with P_i = mean full-softmax, f_i = top-k dispatch fraction'
   requires: MOE-PRE-001
+  lean:
+    theorem: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.switch_aux_loss_bounds
+    module: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss
+    status: proved
 - id: MLBL-BND-004
   type: bound
   property: Loss minimized under uniform routing
   formal: 'uniform routing (f_i = P_i = 1/N ∀i) ⇒ loss = alpha (the minimum)'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.uniform_routing_minimizes_loss
+    module: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss
+    status: proved
 - id: MLBL-EQ-005
   type: equivalence
   property: Top-k-only P_i is wrong unless routing is uniform
   formal: |
     full-softmax P_i ≠ top-k-only P_i whenever some expert with f_i > 0 also
     carries softmax mass on tokens where it is NOT in the top-k.
+  lean:
+    theorem: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss.topk_only_undercounts_loss
+    module: ProvableContracts.Theorems.Training.MoeLoadBalanceLoss
+    status: proved
 
 falsification_tests:
 - id: FT-MOE-LB-001
@@ -100,6 +120,7 @@ falsification_tests:
   if_fails: |
     P_i is being accumulated only over a token's top-k experts (the original
     bug), so the aux loss is under-counted under non-uniform routing.
+  test: cargo test -p aprender-core --lib test_moe_load_balance_uses_full_softmax_p_topk1
   evidence: cargo test -p aprender-core --lib test_moe_load_balance_uses_full_softmax_p_topk1
 - id: FT-MOE-LB-002
   rule: P_i uses the FULL router softmax over all tokens (top_k=2)

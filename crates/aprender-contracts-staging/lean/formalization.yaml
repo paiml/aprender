@@ -494,3 +494,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip
       evidence: FALSIFY-SEC-001 (contracts/apr-model-security-v1.yaml), verifies AEAD encrypt/decrypt byte-exact roundtrip (companion tamper and manifest tests live in crypto.rs and publish_tests.rs)
+  - module: ProvableContracts/Theorems/Training/MoeLoadBalanceLoss.lean
+    model_of: aprender::ensemble::MixtureOfExperts::compute_load_balance_loss
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/ensemble/moe_tests.rs::test_moe_load_balance_uses_full_softmax_p_topk1
+      evidence: FT-MOE-LB-001 (contracts/moe-load-balance-loss-v1.yaml), verifies full-softmax Switch Transformer load-balance loss and top-k undercount separation
