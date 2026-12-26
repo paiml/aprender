@@ -1,5 +1,5 @@
 {
-  "tree_sha": "6e19c7ceaad62eefefd927969a76b119c468cc24",
+  "tree_sha": "371ab4a5c60041360b7e362112d4c3d98804653a",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "531/531",
+  "challenges_closed": "548/548",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "ab08deb7ea42aafcac500688bceafbd97d69c92469378d6cbb9dc33927ff0322",
+      "blake3": "b5c3d02ca51d1971e8d334048b7bad2883a869c410d8203d3b549c7eb09dd54b",
       "theorems": []
     },
     {
@@ -190,6 +190,17 @@
         "ProvableContracts.AdamW.decay_update_eq",
         "ProvableContracts.AdamW.weight_decay_reduces_magnitude",
         "ProvableContracts.AdamW.weight_decay_strict"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Agent/AgentLoop.lean",
+      "blake3": "e81a01620e7dd5e0d5464c6c314aa6cea9d108cb171e11d4a670176cd8319319",
+      "theorems": [
+        "ProvableContracts.Theorems.Agent.AgentLoop.loop_termination_sound",
+        "ProvableContracts.Theorems.Agent.AgentLoop.agent_state_machine_sound",
+        "ProvableContracts.Theorems.Agent.AgentLoop.context_compaction_sound",
+        "ProvableContracts.Theorems.Agent.AgentLoop.parallel_recovery_hooks_sound",
+        "ProvableContracts.Theorems.Agent.AgentLoop.sandbox_enforcement_sound"
       ]
     },
     {
@@ -827,6 +838,23 @@
         "ProvableContracts.Inference.DictGet.lookup_alone_gives_no_value",
         "ProvableContracts.Inference.DictGet.content_none",
         "ProvableContracts.Inference.DictGet.cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/HybridLayerDispatch.lean",
+      "blake3": "7b6eac5684ae7eabd23c4dcfb3b2cac4372230e0ae17927856a9285307b21d96",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_dispatch_partition",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_dispatch_count",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.linear_associativity",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.matmul_assoc",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.linear_no_softmax",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.linear_shapes_asymmetric",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.residual_shape_preservation",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.head_grouping_exact",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_length",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_support",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_layer_simd_linear_attn_equiv"
       ]
     },
     {
@@ -1989,6 +2017,20 @@
         "ProvableContracts.Tokenizer.SpecialTokenRegistry.checkToken_ok_iff",
         "ProvableContracts.Tokenizer.SpecialTokenRegistry.validate_accepts_iff",
         "ProvableContracts.Tokenizer.SpecialTokenRegistry.validate_examples"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/BayesianLogisticMap.lean",
+      "blake3": "533c8bedecd78aeec3c975405850ed6904bee00208468f3868e488fe5e3f73c2",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.one_sub_sigmoid",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_sigmoid_bounds",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.hasDerivAt_sigmoid",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.hasDerivAt_logLikElem",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_logpost_gradient",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_hessian_same_posterior",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_map_precision",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_step_scaling_fixed_point"
       ]
     },
     {
