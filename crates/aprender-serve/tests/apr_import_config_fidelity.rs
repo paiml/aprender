@@ -14,39 +14,49 @@
 //! paths (run with `--nocapture`). The `fidelity` test asserts equality on the
 //! forward/attention/RoPE fields and is the load-bearing gate.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use realizar::apr::MappedAprModel;
 use realizar::gguf::{GGUFConfig, MappedGGUFModel};
 
-/// Candidate model paths (host-gated; auto-skip if absent).
+/// Candidate model paths (checked after env overrides `APR_FIDELITY_GGUF` / `APR_FIDELITY_APR`).
 const GGUF_CANDIDATES: &[&str] = &[
     "/home/noah/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
     "/root/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
 ];
 
-/// A freshly-converted `.apr` produced by `apr import <gguf> --preserve-q4k`.
-/// The test harness writes this beside the GGUF or to a scratch dir.
 const APR_CANDIDATES: &[&str] = &[
-    // Fresh import produced by the CPU harness (preferred — guarantees same logical model).
-    "/tmp/claude-1000/-home-noah-src-aprender/fc7c8724-5434-4eaa-a264-dca9afc15d6f/scratchpad/qwen-fresh.apr",
     "/home/noah/models/qwen2.5-coder-1.5b-instruct-q4k.apr",
     "/root/models/qwen2.5-coder-1.5b-instruct-q4_k_m.apr",
 ];
 
-fn first_existing(candidates: &[&'static str]) -> Option<&'static str> {
-    candidates.iter().copied().find(|p| Path::new(p).exists())
+fn resolve_fixture(env_var: &str, candidates: &[&'static str]) -> PathBuf {
+    if let Ok(val) = std::env::var(env_var) {
+        let p = PathBuf::from(&val);
+        assert!(
+            p.exists(),
+            "{env_var}={val:?} does not exist (refusing silent skip)"
+        );
+        return p;
+    }
+    if let Some(p) = candidates.iter().copied().find(|p| Path::new(p).exists()) {
+        return PathBuf::from(p);
+    }
+    panic!(
+        "required fixture not found (set {env_var} or place model at one of {candidates:?}; \
+         refusing silent skip)"
+    );
 }
 
-fn load_gguf_config(path: &str) -> GGUFConfig {
-    let mapped =
-        MappedGGUFModel::from_path(path).unwrap_or_else(|e| panic!("mmap GGUF {path}: {e:?}"));
+fn load_gguf_config(path: &Path) -> GGUFConfig {
+    let mapped = MappedGGUFModel::from_path(path.to_str().expect("utf-8 path"))
+        .unwrap_or_else(|e| panic!("mmap GGUF {}: {e:?}", path.display()));
     GGUFConfig::from_gguf(&mapped.model).expect("GGUFConfig::from_gguf")
 }
 
-fn load_apr_config(path: &str) -> GGUFConfig {
-    let mapped =
-        MappedAprModel::from_path(path).unwrap_or_else(|e| panic!("mmap APR {path}: {e:?}"));
+fn load_apr_config(path: &Path) -> GGUFConfig {
+    let mapped = MappedAprModel::from_path(path.to_str().expect("utf-8 path"))
+        .unwrap_or_else(|e| panic!("mmap APR {}: {e:?}", path.display()));
     let vocab_size = mapped.metadata.vocab_size.unwrap_or(0);
     GGUFConfig::from_apr(&mapped, vocab_size).expect("GGUFConfig::from_apr")
 }
@@ -74,19 +84,29 @@ fn dump_config(label: &str, c: &GGUFConfig) {
     eprintln!("  eos_token_id        = {:?}", c.eos_token_id);
 }
 
-/// Diagnostic dump — run with `-- --nocapture` to pin diverging fields.
+/// Verifies that missing fixtures panic loudly instead of silently skipping.
 #[test]
+#[should_panic(expected = "refusing silent skip")]
+fn resolve_fixture_refuses_silent_skip_when_absent() {
+    let _ = resolve_fixture(
+        "APR_FIDELITY_NONEXISTENT_TEST_VAR",
+        &["/nonexistent/model.gguf"],
+    );
+}
+
+/// Diagnostic dump — run with `-- --ignored --nocapture` to pin diverging fields.
+#[test]
+#[ignore = "requires local Qwen2.5-Coder-1.5B GGUF + APR fixtures (APR_FIDELITY_GGUF / APR_FIDELITY_APR); run with --ignored"]
 fn dump_apr_vs_gguf_config() {
-    let (Some(gguf), Some(apr)) = (
-        first_existing(GGUF_CANDIDATES),
-        first_existing(APR_CANDIDATES),
-    ) else {
-        eprintln!("[apr_import_config_fidelity] SKIP: host lacks qwen2.5-coder fixtures");
-        return;
-    };
-    let gc = load_gguf_config(gguf);
-    let ac = load_apr_config(apr);
-    eprintln!("\n=== APR-vs-GGUF CONFIG DIFF ({gguf} | {apr}) ===");
+    let gguf = resolve_fixture("APR_FIDELITY_GGUF", GGUF_CANDIDATES);
+    let apr = resolve_fixture("APR_FIDELITY_APR", APR_CANDIDATES);
+    let gc = load_gguf_config(&gguf);
+    let ac = load_apr_config(&apr);
+    eprintln!(
+        "\n=== APR-vs-GGUF CONFIG DIFF ({} | {}) ===",
+        gguf.display(),
+        apr.display()
+    );
     dump_config("GGUF (ORACLE)", &gc);
     dump_config("APR", &ac);
 }
@@ -100,16 +120,12 @@ fn dump_apr_vs_gguf_config() {
 /// that may not match the GGUF's stored value. GREEN after the converter stamps
 /// the forward-affecting keys. MUTATION-VERIFY: reverting the stamp → RED.
 #[test]
+#[ignore = "requires local Qwen2.5-Coder-1.5B GGUF + APR fixtures (APR_FIDELITY_GGUF / APR_FIDELITY_APR); run with --ignored"]
 fn apr_import_preserves_forward_affecting_config() {
-    let (Some(gguf), Some(apr)) = (
-        first_existing(GGUF_CANDIDATES),
-        first_existing(APR_CANDIDATES),
-    ) else {
-        eprintln!("[apr_import_config_fidelity] SKIP: host lacks qwen2.5-coder fixtures");
-        return;
-    };
-    let gc = load_gguf_config(gguf);
-    let ac = load_apr_config(apr);
+    let gguf = resolve_fixture("APR_FIDELITY_GGUF", GGUF_CANDIDATES);
+    let apr = resolve_fixture("APR_FIDELITY_APR", APR_CANDIDATES);
+    let gc = load_gguf_config(&gguf);
+    let ac = load_apr_config(&apr);
 
     // Dump on every run so a failure shows both sides.
     dump_config("GGUF (ORACLE)", &gc);
