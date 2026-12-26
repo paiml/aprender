@@ -1,5 +1,5 @@
 {
-  "tree_sha": "947922d3efcfd5e705222356394c9a22ceef3d72",
+  "tree_sha": "8693ad3839f0976dd83c0aef83e916c7857adfbf",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "395/395",
+  "challenges_closed": "475/475",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "50f8c39cd7e79d5e349f9dc32f079680ba59a6ac01c4123ade723b199ab12ae6",
+      "blake3": "66c8248f55dcb88d91b16624dcb108e4180eb2b33e56ed1424fcc68878e567dc",
       "theorems": []
     },
     {
@@ -237,8 +237,26 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Attention/ScaledScoreGuarantees.lean",
+      "blake3": "e254129708a85e22583dde6b65d98867c779b1ef10916f6a002f6469184bbb84",
+      "theorems": [
+        "ProvableContracts.Attention.ScaledScoreGuarantees.scaled_scores_shape",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.memLp_two_mul_of_indep",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.variance_mul_of_indep",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.unit_variance_score",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.sqNorm_rmsnorm_le",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.weighted_score_bound",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.qk_normed_score_bound",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.log_softmax_eq",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.entropy_softmax_eq",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.gibbs_softmax",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.softmax_scaled_ne",
+        "ProvableContracts.Attention.ScaledScoreGuarantees.scaling_raises_entropy"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Attention/Scaling.lean",
-      "blake3": "3e4354997c6109901b2b62bfab0a486abf92c068db7ce2786f4ebab6dbe00ee9",
+      "blake3": "eff8d2925aab5c9616ffeaa8bc87b8751a03ba6c1116fd24f355e174d21777a6",
       "theorems": [
         "ProvableContracts.AttentionScaling.scaledScores_apply",
         "ProvableContracts.AttentionScaling.mean_smul",
@@ -259,6 +277,17 @@
         "ProvableContracts.BLAS.BlisGemm.gemm_blis_eq_ref",
         "ProvableContracts.BLAS.BlisGemm.gemm_correctness",
         "ProvableContracts.BLAS.BlisGemm.silu_avx2_parity"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/BLAS/FusedDotKernel.lean",
+      "blake3": "4c13524fd553cc3c05a5832e2eeb60872cb48fb2701673c1207360029d616c7c",
+      "theorems": [
+        "ProvableContracts.BLAS.FusedDotKernel.swap_same",
+        "ProvableContracts.BLAS.FusedDotKernel.empty_is_zero",
+        "ProvableContracts.BLAS.FusedDotKernel.foldl_inv",
+        "ProvableContracts.BLAS.FusedDotKernel.self_dot_nonneg",
+        "ProvableContracts.BLAS.FusedDotKernel.exact_self_dot_nonneg"
       ]
     },
     {
@@ -949,6 +978,28 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/MatMul/KernelLoops.lean",
+      "blake3": "4bb41289807daff256a7dc3cef597bed9c15b5aa0eb7e7c66616fb6ab273c087",
+      "theorems": [
+        "ProvableContracts.MatMul.KernelLoops.foldl_add",
+        "ProvableContracts.MatMul.KernelLoops.entry_eq",
+        "ProvableContracts.MatMul.KernelLoops.fill_row",
+        "ProvableContracts.MatMul.KernelLoops.fill_spec",
+        "ProvableContracts.MatMul.KernelLoops.fill_entry",
+        "ProvableContracts.MatMul.KernelLoops.ext_entries",
+        "ProvableContracts.MatMul.KernelLoops.output_is_rows_by_cols",
+        "ProvableContracts.MatMul.KernelLoops.loops_assoc",
+        "ProvableContracts.MatMul.KernelLoops.loops_distrib",
+        "ProvableContracts.MatMul.KernelLoops.le_blockMax",
+        "ProvableContracts.MatMul.KernelLoops.actScale_reaches",
+        "ProvableContracts.MatMul.KernelLoops.abs_roundAway_sub",
+        "ProvableContracts.MatMul.KernelLoops.read_back_error",
+        "ProvableContracts.MatMul.KernelLoops.sum_blocks",
+        "ProvableContracts.MatMul.KernelLoops.blockDot_eq",
+        "ProvableContracts.MatMul.KernelLoops.quantized_error"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/MatMul/RowPartition.lean",
       "blake3": "7a136e67d30b563005445b5db2f4b282ce2978afa57a832ab1c3c0e9ff7fce91",
       "theorems": [
@@ -1103,6 +1154,22 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/RMSNorm/QkHeadNorm.lean",
+      "blake3": "fbbaab40427435212ab8cbc3c45f93b096bd41f45ffcf8a7c892b8f8c923c69a",
+      "theorems": [
+        "ProvableContracts.RMSNorm.QkHeadNorm.mean_sq_normed",
+        "ProvableContracts.RMSNorm.QkHeadNorm.normed_rms_near_one",
+        "ProvableContracts.RMSNorm.QkHeadNorm.ratio_le_sqrt_dim",
+        "ProvableContracts.RMSNorm.QkHeadNorm.normed_amplitude_le",
+        "ProvableContracts.RMSNorm.QkHeadNorm.second_norm_close",
+        "ProvableContracts.RMSNorm.QkHeadNorm.zero_head_stays_zero",
+        "ProvableContracts.RMSNorm.QkHeadNorm.perHeadLoop_succ",
+        "ProvableContracts.RMSNorm.QkHeadNorm.perHeadLoop_behind",
+        "ProvableContracts.RMSNorm.QkHeadNorm.normHeadInPlace_eq_rmsnorm",
+        "ProvableContracts.RMSNorm.QkHeadNorm.heads_normed_separately"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/RMSNorm/ScaleInvariance.lean",
       "blake3": "b4518fe0c953936706a5f802b2c41d5796d39389b313d7229caaef5c566fa0e0",
       "theorems": [
@@ -1121,7 +1188,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/AttentionScores.lean",
-      "blake3": "07dd13f463b4d93c3cc77564314f211a18a6c82ed7aa074df18cf75346d8650a",
+      "blake3": "eddf8f295580ded0ac2cdb85a8d0979dfdf95e87fc9db2d63c764f7a60fdb5fa",
       "theorems": [
         "ProvableContracts.Refinement.AttentionScores.slice_eq_map",
         "ProvableContracts.Refinement.AttentionScores.zipIdx_eq_map",
@@ -1136,7 +1203,8 @@
         "ProvableContracts.Refinement.AttentionScores.push_rows",
         "ProvableContracts.Refinement.AttentionScores.scores_new_eq_old",
         "ProvableContracts.Refinement.AttentionScores.new_output_eq_old",
-        "ProvableContracts.Refinement.AttentionScores.forward_new_eq_old"
+        "ProvableContracts.Refinement.AttentionScores.forward_new_eq_old",
+        "ProvableContracts.Refinement.AttentionScores.scores_and_output"
       ]
     },
     {
@@ -1184,7 +1252,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/CpuVectorMatmul.lean",
-      "blake3": "2546e956d1fbb0dfa02c0932dfd016d8e45f9e43b2835061a2b058097507a3e4",
+      "blake3": "f2623876a5564c9714f611356f63366274d86bf8a8608e736cc3c7662119eb72",
       "theorems": [
         "ProvableContracts.Refinement.CpuVectorMatmul.slice_eq_map",
         "ProvableContracts.Refinement.CpuVectorMatmul.zipIdx_eq_map",
@@ -1195,7 +1263,8 @@
         "ProvableContracts.Refinement.CpuVectorMatmul.rows_indexed_eq_axpy",
         "ProvableContracts.Refinement.CpuVectorMatmul.new_eq_old",
         "ProvableContracts.Refinement.CpuVectorMatmul.flatten_chunks",
-        "ProvableContracts.Refinement.CpuVectorMatmul.new_eq_sums"
+        "ProvableContracts.Refinement.CpuVectorMatmul.new_eq_sums",
+        "ProvableContracts.Refinement.CpuVectorMatmul.new_old_and_sums"
       ]
     },
     {
@@ -1220,19 +1289,20 @@
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/F32Bytes.lean",
-      "blake3": "0fefc20ccb143d3ad5e58cb86e3bc26d9e1fa97607548c8362c63f9a8388d616",
+      "blake3": "218af197eabef9529a6701214a539249c0866e02ce12a56e71c58d50c5711693",
       "theorems": [
         "ProvableContracts.Refinement.F32Bytes.slots_length",
         "ProvableContracts.Refinement.F32Bytes.fill_eq_map",
         "ProvableContracts.Refinement.F32Bytes.bulk_eq_flatMap",
         "ProvableContracts.Refinement.F32Bytes.extend_eq_append",
         "ProvableContracts.Refinement.F32Bytes.bulk_eq_extend",
-        "ProvableContracts.Refinement.F32Bytes.bulk_length"
+        "ProvableContracts.Refinement.F32Bytes.bulk_length",
+        "ProvableContracts.Refinement.F32Bytes.bulk_eq_both"
       ]
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/FusedLayerNormRow.lean",
-      "blake3": "600d215e6428bd3e7b04ed018108301862623b48307a228701e908505a6a8334",
+      "blake3": "468739ec6c3f9be93925cd5c24bfd891491d11aa5285c879ab5104ec2bcb5de3",
       "theorems": [
         "ProvableContracts.Refinement.FusedLayerNormRow.slice_eq_map",
         "ProvableContracts.Refinement.FusedLayerNormRow.zipIdx_eq_map",
@@ -1241,7 +1311,8 @@
         "ProvableContracts.Refinement.FusedLayerNormRow.zipChunksMut_zeros",
         "ProvableContracts.Refinement.FusedLayerNormRow.push_rows",
         "ProvableContracts.Refinement.FusedLayerNormRow.row_new_eq_old",
-        "ProvableContracts.Refinement.FusedLayerNormRow.forward_new_eq_old"
+        "ProvableContracts.Refinement.FusedLayerNormRow.forward_new_eq_old",
+        "ProvableContracts.Refinement.FusedLayerNormRow.row_and_forward"
       ]
     },
     {
@@ -1256,7 +1327,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/GridAxes.lean",
-      "blake3": "f1c7008d46647d9c721ab572e14915fb7b19e549d23ac8c62f85b6da119bd445",
+      "blake3": "1abe43822e20045a4d29af9f5f202cb775677d1f2ffb1d1ae43dc7cdee094194",
       "theorems": [
         "ProvableContracts.Refinement.GridAxes.product_length",
         "ProvableContracts.Refinement.GridAxes.min_mul_min",
@@ -1265,7 +1336,8 @@
         "ProvableContracts.Refinement.GridAxes.digits",
         "ProvableContracts.Refinement.GridAxes.indexed_configuration_eq_product",
         "ProvableContracts.Refinement.GridAxes.configurations_eq_product",
-        "ProvableContracts.Refinement.GridAxes.suggest_calls_eq"
+        "ProvableContracts.Refinement.GridAxes.suggest_calls_eq",
+        "ProvableContracts.Refinement.GridAxes.entry_list_and_calls"
       ]
     },
     {
@@ -1282,14 +1354,15 @@
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/LastLogits.lean",
-      "blake3": "7008a9365169ce594d1715aca88c21edffbda701e9d71b01e6dbbd24e0f1dfc7",
+      "blake3": "0c9ae6a94ad81edf15892115f16c1034c4616a3da07b495329ae526c570ac2bf",
       "theorems": [
         "ProvableContracts.Refinement.LastLogits.rows_length",
         "ProvableContracts.Refinement.LastLogits.old_eq",
         "ProvableContracts.Refinement.LastLogits.new_eq",
         "ProvableContracts.Refinement.LastLogits.release_new_eq_old",
         "ProvableContracts.Refinement.LastLogits.new_eq_old_of_ok",
-        "ProvableContracts.Refinement.LastLogits.debug_differs"
+        "ProvableContracts.Refinement.LastLogits.debug_differs",
+        "ProvableContracts.Refinement.LastLogits.ok_and_release"
       ]
     },
     {
@@ -1307,7 +1380,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/MatvecChunks.lean",
-      "blake3": "252207d1132171c7949f6f6099b13b0c6c027db1d9e486ec27b7d31750022586",
+      "blake3": "39fa0130b243233e782e3a0b13a3c34e057d78a3c528d06226633e41c44002e1",
       "theorems": [
         "ProvableContracts.Refinement.MatvecChunks.simdDotRows_eq",
         "ProvableContracts.Refinement.MatvecChunks.slice_sliceFrom",
@@ -1317,12 +1390,13 @@
         "ProvableContracts.Refinement.MatvecChunks.newParallel_eq_oldParallel",
         "ProvableContracts.Refinement.MatvecChunks.chunks_prefix",
         "ProvableContracts.Refinement.MatvecChunks.newParallel_eq_perOutput",
-        "ProvableContracts.Refinement.MatvecChunks.sequential_eq_perOutput"
+        "ProvableContracts.Refinement.MatvecChunks.sequential_eq_perOutput",
+        "ProvableContracts.Refinement.MatvecChunks.all_eq_perOutput"
       ]
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/SmallAdam.lean",
-      "blake3": "2cf368e1f144118366342884f94119e4d19528a800388c0af40ea230e4dcfd35",
+      "blake3": "97ba88184a91429c27272ed5af993b07904d4b0771f9c64ad9e6291b5302ad25",
       "theorems": [
         "ProvableContracts.Refinement.SmallAdam.set_prefix",
         "ProvableContracts.Refinement.SmallAdam.get_prefix",
@@ -1335,12 +1409,13 @@
         "ProvableContracts.Refinement.SmallAdam.bin_mul_one",
         "ProvableContracts.Refinement.SmallAdam.apply_one_eq_oldAdam",
         "ProvableContracts.Refinement.SmallAdam.apply_eq_none_iff",
-        "ProvableContracts.Refinement.SmallAdam.broadcast_differs"
+        "ProvableContracts.Refinement.SmallAdam.broadcast_differs",
+        "ProvableContracts.Refinement.SmallAdam.adam_and_adamW"
       ]
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/SmallSgd.lean",
-      "blake3": "5c46a8071d433612123425cc298bb98067676be4bf39269f1cc2a8cc4d4d2685",
+      "blake3": "6fe2d1f900920a6fb458a19285349c43052d12cfa3927b464d8bb941a021c92b",
       "theorems": [
         "ProvableContracts.Refinement.SmallSgd.subScaled_eq",
         "ProvableContracts.Refinement.SmallSgd.velocityLoop_eq",
@@ -1348,7 +1423,8 @@
         "ProvableContracts.Refinement.SmallSgd.newPlain_eq_old",
         "ProvableContracts.Refinement.SmallSgd.newMomentum_eq_none_iff",
         "ProvableContracts.Refinement.SmallSgd.newPlain_eq_none_iff",
-        "ProvableContracts.Refinement.SmallSgd.broadcast_differs"
+        "ProvableContracts.Refinement.SmallSgd.broadcast_differs",
+        "ProvableContracts.Refinement.SmallSgd.momentum_and_plain"
       ]
     },
     {
@@ -1363,7 +1439,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/TiedEmbeddingF32.lean",
-      "blake3": "3156513aafc894dde845dd43c869429b105128ba44dc17eaba590e405ff12ae3",
+      "blake3": "0d29fd399bc63afcf3f6961ac0c068a41cfb04865c61980856c997f7f295341e",
       "theorems": [
         "ProvableContracts.Refinement.TiedEmbeddingF32.get_insert_self",
         "ProvableContracts.Refinement.TiedEmbeddingF32.get_borrow",
@@ -1373,12 +1449,13 @@
         "ProvableContracts.Refinement.TiedEmbeddingF32.flags_of_needs",
         "ProvableContracts.Refinement.TiedEmbeddingF32.view_eq_old",
         "ProvableContracts.Refinement.TiedEmbeddingF32.owned_eq_old",
-        "ProvableContracts.Refinement.TiedEmbeddingF32.convert_eq_old"
+        "ProvableContracts.Refinement.TiedEmbeddingF32.convert_eq_old",
+        "ProvableContracts.Refinement.TiedEmbeddingF32.view_owned_and_convert"
       ]
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/TiedEmbeddingGguf.lean",
-      "blake3": "b14b9aa23c20d3dd13b88bc24b9dc58d4141a5bc7db986e22f671a5a73d606f8",
+      "blake3": "dbc2343b0495e1e0c7d5cd7ae1ae806d0ab6164ad7b7d427a497239560a7e04d",
       "theorems": [
         "ProvableContracts.Refinement.TiedEmbeddingGguf.embed_rule_eq",
         "ProvableContracts.Refinement.TiedEmbeddingGguf.get_insert_self",
@@ -1386,7 +1463,8 @@
         "ProvableContracts.Refinement.TiedEmbeddingGguf.view_insert",
         "ProvableContracts.Refinement.TiedEmbeddingGguf.any_eq_lookups",
         "ProvableContracts.Refinement.TiedEmbeddingGguf.find_key_get",
-        "ProvableContracts.Refinement.TiedEmbeddingGguf.resolve_eq_old"
+        "ProvableContracts.Refinement.TiedEmbeddingGguf.resolve_eq_old",
+        "ProvableContracts.Refinement.TiedEmbeddingGguf.resolve_and_no_embedding"
       ]
     },
     {
@@ -1414,7 +1492,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/ZeroStartInit.lean",
-      "blake3": "801f97690ccaab2be2727d69872ca13ef9742cf60393ebed3bd4d411e846fea8",
+      "blake3": "7200a1f4a9069c8bbf5e66c3e049d018939a2817eb73716c7ca9e969f739805b",
       "theorems": [
         "ProvableContracts.Refinement.ZeroStartInit.populate_eq",
         "ProvableContracts.Refinement.ZeroStartInit.populate_ignores_start",
@@ -1423,12 +1501,13 @@
         "ProvableContracts.Refinement.ZeroStartInit.builder_when_file_is_good",
         "ProvableContracts.Refinement.ZeroStartInit.builder_when_file_is_bad",
         "ProvableContracts.Refinement.ZeroStartInit.builder_same_result",
-        "ProvableContracts.Refinement.ZeroStartInit.cuda_builder_same_result"
+        "ProvableContracts.Refinement.ZeroStartInit.cuda_builder_same_result",
+        "ProvableContracts.Refinement.ZeroStartInit.populate_and_builder"
       ]
     },
     {
       "path": "ProvableContracts/Theorems/Refinement/ZeroedLinear.lean",
-      "blake3": "f16885af04285ec5f29c907aa3d0ed6d6fe9270ee9633047c7987af440eb5cf0",
+      "blake3": "e587a239a6fdf02215c0d72db12e0ceb9292fe79b5e54fb43876f28fb2d383bc",
       "theorems": [
         "ProvableContracts.Refinement.ZeroedLinear.load_ignores_start",
         "ProvableContracts.Refinement.ZeroedLinear.zeros_transposed",
@@ -1436,7 +1515,8 @@
         "ProvableContracts.Refinement.ZeroedLinear.random_start_eq_zero_start",
         "ProvableContracts.Refinement.ZeroedLinear.loadAll_ignores_start",
         "ProvableContracts.Refinement.ZeroedLinear.forward_after_load",
-        "ProvableContracts.Refinement.ZeroedLinear.unloaded_differs_from_before"
+        "ProvableContracts.Refinement.ZeroedLinear.unloaded_differs_from_before",
+        "ProvableContracts.Refinement.ZeroedLinear.layer_and_list"
       ]
     },
     {
@@ -1796,6 +1876,72 @@
         "ProvableContracts.Tokenizer.MergeIds.newStep_fresh",
         "ProvableContracts.Tokenizer.MergeIds.oldStep_collides",
         "ProvableContracts.Tokenizer.MergeIds.oldStep_breaks_inv"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/DropoutLayer.lean",
+      "blake3": "e3d38fecdb420232371808872adf68a2520b3652622745902a7cf85027794c0b",
+      "theorems": [
+        "ProvableContracts.Training.DropoutLayer.eval_forward_identity",
+        "ProvableContracts.Training.DropoutLayer.forward_keeps_shape",
+        "ProvableContracts.Training.DropoutLayer.train_element",
+        "ProvableContracts.Training.DropoutLayer.mask_mean",
+        "ProvableContracts.Training.DropoutLayer.train_forward_unbiased",
+        "ProvableContracts.Training.DropoutLayer.layer_probability_in_range"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/LossFunctions.lean",
+      "blake3": "408979b03788d0140c6e33097baa90a24b98082012b3ac12f935cb7783aeb0b6",
+      "theorems": [
+        "ProvableContracts.Training.LossFunctions.one_sub_sigmoid",
+        "ProvableContracts.Training.LossFunctions.sigmoid_mem",
+        "ProvableContracts.Training.LossFunctions.logTerm_eq",
+        "ProvableContracts.Training.LossFunctions.neg_log_sigmoid",
+        "ProvableContracts.Training.LossFunctions.neg_log_one_sub_sigmoid",
+        "ProvableContracts.Training.LossFunctions.pos_weight_on_positive_term",
+        "ProvableContracts.Training.LossFunctions.bceLogits_eq_bce",
+        "ProvableContracts.Training.LossFunctions.logSoftmax_eq",
+        "ProvableContracts.Training.LossFunctions.nllCode_eq_nll",
+        "ProvableContracts.Training.LossFunctions.mean_nonneg",
+        "ProvableContracts.Training.LossFunctions.logTerm_nonneg",
+        "ProvableContracts.Training.LossFunctions.softmax_mem",
+        "ProvableContracts.Training.LossFunctions.nll_nonneg",
+        "ProvableContracts.Training.LossFunctions.bce_nonneg",
+        "ProvableContracts.Training.LossFunctions.all_losses_nonneg",
+        "ProvableContracts.Training.LossFunctions.zero_loss_at_perfect_prediction",
+        "ProvableContracts.Training.LossFunctions.bce_grows_with_distance",
+        "ProvableContracts.Training.LossFunctions.huber_quadratic_bound",
+        "ProvableContracts.Training.LossFunctions.huber_is_C1",
+        "ProvableContracts.Training.LossFunctions.l1_symmetric",
+        "ProvableContracts.Training.LossFunctions.l1_slope"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Transpose/BlockedKernel.lean",
+      "blake3": "56385fa5715d1b9d6238f358443d0f6418f67564130ee17007c892270064942f",
+      "theorems": [
+        "ProvableContracts.Transpose.BlockedKernel.phases_transpose",
+        "ProvableContracts.Transpose.BlockedKernel.foldl_ext",
+        "ProvableContracts.Transpose.BlockedKernel.kernel_eq",
+        "ProvableContracts.Transpose.BlockedKernel.copyCells_flatMap",
+        "ProvableContracts.Transpose.BlockedKernel.copyCells_append",
+        "ProvableContracts.Transpose.BlockedKernel.copyCells_apply",
+        "ProvableContracts.Transpose.BlockedKernel.mem_grid",
+        "ProvableContracts.Transpose.BlockedKernel.mem_stepBy",
+        "ProvableContracts.Transpose.BlockedKernel.grid_nil_right",
+        "ProvableContracts.Transpose.BlockedKernel.edges_eq",
+        "ProvableContracts.Transpose.BlockedKernel.mem_edgeCells",
+        "ProvableContracts.Transpose.BlockedKernel.mem_blocks",
+        "ProvableContracts.Transpose.BlockedKernel.mem_tiledBlocks",
+        "ProvableContracts.Transpose.BlockedKernel.covers",
+        "ProvableContracts.Transpose.BlockedKernel.copy_all",
+        "ProvableContracts.Transpose.BlockedKernel.scalarPath_eq",
+        "ProvableContracts.Transpose.BlockedKernel.simdPath_eq",
+        "ProvableContracts.Transpose.BlockedKernel.simd_eq_scalar",
+        "ProvableContracts.Transpose.BlockedKernel.pos_lt",
+        "ProvableContracts.Transpose.BlockedKernel.pos_unique",
+        "ProvableContracts.Transpose.BlockedKernel.every_element_once"
       ]
     },
     {
