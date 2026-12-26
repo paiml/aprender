@@ -195,6 +195,7 @@ falsification_tests:
   rule: Layer kind from the file
   prediction: A synthetic file whose global and local blocks are swapped yields swapped layer kinds
   test: falsify_eg2l_003_swapped_shapes_swap_kinds
+  test_harness: 'cargo test -p aprender-serve --lib falsify_eg2l_003_swapped_shapes_swap_kinds'
   if_fails: Layer kind derived from an index pattern or an architecture constant (I-9)
 - id: FALSIFY-EG2-002
   rule: Local attention window
