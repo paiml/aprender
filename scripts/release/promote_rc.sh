@@ -233,7 +233,7 @@ promote() {
     [ "$(printf '%s' "$rel" | jq -r 'if .draft == false then "false" else "true" end')" = false ] || die "refuse: $rc is still a DRAFT -- it is not on every fleet host yet (scripts/release/rc_fleet_stage.sh $rc --publish, #4327)"
     [ "$(printf '%s' "$rel" | jq -r 'if .prerelease == true then "true" else "false" end')" = true ] || die "refuse: $rc is not a prerelease"
     if api GET "releases/tags/$final" > /dev/null 2>&1; then die "refuse: release $final already exists (a draft from a failed run is deleted by hand, after reading it)"; fi
-    drafts=$(api GET "releases?per_page=100" | jq -r --arg final "$final" '[.[] | select(.draft == true and .tag_name == $final) | (.id | tostring)] | join(" ")') \
+    drafts=$(api GET "releases?per_page=100" | jq -re --arg final "$final" 'if type == "array" then . else error("releases not array") end | [.[] | select(.draft == true and .tag_name == $final) | (.id | tostring)] | join(" ")') \
         || env_die "cannot list releases"
     [ -z "$drafts" ] || die "refuse: draft release(s) $drafts of $final already exist: read them and delete them by hand"
     tag_json=$(api GET "git/ref/tags/$rc") || env_die "cannot read tag $rc"
