@@ -29,6 +29,30 @@ fn test_sliding_window_bidirectional_single_position() {
     assert_eq!(output.shape(), &[1, 4]);
 }
 
+/// More queries than keys (cross attention, or a short cache). Query `i` whose window
+/// starts past the last key has nothing to read and must give zeros. The code computed
+/// `window_end - window_start` on `usize` there: 2 - 3 for query 4 below.
+#[test]
+fn test_sliding_window_bidirectional_more_queries_than_keys() {
+    let swa = SlidingWindowAttention::new(4, 2).expect("test");
+
+    let q = Tensor::from_vec(vec![5, 4], vec![1.0; 20]).expect("test");
+    let k = Tensor::from_vec(vec![2, 4], vec![1.0; 8]).expect("test");
+    let v = Tensor::from_vec(vec![2, 4], vec![1.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0])
+        .expect("test");
+
+    let output = swa.forward_with_mask(&q, &k, &v, false).expect("test");
+    assert_eq!(output.shape(), &[5, 4]);
+
+    // half window 1: queries 0 and 1 see both keys, query 2 only key 1, queries 3 and 4 none.
+    let expected = [2.0, 2.0, 3.0, 0.0, 0.0];
+    for (i, want) in expected.iter().enumerate() {
+        for got in &output.data()[i * 4..(i + 1) * 4] {
+            assert!((got - want).abs() < 1e-6, "query {i}: {got} != {want}");
+        }
+    }
+}
+
 #[test]
 fn test_sliding_window_bidirectional_long_sequence() {
     let swa = SlidingWindowAttention::new(4, 3).expect("test");
