@@ -518,3 +518,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/nn/loss_tests_lf_contract.rs::falsify_lf_007_bce_pos_weight_pytorch_parity
       evidence: OBLIG-BCE-POSWEIGHT-PYTORCH-PARITY (contracts/loss-functions-v1.yaml), BCEWithLogitsLoss against torch values for soft and hard targets (companion MSE and L1 tests live in the same file, gradient tests in loss_tests.rs)
+  - module: ProvableContracts/Theorems/Transpose/BlockedKernel.lean
+    model_of: provable_contracts::kernels::transpose::transpose_avx2
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/kernels/transpose.rs::falsify_tp_004_avx2_scalar_parity
+      evidence: FALSIFY-TP-004 (contracts/transpose-kernel-v1.yaml), verifies that the AVX2 and the scalar transpose of a 2048 x 128 matrix are equal value by value (the tiled variant in aprender-compute has its own test, test_avx2_scalar_parity in crates/aprender-compute/src/blis/transpose.rs)
