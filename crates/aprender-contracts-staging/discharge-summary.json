@@ -1,5 +1,5 @@
 {
-  "tree_sha": "43c5948ae7f3b4051583fe038a94552386363db7",
+  "tree_sha": "2cde11757414039a362008253339ec57c290ca24",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "284/284",
+  "challenges_closed": "288/288",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "5cc1f7041a432574830ecaf86bf62042ebc1f824fde4f614a33ec876ba5a309b",
+      "blake3": "c2b3ae3f0c797d1545887e2c717dfdbab8ad0d92692ffb390bc869d1c403146a",
       "theorems": []
     },
     {
@@ -332,6 +332,18 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Classification/SvcRbfSmoRefactor.lean",
+      "blake3": "e6c61b8a1ab46794ce2ae19e0f60b1efc84f9683b66669656a00b62245a14720",
+      "theorems": [
+        "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.kernel_matrix_symmetric",
+        "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.decision_row_eq_col",
+        "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.pair_bounds_valid",
+        "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.smo_step_preserves_box_and_equality",
+        "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.second_index_ne_i",
+        "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.svc_rbf_smo_refactor_sound"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Conv1D/Bound.lean",
       "blake3": "92da3d34ef89e580c1c134eb6da50f3e42ae80c6e844203ca0087034bb61126e",
       "theorems": [
@@ -617,6 +629,16 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Inference/AprQ4kLmHeadPolicy.lean",
+      "blake3": "66a38ccf4513f4f56b0d59913feb7f6cc6c6444a9e9b82e6c430ed95baae620e",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.validate_lmhead_exact_dispatch",
+        "ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.tied_skips_f32_lmhead_upload",
+        "ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.forward_uses_embedding_iff_no_lmhead",
+        "ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.apr_q4k_lmhead_policy_sound"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Inference/ChatHistory.lean",
       "blake3": "b42647d2037629cabec2e3aa8fcd8225cb1fe0d653966fc413369e59319975eb",
       "theorems": [
@@ -699,6 +721,26 @@
         "ProvableContracts.RunOptions.penalty_asks_nothing",
         "ProvableContracts.RunOptions.first_check",
         "ProvableContracts.RunOptions.cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/TiedLmHeadZeroLogits.lean",
+      "blake3": "450235475fee3d7981c0115259d42994374b19dd6e15c63820d968848cf69aeb",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits.zero_byte_tied_resolves_sound",
+        "ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits.logits_valid_iff",
+        "ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits.tied_lmhead_and_zero_logits_sound"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/Wasm32InferenceParity.lean",
+      "blake3": "ec102c4685af5d89380845259c65016e571ef3862a6c5de56d517371e84379a0",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.Wasm32InferenceParity.runtime_budget_exact",
+        "ProvableContracts.Theorems.Inference.Wasm32InferenceParity.webgpu_binding_split_covers",
+        "ProvableContracts.Theorems.Inference.Wasm32InferenceParity.dequant_80pct_bound",
+        "ProvableContracts.Theorems.Inference.Wasm32InferenceParity.serial_vs_chunked_gemv_equiv",
+        "ProvableContracts.Theorems.Inference.Wasm32InferenceParity.wasm32_uma_budget_and_dequant_sound"
       ]
     },
     {
