@@ -91,7 +91,7 @@ async fn missing_tokenizer_and_decode_err_return_500_including_ollama_routes() {
         .expect("tokenizer");
     let info = SafeTensorsTokenizerInfo {
         tokenizer: Arc::new(tok),
-        vocab,
+        vocab: vocab.into(),
         bos_token_id: None,
         eos_token_id: None,
     };
@@ -110,7 +110,7 @@ async fn empty_vocab_returns_500_but_valid_special_or_stop_split_returns_200() {
         transformer: Some(Arc::new(Mutex::new(tiny_biased_transformer(2)))),
         tokenizer_info: Some(SafeTensorsTokenizerInfo {
             tokenizer: Arc::new(tok),
-            vocab: empty_vocab,
+            vocab: empty_vocab.into(),
             bos_token_id: None,
             eos_token_id: None,
         }),
@@ -135,7 +135,7 @@ async fn empty_vocab_returns_500_but_valid_special_or_stop_split_returns_200() {
         transformer: Some(Arc::new(Mutex::new(tiny_biased_transformer(2)))),
         tokenizer_info: Some(SafeTensorsTokenizerInfo {
             tokenizer: Arc::new(tok2),
-            vocab: special_vocab,
+            vocab: special_vocab.into(),
             bos_token_id: None,
             eos_token_id: None,
         }),
@@ -160,7 +160,7 @@ async fn empty_vocab_returns_500_but_valid_special_or_stop_split_returns_200() {
         transformer: Some(Arc::new(Mutex::new(tiny_biased_transformer(2)))),
         tokenizer_info: Some(SafeTensorsTokenizerInfo {
             tokenizer: Arc::new(tok3),
-            vocab: stop_vocab,
+            vocab: stop_vocab.into(),
             bos_token_id: None,
             eos_token_id: None,
         }),
