@@ -1,5 +1,5 @@
 {
-  "tree_sha": "e7e8e138710a7ac8ef3766e39fc1353c8461d7f0",
+  "tree_sha": "95a1a3617b61a60ca926617ff98638af241d5ca4",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "305/305",
+  "challenges_closed": "318/318",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "ebe31e827dc8bea17372a01cc14c06e5522306054b37f0d1e733d5228b469f10",
+      "blake3": "fe3ea15cfb883ef86efa97f35f396a8c73d7a21f361ddc06e30dbdef4c1aa98b",
       "theorems": []
     },
     {
@@ -613,6 +613,15 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/GPU/PtxCodegenSafety.lean",
+      "blake3": "e9f35815e7f00d9f211a8da0f99b57402fc69fbe27541809f4f4bac48eb767eb",
+      "theorems": [
+        "ProvableContracts.Theorems.GPU.PtxCodegenSafety.TargetDirectivePresent",
+        "ProvableContracts.Theorems.GPU.PtxCodegenSafety.RegisterBudget",
+        "ProvableContracts.Theorems.GPU.PtxCodegenSafety.InstructionValidity"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Gelu/GeluBounds.lean",
       "blake3": "e8bffa9544d895e32e16f71a18cf74467d8cfdee73c8afe543d47df90d39c9a0",
       "theorems": [
@@ -668,6 +677,15 @@
         "ProvableContracts.Gqa.kvHead_surjective",
         "ProvableContracts.Gqa.kvHead_eq_mul_div",
         "ProvableContracts.Gqa.kvHead_group_one"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/AprGpuBackend.lean",
+      "blake3": "2a8ee85ed01d09d4e27d328ee46b002c3264fd2fde1e99e0fd4a298814b539a3",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.AprGpuBackend.backend_selection_sound",
+        "ProvableContracts.Theorems.Inference.AprGpuBackend.gpu_detection_and_json_sound",
+        "ProvableContracts.Theorems.Inference.AprGpuBackend.generationTemperatureZero_sound"
       ]
     },
     {
@@ -874,6 +892,15 @@
         "ProvableContracts.Theorems.Quantization.GgufKQuantSize.kquant_block_bytes_exact",
         "ProvableContracts.Theorems.Quantization.GgufKQuantSize.q4k_q5k_exact_dyadic",
         "ProvableContracts.Theorems.Quantization.GgufKQuantSize.tensor_bytes_exact_multiple"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Quantization/NeonDequant.lean",
+      "blake3": "f984a1f252505377caa85588a4bade477df5790182fa71de5471d12ad3d88484",
+      "theorems": [
+        "ProvableContracts.Theorems.Quantization.NeonDequant.NeonQ4kDequant",
+        "ProvableContracts.Theorems.Quantization.NeonDequant.NeonQ6kDequant",
+        "ProvableContracts.Theorems.Quantization.NeonDequant.NeonScalarEquivalence"
       ]
     },
     {
@@ -1460,6 +1487,16 @@
         "ProvableContracts.Sparse.spmv_add",
         "ProvableContracts.Sparse.spmv_smul",
         "ProvableContracts.Sparse.spmv_zero"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/AprFinetune.lean",
+      "blake3": "f77391757a47ac58310cf9ef785e6f9ad51ff2d2722d7d035d06f258e58797fa",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.AprFinetune.rank_bounds_and_alpha_ratio",
+        "ProvableContracts.Theorems.Training.AprFinetune.vram_feasibility",
+        "ProvableContracts.Theorems.Training.AprFinetune.merge_tensor_shape_and_identity",
+        "ProvableContracts.Theorems.Training.AprFinetune.checkpoint_roundtrip"
       ]
     },
     {

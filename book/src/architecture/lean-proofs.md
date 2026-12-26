@@ -603,6 +603,30 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip` (`FALSIFY-SEC-001`, roundtrip; companion tamper/manifest tests live in `crypto.rs` and `publish_tests.rs`).
 - Not proved: `AMS-DET-004` unconditional salt-injectivity into 32-byte keys (remains `sorry`; false by pigeonhole on unbounded `Bytes`), cryptographic IND-CCA2/MAC/SHA-256/Argon2id collision resistance, nonce uniqueness across calls, constant-time tag verification / timing side-channel resistance, distinct-key ciphertext inequality (`encrypt(m, k1) ≠ encrypt(m, k2)`), tensor-name keying in manifests (modeled positionally as `List Bytes`), canonical JSON serialization, and cryptographic manifest signing.
 
+**`ProvableContracts.Theorems.Quantization.NeonDequant`**
+- Proved: Q4_K non-zero dequantization under `scale ≠ 0` with either `minVal = 0` and a non-zero byte or two bytes with distinct low nibbles, plus explicit cancellation witness `scale * nibble = minVal` (`ND-INV-001`); Q6_K 6-bit extraction bounds `[-32, 31]` and bijectivity onto `[-32, 31]` (`ND-INV-002`); lane-wise NEON vs scalar integer equality across `{Q4K, Q6K, Q8_0}` (`ND-EQ-003`).
+- Code: `dequantize_q4k_to_f32` / `matmul_q4k_f32_dispatch` in `crates/aprender-compute/src/backends/q4k/`, `dequantize_q6k_to_f32` in `crates/aprender-compute/src/backends/q6k/`, and Q8_0 dequantization in `crates/aprender-serve/src/quantize/`.
+- Test: `crates/aprender-compute/src/backends/q4k/tests_golden.rs::test_golden_vector_q4k_dispatch_vs_dequant` (`FALSIFY-NEON-002`, fused-matmul tolerance `rel_error < 0.05 || abs_error < 0.01`).
+- Not proved: elementwise `1.0e-5` dequantization tolerance (witness checks fused-matmul `rel_error < 0.05 || abs_error < 0.01`), IEEE-754 `f16`/`f32` finiteness (`NaN`/`Inf`) and rounding, Q4_K dual-scale 32-low/32-high pair layout and 12-byte packed scale/min decoding, AArch64 NEON hardware intrinsics, and SIMD register scheduling.
+
+**`ProvableContracts.Theorems.GPU.PtxCodegenSafety`**
+- Proved: emitted PTX header contains `.version`, unique `.target sm`, `.address_size 64`, and no hardcoded `sm_70` when `targetSm ≠ 70` (`PCSE2D1-INV-001`); exact 5-branch acceptance iff of `validateLaunch`, kernel-max priority, `numRegs ≤ 255` whenever `maxRegsPerBlock < 256 * blockSize`, plus explicit boundary witness that `validateLaunch` alone accepts `numRegs = 256` at `blockSize = 256, maxRegsPerBlock = 65536` (`PCSE2D1-BND-002`); SM-gate opcode stream validity for `base`, `dp4a`, `wmma`, `cp.async`, and `mma.sp` (`PCSE2D1-INV-003`).
+- Code: `PtxModule::emit` in `crates/aprender-gpu/src/ptx/builder/ptx_module.rs` and `validate_launch` in `crates/aprender-gpu/src/launch_budget.rs`.
+- Test: `crates/aprender-gpu/src/launch_budget.rs::rejects_register_budget_overflow` (`FALSIFY-PTX-003`, chained with `&&` after the full CPU and CUDA `launch_budget` suites).
+- Not proved: unconditional per-thread `numRegs ≤ 255` cap for `blockSize ≤ 256` on 65,536-register SMs (not enforced by `validate_launch` alone), `u32` saturating arithmetic vs unbounded `Nat`, textual PTX emission syntax, `ptxas` compilation and register allocation, CUDA driver JIT behavior, and PTX opcodes outside the 5 modeled classes.
+
+**`ProvableContracts.Theorems.Training.AprFinetune`**
+- Proved: exact `validateRank` biconditional `validateRank rank hiddenDim = some r ↔ r = rank ∧ 1 ≤ r ≤ hiddenDim / 8`, rank-0 refusal, and exact default `alpha / rank = 2` (`AF-INV-001`, `AF-INV-003`); exact 95% headroom predicate `vramFits` (`est * 100 ≤ avail * 95`), strict QLoRA `<` LoRA VRAM reduction and strict 95% headroom preservation for `modelParams > 0, bits < 16`, equality at `modelParams = 0`, and rank monotonicity / downward closure of `vramFits` (`AF-INV-002`); LoRA merge matrix shape preservation and `alpha = 0` identity for positive `rank > 0` (`AF-POST-004`, `AF-POST-006`); exact checkpoint rank/alpha/method metadata roundtrip (`AF-POST-005`).
+- Code: `MemoryPlanner::estimate_lora` / `estimate_qlora` in `crates/aprender-train-lora/src/memory.rs`, `crates/aprender-train-lora/src/merge.rs`, and `crates/aprender-train-lora/src/lib.rs`.
+- Test: `crates/aprender-train-lora/src/memory.rs::test_qlora_saves_more_than_lora` (`FALSIFY-FT-004`).
+- Not proved: `AF-INV-007` (finetune plan purity / no side effects), empirical GPU VRAM measurement tolerance (`±10%`) and runtime CUDA allocator fragmentation/OOM, `f32` rounding and integer truncation of `scale * alpha / rank` in LoRA merge, `rank = 0` division/`NaN` behavior outside `0 < rank`, matrix `a`/`b` shape validation vs `getD ... 0` zero-padding, binary `.apr` tensor serialization, and training convergence.
+
+**`ProvableContracts.Theorems.Inference.AprGpuBackend`**
+- Proved: direct `CliFlags` (`noGpu`, `backend`, `gpu`, `layersWantAccel`) dispatch through `wanted` and `selectBackend`, zero GPU allocation on CPU, and quantified `(exitCode = 14, cpuForwardCalls = 0)` whenever forced-GPU is requested and unavailable (`AGB-INV-001`, `AGB-INV-006`); exact `compute_mode`/`used_gpu` device agreement and valid structured JSON stdout with matching `used_gpu` under `--json` (`AGB-INV-002`, `AGB-INV-005`); in-bounds and globally optimal greedy argmax (`∀ j, logits[j] ≤ logits[argmax]`) on non-empty logits plus greedy decode non-empty/zero-token characterization (`AGB-POST-003`).
+- Code: `Request::wanted` and `after_generation` in `crates/apr-cli/src/registry.rs`.
+- Test: `crates/apr-cli/src/registry.rs::no_gpu_wins_and_the_backend_flag_names_its_kind` (`FALSIFY-GPU-001`).
+- Not proved: `AGB-BND-004` GPU/CPU numerical output parity (`cosine_similarity > 0.99`, empirical IEEE-754 kernel parity; remains `sorry`), CUDA runtime driver detection and memory allocation, floating-point `NaN`/tie semantics in real logit argmax, `cpu_fallback_notice` / `backend.fell_back` formatting, and `serde_json`/CLI stdout formatting.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
