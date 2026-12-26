@@ -266,8 +266,10 @@ impl SlidingWindowAttention {
         // Process each query position with bidirectional sliding window
         for i in 0..q_seq_len {
             // Bidirectional window centered on position i
-            let window_start = i.saturating_sub(half_window);
+            // The start is cut to the end: with more queries than keys the window can lie
+            // wholly past the last key, and is then empty.
             let window_end = (i + half_window + 1).min(k_seq_len);
+            let window_start = i.saturating_sub(half_window).min(window_end);
             let window_len = window_end - window_start;
 
             if window_len == 0 {
