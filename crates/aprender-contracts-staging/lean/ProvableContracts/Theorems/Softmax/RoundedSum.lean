@@ -160,7 +160,7 @@ theorem rounded_output_sums_to_one {n : ℕ} (hn : n ≤ 2 ^ 31) {add mul : ℝ 
 sum to one. For the numbers the code computes with, under the assumptions of
 `rounded_output_sums_to_one` and a rounding that keeps a sign, no output is negative or above
 `1 + 10^-6`, and the sum is off from one by less than `10^-6`. -/
-theorem output_is_a_distribution :
+theorem a_distribution_up_to_rounding :
     (∀ (n : ℕ) (x : RVec (n + 1)),
       (∀ i, 0 < softmax x i ∧ softmax x i ≤ 1) ∧ ∑ i, softmax x i = 1) ∧
     (∀ (n : ℕ), n ≤ 2 ^ 31 → ∀ (add mul : ℝ → ℝ) (inv : ℝ) (e : ℕ → ℝ), (∀ i, 0 ≤ e i) →

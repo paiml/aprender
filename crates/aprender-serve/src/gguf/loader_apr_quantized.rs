@@ -477,8 +477,9 @@ impl OwnedQuantizedModel {
             apr,
             data,
             data_offset,
-            &["model.position_embedding.weight"],
+            &super::position_table::POSITION_TABLE_NAMES,
         )?;
+        let position_embedding = super::position_table::checked(position_embedding, &config)?;
 
         #[cfg(not(target_arch = "wasm32"))]
         {

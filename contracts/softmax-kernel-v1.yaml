@@ -64,9 +64,9 @@ proof_obligations:
   tolerance: 1.0e-06
   requires: SM-PRE-001
   applies_to: all
-  lean_theorem: ProvableContracts.Softmax.RoundedSum.output_is_a_distribution
+  lean_theorem: ProvableContracts.Softmax.RoundedSum.a_distribution_up_to_rounding
   lean:
-    theorem: Softmax.RoundedSum.output_is_a_distribution
+    theorem: Softmax.RoundedSum.a_distribution_up_to_rounding
     module: ProvableContracts.Theorems.Softmax.RoundedSum
     status: proved
     notes: >-

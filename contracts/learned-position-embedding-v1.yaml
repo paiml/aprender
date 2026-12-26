@@ -54,13 +54,26 @@ proof_obligations:
   property: Output dimension
   formal: PE(pos).len() == d_model for all valid pos
   applies_to: all
-  lean_theorem: ProvableContracts.Training.LearnedPositions.output_holds_d_values_per_position
+  lean_theorem: ProvableContracts.Training.LearnedPositions.d_values_per_position
   lean:
-    theorem: Training.LearnedPositions.output_holds_d_values_per_position
+    theorem: Training.LearnedPositions.d_values_per_position
     module: ProvableContracts.Theorems.Training.LearnedPositions
     status: proved
     notes: >-
       As the length of the whole output, d_model values for each position.
+- id: LPE-PRE-004
+  type: precondition
+  property: A model file whose architecture has absolute positions loads only with a table of one or more whole rows
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.LearnedPositions.loads_iff_whole_rows
+  lean:
+    theorem: Training.LearnedPositions.loads_iff_whole_rows
+    module: ProvableContracts.Theorems.Training.LearnedPositions
+    status: proved
+    notes: >-
+      Both ways, and the model keeps the table of the file. The GGUF loaders and the APR loader of
+      aprender-serve call the check. That they look under the right names is tested. Assumes: a hidden
+      size above zero.
 falsification_tests:
 - id: FALSIFY-POS-001
   rule: Out-of-bounds position
@@ -92,6 +105,16 @@ falsification_tests:
   prediction: a model with 4 positions refuses the fifth token, as part of a prompt and with a cache
   test: cargo test -p aprender-serve --lib falsify_pos_006_the_model_refuses_a_token_past_its_position_table
   if_fails: A forward pass does not go through add_learned_positions
+- id: FALSIFY-POS-007
+  rule: The table is found
+  prediction: the f32 and the quantized loader find position_embd.weight, the name of GGUF, and the two older names
+  test: cargo test -p aprender-serve --lib falsify_pos_007_every_loader_finds_the_table
+  if_fails: A loader looks under other names and runs the model without positions
+- id: FALSIFY-POS-008
+  rule: No table is an error
+  prediction: a gpt2 file without a table, or with one of broken rows, does not load; a llama file does
+  test: cargo test -p aprender-serve --lib falsify_pos_008_no_table_is_an_error
+  if_fails: A failed lookup is taken for a model without positions
 kani_harnesses:
 - id: KANI-POS-001
   obligation: Position in range

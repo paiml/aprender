@@ -304,11 +304,7 @@ impl<'a> QuantizedGGUFTransformer<'a> {
         // Token embedding - keep as f32 for efficient lookup
         let token_embedding = model.get_tensor_f32("token_embd.weight", data)?;
         // GH-278: Position embedding — standard GGUF + legacy + aprender export fallback
-        let position_embedding = model
-            .get_tensor_f32("position_embd.weight", data)
-            .or_else(|_| model.get_tensor_f32("token_pos_embd.weight", data))
-            .or_else(|_| model.get_tensor_f32("model.position_embedding.weight", data))
-            .ok();
+        let position_embedding = super::position_table::from_gguf(model, data, &config)?;
 
         // Load layers with quantized weight references
         let mut layers = Vec::with_capacity(config.num_layers);
@@ -405,11 +401,7 @@ impl<'a> QuantizedGGUFTransformer<'a> {
         }
 
         let token_embedding = model.get_tensor_f32("token_embd.weight", data)?;
-        let position_embedding = model
-            .get_tensor_f32("position_embd.weight", data)
-            .or_else(|_| model.get_tensor_f32("token_pos_embd.weight", data))
-            .or_else(|_| model.get_tensor_f32("model.position_embedding.weight", data))
-            .ok();
+        let position_embedding = super::position_table::from_gguf(model, data, &config)?;
 
         let mut layers = Vec::with_capacity(config.num_layers);
         let mut moe_layers = Vec::with_capacity(config.num_layers);

@@ -261,7 +261,6 @@
       "aprender/apr-serve-v1.yaml",
       "aprender/http-api-v1.yaml",
       "aprender/layer-parity-v1.yaml",
-      "aprender/qwen2-weight-loading-v1.yaml",
       "arch-constraints-v1.yaml",
       "architecture-requirements-v1.yaml",
       "attention-kernel-v1.yaml",

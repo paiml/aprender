@@ -1037,7 +1037,9 @@ float rounding is not covered, except where an entry says that the values may be
 **`ProvableContracts.Theorems.Training.LearnedPositions`** (`contracts/learned-position-embedding-v1.yaml`)
 - Proved: there is a result exactly when every position has a row in the table; position `pos` gets row
   `pos`, for any length and start; the output holds one row for each position. For values of any type.
-- Code: `LearnedPositionEmbedding` in `crates/aprender-train/src/transformer/embedding.rs` and
+  A model with absolute positions loads exactly when its file has a table of whole rows.
+- Code: `position_table::checked` in `crates/aprender-serve/src/gguf/position_table.rs`,
+  `LearnedPositionEmbedding` in `crates/aprender-train/src/transformer/embedding.rs` and
   `add_learned_positions` in `crates/aprender-serve/src/gguf/ops.rs`.
 - Test: `falsify_pos_001_a_sequence_past_the_table_is_an_error`.
 - Not proved: that every forward pass calls the function. One model is tested as a whole.

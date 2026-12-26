@@ -8,8 +8,9 @@ Contract: `contracts/learned-position-embedding-v1.yaml`.
 
 Code: `LearnedPositionEmbedding::forward` in `crates/aprender-train/src/transformer/embedding.rs`,
 and `add_learned_positions` in `crates/aprender-serve/src/gguf/ops.rs`, which every forward pass with
-absolute positions calls. The table is one list, row after row, `d` values each. An error of the
-code is `none`.
+absolute positions calls. `checked` in `crates/aprender-serve/src/gguf/position_table.rs` decides if
+a model loads with the table its file has. The table is one list, row after row, `d` values each. An
+error of the code is `none`.
 -/
 
 namespace ProvableContracts.Training.LearnedPositions
@@ -85,7 +86,7 @@ theorem each_position_gets_its_own_row {α : Type} [Add α] (table hidden out : 
     · cases hout
 
 /-- LPE-INV-003. The output holds `d` values for each position. -/
-theorem output_holds_d_values_per_position {α : Type} [Add α] (table hidden out : List α)
+theorem d_values_per_position {α : Type} [Add α] (table hidden out : List α)
     (maxPos d : ℕ) (htable : table.length = maxPos * d) :
     (∀ seqLen, tableRows table maxPos d seqLen = some out → out.length = seqLen * d) ∧
     (∀ rows position, hidden.length = rows * d → addTableRows hidden table d position = some out →
@@ -107,5 +108,49 @@ theorem output_holds_d_values_per_position {α : Type} [Add α] (table hidden ou
       rw [List.length_zipWith, List.length_drop]
       omega
     · cases hout
+
+/-- `checked`: what a loader does with the table of a file, `none` if the file has none. -/
+def checkedTable {α : Type} (absolute : Bool) (table : Option (List α)) (d : ℕ) :
+    Option (Option (List α)) :=
+  if !absolute then some table
+  else
+    let len := (table.map List.length).getD 0
+    if len = 0 ∨ d = 0 ∨ len % d ≠ 0 then none else some table
+
+/-- LPE-PRE-004. A model with absolute positions loads exactly when its file has a table of one or
+more whole rows, and then with that table. Any other model loads. -/
+theorem loads_iff_whole_rows {α : Type} (table : Option (List α)) (d : ℕ) (hd : 0 < d) :
+    ((checkedTable true table d).isSome ↔
+      ∃ rows t, 0 < rows ∧ table = some t ∧ t.length = rows * d) ∧
+    (∀ out, checkedTable true table d = some out → out = table) ∧
+    checkedTable false table d = some table := by
+  refine ⟨?_, ?_, rfl⟩
+  · cases table with
+    | none => simp [checkedTable]
+    | some t =>
+      simp only [checkedTable, Bool.not_true, Bool.false_eq_true, if_false, Option.map_some,
+        Option.getD_some]
+      split
+      · rename_i h
+        simp only [Option.isSome_none, Bool.false_eq_true, false_iff, not_exists, not_and]
+        rintro rows t' hrows ht hlen
+        cases ht
+        have : 0 < rows * d := Nat.mul_pos hrows hd
+        rcases h with h | h | h
+        · omega
+        · omega
+        · exact h (by rw [hlen, Nat.mul_mod_left])
+      · rename_i h
+        simp only [not_or, not_not] at h
+        simp only [Option.isSome_some, true_iff]
+        have hdiv := Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero h.2.2)
+        refine ⟨t.length / d, t, Nat.pos_of_ne_zero fun h0 => ?_, rfl, hdiv.symm⟩
+        rw [h0, Nat.zero_mul] at hdiv
+        exact h.1 hdiv.symm
+  · intro out hout
+    simp only [checkedTable, Bool.not_true, Bool.false_eq_true, if_false] at hout
+    split at hout
+    · cases hout
+    · exact (Option.some.inj hout).symm
 
 end ProvableContracts.Training.LearnedPositions
