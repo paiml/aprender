@@ -208,3 +208,4 @@ import ProvableContracts.Theorems.Training.LoraMergeSeveral
 import ProvableContracts.Theorems.Serving.BidirectionalWindow
 import ProvableContracts.Theorems.Serving.SharedPageUpdate
 import ProvableContracts.Theorems.Serving.TensorRange
+import ProvableContracts.Theorems.Inference.ServeStreamToolCalls
