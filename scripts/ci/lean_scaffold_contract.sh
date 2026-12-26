@@ -7,12 +7,10 @@ set -euo pipefail
 die() { printf 'lean_scaffold_contract: error: %s\n' "$*" >&2; exit 1; }
 
 _STAGE=""
-_SELF_TEST_TMP=""
 cleanup() {
-  local st="${_STAGE:-}" stmp="${_SELF_TEST_TMP:-}"
-  _STAGE=""; _SELF_TEST_TMP=""
+  local st="${_STAGE:-}"
+  _STAGE=""
   if [ -n "$st" ]; then rm -f -- "$st"; fi
-  if [ -n "$stmp" ] && [ "$stmp" != "/" ]; then rm -rf -- "${stmp:?}"; fi
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -130,18 +128,6 @@ generate_lean() {
   _STAGE=""
 }
 
-run_self_test() {
-  _SELF_TEST_TMP="$(mktemp -d)"; [ -n "$_SELF_TEST_TMP" ] && [ "$_SELF_TEST_TMP" != "/" ] || die "mktemp failed"
-  local g="$_SELF_TEST_TMP/g.yaml" e="$_SELF_TEST_TMP/e.yaml" d="$_SELF_TEST_TMP/d.yaml" o="$_SELF_TEST_TMP/out"
-  mkdir -p "$o"; printf 'proof_obligations:\n- id: PO-1\n- id: export\n' > "$g"; printf 'metadata:\n  v: 1\n' > "$e"; printf 'proof_obligations:\n- id: A-1\n- id: a_1\n' > "$d"
-  ! bash "$0" --contract "$e" --domain Demo --stem Foo --out-dir "$o" >/dev/null 2>&1 || die "self-test: empty accepted"
-  ! bash "$0" --contract "$d" --domain Demo --stem Foo --out-dir "$o" >/dev/null 2>&1 || die "self-test: dup accepted"
-  ! bash "$0" --contract "$g" --domain "../bad" --stem Foo --out-dir "$o" >/dev/null 2>&1 || die "self-test: bad domain accepted"
-  bash "$0" --contract "$g" --domain Demo --stem Foo --out-dir "$o" >/dev/null && grep -qF 'theorem po_export' "$o/Foo.lean" || die "self-test: generate failed"
-  ! bash "$0" --contract "$g" --domain Demo --stem Foo --out-dir "$o" >/dev/null 2>&1 || die "self-test: overwrite without --force accepted"
-  printf 'lean_scaffold_contract: self-test ok\n'
-}
-
 CONTRACT="" DOMAIN="" STEM="" OUT_DIR="" OUT_DIR_SET=0 FORCE=0 SELF_TEST=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -155,7 +141,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ "$SELF_TEST" -eq 1 ]; then run_self_test; exit 0; fi
+if [ "$SELF_TEST" -eq 1 ]; then
+  _SELF_REAL="$(readlink -f -- "$0")" || die "cannot resolve script path: $0"
+  _SELF_DIR="${_SELF_REAL%/*}"
+  exec bash -- "${_SELF_DIR%/*}/tests/lean_scaffold_contract_test.sh" "$_SELF_REAL"
+fi
 [ -n "$CONTRACT" ] && [ -f "$CONTRACT" ] && [ -r "$CONTRACT" ] || die "--contract file is required"
 valid_lean_mod "$DOMAIN" || die "invalid --domain (expected ^[A-Z][A-Za-z0-9_]*$): $DOMAIN"
 valid_lean_mod "$STEM" || die "invalid --stem (expected ^[A-Z][A-Za-z0-9_]*$): $STEM"
