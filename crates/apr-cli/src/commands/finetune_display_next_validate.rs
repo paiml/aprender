@@ -283,9 +283,10 @@ fn display_merge_result(
 /// C-APR-MERGE-RUNNABLE: merge writes an APR v2 container — refuse
 /// format-in-disguise outputs (an APR container named `.safetensors` is
 /// rejected by every loader AND by `safetensors` itself).
-fn validate_merge_output_extension(out: &Path) -> Result<()> {
+fn validate_merge_output_extension(out: &Path, direct_q4k: bool) -> Result<()> {
     match out.extension().and_then(|e| e.to_str()) {
         Some("apr") => Ok(()),
+        Some("gguf") if direct_q4k => Ok(()),
         other => Err(CliError::ValidationFailed(format!(
             "apr finetune --merge writes an APR v2 container; -o must end in .apr \
              (got: {}). Use `apr export --format {}` on the merged .apr for other formats.",
@@ -612,13 +613,14 @@ fn gate_realizar_oracle(out: &Path) -> Result<()> {
 /// assert it is directly runnable. On failure the output is DELETED — merge
 /// must never leave an unrunnable artifact on disk.
 fn verify_merged_runnable(out: &Path) -> Result<()> {
-    let bytes = std::fs::read(out).map_err(|e| {
-        CliError::ValidationFailed(format!("post-merge gate: cannot re-read output: {e}"))
+    let mapped = aprender::bundle::MappedFile::open(out).map_err(|e| {
+        CliError::ValidationFailed(format!("post-merge gate: cannot mmap output: {e}"))
     })?;
-    aprender::format::v2::AprV2Reader::from_bytes(&bytes).map_err(|e| {
+    aprender::format::v2::AprV2ReaderRef::from_bytes(mapped.as_slice()).map_err(|e| {
         CliError::ValidationFailed(format!("post-merge gate: output is not valid APR v2: {e}"))
     })?;
-    gate_metadata_structural(&bytes)?;
+    gate_metadata_structural(mapped.as_slice())?;
+    drop(mapped);
     #[cfg(feature = "inference")]
     gate_realizar_oracle(out)?;
     Ok(())
@@ -676,6 +678,701 @@ fn check_pair_dims(
 }
 
 /// Run adapter merge (finetune merge)
+/// Predicate for direct Q4K streaming merge: quantize 2D+ weight projections
+/// (including untied `lm_head.weight` / `output.weight`) with >= 256 elements,
+/// keeping embeddings, norms, scales, and biases in full precision.
+/// Quantizing `lm_head.weight` to Q4K ensures `realizar`'s ALB-095 Q4K GPU path
+/// dispatches untied `lm_head` via `quantized_gemv` instead of falling back to
+/// `embed_tokens` on CPU (`apr_q4k.rs:1277-1305`).
+fn should_merge_quantize_q4k(name: &str, shape: &[usize], data_len: usize) -> bool {
+    shape.len() >= 2
+        && data_len >= 256
+        && !name.contains("bias")
+        && !name.contains("norm")
+        && !name.contains("scale")
+        && !name.contains("embed")
+        && !name.contains("embd")
+        && !name.contains("wte")
+}
+
+/// Expected raw byte length of a Q4_K tensor (row-padded for 2D matrices,
+/// matching `trueno_quant::quantize_q4_k_matrix`).
+fn expected_q4k_bytes(shape: &[usize]) -> Option<usize> {
+    const SUPER_BLOCK_SIZE: usize = 256;
+    const SUPER_BLOCK_BYTES: usize = 144;
+    if shape.len() == 2 {
+        let blocks_per_row = shape[1].div_ceil(SUPER_BLOCK_SIZE);
+        shape[0]
+            .checked_mul(blocks_per_row)?
+            .checked_mul(SUPER_BLOCK_BYTES)
+    } else {
+        let elems = shape.iter().try_fold(1usize, |a, &d| a.checked_mul(d))?;
+        elems.div_ceil(SUPER_BLOCK_SIZE).checked_mul(SUPER_BLOCK_BYTES)
+    }
+}
+
+/// Decode a base tensor to F32, handling row-padded 2D Q4_K / Q6_K tensors
+/// (`shape[1] % 256 != 0`, GH-202) without shifting subsequent rows.
+fn decode_base_tensor_f32(
+    base_v2: &aprender::format::v2::AprV2ReaderRef<'_>,
+    name: &str,
+    shape: &[usize],
+) -> Result<Vec<f32>> {
+    use aprender::format::v2::TensorDType;
+    use aprender::format::AprV2DequantExt;
+    if let (Some(entry), Some(raw)) = (base_v2.get_tensor(name), base_v2.get_tensor_data(name)) {
+        if shape.len() == 2 && !shape[1].is_multiple_of(256) {
+            let block_bytes_and_fn: Option<(usize, fn(&[u8], usize) -> Vec<f32>)> =
+                match entry.dtype {
+                    TensorDType::Q4K => Some((144, trueno_quant::dequantize_q4_k_to_f32)),
+                    TensorDType::Q6K => Some((210, trueno_quant::dequantize_q6_k_to_f32)),
+                    _ => None,
+                };
+            if let Some((block_bytes, dequant_row)) = block_bytes_and_fn {
+                let rows = shape[0];
+                let cols = shape[1];
+                let row_bytes = cols
+                    .div_ceil(256)
+                    .checked_mul(block_bytes)
+                    .ok_or_else(|| {
+                        CliError::ValidationFailed(format!(
+                            "{:?} row byte overflow for {name}",
+                            entry.dtype
+                        ))
+                    })?;
+                let expected = rows.checked_mul(row_bytes).ok_or_else(|| {
+                    CliError::ValidationFailed(format!(
+                        "{:?} row size overflow for {name}",
+                        entry.dtype
+                    ))
+                })?;
+                if raw.len() != expected {
+                    return Err(CliError::ValidationFailed(format!(
+                        "{:?} tensor {name} has {} bytes, expected {expected} for shape {shape:?}",
+                        entry.dtype,
+                        raw.len()
+                    )));
+                }
+                let total_elems = rows.checked_mul(cols).ok_or_else(|| {
+                    CliError::ValidationFailed(format!(
+                        "{:?} element count overflow for {name}",
+                        entry.dtype
+                    ))
+                })?;
+                let mut out = Vec::with_capacity(total_elems);
+                for r in 0..rows {
+                    let slice = &raw[r * row_bytes..(r + 1) * row_bytes];
+                    let row_f32 = dequant_row(slice, cols);
+                    out.extend_from_slice(&row_f32);
+                }
+                return Ok(out);
+            }
+        }
+    }
+    base_v2.get_tensor_as_f32(name).ok_or_else(|| {
+        CliError::ValidationFailed(format!("Failed to decode base tensor {name}"))
+    })
+}
+
+/// Stream-quantize an F32 weight tensor to Q4_K bytes, using Rayon across
+/// super-block chunks for large 256-aligned 2D matrices (byte-identical to
+/// `quantize_q4_k_matrix`). Rejects non-finite values fail-closed.
+fn quantize_q4k_streaming(name: &str, data: &[f32], shape: &[usize]) -> Result<Vec<u8>> {
+    use rayon::prelude::*;
+    let expected_elems = shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d));
+    if expected_elems != Some(data.len()) {
+        return Err(CliError::ValidationFailed(format!(
+            "Tensor {name} has {} elements, expected {expected_elems:?} for shape {shape:?}",
+            data.len()
+        )));
+    }
+    if let Some((idx, &v)) = data.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+        return Err(CliError::ValidationFailed(format!(
+            "Non-finite value ({v}) at index {idx} in tensor {name}; refusing Q4K quantization"
+        )));
+    }
+    if shape.len() == 2
+        && shape[1] > 0
+        && shape[1].is_multiple_of(256)
+        && data.len().is_multiple_of(256)
+        && data.len() >= 65_536
+    {
+        let chunk = 256 * 16;
+        let aligned = data.len() - (data.len() % chunk);
+        let mut out: Vec<u8> = data[..aligned]
+            .par_chunks_exact(chunk)
+            .flat_map(trueno_quant::quantize_q4_k)
+            .collect();
+        if aligned < data.len() {
+            let tail: Vec<u8> = data[aligned..]
+                .par_chunks_exact(256)
+                .flat_map(trueno_quant::quantize_q4_k)
+                .collect();
+            out.extend_from_slice(&tail);
+        }
+        return Ok(out);
+    }
+    Ok(trueno_quant::quantize_q4_k_matrix(data, shape))
+}
+
+fn gguf_align_pad(len: u64) -> usize {
+    let a = aprender::format::gguf::GGUF_DEFAULT_ALIGNMENT as u64;
+    ((a - (len % a)) % a) as usize
+}
+
+/// Map HuggingFace tensor names to GGML/GGUF tensor names (fail closed on unknown names).
+fn hf_to_gguf_tensor_name(name: &str) -> Result<String> {
+    if name.starts_with("blk.")
+        || matches!(
+            name,
+            "token_embd.weight" | "output_norm.weight" | "output.weight"
+        )
+    {
+        return Ok(name.to_string());
+    }
+    match name {
+        "model.embed_tokens.weight" | "embed_tokens.weight" | "transformer.wte.weight" => {
+            return Ok("token_embd.weight".to_string());
+        }
+        "model.norm.weight" | "norm.weight" | "transformer.ln_f.weight" => {
+            return Ok("output_norm.weight".to_string());
+        }
+        "lm_head.weight" => return Ok("output.weight".to_string()),
+        _ => {}
+    }
+    if let Some(rest) = name
+        .strip_prefix("model.layers.")
+        .or_else(|| name.strip_prefix("layers."))
+    {
+        if let Some((layer_idx, suffix)) = rest.split_once('.') {
+            let mapped = match suffix {
+                "input_layernorm.weight" => Some("attn_norm.weight"),
+                "post_attention_layernorm.weight" => Some("ffn_norm.weight"),
+                "self_attn.q_proj.weight" => Some("attn_q.weight"),
+                "self_attn.q_proj.bias" => Some("attn_q.bias"),
+                "self_attn.k_proj.weight" => Some("attn_k.weight"),
+                "self_attn.k_proj.bias" => Some("attn_k.bias"),
+                "self_attn.v_proj.weight" => Some("attn_v.weight"),
+                "self_attn.v_proj.bias" => Some("attn_v.bias"),
+                "self_attn.o_proj.weight" => Some("attn_output.weight"),
+                "self_attn.o_proj.bias" => Some("attn_output.bias"),
+                "self_attn.q_norm.weight" => Some("attn_q_norm.weight"),
+                "self_attn.k_norm.weight" => Some("attn_k_norm.weight"),
+                "mlp.gate_proj.weight" => Some("ffn_gate.weight"),
+                "mlp.up_proj.weight" => Some("ffn_up.weight"),
+                "mlp.down_proj.weight" => Some("ffn_down.weight"),
+                _ => None,
+            };
+            if let Some(m) = mapped {
+                return Ok(format!("blk.{layer_idx}.{m}"));
+            }
+        }
+    }
+    Err(CliError::ValidationFailed(format!(
+        "Cannot map tensor '{name}' to GGUF name; refusing silent drop"
+    )))
+}
+
+/// Build GGUF architecture + tokenizer metadata from APR v2 metadata.
+fn build_gguf_metadata_from_apr(
+    meta: &aprender::format::v2::AprV2Metadata,
+) -> Result<Vec<(String, aprender::format::gguf::GgufValue)>> {
+    use aprender::format::gguf::GgufValue;
+
+    let raw_arch = meta
+        .architecture
+        .as_deref()
+        .unwrap_or("qwen2")
+        .to_lowercase();
+    let arch = match raw_arch.as_str() {
+        "qwen2forcausallm" | "qwen2.5" => "qwen2".to_string(),
+        "qwen3forcausallm" => "qwen3".to_string(),
+        "llamaforcausallm" => "llama".to_string(),
+        "mistralforcausallm" => "mistral".to_string(),
+        "gemmaforcausallm" => "gemma".to_string(),
+        "gemma2forcausallm" => "gemma2".to_string(),
+        "phi3forcausallm" => "phi3".to_string(),
+        other => other
+            .strip_suffix("forcausallm")
+            .unwrap_or(other)
+            .to_string(),
+    };
+    let req = |v: Option<usize>, field: &str| -> Result<usize> {
+        v.ok_or_else(|| {
+            CliError::ValidationFailed(format!("Missing {field} in metadata for GGUF export"))
+        })
+    };
+    let hidden_size = req(meta.hidden_size, "hidden_size")?;
+    let num_layers = req(meta.num_layers, "num_layers")?;
+    let num_heads = req(meta.num_heads, "num_heads")?;
+    if num_heads == 0 {
+        return Err(CliError::ValidationFailed(
+            "num_heads must be > 0 for GGUF export".to_string(),
+        ));
+    }
+    let num_kv_heads = meta.num_kv_heads.unwrap_or(num_heads);
+    let vocab_size = req(meta.vocab_size, "vocab_size")?;
+    let intermediate_size = req(meta.intermediate_size, "intermediate_size")?;
+    let max_pos = meta
+        .max_position_embeddings
+        .filter(|&v| v > 0)
+        .unwrap_or(32768);
+    let rope_theta = meta.rope_theta.unwrap_or(
+        if arch.starts_with("qwen2") || arch.starts_with("qwen3") {
+            1_000_000.0
+        } else {
+            10_000.0
+        },
+    );
+    let rms_norm_eps = meta.rms_norm_eps.unwrap_or(1e-6);
+    let head_dim = meta.head_dim.unwrap_or(hidden_size / num_heads);
+    let model_name = meta.name.clone().unwrap_or_else(|| "model".to_string());
+
+    let mut kv = vec![
+        ("general.architecture".to_string(), GgufValue::String(arch.clone())),
+        ("general.name".to_string(), GgufValue::String(model_name)),
+        ("general.quantization_version".to_string(), GgufValue::Uint32(2)),
+        ("general.file_type".to_string(), GgufValue::Uint32(15)),
+        (format!("{arch}.context_length"), GgufValue::Uint32(max_pos as u32)),
+        (format!("{arch}.embedding_length"), GgufValue::Uint32(hidden_size as u32)),
+        (format!("{arch}.block_count"), GgufValue::Uint32(num_layers as u32)),
+        (format!("{arch}.feed_forward_length"), GgufValue::Uint32(intermediate_size as u32)),
+        (format!("{arch}.attention.head_count"), GgufValue::Uint32(num_heads as u32)),
+        (format!("{arch}.attention.head_count_kv"), GgufValue::Uint32(num_kv_heads as u32)),
+        (
+            format!("{arch}.attention.layer_norm_rms_epsilon"),
+            GgufValue::Float32(rms_norm_eps),
+        ),
+        (format!("{arch}.rope.dimension_count"), GgufValue::Uint32(head_dim as u32)),
+        (format!("{arch}.rope.freq_base"), GgufValue::Float32(rope_theta)),
+        (format!("{arch}.vocab_size"), GgufValue::Uint32(vocab_size as u32)),
+    ];
+
+    let custom = &meta.custom;
+    let raw_tok_model = custom
+        .get("tokenizer.model")
+        .and_then(|v| v.as_str())
+        .or_else(|| custom.get("tokenizer.model_type").and_then(|v| v.as_str()))
+        .unwrap_or("gpt2");
+    let tok_model = if raw_tok_model.eq_ignore_ascii_case("bpe") {
+        "gpt2"
+    } else {
+        raw_tok_model
+    };
+    kv.push((
+        "tokenizer.ggml.model".to_string(),
+        GgufValue::String(tok_model.to_string()),
+    ));
+    let pre = custom
+        .get("tokenizer.pre_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or(if arch.starts_with("qwen2") || arch.starts_with("qwen3") {
+            "qwen2"
+        } else {
+            "default"
+        });
+    kv.push((
+        "tokenizer.ggml.pre".to_string(),
+        GgufValue::String(pre.to_string()),
+    ));
+
+    let mut resolved_tokens: Vec<String> = Vec::new();
+    if let Some(arr) = custom.get("tokenizer.vocabulary").and_then(|v| v.as_array()) {
+        resolved_tokens = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        if !resolved_tokens.is_empty() {
+            for i in resolved_tokens.len()..vocab_size {
+                resolved_tokens.push(format!("<|pad_{i}|>"));
+            }
+            kv.push((
+                "tokenizer.ggml.tokens".to_string(),
+                GgufValue::ArrayString(resolved_tokens.clone()),
+            ));
+        }
+    }
+    if let Some(arr) = custom.get("tokenizer.merges").and_then(|v| v.as_array()) {
+        let merges: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        if !merges.is_empty() {
+            kv.push((
+                "tokenizer.ggml.merges".to_string(),
+                GgufValue::ArrayString(merges),
+            ));
+        }
+    }
+    let u32_from_scalar_or_array = |key: &str| -> Option<u32> {
+        let val = custom.get(key)?;
+        val.as_u64()
+            .or_else(|| val.as_array().and_then(|a| a.first()).and_then(|v| v.as_u64()))
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    if let Some(bos) = u32_from_scalar_or_array("tokenizer.bos_token_id") {
+        kv.push(("tokenizer.ggml.bos_token_id".to_string(), GgufValue::Uint32(bos)));
+    }
+    let eos = u32_from_scalar_or_array("tokenizer.eos_token_id")
+        .or_else(|| {
+            ["<|im_end|>", "<|endoftext|>", "</s>"]
+                .iter()
+                .find_map(|tok| resolved_tokens.iter().position(|t| t == tok))
+                .and_then(|idx| u32::try_from(idx).ok())
+        })
+        .or_else(|| {
+            if (arch.starts_with("qwen2") || arch.starts_with("qwen3")) && vocab_size > 151_645 {
+                Some(151_645)
+            } else {
+                None
+            }
+        });
+    if let Some(eos_id) = eos {
+        kv.push(("tokenizer.ggml.eos_token_id".to_string(), GgufValue::Uint32(eos_id)));
+    }
+    if let Some(pad) = u32_from_scalar_or_array("tokenizer.padding_token_id") {
+        kv.push(("tokenizer.ggml.padding_token_id".to_string(), GgufValue::Uint32(pad)));
+    }
+    if !resolved_tokens.is_empty() {
+        if let Some(arr) = custom.get("tokenizer.token_type").and_then(|v| v.as_array()) {
+            let mut types: Vec<i32> = arr
+                .iter()
+                .filter_map(|v| v.as_i64().map(|n| n as i32))
+                .collect();
+            if !types.is_empty() {
+                types.truncate(resolved_tokens.len());
+                if types.len() < resolved_tokens.len() {
+                    // LLAMA_TOKEN_TYPE_UNUSED = 5 so padded <|pad_i|> slots stay non-emittable
+                    // under response_format constraint_vocab() masking.
+                    types.resize(resolved_tokens.len(), 5);
+                }
+                kv.push((
+                    "tokenizer.ggml.token_type".to_string(),
+                    GgufValue::ArrayInt32(types),
+                ));
+            }
+        }
+    }
+    if let Some(add_bos) = custom
+        .get("tokenizer.add_bos_token")
+        .and_then(|v| v.as_bool())
+    {
+        kv.push((
+            "tokenizer.ggml.add_bos_token".to_string(),
+            GgufValue::Bool(add_bos),
+        ));
+    }
+    let chat_tmpl = meta.chat_template.as_deref().or_else(|| {
+        custom
+            .get("tokenizer.chat_template")
+            .and_then(|v| v.as_str())
+    });
+    if let Some(tmpl) = chat_tmpl {
+        kv.push((
+            "tokenizer.chat_template".to_string(),
+            GgufValue::String(tmpl.to_string()),
+        ));
+    }
+    Ok(kv)
+}
+
+/// Constant-memory streaming GGUF v3 writer: writes tensor payloads to an
+/// unlinked temp file (respects `TMPDIR`) and streams header + metadata +
+/// tensor index + payloads to the final `.gguf` file on `finalize`.
+struct GgufStreamingWriter {
+    metadata: Vec<(String, aprender::format::gguf::GgufValue)>,
+    tensor_infos: Vec<aprender::format::gguf::GgufTensorInfo>,
+    data_writer: std::io::BufWriter<std::fs::File>,
+    data_offset: u64,
+}
+
+impl GgufStreamingWriter {
+    fn new(meta: &aprender::format::v2::AprV2Metadata) -> Result<Self> {
+        let metadata = build_gguf_metadata_from_apr(meta)?;
+        let tmp = tempfile::tempfile().map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to create GGUF temp file: {e}"))
+        })?;
+        Ok(Self {
+            metadata,
+            tensor_infos: Vec::new(),
+            data_writer: std::io::BufWriter::with_capacity(4 * 1024 * 1024, tmp),
+            data_offset: 0,
+        })
+    }
+
+    fn gguf_dims(shape: &[usize]) -> Vec<u64> {
+        if shape.len() == 2 {
+            vec![shape[1] as u64, shape[0] as u64]
+        } else {
+            shape.iter().map(|&d| d as u64).collect()
+        }
+    }
+
+    fn write_padding(&mut self, byte_len: u64) -> Result<()> {
+        use std::io::Write;
+        let pad = gguf_align_pad(byte_len);
+        if pad > 0 {
+            let zeros = [0u8; 32];
+            self.data_writer.write_all(&zeros[..pad]).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to write GGUF padding: {e}"))
+            })?;
+        }
+        self.data_offset = self
+            .data_offset
+            .checked_add(byte_len)
+            .and_then(|v| v.checked_add(pad as u64))
+            .ok_or_else(|| CliError::ValidationFailed("GGUF data offset overflow".to_string()))?;
+        Ok(())
+    }
+
+    fn add_raw(
+        &mut self,
+        name: &str,
+        dtype: aprender::format::gguf::GgmlType,
+        shape: &[usize],
+        raw: &[u8],
+    ) -> Result<()> {
+        use std::io::Write;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let gguf_name = hf_to_gguf_tensor_name(name)?;
+        let dims = Self::gguf_dims(shape);
+        self.tensor_infos.push(aprender::format::gguf::GgufTensorInfo {
+            name: gguf_name,
+            n_dims: dims.len() as u32,
+            dims,
+            dtype,
+            offset: self.data_offset,
+        });
+        self.data_writer.write_all(raw).map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to stream GGUF tensor {name}: {e}"))
+        })?;
+        self.write_padding(raw.len() as u64)
+    }
+
+    fn add_f32(&mut self, name: &str, shape: &[usize], data: &[f32]) -> Result<()> {
+        use std::io::Write;
+        let expected = shape.iter().try_fold(1usize, |a, &d| a.checked_mul(d));
+        if expected != Some(data.len()) {
+            return Err(CliError::ValidationFailed(format!(
+                "GGUF F32 tensor {name}: {} elements != shape {shape:?}",
+                data.len()
+            )));
+        }
+        let byte_len = data
+            .len()
+            .checked_mul(4)
+            .ok_or_else(|| CliError::ValidationFailed(format!("Byte overflow for {name}")))?;
+        let gguf_name = hf_to_gguf_tensor_name(name)?;
+        let dims = Self::gguf_dims(shape);
+        self.tensor_infos.push(aprender::format::gguf::GgufTensorInfo {
+            name: gguf_name,
+            n_dims: dims.len() as u32,
+            dims,
+            dtype: aprender::format::gguf::GgmlType::F32,
+            offset: self.data_offset,
+        });
+        for &v in data {
+            self.data_writer.write_all(&v.to_le_bytes()).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to stream GGUF F32 {name}: {e}"))
+            })?;
+        }
+        self.write_padding(byte_len as u64)
+    }
+
+    fn finalize(mut self, out: &Path) -> Result<()> {
+        use aprender::format::gguf::{write_metadata_kv, GgufHeader, GGUF_VERSION};
+        use std::io::{Seek, SeekFrom, Write};
+
+        self.data_writer.flush().map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to flush GGUF temp file: {e}"))
+        })?;
+        let mut data_file = self.data_writer.into_inner().map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to unwrap GGUF temp file: {e}"))
+        })?;
+        data_file.seek(SeekFrom::Start(0)).map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to rewind GGUF temp file: {e}"))
+        })?;
+
+        let mut header_buf = Vec::new();
+        let header = GgufHeader {
+            version: GGUF_VERSION,
+            tensor_count: self.tensor_infos.len() as u64,
+            metadata_kv_count: self.metadata.len() as u64,
+        };
+        header
+            .write_to(&mut header_buf)
+            .map_err(|e| CliError::ValidationFailed(format!("GGUF header write failed: {e}")))?;
+        for (k, v) in &self.metadata {
+            write_metadata_kv(&mut header_buf, k, v).map_err(|e| {
+                CliError::ValidationFailed(format!("GGUF metadata '{k}' write failed: {e}"))
+            })?;
+        }
+        for info in &self.tensor_infos {
+            info.write_to(&mut header_buf).map_err(|e| {
+                CliError::ValidationFailed(format!("GGUF tensor info '{}' failed: {e}", info.name))
+            })?;
+        }
+        let header_pad = gguf_align_pad(header_buf.len() as u64);
+
+        let out_file = std::fs::File::create(out).map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to create {}: {e}", out.display()))
+        })?;
+        let mut out_writer = std::io::BufWriter::with_capacity(4 * 1024 * 1024, out_file);
+        out_writer.write_all(&header_buf).map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to write GGUF header: {e}"))
+        })?;
+        if header_pad > 0 {
+            let zeros = [0u8; 32];
+            out_writer.write_all(&zeros[..header_pad]).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to write GGUF header padding: {e}"))
+            })?;
+        }
+        std::io::copy(&mut data_file, &mut out_writer).map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to stream GGUF tensor data: {e}"))
+        })?;
+        out_writer.flush().map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to flush GGUF output: {e}"))
+        })?;
+        Ok(())
+    }
+}
+
+enum MergeOutputWriter {
+    Apr(aprender::format::v2::AprV2StreamingWriter),
+    Gguf(GgufStreamingWriter),
+}
+
+impl MergeOutputWriter {
+    fn add_q4k_raw_tensor(&mut self, name: &str, shape: Vec<usize>, raw: &[u8]) -> Result<()> {
+        match self {
+            Self::Apr(w) => w.add_q4k_raw_tensor(name, shape, raw).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to write Q4K {name}: {e}"))
+            }),
+            Self::Gguf(w) => {
+                w.add_raw(name, aprender::format::gguf::GgmlType::Q4K, &shape, raw)
+            }
+        }
+    }
+
+    fn add_f32_tensor(&mut self, name: &str, shape: Vec<usize>, data: &[f32]) -> Result<()> {
+        match self {
+            Self::Apr(w) => w.add_f32_tensor(name, shape, data).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to write F32 {name}: {e}"))
+            }),
+            Self::Gguf(w) => w.add_f32(name, &shape, data),
+        }
+    }
+
+    fn add_f16_tensor(&mut self, name: &str, shape: Vec<usize>, data: &[f32]) -> Result<()> {
+        match self {
+            Self::Apr(w) => w.add_f16_tensor(name, shape, data).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to write F16 {name}: {e}"))
+            }),
+            Self::Gguf(_) => Err(CliError::ValidationFailed(format!(
+                "Unexpected F16 merged write in direct GGUF mode for {name}"
+            ))),
+        }
+    }
+
+    fn add_raw_f16_tensor(
+        &mut self,
+        name: &str,
+        shape: Vec<usize>,
+        raw: &[u8],
+        is_bf16: bool,
+    ) -> Result<()> {
+        match self {
+            Self::Apr(w) => w
+                .add_raw_f16_tensor(name, shape, raw, is_bf16)
+                .map_err(|e| {
+                    CliError::ValidationFailed(format!("Failed to stream F16/BF16 {name}: {e}"))
+                }),
+            Self::Gguf(_) => Err(CliError::ValidationFailed(format!(
+                "Unexpected raw F16/BF16 write in direct GGUF mode for {name}"
+            ))),
+        }
+    }
+
+    fn add_tensor(
+        &mut self,
+        name: &str,
+        dtype: aprender::format::v2::TensorDType,
+        shape: Vec<usize>,
+        raw: &[u8],
+    ) -> Result<()> {
+        use aprender::format::gguf::GgmlType;
+        use aprender::format::v2::TensorDType;
+        match self {
+            Self::Apr(w) => w.add_tensor(name, dtype, shape, raw).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to stream {name}: {e}"))
+            }),
+            Self::Gguf(w) => {
+                if raw.is_empty() {
+                    return Ok(());
+                }
+                let ggml = match dtype {
+                    TensorDType::F32 => GgmlType::F32,
+                    TensorDType::F16 => GgmlType::F16,
+                    TensorDType::Q4K => GgmlType::Q4K,
+                    TensorDType::Q6K => GgmlType::Q6K,
+                    other => {
+                        return Err(CliError::ValidationFailed(format!(
+                            "Unsupported dtype {other:?} for GGUF streaming on {name}"
+                        )));
+                    }
+                };
+                w.add_raw(name, ggml, &shape, raw)
+            }
+        }
+    }
+
+    fn finalize(self, out: &Path) -> Result<()> {
+        match self {
+            Self::Apr(w) => w.finalize(out).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to finalize merged model: {e}"))
+            }),
+            Self::Gguf(w) => w.finalize(out),
+        }
+    }
+}
+
+fn verify_merged_gguf_runnable(out: &Path) -> Result<()> {
+    #[cfg(feature = "inference")]
+    {
+        let mapped = realizar::gguf::MappedGGUFModel::from_path(out)
+            .map_err(|e| CliError::ValidationFailed(format!("GGUF mmap gate failed: {e}")))?;
+        let _cfg = realizar::gguf::ValidatedModelConfig::from_gguf(&mapped.model)
+            .map_err(|e| CliError::ValidationFailed(format!("GGUF validated config gate failed: {e}")))?;
+        let cv = mapped.model.constraint_vocab().ok_or_else(|| {
+            CliError::ValidationFailed(
+                "GGUF gate failed: missing tokenizer vocabulary or eos_token_id (required for response_format constraints)".to_string(),
+            )
+        })?;
+        cv.validate().map_err(|e| {
+            CliError::ValidationFailed(format!("GGUF constraint vocab gate failed: {e}"))
+        })?;
+        Ok(())
+    }
+    #[cfg(not(feature = "inference"))]
+    {
+        let mut f = std::fs::File::open(out)
+            .map_err(|e| CliError::ValidationFailed(format!("GGUF open failed: {e}")))?;
+        let mut magic = [0u8; 4];
+        std::io::Read::read_exact(&mut f, &mut magic)
+            .map_err(|e| CliError::ValidationFailed(format!("GGUF header read failed: {e}")))?;
+        if &magic != b"GGUF" {
+            return Err(CliError::ValidationFailed(
+                "Output file missing GGUF magic".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[allow(clippy::disallowed_methods)]
 fn run_merge(
     model_path: Option<&Path>,
@@ -683,9 +1380,37 @@ fn run_merge(
     output_path: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
+    let direct_q4k = std::env::var("APR_MERGE_Q4K").is_ok_and(|v| v == "1");
+    run_merge_inner(model_path, adapter_path, output_path, json_output, direct_q4k)
+}
+
+#[allow(clippy::disallowed_methods)]
+fn run_merge_inner(
+    model_path: Option<&Path>,
+    adapter_path: Option<&Path>,
+    output_path: Option<&Path>,
+    json_output: bool,
+    direct_q4k: bool,
+) -> Result<()> {
     let (model, adapter) = validate_merge_paths(model_path, adapter_path)?;
     let out = output_path.unwrap_or(Path::new("merged.apr"));
-    validate_merge_output_extension(out)?;
+    validate_merge_output_extension(out, direct_q4k)?;
+    let direct_gguf = direct_q4k && out.extension().and_then(|e| e.to_str()) == Some("gguf");
+
+    // Refuse in-place overwrite so a mid-write or post-gate failure cannot
+    // delete the caller's base model or adapter.
+    let same_path = |a: &Path, b: &Path| {
+        a == b
+            || std::fs::canonicalize(a)
+                .ok()
+                .zip(std::fs::canonicalize(b).ok())
+                .is_some_and(|(ca, cb)| ca == cb)
+    };
+    if same_path(out, model) || same_path(out, &adapter) {
+        return Err(CliError::ValidationFailed(
+            "Output path must differ from base model and adapter paths".to_string(),
+        ));
+    }
 
     if !json_output {
         output::header("APR Finetune — Merge Adapter");
@@ -701,10 +1426,33 @@ fn run_merge(
         output::pipeline_stage("Merging", output::StageStatus::Running);
     }
 
+    // Stream base model via mmap + AprV2ReaderRef (zero full-file heap copies;
+    // avoids rosetta.inspect(model) which allocates 2x base file size in RAM).
+    let mapped_base = aprender::bundle::MappedFile::open(model)
+        .map_err(|e| CliError::ValidationFailed(format!("Failed to mmap base model: {e}")))?;
+    #[cfg(unix)]
+    {
+        let _ = mapped_base.advise_sequential();
+    }
+    let base_v2 = aprender::format::v2::AprV2ReaderRef::from_bytes(mapped_base.as_slice())
+        .map_err(|e| CliError::ValidationFailed(format!("Failed to parse base model as V2: {e}")))?;
+
+    let base_tensors: Vec<aprender::format::rosetta::TensorInfo> = base_v2
+        .tensor_names()
+        .into_iter()
+        .filter_map(|name| {
+            let e = base_v2.get_tensor(name)?;
+            Some(aprender::format::rosetta::TensorInfo {
+                name: e.name.clone(),
+                dtype: format!("{:?}", e.dtype),
+                shape: e.shape.clone(),
+                size_bytes: usize::try_from(e.size).unwrap_or(0),
+                stats: None,
+            })
+        })
+        .collect();
+
     let rosetta = aprender::format::rosetta::RosettaStone::new();
-    let base_report = rosetta
-        .inspect(model)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to inspect base model: {e}")))?;
     let adapter_report = rosetta
         .inspect(&adapter)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to inspect adapter: {e}")))?;
@@ -720,13 +1468,6 @@ fn run_merge(
     let engine = MergeEngine::new();
     let mut merged_count = 0u64;
     let mut matched_a: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    // Read base model as V2 to preserve metadata INCLUDING embedded tokenizer.
-    // Previous code used AprWriter (v1) which lost the tokenizer section.
-    let base_bytes = std::fs::read(model)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to read base model: {e}")))?;
-    let base_v2 = aprender::format::v2::AprV2Reader::from_bytes(&base_bytes)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to parse base model as V2: {e}")))?;
     let mut metadata = base_v2.metadata().clone();
 
     // Add merge provenance to metadata
@@ -749,26 +1490,50 @@ fn run_merge(
     // Canonicalize aliases into typed fields, then backfill anything still
     // missing from tensor shapes / GH-376-style presets.
     metadata.canonicalize_hf_aliases();
-    backfill_arch_dims(&mut metadata, &base_report.tensors);
-    // Merged tensors are written as F32 — drop stale quantization markers
-    // cloned from a quantized base.
-    metadata.quantization = None;
+    backfill_arch_dims(&mut metadata, &base_tensors);
+    if direct_q4k {
+        metadata.quantization = Some(aprender::format::v2::QuantizationMetadata {
+            quant_type: "q4_k".to_string(),
+            bits: 4,
+            block_size: Some(256),
+            symmetric: false,
+        });
+        metadata.param_count = base_tensors
+            .iter()
+            .map(|t| t.shape.iter().try_fold(1u64, |acc, &d| acc.checked_mul(d as u64)).unwrap_or(0))
+            .fold(0u64, u64::saturating_add);
+        metadata.total_size = 0;
+        if metadata.original_format.is_none() {
+            metadata.original_format = Some("apr".to_string());
+        }
+    } else {
+        // Merged tensors are written unquantized (preserving F16/BF16 or F32) —
+        // drop stale quantization markers cloned from a quantized base.
+        metadata.quantization = None;
+    }
     if metadata.model_type.starts_with("transformer_lm") {
         metadata.model_type = "transformer_lm".to_string();
     }
 
-    let mut writer = aprender::format::v2::AprV2Writer::new(metadata);
+    let mut writer = if direct_gguf {
+        MergeOutputWriter::Gguf(GgufStreamingWriter::new(&metadata)?)
+    } else {
+        MergeOutputWriter::Apr(
+            aprender::format::v2::AprV2StreamingWriter::new(metadata).map_err(|e| {
+                CliError::ValidationFailed(format!("Failed to initialize streaming writer: {e}"))
+            })?,
+        )
+    };
 
-    for ti in &base_report.tensors {
-        let base_data = rosetta
-            .load_tensor_f32(model, &ti.name)
-            .map_err(|e| CliError::ValidationFailed(format!("Failed to load {}: {e}", ti.name)))?;
+    for ti in &base_tensors {
+        let base_dtype = base_v2.get_tensor(&ti.name).map(|e| e.dtype);
 
         let pair = adapter_pair_names(&ti.name)
             .into_iter()
             .find(|(a, b)| adapter_names.contains(a) && adapter_names.contains(b));
 
-        let merged = if let Some((a_name, b_name)) = pair {
+        if let Some((a_name, b_name)) = pair {
+            let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
             let lora_a = rosetta
                 .load_tensor_f32(&adapter, &a_name)
                 .map_err(|e| CliError::ValidationFailed(format!("Failed to load {a_name}: {e}")))?;
@@ -789,22 +1554,157 @@ fn run_merge(
             let rank = check_pair_dims(&ti.name, &ti.shape, &a_name, dims(&a_name), &b_name, dims(&b_name))?;
 
             merged_count += 1;
-            let out = engine.merge(&base_data, &lora_a, &lora_b, lora_alpha, rank);
-            if out.iter().zip(&base_data).all(|(o, b)| o.to_bits() == b.to_bits()) {
+            let merged = engine.merge(&base_data, &lora_a, &lora_b, lora_alpha, rank);
+            if merged.iter().zip(&base_data).all(|(o, b)| o.to_bits() == b.to_bits()) {
                 return Err(CliError::ValidationFailed(format!(
                     "merge changed no weight for adapter pair {a_name}/{b_name} on {}; \
                      refusing to write",
                     ti.name
                 )));
             }
+            drop(base_data);
             matched_a.insert(a_name);
             matched_a.insert(b_name);
-            out
-        } else {
-            base_data
-        };
 
-        writer.add_f32_tensor(&ti.name, ti.shape.clone(), &merged);
+            if direct_q4k {
+                if should_merge_quantize_q4k(&ti.name, &ti.shape, merged.len()) {
+                    let q4k = quantize_q4k_streaming(&ti.name, &merged, &ti.shape)?;
+                    drop(merged);
+                    writer
+                        .add_q4k_raw_tensor(&ti.name, ti.shape.clone(), &q4k)
+                        .map_err(|e| {
+                            CliError::ValidationFailed(format!(
+                                "Failed to write Q4K {}: {e}",
+                                ti.name
+                            ))
+                        })?;
+                } else {
+                    writer
+                        .add_f32_tensor(&ti.name, ti.shape.clone(), &merged)
+                        .map_err(|e| {
+                            CliError::ValidationFailed(format!(
+                                "Failed to write F32 {}: {e}",
+                                ti.name
+                            ))
+                        })?;
+                }
+            } else if base_dtype == Some(aprender::format::v2::TensorDType::F16) {
+                writer
+                    .add_f16_tensor(&ti.name, ti.shape.clone(), &merged)
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Failed to write F16 {}: {e}", ti.name))
+                    })?;
+            } else {
+                writer
+                    .add_f32_tensor(&ti.name, ti.shape.clone(), &merged)
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Failed to write F32 {}: {e}", ti.name))
+                    })?;
+            }
+        } else if let (Some(dtype), Some(raw)) = (base_dtype, base_v2.get_tensor_data(&ti.name)) {
+            if raw.is_empty() {
+                // Preserve 0-byte tied-embedding placeholders without tripping shape checks.
+                writer
+                    .add_tensor(&ti.name, dtype, ti.shape.clone(), &[])
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Failed to stream empty {}: {e}", ti.name))
+                    })?;
+            } else if direct_q4k {
+                let elems = ti
+                    .shape
+                    .iter()
+                    .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+                    .ok_or_else(|| {
+                        CliError::ValidationFailed(format!("Shape overflow for {}", ti.name))
+                    })?;
+                if should_merge_quantize_q4k(&ti.name, &ti.shape, elems) {
+                    if dtype == aprender::format::v2::TensorDType::Q4K
+                        && expected_q4k_bytes(&ti.shape) == Some(raw.len())
+                    {
+                        writer
+                            .add_q4k_raw_tensor(&ti.name, ti.shape.clone(), raw)
+                            .map_err(|e| {
+                                CliError::ValidationFailed(format!(
+                                    "Failed to stream Q4K {}: {e}",
+                                    ti.name
+                                ))
+                            })?;
+                    } else {
+                        let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
+                        let q4k = quantize_q4k_streaming(&ti.name, &base_data, &ti.shape)?;
+                        drop(base_data);
+                        writer
+                            .add_q4k_raw_tensor(&ti.name, ti.shape.clone(), &q4k)
+                            .map_err(|e| {
+                                CliError::ValidationFailed(format!(
+                                    "Failed to write Q4K {}: {e}",
+                                    ti.name
+                                ))
+                            })?;
+                    }
+                } else if dtype == aprender::format::v2::TensorDType::F32
+                    && elems.checked_mul(4) == Some(raw.len())
+                {
+                    writer
+                        .add_tensor(&ti.name, dtype, ti.shape.clone(), raw)
+                        .map_err(|e| {
+                            CliError::ValidationFailed(format!(
+                                "Failed to stream F32 {}: {e}",
+                                ti.name
+                            ))
+                        })?;
+                } else {
+                    let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
+                    writer
+                        .add_f32_tensor(&ti.name, ti.shape.clone(), &base_data)
+                        .map_err(|e| {
+                            CliError::ValidationFailed(format!(
+                                "Failed to write F32 {}: {e}",
+                                ti.name
+                            ))
+                        })?;
+                }
+            } else if dtype == aprender::format::v2::TensorDType::F16 {
+                writer
+                    .add_raw_f16_tensor(&ti.name, ti.shape.clone(), raw, false)
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Failed to stream F16 {}: {e}", ti.name))
+                    })?;
+            } else if dtype == aprender::format::v2::TensorDType::BF16 {
+                writer
+                    .add_raw_f16_tensor(&ti.name, ti.shape.clone(), raw, true)
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Failed to stream BF16 {}: {e}", ti.name))
+                    })?;
+            } else if dtype == aprender::format::v2::TensorDType::F32
+                && ti
+                    .shape
+                    .iter()
+                    .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+                    .and_then(|elems| elems.checked_mul(4))
+                    == Some(raw.len())
+            {
+                writer
+                    .add_tensor(&ti.name, dtype, ti.shape.clone(), raw)
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Failed to stream F32 {}: {e}", ti.name))
+                    })?;
+            } else {
+                let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
+                writer
+                    .add_f32_tensor(&ti.name, ti.shape.clone(), &base_data)
+                    .map_err(|e| {
+                        CliError::ValidationFailed(format!("Failed to write F32 {}: {e}", ti.name))
+                    })?;
+            }
+        } else {
+            let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
+            writer
+                .add_f32_tensor(&ti.name, ti.shape.clone(), &base_data)
+                .map_err(|e| {
+                    CliError::ValidationFailed(format!("Failed to write F32 {}: {e}", ti.name))
+                })?;
+        }
     }
 
     // FALSIFY-APR-MERGE-RUNNABLE-005: a merge that merges NOTHING while the
@@ -828,16 +1728,24 @@ fn run_merge(
 
     check_merge_complete(&adapter_names, &matched_a)?;
 
-    let bytes = writer.write().map_err(|e| {
-        CliError::ValidationFailed(format!("Failed to serialize merged model: {e}"))
-    })?;
-    std::fs::write(out, &bytes)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to write output: {e}")))?;
+    drop(base_v2);
+    drop(mapped_base);
+
+    if let Err(e) = writer.finalize(out) {
+        let _ = std::fs::remove_file(out);
+        return Err(e);
+    }
+    let out_len = std::fs::metadata(out).map_or(0, |m| m.len());
 
     // FALSIFY-APR-MERGE-RUNNABLE-001: fail-closed post-write gate. The merged
-    // file must be directly runnable by `apr run` (C-01/C-03 metadata +
-    // loadable embedded tokenizer). On failure: delete the output, error loud.
-    if let Err(e) = verify_merged_runnable(out) {
+    // file must be directly runnable by `apr run` / `apr serve`. On failure:
+    // delete the output, error loud.
+    let gate_res = if direct_gguf {
+        verify_merged_gguf_runnable(out)
+    } else {
+        verify_merged_runnable(out)
+    };
+    if let Err(e) = gate_res {
         let _ = std::fs::remove_file(out);
         return Err(CliError::ValidationFailed(format!(
             "Post-merge runnability gate FAILED — output deleted ({}): {e}",
@@ -849,10 +1757,10 @@ fn run_merge(
         model,
         &adapter,
         out,
-        bytes.len() as u64,
+        out_len,
         merged_count,
         adapter_lora_count,
-        base_report.tensors.len(),
+        base_tensors.len(),
         lora_rank,
         lora_alpha,
         json_output,
@@ -982,6 +1890,394 @@ mod g6_vocab_merge_tests {
         assert!(gate_metadata_structural(&apr(6, 6)).is_ok());
         assert!(gate_metadata_structural(&apr(6, 5)).is_ok());
         assert!(gate_metadata_structural(&apr(6, 7)).is_err());
+    }
+
+    #[test]
+    fn falsify_streaming_merge_preserves_f16_and_passes_runnable_gate() {
+        use super::{run_merge_inner, verify_merged_runnable};
+        use aprender::format::v2::{AprV2ReaderRef, TensorDType};
+        use aprender::format::AprV2DequantExt;
+        use std::collections::HashMap;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base_path = dir.path().join("base.apr");
+        let adapter_path = dir.path().join("adapter.safetensors");
+        let out_path = dir.path().join("merged.apr");
+
+        let mut m = AprV2Metadata {
+            architecture: Some("qwen2".into()),
+            hidden_size: Some(4),
+            num_layers: Some(1),
+            num_heads: Some(1),
+            num_kv_heads: Some(1),
+            intermediate_size: Some(4),
+            vocab_size: Some(6),
+            ..AprV2Metadata::new("qwen2")
+        };
+        let vocab: Vec<String> = (0..6).map(|i| format!("t{i}")).collect();
+        m.custom.insert("tokenizer.vocabulary".into(), serde_json::json!(vocab));
+        m.custom.insert("tokenizer.merges".into(), serde_json::json!(["t0 t1"]));
+
+        let q_base = vec![1.0f32; 16];
+        let emb_base: Vec<f32> = (0..24).map(|i| 0.125 * (i as f32 + 1.0)).collect();
+        let norm_base = vec![1.0f32, 0.5, 0.25, 2.0];
+
+        let mut bw = AprV2Writer::new(m);
+        bw.add_f16_tensor("model.layers.0.self_attn.q_proj.weight", vec![4, 4], &q_base);
+        bw.add_f16_tensor("model.embed_tokens.weight", vec![6, 4], &emb_base);
+        bw.add_f32_tensor("model.norm.weight", vec![4], &norm_base);
+        let base_bytes = bw.write().expect("write base");
+        std::fs::write(&base_path, &base_bytes).expect("save base");
+
+        let base_reader = AprV2ReaderRef::from_bytes(&base_bytes).expect("read base");
+        let emb_raw_before = base_reader
+            .get_tensor_data("model.embed_tokens.weight")
+            .expect("base embed raw")
+            .to_vec();
+
+        // Rank-2 LoRA adapter (alpha=4.0, rank=2 => scale=2.0).
+        // A [2, 4] = all 0.5, B [4, 2] = all 0.25 => (B @ A)[i,j] = 0.25 => delta = 0.5 => merged = 1.5.
+        let lora_a = vec![0.5f32; 8];
+        let lora_b = vec![0.25f32; 8];
+        let a_bytes: Vec<u8> = lora_a.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let b_bytes: Vec<u8> = lora_b.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let tensors = vec![
+            (
+                "lora.0.q_proj.lora_a".to_string(),
+                safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![2, 4], &a_bytes)
+                    .expect("view a"),
+            ),
+            (
+                "lora.0.q_proj.lora_b".to_string(),
+                safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![4, 2], &b_bytes)
+                    .expect("view b"),
+            ),
+        ];
+        let mut st_meta = HashMap::new();
+        st_meta.insert("lora_rank".to_string(), "2".to_string());
+        st_meta.insert("lora_alpha".to_string(), "4.0".to_string());
+        let st_bytes = safetensors::serialize(tensors, &Some(st_meta)).expect("serialize st");
+        std::fs::write(&adapter_path, &st_bytes).expect("save adapter");
+
+        run_merge_inner(Some(&base_path), Some(&adapter_path), Some(&out_path), true, false)
+            .expect("streaming merge succeeds");
+        verify_merged_runnable(&out_path).expect("merged output passes runnable gate");
+
+        let out_bytes = std::fs::read(&out_path).expect("read merged");
+        let out_reader = AprV2ReaderRef::from_bytes(&out_bytes).expect("parse merged");
+
+        // 1. Merged q_proj preserves F16 dtype and applies exact LoRA delta (+0.5 -> 1.5)
+        let q_entry = out_reader
+            .get_tensor("model.layers.0.self_attn.q_proj.weight")
+            .expect("q_proj");
+        assert_eq!(q_entry.dtype, TensorDType::F16, "merged q_proj must stay F16");
+        let q_got = out_reader
+            .get_tensor_as_f32("model.layers.0.self_attn.q_proj.weight")
+            .expect("q_proj f32");
+        for (i, &v) in q_got.iter().enumerate() {
+            assert!(
+                (v - 1.5).abs() < 1e-2,
+                "q_proj[{i}]={v}, expected 1.5"
+            );
+        }
+
+        // 2. Untouched embed_tokens stays F16 and is byte-identical (no F32 bloat)
+        let emb_entry = out_reader
+            .get_tensor("model.embed_tokens.weight")
+            .expect("embed_tokens");
+        assert_eq!(
+            emb_entry.dtype,
+            TensorDType::F16,
+            "untouched F16 tensor must not be expanded to F32"
+        );
+        let emb_raw_after = out_reader
+            .get_tensor_data("model.embed_tokens.weight")
+            .expect("merged embed raw");
+        assert_eq!(emb_raw_after, emb_raw_before.as_slice(), "untouched F16 must be bit-exact");
+
+        // 3. F32 norm stays F32
+        let norm_entry = out_reader.get_tensor("model.norm.weight").expect("norm");
+        assert_eq!(norm_entry.dtype, TensorDType::F32, "F32 tensor must stay F32");
+    }
+
+    #[test]
+    fn falsify_streaming_merge_direct_q4k_passes_runnable_gate() {
+        use super::{run_merge_inner, verify_merged_runnable};
+        use aprender::format::v2::{AprV2ReaderRef, TensorDType};
+        use aprender::format::AprV2DequantExt;
+        use std::collections::HashMap;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base_path = dir.path().join("base.apr");
+        let adapter_path = dir.path().join("adapter.safetensors");
+        let out_path = dir.path().join("merged-q4k.apr");
+
+        // 256-aligned hidden_size exercises Rayon par_chunks_exact (>=65_536) and
+        // matches flat Q4_K super-block layout without row padding.
+        let mut m = AprV2Metadata {
+            architecture: Some("qwen2".into()),
+            hidden_size: Some(256),
+            num_layers: Some(1),
+            num_heads: Some(4),
+            num_kv_heads: Some(2),
+            intermediate_size: Some(256),
+            vocab_size: Some(6),
+            ..AprV2Metadata::new("qwen2")
+        };
+        let mut vocab: Vec<String> = (0..5).map(|i| format!("t{i}")).collect();
+        vocab.push("<|im_end|>".to_string());
+        m.custom
+            .insert("tokenizer.vocabulary".into(), serde_json::json!(vocab));
+        m.custom
+            .insert("tokenizer.merges".into(), serde_json::json!(["t0 t1"]));
+
+        // Zero-straddling per 32-element sub-block so Q4_K sub-block ranges are non-zero
+        // both before and after the +0.5 LoRA delta (constant positive blocks collapse in Q4_K).
+        let q_base: Vec<f32> = (0..256 * 256)
+            .map(|i| ((i % 32) as f32 - 16.0) * 0.05)
+            .collect();
+        let k_base: Vec<f32> = (0..256 * 256)
+            .map(|i| ((i % 32) as f32 - 16.0) * 0.04)
+            .collect();
+        let emb_base: Vec<f32> = (0..6 * 256).map(|i| 0.01 * ((i % 32) as f32 + 1.0)).collect();
+        let lm_head_base: Vec<f32> = (0..6 * 256)
+            .map(|i| ((i % 32) as f32 - 16.0) * 0.03)
+            .collect();
+        let norm_base = vec![1.0f32; 256];
+
+        let mut bw = AprV2Writer::new(m);
+        bw.add_f16_tensor("model.layers.0.self_attn.q_proj.weight", vec![256, 256], &q_base);
+        bw.add_f16_tensor("model.layers.0.self_attn.k_proj.weight", vec![256, 256], &k_base);
+        bw.add_f16_tensor("model.embed_tokens.weight", vec![6, 256], &emb_base);
+        bw.add_f16_tensor("lm_head.weight", vec![6, 256], &lm_head_base);
+        bw.add_f32_tensor("model.norm.weight", vec![256], &norm_base);
+        std::fs::write(&base_path, bw.write().expect("write base")).expect("save base");
+
+        // Rank-2 LoRA (alpha=4.0, rank=2 => scale=2.0).
+        // A [2, 256] = 0.5, B [256, 2] = 0.25 => (B @ A)[i,j] = 0.25 => delta = 0.5 => merged = q_base + 0.5.
+        let lora_a = vec![0.5f32; 2 * 256];
+        let lora_b = vec![0.25f32; 256 * 2];
+        let a_bytes: Vec<u8> = lora_a.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let b_bytes: Vec<u8> = lora_b.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let tensors = vec![
+            (
+                "lora.0.q_proj.lora_a".to_string(),
+                safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![2, 256], &a_bytes)
+                    .expect("view a"),
+            ),
+            (
+                "lora.0.q_proj.lora_b".to_string(),
+                safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![256, 2], &b_bytes)
+                    .expect("view b"),
+            ),
+        ];
+        let mut st_meta = HashMap::new();
+        st_meta.insert("lora_rank".to_string(), "2".to_string());
+        st_meta.insert("lora_alpha".to_string(), "4.0".to_string());
+        let st_bytes = safetensors::serialize(tensors, &Some(st_meta)).expect("serialize st");
+        std::fs::write(&adapter_path, &st_bytes).expect("save adapter");
+
+        run_merge_inner(Some(&base_path), Some(&adapter_path), Some(&out_path), true, true)
+            .expect("direct Q4K streaming merge succeeds");
+        verify_merged_runnable(&out_path).expect("direct Q4K merged output passes runnable gate");
+
+        let out_bytes = std::fs::read(&out_path).expect("read merged q4k");
+        let out_reader = AprV2ReaderRef::from_bytes(&out_bytes).expect("parse merged q4k");
+
+        assert_eq!(
+            out_reader
+                .metadata()
+                .quantization
+                .as_ref()
+                .map(|q| q.quant_type.as_str()),
+            Some("q4_k")
+        );
+
+        let q_entry = out_reader
+            .get_tensor("model.layers.0.self_attn.q_proj.weight")
+            .expect("q_proj");
+        assert_eq!(q_entry.dtype, TensorDType::Q4K, "merged q_proj must be Q4K");
+        let q_got = out_reader
+            .get_tensor_as_f32("model.layers.0.self_attn.q_proj.weight")
+            .expect("q_proj dequant");
+        assert_eq!(q_got.len(), 256 * 256);
+        for (i, &v) in q_got.iter().enumerate() {
+            let expected = q_base[i] + 0.5;
+            assert!(
+                (v - expected).abs() < 0.1,
+                "q_proj[{i}]={v}, expected ~{expected}"
+            );
+        }
+
+        let k_entry = out_reader
+            .get_tensor("model.layers.0.self_attn.k_proj.weight")
+            .expect("k_proj");
+        assert_eq!(k_entry.dtype, TensorDType::Q4K, "unmerged k_proj must be Q4K");
+        let k_got = out_reader
+            .get_tensor_as_f32("model.layers.0.self_attn.k_proj.weight")
+            .expect("k_proj dequant");
+        assert_eq!(k_got.len(), 256 * 256);
+        for (i, &v) in k_got.iter().enumerate() {
+            let expected = k_base[i];
+            assert!(
+                (v - expected).abs() < 0.1,
+                "k_proj[{i}]={v}, expected ~{expected}"
+            );
+        }
+
+        let emb_entry = out_reader
+            .get_tensor("model.embed_tokens.weight")
+            .expect("embed_tokens");
+        assert_eq!(emb_entry.dtype, TensorDType::F32, "embeddings stay F32 in Q4K");
+        let lm_head_entry = out_reader.get_tensor("lm_head.weight").expect("lm_head");
+        assert_eq!(
+            lm_head_entry.dtype,
+            TensorDType::Q4K,
+            "untied lm_head must be Q4K for ALB-095 GPU dispatch"
+        );
+        let lm_head_got = out_reader
+            .get_tensor_as_f32("lm_head.weight")
+            .expect("lm_head dequant");
+        assert_eq!(lm_head_got.len(), 6 * 256);
+        for (i, &v) in lm_head_got.iter().enumerate() {
+            let expected = lm_head_base[i];
+            assert!(
+                (v - expected).abs() < 0.1,
+                "lm_head[{i}]={v}, expected ~{expected}"
+            );
+        }
+        let norm_entry = out_reader.get_tensor("model.norm.weight").expect("norm");
+        assert_eq!(norm_entry.dtype, TensorDType::F32, "norm stays F32 in Q4K");
+    }
+
+    #[test]
+    fn falsify_streaming_merge_direct_gguf_q4k_valid_and_exact() {
+        use super::{run_merge_inner, verify_merged_gguf_runnable};
+        use std::collections::HashMap;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base_path = dir.path().join("base.apr");
+        let adapter_path = dir.path().join("adapter.safetensors");
+        let out_path = dir.path().join("merged.gguf");
+
+        let mut m = AprV2Metadata {
+            architecture: Some("qwen2".into()),
+            hidden_size: Some(256),
+            num_layers: Some(1),
+            num_heads: Some(4),
+            num_kv_heads: Some(2),
+            intermediate_size: Some(256),
+            vocab_size: Some(6),
+            ..AprV2Metadata::new("qwen2")
+        };
+        let mut vocab: Vec<String> = (0..5).map(|i| format!("t{i}")).collect();
+        vocab.push("<|im_end|>".to_string());
+        m.custom
+            .insert("tokenizer.vocabulary".into(), serde_json::json!(vocab));
+        m.custom
+            .insert("tokenizer.merges".into(), serde_json::json!(["t0 t1"]));
+
+        let q_base: Vec<f32> = (0..256 * 256)
+            .map(|i| ((i % 32) as f32 - 16.0) * 0.05)
+            .collect();
+        let k_base: Vec<f32> = (0..128 * 256)
+            .map(|i| ((i % 32) as f32 - 16.0) * 0.04)
+            .collect();
+        let v_base: Vec<f32> = (0..128 * 256)
+            .map(|i| ((i % 32) as f32 - 16.0) * 0.03)
+            .collect();
+        let proj_base: Vec<f32> = (0..256 * 256)
+            .map(|i| ((i % 32) as f32 - 16.0) * 0.02)
+            .collect();
+        let emb_base: Vec<f32> = (0..6 * 256).map(|i| 0.01 * ((i % 32) as f32 + 1.0)).collect();
+        let lm_head_base: Vec<f32> = (0..6 * 256)
+            .map(|i| ((i % 32) as f32 - 16.0) * 0.03)
+            .collect();
+        let norm_base = vec![1.0f32; 256];
+
+        let mut bw = AprV2Writer::new(m);
+        bw.add_f16_tensor("model.embed_tokens.weight", vec![6, 256], &emb_base);
+        bw.add_f16_tensor("lm_head.weight", vec![6, 256], &lm_head_base);
+        bw.add_f32_tensor("model.norm.weight", vec![256], &norm_base);
+        bw.add_f32_tensor("model.layers.0.input_layernorm.weight", vec![256], &norm_base);
+        bw.add_f32_tensor(
+            "model.layers.0.post_attention_layernorm.weight",
+            vec![256],
+            &norm_base,
+        );
+        bw.add_f16_tensor("model.layers.0.self_attn.q_proj.weight", vec![256, 256], &q_base);
+        bw.add_f16_tensor("model.layers.0.self_attn.k_proj.weight", vec![128, 256], &k_base);
+        bw.add_f16_tensor("model.layers.0.self_attn.v_proj.weight", vec![128, 256], &v_base);
+        bw.add_f16_tensor("model.layers.0.self_attn.o_proj.weight", vec![256, 256], &proj_base);
+        bw.add_f16_tensor("model.layers.0.mlp.gate_proj.weight", vec![256, 256], &proj_base);
+        bw.add_f16_tensor("model.layers.0.mlp.up_proj.weight", vec![256, 256], &proj_base);
+        bw.add_f16_tensor("model.layers.0.mlp.down_proj.weight", vec![256, 256], &proj_base);
+        std::fs::write(&base_path, bw.write().expect("write base")).expect("save base");
+
+        let lora_a = vec![0.5f32; 2 * 256];
+        let lora_b = vec![0.25f32; 256 * 2];
+        let a_bytes: Vec<u8> = lora_a.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let b_bytes: Vec<u8> = lora_b.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let tensors = vec![
+            (
+                "lora.0.q_proj.lora_a".to_string(),
+                safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![2, 256], &a_bytes)
+                    .expect("view a"),
+            ),
+            (
+                "lora.0.q_proj.lora_b".to_string(),
+                safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![256, 2], &b_bytes)
+                    .expect("view b"),
+            ),
+        ];
+        let mut st_meta = HashMap::new();
+        st_meta.insert("lora_rank".to_string(), "2".to_string());
+        st_meta.insert("lora_alpha".to_string(), "4.0".to_string());
+        let st_bytes = safetensors::serialize(tensors, &Some(st_meta)).expect("serialize st");
+        std::fs::write(&adapter_path, &st_bytes).expect("save adapter");
+
+        run_merge_inner(Some(&base_path), Some(&adapter_path), Some(&out_path), true, true)
+            .expect("direct GGUF Q4K streaming merge succeeds");
+        verify_merged_gguf_runnable(&out_path).expect("direct GGUF output passes runnable gate");
+
+        #[cfg(feature = "inference")]
+        {
+            let mapped = realizar::gguf::MappedGGUFModel::from_path(&out_path)
+                .expect("MappedGGUFModel loads merged.gguf");
+            assert_eq!(mapped.model.eos_token_id(), Some(5), "EOS resolved from <|im_end|>");
+            let owned = realizar::gguf::OwnedQuantizedModel::from_mapped(&mapped)
+                .expect("OwnedQuantizedModel loads merged.gguf");
+            assert_eq!(owned.layers().len(), 1);
+            assert_eq!(owned.lm_head_weight().qtype, 12, "output.weight must be Q4K");
+
+            let data = mapped.data();
+            let data_start = mapped.model.tensor_data_start;
+            let check_q4k = |tname: &str, expected: &[f32]| {
+                let t = mapped
+                    .model
+                    .tensors
+                    .iter()
+                    .find(|t| t.name == tname)
+                    .unwrap_or_else(|| panic!("missing GGUF tensor {tname}"));
+                assert_eq!(t.qtype, 12, "{tname} must be Q4K");
+                let start = data_start + t.offset as usize;
+                let nbytes = (expected.len() / 256) * 144;
+                let got = trueno_quant::dequantize_q4_k_to_f32(
+                    &data[start..start + nbytes],
+                    expected.len(),
+                );
+                for (i, (&g, &e)) in got.iter().zip(expected.iter()).enumerate() {
+                    assert!(
+                        (g - e).abs() < 0.1,
+                        "{tname}[{i}]={g}, expected ~{e}"
+                    );
+                }
+            };
+            let q_expected: Vec<f32> = q_base.iter().map(|&v| v + 0.5).collect();
+            check_q4k("blk.0.attn_q.weight", &q_expected);
+            check_q4k("blk.0.attn_k.weight", &k_base);
+            check_q4k("output.weight", &lm_head_base);
+        }
     }
 }
 

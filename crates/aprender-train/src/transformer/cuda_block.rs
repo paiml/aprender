@@ -194,8 +194,8 @@ use trueno_gpu::driver::{CudaContext, CudaStream, GpuBuffer};
 
 #[cfg(feature = "cuda")]
 use crate::autograd::cuda_backward::{
-    batched_softmax_backward, gemm_backward_a, gemm_backward_a_fp16_dispatch,
-    gemm_backward_a_fp16_dispatch_accumulate, gemm_backward_b, rms_norm_backward, silu_backward,
+    batched_softmax_backward, gemm_backward_a, gemm_backward_a_fp16_dispatch_accumulate,
+    gemm_backward_b, rms_norm_backward, silu_backward,
 };
 #[cfg(feature = "cuda")]
 use crate::autograd::cuda_forward::{
@@ -2856,14 +2856,16 @@ pub struct CudaNf4TransformerBlock {
     w_up_scales: GpuBuffer<f32>,
     w_down_nf4: GpuBuffer<u8>,
     w_down_scales: GpuBuffer<f32>,
-    // ENT-287: Pre-dequantized fp32 weights for cuBLAS GEMM (correct weight layout)
-    w_q_fp32: GpuBuffer<f32>,
-    w_k_fp32: GpuBuffer<f32>,
-    w_v_fp32: GpuBuffer<f32>,
-    w_o_fp32: GpuBuffer<f32>,
-    w_gate_fp32: GpuBuffer<f32>,
-    w_up_fp32: GpuBuffer<f32>,
-    w_down_fp32: GpuBuffer<f32>,
+    // ENT-287: Optional pre-dequantized fp32 weights for cuBLAS GEMM.
+    // Default: None (true 4-bit NF4 VRAM footprint, ~8x smaller than fp32).
+    // Populated only when NF4_DEQUANT_FP32=1 is explicitly requested.
+    w_q_fp32: Option<GpuBuffer<f32>>,
+    w_k_fp32: Option<GpuBuffer<f32>>,
+    w_v_fp32: Option<GpuBuffer<f32>>,
+    w_o_fp32: Option<GpuBuffer<f32>>,
+    w_gate_fp32: Option<GpuBuffer<f32>>,
+    w_up_fp32: Option<GpuBuffer<f32>>,
+    w_down_fp32: Option<GpuBuffer<f32>>,
     // LoRA adapters for Q, K, V, O, and FFN (gate/up/down) projections (ENT-153, #8634)
     // None when LoRA is not active (inference-only or non-QLoRA training)
     lora_a_q: Option<GpuBuffer<f32>>,    // [hidden_size, rank]
@@ -3090,14 +3092,23 @@ impl CudaNf4TransformerBlock {
             Ok(buf)
         };
         // Each weight is [out_features, in_features] = [N, K].
-        // After transpose: [K, N] — standard cuBLAS B layout.
-        let w_q_fp32 = dequant_transpose_upload(&w_q_nf4_q, q_dim, hidden_size)?;
-        let w_k_fp32 = dequant_transpose_upload(&w_k_nf4_q, kv_hidden_size, hidden_size)?;
-        let w_v_fp32 = dequant_transpose_upload(&w_v_nf4_q, kv_hidden_size, hidden_size)?;
-        let w_o_fp32 = dequant_transpose_upload(&w_o_nf4_q, hidden_size, q_dim)?;
-        let w_gate_fp32 = dequant_transpose_upload(&w_gate_nf4_q, intermediate_size, hidden_size)?;
-        let w_up_fp32 = dequant_transpose_upload(&w_up_nf4_q, intermediate_size, hidden_size)?;
-        let w_down_fp32 = dequant_transpose_upload(&w_down_nf4_q, hidden_size, intermediate_size)?;
+        // Keep weights in 4-bit NF4 by default; only materialize fp32 copies when
+        // explicitly opted in via NF4_DEQUANT_FP32=1.
+        let materialize_fp32 = std::env::var("NF4_DEQUANT_FP32").as_deref() == Ok("1");
+        let (w_q_fp32, w_k_fp32, w_v_fp32, w_o_fp32, w_gate_fp32, w_up_fp32, w_down_fp32) =
+            if materialize_fp32 {
+                (
+                    Some(dequant_transpose_upload(&w_q_nf4_q, q_dim, hidden_size)?),
+                    Some(dequant_transpose_upload(&w_k_nf4_q, kv_hidden_size, hidden_size)?),
+                    Some(dequant_transpose_upload(&w_v_nf4_q, kv_hidden_size, hidden_size)?),
+                    Some(dequant_transpose_upload(&w_o_nf4_q, hidden_size, q_dim)?),
+                    Some(dequant_transpose_upload(&w_gate_nf4_q, intermediate_size, hidden_size)?),
+                    Some(dequant_transpose_upload(&w_up_nf4_q, intermediate_size, hidden_size)?),
+                    Some(dequant_transpose_upload(&w_down_nf4_q, hidden_size, intermediate_size)?),
+                )
+            } else {
+                (None, None, None, None, None, None, None)
+            };
 
         // NF4 blocks do NOT allocate scratch — shared across all layers (C-SCRATCH-001).
         // Pipeline allocates one CudaBlockScratch and passes &mut to each forward() call.
@@ -3233,36 +3244,40 @@ impl CudaNf4TransformerBlock {
 
     /// Cast fp32→fp16 weights + drop fp32 (PMAT-470/472). Frees ~2.6 GB VRAM.
     pub fn set_fp16_weights(&mut self, stream: &CudaStream) -> Result<()> {
-        let cast_weight = |w_fp32: &GpuBuffer<f32>, ctx: &CudaContext| -> Result<GpuBuffer<u16>> {
-            let n = w_fp32.len();
-            let mut w_fp16 = GpuBuffer::<u16>::new(ctx, n)?;
-            cast_f32_to_f16_gpu(w_fp32, &mut w_fp16, n as u32, stream)?;
-            Ok(w_fp16)
-        };
+        let cast_weight =
+            |w_fp32: Option<&GpuBuffer<f32>>, ctx: &CudaContext| -> Result<GpuBuffer<u16>> {
+                let w_fp32 = w_fp32.ok_or_else(|| {
+                    CudaTensorError::KernelError(
+                        "set_fp16_weights requires NF4_DEQUANT_FP32=1".to_string(),
+                    )
+                })?;
+                let n = w_fp32.len();
+                let mut w_fp16 = GpuBuffer::<u16>::new(ctx, n)?;
+                cast_f32_to_f16_gpu(w_fp32, &mut w_fp16, n as u32, stream)?;
+                Ok(w_fp16)
+            };
 
-        self.w_q_fp16 = Some(cast_weight(&self.w_q_fp32, &self.ctx)?);
-        self.w_k_fp16 = Some(cast_weight(&self.w_k_fp32, &self.ctx)?);
-        self.w_v_fp16 = Some(cast_weight(&self.w_v_fp32, &self.ctx)?);
-        self.w_o_fp16 = Some(cast_weight(&self.w_o_fp32, &self.ctx)?);
-        self.w_gate_fp16 = Some(cast_weight(&self.w_gate_fp32, &self.ctx)?);
-        self.w_up_fp16 = Some(cast_weight(&self.w_up_fp32, &self.ctx)?);
-        self.w_down_fp16 = Some(cast_weight(&self.w_down_fp32, &self.ctx)?);
+        self.w_q_fp16 = Some(cast_weight(self.w_q_fp32.as_ref(), &self.ctx)?);
+        self.w_k_fp16 = Some(cast_weight(self.w_k_fp32.as_ref(), &self.ctx)?);
+        self.w_v_fp16 = Some(cast_weight(self.w_v_fp32.as_ref(), &self.ctx)?);
+        self.w_o_fp16 = Some(cast_weight(self.w_o_fp32.as_ref(), &self.ctx)?);
+        self.w_gate_fp16 = Some(cast_weight(self.w_gate_fp32.as_ref(), &self.ctx)?);
+        self.w_up_fp16 = Some(cast_weight(self.w_up_fp32.as_ref(), &self.ctx)?);
+        self.w_down_fp16 = Some(cast_weight(self.w_down_fp32.as_ref(), &self.ctx)?);
 
         stream.synchronize().map_err(|e| {
             crate::autograd::cuda_tensor::CudaTensorError::KernelError(format!(
                 "FP16 weight cast sync failed: {e:?}"
             ))
         })?;
-        // PMAT-472: Drop fp32 weights — backward now uses fp16 via gemm_backward_a_fp16_dispatch.
-        // Frees ~2.6 GB VRAM on yoga 8GB, allowing GPU embeddings to fit.
-        let dummy = |ctx: &CudaContext| GpuBuffer::<f32>::new(ctx, 1).unwrap();
-        self.w_q_fp32 = dummy(&self.ctx);
-        self.w_k_fp32 = dummy(&self.ctx);
-        self.w_v_fp32 = dummy(&self.ctx);
-        self.w_o_fp32 = dummy(&self.ctx);
-        self.w_gate_fp32 = dummy(&self.ctx);
-        self.w_up_fp32 = dummy(&self.ctx);
-        self.w_down_fp32 = dummy(&self.ctx);
+        // PMAT-472: Drop fp32 weights — backward now uses fp16.
+        self.w_q_fp32 = None;
+        self.w_k_fp32 = None;
+        self.w_v_fp32 = None;
+        self.w_o_fp32 = None;
+        self.w_gate_fp32 = None;
+        self.w_up_fp32 = None;
+        self.w_down_fp32 = None;
         eprintln!("[FP16] Weights cast + fp32 dropped (~2.6 GB freed)");
 
         Ok(())
@@ -3339,11 +3354,11 @@ impl CudaNf4TransformerBlock {
         } else if nf4_tc_gemm {
             gemm_nf4_tc_forward(&scratch.norm1_out, &self.w_q_nf4, &self.w_q_scales, &mut scratch.q,
                 saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(q_dim), stream)?;
-        } else if nf4_gemm {
-            gemm_nf4_forward(&scratch.norm1_out, &self.w_q_nf4, &self.w_q_scales, &mut scratch.q,
+        } else if let Some(w_q_fp32) = self.w_q_fp32.as_ref().filter(|_| !nf4_gemm) {
+            gemm_forward(&scratch.norm1_out, w_q_fp32, &mut scratch.q,
                 saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(q_dim), stream)?;
         } else {
-            gemm_forward(&scratch.norm1_out, &self.w_q_fp32, &mut scratch.q,
+            gemm_nf4_forward(&scratch.norm1_out, &self.w_q_nf4, &self.w_q_scales, &mut scratch.q,
                 saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(q_dim), stream)?;
         }
 
@@ -3380,7 +3395,14 @@ impl CudaNf4TransformerBlock {
                 saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(kv_hidden_size), stream)?;
             gemm_nf4_tc_forward(&scratch.norm1_out, &self.w_v_nf4, &self.w_v_scales, &mut scratch.v,
                 saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(kv_hidden_size), stream)?;
-        } else if nf4_gemm {
+        } else if let (Some(w_k_fp32), Some(w_v_fp32)) =
+            (self.w_k_fp32.as_ref().filter(|_| !nf4_gemm), self.w_v_fp32.as_ref().filter(|_| !nf4_gemm))
+        {
+            gemm_forward(&scratch.norm1_out, w_k_fp32, &mut scratch.k,
+                saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(kv_hidden_size), stream)?;
+            gemm_forward(&scratch.norm1_out, w_v_fp32, &mut scratch.v,
+                saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(kv_hidden_size), stream)?;
+        } else {
             // PMAT-478: Fused K+V — shared input load (same pattern as Gate+Up)
             crate::autograd::cuda_forward::gemm_nf4_gate_up_forward(
                 &scratch.norm1_out,
@@ -3390,11 +3412,6 @@ impl CudaNf4TransformerBlock {
                 saturating_u32(seq_len), saturating_u32(hidden_size),
                 saturating_u32(kv_hidden_size), stream,
             )?;
-        } else {
-            gemm_forward(&scratch.norm1_out, &self.w_k_fp32, &mut scratch.k,
-                saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(kv_hidden_size), stream)?;
-            gemm_forward(&scratch.norm1_out, &self.w_v_fp32, &mut scratch.v,
-                saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(kv_hidden_size), stream)?;
         }
 
         // FALSIFY-CUDA-NF4-TRAIN-LOSS-PARITY-001: K/V projection biases
@@ -3455,11 +3472,11 @@ impl CudaNf4TransformerBlock {
         } else if nf4_tc_gemm {
             gemm_nf4_tc_forward(&scratch.attn_out, &self.w_o_nf4, &self.w_o_scales, &mut scratch.o_proj_out,
                 saturating_u32(seq_len), saturating_u32(q_dim), saturating_u32(hidden_size), stream)?;
-        } else if nf4_gemm {
-            gemm_nf4_forward(&scratch.attn_out, &self.w_o_nf4, &self.w_o_scales, &mut scratch.o_proj_out,
+        } else if let Some(w_o_fp32) = self.w_o_fp32.as_ref().filter(|_| !nf4_gemm) {
+            gemm_forward(&scratch.attn_out, w_o_fp32, &mut scratch.o_proj_out,
                 saturating_u32(seq_len), saturating_u32(q_dim), saturating_u32(hidden_size), stream)?;
         } else {
-            gemm_forward(&scratch.attn_out, &self.w_o_fp32, &mut scratch.o_proj_out,
+            gemm_nf4_forward(&scratch.attn_out, &self.w_o_nf4, &self.w_o_scales, &mut scratch.o_proj_out,
                 saturating_u32(seq_len), saturating_u32(q_dim), saturating_u32(hidden_size), stream)?;
         }
 
@@ -3525,7 +3542,14 @@ impl CudaNf4TransformerBlock {
                 saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(intermediate_size), stream)?;
             gemm_nf4_tc_forward(&scratch.norm2_out, &self.w_up_nf4, &self.w_up_scales, &mut scratch.up_out,
                 saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(intermediate_size), stream)?;
-        } else if nf4_gemm {
+        } else if let (Some(w_gate_fp32), Some(w_up_fp32)) =
+            (self.w_gate_fp32.as_ref().filter(|_| !nf4_gemm), self.w_up_fp32.as_ref().filter(|_| !nf4_gemm))
+        {
+            gemm_forward(&scratch.norm2_out, w_gate_fp32, &mut scratch.gate_out,
+                saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(intermediate_size), stream)?;
+            gemm_forward(&scratch.norm2_out, w_up_fp32, &mut scratch.up_out,
+                saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(intermediate_size), stream)?;
+        } else {
             // PMAT-475: Fused gate+up — shared input load, saves M×K×4 bytes DRAM
             crate::autograd::cuda_forward::gemm_nf4_gate_up_forward(
                 &scratch.norm2_out,
@@ -3535,11 +3559,6 @@ impl CudaNf4TransformerBlock {
                 saturating_u32(seq_len), saturating_u32(hidden_size),
                 saturating_u32(intermediate_size), stream,
             )?;
-        } else {
-            gemm_forward(&scratch.norm2_out, &self.w_gate_fp32, &mut scratch.gate_out,
-                saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(intermediate_size), stream)?;
-            gemm_forward(&scratch.norm2_out, &self.w_up_fp32, &mut scratch.up_out,
-                saturating_u32(seq_len), saturating_u32(hidden_size), saturating_u32(intermediate_size), stream)?;
         }
 
         scratch.op_end(_t, OP_GATE_UP_GEMM);
@@ -3577,11 +3596,11 @@ impl CudaNf4TransformerBlock {
         } else if nf4_tc_gemm {
             gemm_nf4_tc_forward(&scratch.swiglu_out, &self.w_down_nf4, &self.w_down_scales, &mut scratch.ffn_out,
                 saturating_u32(seq_len), saturating_u32(intermediate_size), saturating_u32(hidden_size), stream)?;
-        } else if nf4_gemm {
-            gemm_nf4_forward(&scratch.swiglu_out, &self.w_down_nf4, &self.w_down_scales, &mut scratch.ffn_out,
+        } else if let Some(w_down_fp32) = self.w_down_fp32.as_ref().filter(|_| !nf4_gemm) {
+            gemm_forward(&scratch.swiglu_out, w_down_fp32, &mut scratch.ffn_out,
                 saturating_u32(seq_len), saturating_u32(intermediate_size), saturating_u32(hidden_size), stream)?;
         } else {
-            gemm_forward(&scratch.swiglu_out, &self.w_down_fp32, &mut scratch.ffn_out,
+            gemm_nf4_forward(&scratch.swiglu_out, &self.w_down_nf4, &self.w_down_scales, &mut scratch.ffn_out,
                 saturating_u32(seq_len), saturating_u32(intermediate_size), saturating_u32(hidden_size), stream)?;
         }
 
@@ -3608,6 +3627,54 @@ impl CudaNf4TransformerBlock {
     /// Layer index accessor.
     pub fn layer_idx(&self) -> usize {
         self.layer_idx
+    }
+
+    /// Total GPU bytes held by this block's frozen projection weights
+    /// (packed NF4 + scales + any materialized fp32/fp16 copies).
+    #[must_use]
+    pub fn gpu_weight_bytes(&self) -> usize {
+        let nf4 = self.w_q_nf4.len()
+            + self.w_k_nf4.len()
+            + self.w_v_nf4.len()
+            + self.w_o_nf4.len()
+            + self.w_gate_nf4.len()
+            + self.w_up_nf4.len()
+            + self.w_down_nf4.len();
+        let scales = (self.w_q_scales.len()
+            + self.w_k_scales.len()
+            + self.w_v_scales.len()
+            + self.w_o_scales.len()
+            + self.w_gate_scales.len()
+            + self.w_up_scales.len()
+            + self.w_down_scales.len())
+            * std::mem::size_of::<f32>();
+        let fp32 = [
+            &self.w_q_fp32,
+            &self.w_k_fp32,
+            &self.w_v_fp32,
+            &self.w_o_fp32,
+            &self.w_gate_fp32,
+            &self.w_up_fp32,
+            &self.w_down_fp32,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|b| b.len() * std::mem::size_of::<f32>())
+        .sum::<usize>();
+        let fp16 = [
+            &self.w_q_fp16,
+            &self.w_k_fp16,
+            &self.w_v_fp16,
+            &self.w_o_fp16,
+            &self.w_gate_fp16,
+            &self.w_up_fp16,
+            &self.w_down_fp16,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|b| b.len() * std::mem::size_of::<u16>())
+        .sum::<usize>();
+        nf4 + scales + fp32 + fp16
     }
 }
 
@@ -4217,6 +4284,47 @@ impl CudaNf4TransformerBlock {
         Ok(())
     }
 
+    /// Backward activation GEMM for one frozen NF4 projection:
+    /// `grad_input[m, k] = grad_output[m, n] @ W^T`.
+    /// Uses fp16 or fp32 weights only when materialized; defaults to direct 4-bit NF4.
+    #[allow(clippy::too_many_arguments)]
+    fn backward_nf4_proj_a(
+        grad_output: &GpuBuffer<f32>,
+        w_fp16: Option<&GpuBuffer<u16>>,
+        w_fp32: Option<&GpuBuffer<f32>>,
+        w_nf4: &GpuBuffer<u8>,
+        w_scales: &GpuBuffer<f32>,
+        grad_input: &mut GpuBuffer<f32>,
+        m: u32,
+        k: u32,
+        n: u32,
+        stream: &CudaStream,
+        ctx: &CudaContext,
+    ) -> Result<()> {
+        if let Some(w16) = w_fp16 {
+            let elems = (m * n) as usize;
+            let mut grad_f16 = GpuBuffer::<u16>::new(ctx, elems)
+                .map_err(|e| CudaTensorError::AllocationFailed(format!("grad f16 cast: {e:?}")))?;
+            cast_f32_to_f16_gpu(grad_output, &mut grad_f16, m * n, stream)?;
+            crate::autograd::cuda_forward::gemm_f16_to_f32_backward_a(
+                &grad_f16, w16, grad_input, m, k, n, stream,
+            )
+        } else if let Some(w32) = w_fp32 {
+            gemm_backward_a(grad_output, w32, grad_input, m, k, n, stream)
+        } else {
+            crate::autograd::cuda_forward::gemm_nf4_backward_a(
+                grad_output,
+                w_nf4,
+                w_scales,
+                grad_input,
+                m,
+                n,
+                k,
+                stream,
+            )
+        }
+    }
+
     /// FFN backward for NF4 blocks with LoRA gradient computation (ENT-287, `#8634`).
     ///
     /// Propagates gradient through: down_proj → SwiGLU → gate/up projections.
@@ -4259,10 +4367,12 @@ impl CudaNf4TransformerBlock {
                 stream,
             )?;
         } else {
-            gemm_backward_a_fp16_dispatch(
+            Self::backward_nf4_proj_a(
                 grad_output,
                 self.w_down_fp16.as_ref(),
-                &self.w_down_fp32,
+                self.w_down_fp32.as_ref(),
+                &self.w_down_nf4,
+                &self.w_down_scales,
                 &mut scratch.grad_swiglu,
                 s,
                 i_size,
@@ -4364,12 +4474,16 @@ impl CudaNf4TransformerBlock {
                 seq_len * hidden_size,
                 stream,
             )?;
-        } else if fused_bwd {
+        } else if let (true, Some(w_up_fp32), Some(w_gate_fp32)) =
+            (fused_bwd, self.w_up_fp32.as_ref(), self.w_gate_fp32.as_ref())
+        {
             // Fused path: compute up backward into grad_hidden, then accumulate gate
-            gemm_backward_a_fp16_dispatch(
+            Self::backward_nf4_proj_a(
                 &scratch.gate_out,
                 self.w_up_fp16.as_ref(),
-                &self.w_up_fp32,
+                Some(w_up_fp32),
+                &self.w_up_nf4,
+                &self.w_up_scales,
                 &mut scratch.grad_hidden,
                 s,
                 h,
@@ -4381,7 +4495,7 @@ impl CudaNf4TransformerBlock {
             gemm_backward_a_fp16_dispatch_accumulate(
                 &scratch.up_out,
                 self.w_gate_fp16.as_ref(),
-                &self.w_gate_fp32,
+                w_gate_fp32,
                 &mut scratch.grad_hidden,
                 s,
                 h,
@@ -4391,10 +4505,12 @@ impl CudaNf4TransformerBlock {
             )?;
         } else {
             // Unfused path: separate GEMMs + explicit add
-            gemm_backward_a_fp16_dispatch(
+            Self::backward_nf4_proj_a(
                 &scratch.up_out,
                 self.w_gate_fp16.as_ref(),
-                &self.w_gate_fp32,
+                self.w_gate_fp32.as_ref(),
+                &self.w_gate_nf4,
+                &self.w_gate_scales,
                 &mut scratch.ffn_out,
                 s,
                 h,
@@ -4402,10 +4518,12 @@ impl CudaNf4TransformerBlock {
                 stream,
                 &self.ctx,
             )?;
-            gemm_backward_a_fp16_dispatch(
+            Self::backward_nf4_proj_a(
                 &scratch.gate_out,
                 self.w_up_fp16.as_ref(),
-                &self.w_up_fp32,
+                self.w_up_fp32.as_ref(),
+                &self.w_up_nf4,
+                &self.w_up_scales,
                 &mut scratch.grad_hidden,
                 s,
                 h,
@@ -4506,10 +4624,12 @@ impl CudaNf4TransformerBlock {
                 stream,
             )?;
         } else {
-            gemm_backward_a_fp16_dispatch(
+            Self::backward_nf4_proj_a(
                 grad_residual1,
                 self.w_o_fp16.as_ref(),
-                &self.w_o_fp32,
+                self.w_o_fp32.as_ref(),
+                &self.w_o_nf4,
+                &self.w_o_scales,
                 &mut scratch.attn_out,
                 s,
                 qd,
@@ -4586,10 +4706,12 @@ impl CudaNf4TransformerBlock {
                 stream,
             )?;
         } else {
-            gemm_backward_a_fp16_dispatch(
+            Self::backward_nf4_proj_a(
                 &scratch.q,
                 self.w_q_fp16.as_ref(),
-                &self.w_q_fp32,
+                self.w_q_fp32.as_ref(),
+                &self.w_q_nf4,
+                &self.w_q_scales,
                 &mut scratch.o_proj_out,
                 s,
                 h,
@@ -4681,12 +4803,14 @@ impl CudaNf4TransformerBlock {
                 seq_len * hidden_size,
                 stream,
             )?;
-        } else if fused_bwd {
+        } else if let (true, Some(w_k_fp32), Some(w_v_fp32)) =
+            (fused_bwd, self.w_k_fp32.as_ref(), self.w_v_fp32.as_ref())
+        {
             // Fused: K and V backward accumulate directly into o_proj_out
             gemm_backward_a_fp16_dispatch_accumulate(
                 &scratch.k,
                 self.w_k_fp16.as_ref(),
-                &self.w_k_fp32,
+                w_k_fp32,
                 &mut scratch.o_proj_out,
                 s,
                 h,
@@ -4697,7 +4821,7 @@ impl CudaNf4TransformerBlock {
             gemm_backward_a_fp16_dispatch_accumulate(
                 &scratch.v,
                 self.w_v_fp16.as_ref(),
-                &self.w_v_fp32,
+                w_v_fp32,
                 &mut scratch.o_proj_out,
                 s,
                 h,
@@ -4707,10 +4831,12 @@ impl CudaNf4TransformerBlock {
             )?;
         } else {
             // Unfused: K backward → temp, accumulate; V backward → temp, accumulate
-            gemm_backward_a_fp16_dispatch(
+            Self::backward_nf4_proj_a(
                 &scratch.k,
                 self.w_k_fp16.as_ref(),
-                &self.w_k_fp32,
+                self.w_k_fp32.as_ref(),
+                &self.w_k_nf4,
+                &self.w_k_scales,
                 &mut scratch.ffn_out,
                 s,
                 h,
@@ -4725,10 +4851,12 @@ impl CudaNf4TransformerBlock {
                 stream,
             )?;
 
-            gemm_backward_a_fp16_dispatch(
+            Self::backward_nf4_proj_a(
                 &scratch.v,
                 self.w_v_fp16.as_ref(),
-                &self.w_v_fp32,
+                self.w_v_fp32.as_ref(),
+                &self.w_v_nf4,
+                &self.w_v_scales,
                 &mut scratch.ffn_out,
                 s,
                 h,
@@ -5803,6 +5931,132 @@ mod tests {
         for (got, want) in [(&gak, &cak), (&gbk, &cbk), (&gao, &cao), (&gbo, &cbo)] {
             let l2: f64 = got.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>().sqrt();
             assert!(got.iter().all(|v| v.is_finite()) && l2 > 1e-4 && rel_l2(got, want) < 1e-2);
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn falsify_nf4_block_does_not_materialize_fp32_weights() {
+        use super::parity_probe::{attention, matmul_nt, rel_l2, rms_norm, rope};
+        use super::*;
+        use trueno_gpu::kernels::{dequantize_nf4, quantize_nf4, NF4_BLOCK_SIZE};
+
+        if !trueno_gpu::driver::cuda_available() {
+            return;
+        }
+        let tr = crate::autograd::cuda_training::CudaTrainer::new().expect("CUDA GPU required");
+        let (h, nh, nkv, inter, seq, r, sc_f) = (64, 4, 2, 128, 3, 4, 2.0f32);
+        let (kvh, hd) = (nkv * (h / nh), h / nh);
+        let mut cfg = TransformerConfig::qwen2_0_5b();
+        (cfg.hidden_size, cfg.num_attention_heads, cfg.num_kv_heads, cfg.intermediate_size) =
+            (h, nh, nkv, inter);
+        cfg.use_bias = false;
+
+        let gen = |n: usize, off: usize, s: f32| -> Vec<f32> {
+            (0..n).map(|i| ((((i + off) * 19 + 5) % 17) as f32 - 8.0) * s).collect()
+        };
+        let (nw, wq, wk, wv, wo, wg, wu, wd) = (
+            gen(h, 1, 0.05),
+            gen(h * h, 2, 0.03),
+            gen(kvh * h, 3, 0.03),
+            gen(kvh * h, 5, 0.03),
+            gen(h * h, 7, 0.03),
+            gen(inter * h, 11, 0.03),
+            gen(inter * h, 13, 0.03),
+            gen(h * inter, 17, 0.03),
+        );
+        let (aq, bq) = (gen(h * r, 19, 0.05), gen(r * h, 23, 0.05));
+        let (av, bv) = (gen(h * r, 29, 0.05), gen(r * kvh, 31, 0.05));
+        let blk = CudaNf4TransformerBlock::new(
+            &cfg,
+            0,
+            Arc::clone(tr.context()),
+            &nw,
+            &nw,
+            &wq,
+            &wk,
+            &wv,
+            &wo,
+            &wg,
+            &wu,
+            &wd,
+            4,
+            Some((&aq, &bq)),
+            Some((&av, &bv)),
+            sc_f,
+            r,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("nf4 block");
+
+        let total_elems = h * h + 2 * kvh * h + h * h + 2 * inter * h + h * inter;
+        let expected_nf4_bytes = total_elems / 2 + (total_elems / NF4_BLOCK_SIZE) * 4;
+        let actual_bytes = blk.gpu_weight_bytes();
+        assert!(
+            actual_bytes <= expected_nf4_bytes,
+            "NF4 block materialized non-NF4 GPU weight buffers: actual={actual_bytes}B > expected_nf4={expected_nf4_bytes}B"
+        );
+
+        let (x, dy) = (gen(seq * h, 37, 0.1), gen(seq * h, 41, 0.15));
+        let (xg, dyg) = (tr.upload(&x).expect("x"), tr.upload(&dy).expect("dy"));
+        let (mut og, mut dxg) = (tr.zeros(seq * h).expect("o"), tr.zeros(seq * h).expect("dx"));
+        let mut sc = CudaBlockScratch::new(&cfg, 4, tr.context(), r).expect("sc");
+        let mut ws = CudaLoraGradWorkspace::new(tr.context(), &cfg, r).expect("ws");
+
+        sc.zero_forward_buffers(tr.stream());
+        blk.forward(&xg, &mut og, seq, tr.stream(), &mut sc).expect("fwd");
+        tr.stream().synchronize().expect("sync fwd");
+        let gpu_out = tr.download(&og).expect("dl out");
+
+        let dq =
+            |s: &[f32]| dequantize_nf4(&quantize_nf4(s, s.len() / NF4_BLOCK_SIZE, NF4_BLOCK_SIZE));
+        let (dwq, dwk, dwv, dwo, dwg, dwu, dwd) =
+            (dq(&wq), dq(&wk), dq(&wv), dq(&wo), dq(&wg), dq(&wu), dq(&wd));
+        let n1 = rms_norm(&x, &nw, seq, h, cfg.rms_norm_eps);
+        let mut q = matmul_nt(&n1, &dwq, seq, h, h);
+        let mut k = matmul_nt(&n1, &dwk, seq, h, kvh);
+        let mut v = matmul_nt(&n1, &dwv, seq, h, kvh);
+        for (d, la, lb, od) in [(&mut q, &aq, &bq, h), (&mut v, &av, &bv, kvh)] {
+            for (i, u) in d.iter_mut().enumerate() {
+                for j in 0..r {
+                    for p in 0..h {
+                        *u += sc_f * n1[(i / od) * h + p] * la[p * r + j] * lb[j * od + i % od];
+                    }
+                }
+            }
+        }
+        rope(&mut q, seq, nh, hd, cfg.rope_theta);
+        rope(&mut k, seq, nkv, hd, cfg.rope_theta);
+        let oo = matmul_nt(&attention(&q, &k, &v, seq, nh, nkv, hd), &dwo, seq, h, h);
+        let res1: Vec<f32> = x.iter().zip(&oo).map(|(a, b)| a + b).collect();
+        let n2 = rms_norm(&res1, &nw, seq, h, cfg.rms_norm_eps);
+        let (gate, up) = (matmul_nt(&n2, &dwg, seq, h, inter), matmul_nt(&n2, &dwu, seq, h, inter));
+        let swiglu: Vec<f32> =
+            gate.iter().zip(&up).map(|(&g, &u)| (g / (1.0 + (-g).exp())) * u).collect();
+        let down = matmul_nt(&swiglu, &dwd, seq, inter, h);
+        let cpu_out: Vec<f32> = res1.iter().zip(&down).map(|(a, b)| a + b).collect();
+        let fwd_err = rel_l2(&gpu_out, &cpu_out);
+        assert!(fwd_err < 1e-3, "NF4 forward parity failed: rel_l2={fwd_err}");
+
+        sc.zero_forward_buffers(tr.stream());
+        blk.backward(&xg, &dyg, &mut dxg, &mut og, seq, tr.stream(), &mut sc, &mut ws)
+            .expect("bwd");
+        tr.stream().synchronize().expect("sync bwd");
+        for (name, buf) in [
+            ("dx", &dxg),
+            ("grad_lora_a_q", &ws.grad_lora_a_q),
+            ("grad_lora_b_q", &ws.grad_lora_b_q),
+        ] {
+            let host = tr.download(buf).expect(name);
+            let l2: f64 = host.iter().map(|&u| f64::from(u) * f64::from(u)).sum::<f64>().sqrt();
+            assert!(
+                host.iter().all(|u| u.is_finite()) && l2 > 1e-5,
+                "{name} non-finite or zero: l2={l2}"
+            );
         }
     }
 }
