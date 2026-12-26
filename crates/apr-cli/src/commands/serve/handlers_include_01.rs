@@ -287,12 +287,14 @@ fn start_safetensors_server_gpu(
 
     let _ = std::fs::remove_file(&tmp_apr);
 
-    // GH-88: Use BPE tokenizer with merge rules when available (SafeTensors imports)
-    let state = if let Some(merge_rules) = merges {
-        AppState::with_cuda_model_and_bpe(cuda_model, vocab, merge_rules)
-    } else {
-        AppState::with_cuda_model_and_vocab(cuda_model, vocab)
-    }
+    // GH-88 / #9749: Use BPE tokenizer with merge rules and lazy fallback unk_token
+    let unk_token = super::safetensors::read_declared_unk_token(model_path);
+    let state = AppState::with_cuda_model_and_bpe_unk(
+        cuda_model,
+        vocab,
+        merges,
+        unk_token.as_deref(),
+    )
     .map_err(|e| CliError::InferenceFailed(format!("Failed to create state: {e}")))?
     .with_verbose(false) // with_batch_config deferred until realizar API stabilizes
     .with_verbose(config.verbose);
@@ -351,11 +353,13 @@ fn start_safetensors_server_cpu_quantized(
         .green()
     );
 
-    // Extract vocabulary from embedded APR metadata
+    // Extract vocabulary and BPE merge rules from embedded APR metadata
     let vocab = mapped
         .metadata
         .get_embedded_vocabulary()
         .ok_or_else(|| no_vocabulary("the APR file (no embedded vocabulary)"))?;
+    let merges = mapped.metadata.get_embedded_merges();
+    let unk_token = super::safetensors::read_declared_unk_token(model_path);
 
     let _ = std::fs::remove_file(&tmp_apr);
 
@@ -364,7 +368,7 @@ fn start_safetensors_server_cpu_quantized(
     // aprender#1789 Option B: APR-format CPU path has no GGUF mmap.
     // This path (APR/SafeTensors CPU) does not resolve a GGUF layer count, so
     // it reports no offload block rather than a fabricated one.
-    run_cpu_server(quantized, vocab, None, config, None)
+    run_cpu_server_with_bpe(quantized, vocab, merges, unk_token.as_deref(), config)
 }
 
 /// Build the axum Router for GPU inference endpoints.

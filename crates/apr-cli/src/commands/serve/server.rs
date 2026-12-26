@@ -137,6 +137,27 @@ fn run_cpu_server(
     serve_router(state, config)
 }
 
+#[cfg(feature = "inference")]
+fn run_cpu_server_with_bpe(
+    quantized_model: realizar::gguf::OwnedQuantizedModel,
+    vocab: Vec<String>,
+    merges: Option<Vec<(String, String)>>,
+    unk_token: Option<&str>,
+    config: &ServerConfig,
+) -> Result<()> {
+    let model_source = measured_model_source(&quantized_model, None, config);
+    let state = realizar::api::AppState::with_quantized_model_and_bpe_unk(
+        quantized_model,
+        vocab,
+        merges,
+        unk_token,
+    )
+    .map_err(|e| CliError::InferenceFailed(format!("Failed to create app state: {e}")))?
+    .with_model_source(model_source)
+    .with_verbose(config.verbose);
+    serve_router(state, config)
+}
+
 /// The CPU serving state: the owned model, its measured source and the loader's
 /// resolution — everything [`run_cpu_server`] serves, short of the socket.
 #[cfg(feature = "inference")]
