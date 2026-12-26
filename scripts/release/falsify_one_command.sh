@@ -91,6 +91,7 @@ PARENT_SHA=3333333333333333333333333333333333333333 row wrong-parent-no-tag 1 ''
 BUMP_FILES="crates/aprender-core/src/lib.rs" row non-version-file-no-tag 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
 BUMP_FILES="CHANGELOG.md\nCargo.lock\nCargo.toml\ncrates/aprender-data/README.md\ncrates/facades/provable-contracts/Cargo.toml\ncrates/facades/Cargo.lock\ndocs/roadmaps/roadmap.yaml" row bump-9059a10b0f-shape-allowed 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 success $SHA
 BUMP_FILES="crates/facades/Cargo.toml" row facades-root-cargo-refused 1 '' '^(git tag|publish|nextdev)' 0 success $SHA
+BUMP_FILES="crates/aprender-serve/tests/fixtures/wasm32-engine/Cargo.lock" row wasm32-fixture-lock-allowed 0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ' 0 success $SHA
 # The tag commit itself needs a full run, whatever BASE has; the refusal says what to release instead.
 FULLRUN_FAILS=1 row no-full-run-on-the-tag-commit-no-tag 1 '^shachecks --full '$SHA'$' '^(git tag|publish|nextdev)' 0 success $SHA
 if grep -q 'release from main with: bash scripts/release/prepare_bump.sh 0.73.0' "$T/out"; then echo "ok   refusal-names-a-command-that-works"
