@@ -272,7 +272,7 @@ fn dispatch_quantize(
         Some(QuantizationType::Int4) if !should_skip => {
             writer.add_q4_tensor(name, shape, data);
         }
-        Some(QuantizationType::Q4K) if !should_skip => {
+        Some(QuantizationType::Q4K) if !should_skip && !super::is_embedding_tensor(name) => {
             // GH-370: Use matrix-aware quantization for proper row-aligned
             // block layout. quantize_q4_k treats data as flat 1D, which
             // produces wrong block boundaries when row width != multiple of 256.

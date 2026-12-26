@@ -214,6 +214,56 @@ fn build_chatml_prompt(request: &ChatCompletionRequest, has_tools: bool) -> Stri
     prompt
 }
 
+fn is_known_unprinted_special(tok: &str) -> bool {
+    matches!(tok, "<s>" | "</s>" | "<unk>" | "<pad>")
+        || (tok.starts_with("<|") && tok.ends_with("|>"))
+}
+
+/// #9749: Decode SafeTensors token IDs, returning HTTP 500 on missing tokenizer, decode error,
+/// or non-special tokens that decode to empty text.
+#[cfg(feature = "inference")]
+fn decode_safetensors_tokens(
+    tok_info: Option<&SafeTensorsTokenizerInfo>,
+    new_tokens: &[u32],
+) -> std::result::Result<String, axum::response::Response> {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let err_500 = |msg: String| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response()
+    };
+    let Some(tok_info) = tok_info else {
+        return Err(err_500(format!(
+            "Cannot decode {} generated token(s): no tokenizer loaded for SafeTensors model",
+            new_tokens.len()
+        )));
+    };
+    if new_tokens.is_empty() {
+        return Ok(String::new());
+    }
+    let text = tok_info.tokenizer.decode(new_tokens).map_err(|e| {
+        err_500(format!(
+            "Failed to decode {} generated token(s): {e}",
+            new_tokens.len()
+        ))
+    })?;
+    let all_special = new_tokens.iter().all(|&id| {
+        tok_info
+            .vocab
+            .get(id as usize)
+            .is_some_and(|t| is_known_unprinted_special(t))
+    });
+    if text.is_empty() && !all_special {
+        return Err(err_500(format!(
+            "Model generated {} token(s) that decoded to empty text",
+            new_tokens.len()
+        )));
+    }
+    Ok(text)
+}
+
 /// SafeTensors chat completions handler (PAR-301, GH-160 Tool Calling)
 #[cfg(feature = "inference")]
 pub(crate) async fn safetensors_chat_completions_handler(
@@ -319,21 +369,11 @@ pub(crate) async fn safetensors_chat_completions_handler(
     };
     let elapsed = start.elapsed();
 
-    // Decode output using BPE tokenizer (PMAT-093)
+    // Decode output using BPE tokenizer (PMAT-093 / #9749)
     let new_tokens = super::handlers::generated_reply_tokens(&output_ids, input_ids.len(), &gen_config);
-    let output_text = if let Some(ref tok_info) = state.tokenizer_info {
-        match tok_info.tokenizer.decode(new_tokens) {
-            Ok(text) => text,
-            Err(e) => {
-                eprintln!("Warning: BPE decode failed, falling back to vocab lookup: {e}");
-                simple_decode(new_tokens, &tok_info.vocab)
-            }
-        }
-    } else {
-        new_tokens
-            .iter()
-            .map(|&id| char::from_u32(id.min(127)).unwrap_or('?'))
-            .collect()
+    let output_text = match decode_safetensors_tokens(state.tokenizer_info.as_ref(), new_tokens) {
+        Ok(text) => text,
+        Err(err_resp) => return err_resp,
     };
 
     // Clean output (remove any trailing special tokens)
@@ -382,6 +422,9 @@ pub(crate) async fn safetensors_ollama_chat_handler(
     let stream = req.stream;
     let openai_body = super::ollama::ollama_chat_to_openai(&req);
     let inner = safetensors_chat_completions_handler(state, axum::Json(openai_body)).await;
+    if inner.status() == axum::http::StatusCode::INTERNAL_SERVER_ERROR {
+        return inner;
+    }
     // PMAT-928: the SafeTensors backend is batch (`generate_with_cache`), so
     // `stream:true` emits NDJSON framing over the coalesced result (intermediate
     // done:false + terminal done:true); `stream:false` keeps a single object.
@@ -410,6 +453,9 @@ pub(crate) async fn safetensors_ollama_generate_handler(
     let stream = req.stream;
     let openai_body = super::ollama::ollama_generate_to_openai(&req);
     let inner = safetensors_chat_completions_handler(state, axum::Json(openai_body)).await;
+    if inner.status() == axum::http::StatusCode::INTERNAL_SERVER_ERROR {
+        return inner;
+    }
     // PMAT-928: NDJSON framing over the batch result when `stream:true`.
     if stream {
         super::ollama::reshape_openai_to_ollama_ndjson(

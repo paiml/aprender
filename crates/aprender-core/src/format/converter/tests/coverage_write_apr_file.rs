@@ -474,6 +474,18 @@
             "Attention weight should be Q4K when --quantize q4k is requested, got {:?}",
             q_proj_entry.dtype
         );
+
+        // #9749: embeddings stay F32 (not row-padded Q4K), while untied lm_head stays Q4K.
+        let embed_entry = reader
+            .get_tensor("model.embed_tokens.weight")
+            .expect("embed_tokens tensor should exist");
+        assert_eq!(embed_entry.dtype, crate::format::v2::TensorDType::F32);
+        assert!(is_embedding_tensor("model.embed_tokens.weight"));
+        assert!(!is_embedding_tensor("lm_head.weight"));
+        assert!(!is_embedding_tensor("output.weight"));
+        if let Some(lm_head) = reader.get_tensor("lm_head.weight") {
+            assert_eq!(lm_head.dtype, crate::format::v2::TensorDType::Q4K);
+        }
     }
 
     // ------------------------------------------------------------------------
