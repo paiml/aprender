@@ -955,6 +955,15 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: anything about the quality of the numbers on other inputs, and the step from words to
   floats.
 
+**`ProvableContracts.Theorems.Quantization.GgmlTypeIds`** (`contracts/ggml-type-v1.yaml`)
+- Proved: the removed ids are exactly those below 43 that are no type, and are reported by name, while
+  ids from 43 on are unknown; the names and sizes of the replaced enums are unchanged.
+- Code: `GgmlType` and `TRAITS` in `crates/aprender-quant/src/ggml_type.rs`.
+- Test: `falsify_ggmlt_003_ids_names_and_sizes`, which also compares the table of the model with
+  `TRAITS`.
+- Not proved: that the table is the one of upstream ggml, read at the pinned commit. Three more tests
+  compare it with the extracted file, and that file with the pin.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

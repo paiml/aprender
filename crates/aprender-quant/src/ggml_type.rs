@@ -804,3 +804,7 @@ fn verify_ggml_type_id_space() {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "ggml_type_tests.rs"]
+mod tests;

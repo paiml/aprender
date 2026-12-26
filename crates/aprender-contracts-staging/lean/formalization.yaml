@@ -560,3 +560,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-rand/src/tests.rs::falsify_rand_counter_philox_known_answers
       evidence: FALSIFY-RANDCTR-001 (contracts/rand-counter-v1.yaml), the published known answers of Philox (Threefry, the counters and the bit flips have falsify_rand_counter_threefry_known_answers, falsify_rand_counter_is_a_function_of_key_and_counter and falsify_rand_counter_one_bit_changes_about_half_the_output in the same file)
+  - module: ProvableContracts/Theorems/Quantization/GgmlTypeIds.lean
+    model_of: trueno_quant::GgmlType
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-quant/src/ggml_type_tests.rs::falsify_ggmlt_003_ids_names_and_sizes
+      evidence: FT-GGMLT-006 (contracts/ggml-type-v1.yaml), ids, names and sizes of the code, and the table of the Lean file against TRAITS row by row
