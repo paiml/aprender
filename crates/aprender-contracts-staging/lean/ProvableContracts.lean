@@ -158,3 +158,4 @@ import ProvableContracts.Theorems.Refinement.TiedEmbeddingF32
 import ProvableContracts.Theorems.Refinement.TiedRawF16
 import ProvableContracts.Theorems.Refinement.TiedEmbeddingGguf
 import ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor
+import ProvableContracts.Theorems.Inference.Wasm32InferenceParity
