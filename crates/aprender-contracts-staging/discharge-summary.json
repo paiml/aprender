@@ -1,5 +1,5 @@
 {
-  "tree_sha": "ee6291b3ad615a1c15ea7ae87cfe20330b9eba91",
+  "tree_sha": "378c8589d4dc3cb18cd136c723cf4e16e6060218",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "548/548",
+  "challenges_closed": "565/565",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "59a8cec428758f127448795b6e8213a19469b711a6dc4c4e475c8dc9f91b977f",
+      "blake3": "2ce0fd988d12d31ac2d65e425b5950cdd992b8470255253e62823e764322e6b7",
       "theorems": []
     },
     {
@@ -941,6 +941,28 @@
         "ProvableContracts.Theorems.Inference.ServeStreamToolCalls.no_text_lost_without_calls",
         "ProvableContracts.Theorems.Inference.ServeStreamToolCalls.holdback_bounded",
         "ProvableContracts.Theorems.Inference.ServeStreamToolCalls.no_tools_or_none_passthrough"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/ShardedGgufMerge.lean",
+      "blake3": "484ab106e66b0064bce30ee121a06a48824b73918354f1660a62b91f67e0515c",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_align32_props",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_firstDup_none_iff_nodup",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_computeOffsets_aligned",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_computeOffsets_monotonic",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_maxPartBytes_le_total",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_partBytes_le_max",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_foldl_stream_peak",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_foldl_stream_tensors",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_runStream_props",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_mergeShards_ok",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_too_few_parts_rejected",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_tensors_unioned_bytes_preserved",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_lossless_nonwhitelisted_metadata",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_duplicate_tensor_rejected",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_merged_loader_accepts",
+        "ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_bounded_memory"
       ]
     },
     {
@@ -2105,6 +2127,24 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Training/NormBackwardGradflow.lean",
+      "blake3": "029e19c624cdbc52f09d4c46e2caec1889911604c6258c7eb4fc9934ae93f711",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_update_deriv",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_sum_centered",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_stdVar_add_pos",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_affine_gamma_deriv",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_scalar_affine_deriv",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_stdNorm_input_deriv",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_rmsNorm_input_deriv",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_layernorm_backward",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_rmsnorm_backward",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_batchnorm1d_backward",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_groupnorm_backward",
+        "ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_gradcheck_non_tautological"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Training/PlateauScheduler.lean",
       "blake3": "0b2c19e6d48cc6aaf5a5592afa379272fcf6005f4846ad6db96e0ca52143e9c5",
       "theorems": [
@@ -2120,6 +2160,22 @@
         "ProvableContracts.Training.PlateauScheduler.epoch_after_patience_reduces_lr",
         "ProvableContracts.Training.PlateauScheduler.improvement_never_reduces_lr",
         "ProvableContracts.Training.PlateauScheduler.plain_steps_change_no_rate"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/PoolFlattenEmbeddingGradflow.lean",
+      "blake3": "96b5ce012bc3336e4afbf67670661d92d02c401f6174ef16100510362828c84f",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.scatter_vjp",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.sup'_pert_eq",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.sup'_central_diff_vjp",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.flatten_backward_vjp",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.maxpool1d_backward_vjp",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.maxpool2d_backward_vjp",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.avgpool2d_backward_vjp",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.globalavgpool2d_backward_vjp",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.pfebg_embedding_backward_scatter_add",
+        "ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.gradcheck_central_diff_and_additive_witness"
       ]
     },
     {
