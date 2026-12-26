@@ -57,15 +57,16 @@ glibc_exceeds_max() {
 
 smoke() {
     local TAG=$1 T=$2 HOST=$3 D API rel f aid v COMMIT floor uuid BIN apr
+    command -v jq > /dev/null || bad "jq is required"
     D="$RUNNER_TEMP/apr-cuda-smoke"; rm -rf "${D:?}"; mkdir -p "$D"; cd "$D"
     API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
     # by listing, not releases/tags/: an rc is a DRAFT until every fleet host runs it (#4327),
     # and releases/tags/ never returns a draft
     rel=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/releases?per_page=100" \
-        | python3 -c 'import json,sys; t=sys.argv[1]; print(json.dumps(next(r for r in json.load(sys.stdin) if r["tag_name"]==t)))' "$TAG") \
+        | jq -ce --arg t "$TAG" 'first(.[] | select(.tag_name == $t))') \
         || bad "could not read release $TAG"
     for f in "apr-${TAG}-${T}-cuda.tar.gz" "apr-${TAG}-${T}-cuda.tar.gz.sha256"; do
-        aid=$(printf '%s' "$rel" | python3 -c 'import json,sys; n=sys.argv[1]; print(next(a["id"] for a in json.load(sys.stdin)["assets"] if a["name"]==n))' "$f") \
+        aid=$(printf '%s' "$rel" | jq -re --arg n "$f" 'first(.assets[] | select(.name == $n)).id') \
             || bad "release $TAG does not carry $f"
         curl -sSfL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" -o "$f" "$API/releases/assets/$aid" \
             || bad "could not download $f"
@@ -81,7 +82,7 @@ smoke() {
     v=${v%%$'\n'*}; echo "$v"
     # #4275: X.Y.Z whole (an rc tag's -rc.N stripped) AND the asset's sha is the tag's commit
     COMMIT=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/commits/$TAG" \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])') || bad "could not read the commit of $TAG"
+        | jq -re '.sha | strings') || bad "could not read the commit of $TAG"
     bash "$HERE/asset_version_check.sh" "$TAG" "$COMMIT" "$v" || bad "asset reports '$v', which does not belong to $TAG ($COMMIT)"
     [ "$(grep -ac 'libcuda.so' "$BIN" || true)" -ge 1 ] || bad "downloaded asset is not a CUDA build"
     floor=$(objdump -T "$BIN" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1) || bad "objdump reads no GLIBC version from the asset"
@@ -121,19 +122,6 @@ esac
 EOF
     printf '#!/usr/bin/env bash\nif [ "$BREAK" = nofloor ]; then exit 1; fi\necho "0 DF *UND* 0 (GLIBC_2.2.5) x"\nif [ -n "$FLOOR" ]; then echo "0 DF *UND* 0 ($FLOOR) y"; fi\n' > "$t/bin/objdump"
     printf '#!/usr/bin/env bash\ncase "$1" in -L) echo "GPU 0: stub"; if [ "$BREAK" = smi ]; then exit 9; fi ;; *) if [ -n "$UUID" ]; then echo "$UUID"; fi; if [ "$BREAK" = uuid ]; then exit 9; fi ;; esac\n' > "$t/bin/nvidia-smi"
-    # The image CI runs this in has jq and no python3. The release runners have python3, so there and
-    # on a workstation the real one answers; here jq gives the same three reads.
-    if ! command -v python3 > /dev/null 2>&1; then
-        cat > "$t/bin/python3" <<'EOF'
-#!/usr/bin/env bash
-case "$2" in
-    *'r["tag_name"]==t'*) jq -ce --arg t "$3" 'first(.[] | select(.tag_name == $t))' ;;
-    *'a["name"]==n'*) jq -re --arg n "$3" 'first(.assets[] | select(.name == $n)).id' ;;
-    *'["sha"]'*) jq -re .sha ;;
-    *) echo "python3 stub: unexpected $2" >&2; exit 2 ;;
-esac
-EOF
-    fi
     chmod +x "$t/bin/"*
 
     # row NAME WANT_RC PATTERN [VAR=VALUE…]: TAG, TOP (the archive's directory label), LINE (what apr
