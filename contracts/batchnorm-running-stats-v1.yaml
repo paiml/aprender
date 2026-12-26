@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-21'
   author: PAIML Engineering
   registry: true
@@ -29,7 +29,7 @@ metadata:
   - 'crates/aprender-contracts/src/kernels/batchnorm.rs — reference EMA update'
 
 name: batchnorm-running-stats
-version: 1.0.0
+version: 1.0.1
 scope: crates/aprender-core/src/nn/normalization/ — BatchNorm1d running-statistics buffers
 
 description: |
@@ -68,26 +68,41 @@ equations:
 proof_obligations:
 - id: BRS-INV-001
   type: invariant
-  property: Training forward updates running_mean toward the batch mean
-  formal: |
-    For a BatchNorm1d with momentum m and a fixed batch with per-feature mean
-    mu_c != 0: after K >= 1 training-mode forwards, running_mean_c equals
-    mu_c * (1 - (1-m)^K), which is strictly between the init value 0 and mu_c.
-    In particular running_mean_c is NOT 0 (the buggy fixed point).
-  tolerance: 1.0e-04
+  property: "Training forward updates running_mean toward the batch mean: after K >= 1 training passes over a batch with mean mu_c != 0 it is mu_c * (1 - (1-m)^K), strictly between 0 and mu_c, over the reals for m in (0, 1)"
   applies_to: all
+  lean_theorem: ProvableContracts.BatchNorm.RunningBuffers.running_mean_closed_form
+  lean:
+    theorem: BatchNorm.RunningBuffers.running_mean_closed_form
+    module: ProvableContracts.Theorems.BatchNorm.RunningBuffers
+    status: proved
+    notes: >-
+      BRS-BND-005 covers f32, where the running mean of many passes can reach the batch mean.
 - id: BRS-INV-002
   type: invariant
-  property: Training forward updates running_var off its init
-  formal: |
-    For a fixed batch with non-zero per-feature variance and N > 1: after one or
-    more training-mode forwards, running_var_c differs from its init value 1.0.
+  property: "Training forward moves running_var toward the unbiased batch variance v: after K >= 1 training passes over a batch with N > 1 it is 1 + (v - 1) * (1 - (1-m)^K), so it differs from its init value 1 exactly if v != 1"
   applies_to: all
+  lean_theorem: ProvableContracts.BatchNorm.RunningBuffers.running_var_closed_form
+  lean:
+    theorem: BatchNorm.RunningBuffers.running_var_closed_form
+    module: ProvableContracts.Theorems.BatchNorm.RunningBuffers
+    status: proved
+    notes: >-
+      Over the reals, for m in (0, 1); a batch of equal values has v = 0 and moves it too.
+      BRS-BND-006 covers f32.
 - id: BRS-BND-003
   type: bound
   property: Running variance stays non-negative
   formal: running_var_c >= 0 after any number of EMA updates when batch_var >= 0
   applies_to: all
+  lean_theorem: ProvableContracts.BatchNorm.RunningBuffers.running_var_never_negative
+  lean:
+    theorem: BatchNorm.RunningBuffers.running_var_never_negative
+    module: ProvableContracts.Theorems.BatchNorm.RunningBuffers
+    status: proved
+    notes: >-
+      For any sequence of training and eval passes over batches of any size, and m in [0, 1]. The
+      code does not check m: a momentum above 1 can give a negative variance. In f32 sums and
+      products of numbers that are not negative are not negative.
 - id: BRS-EQ-004
   type: equivalence
   property: Eval mode freezes and uses running stats
@@ -95,6 +110,35 @@ proof_obligations:
     In eval mode BatchNorm1d normalizes with the current running_mean/running_var
     and does not modify them; output uses running stats, not batch statistics.
   applies_to: all
+  lean_theorem: ProvableContracts.BatchNorm.RunningBuffers.eval_uses_and_keeps_buffers
+  lean:
+    theorem: BatchNorm.RunningBuffers.eval_uses_and_keeps_buffers
+    module: ProvableContracts.Theorems.BatchNorm.RunningBuffers
+    status: proved
+    notes: >-
+      Any number of eval passes keeps the buffers, and an output depends on them and on its own
+      input value only. The code writes the buffers in training mode alone, so this holds bit for
+      bit.
+- id: BRS-BND-005
+  type: bound
+  property: "In f32, for m in {0.01, 0.1, 0.5, 0.9} and up to 100 passes over the batches of the tests, running_mean is within (8/m + N) * 2^-24 * max|x| of its closed form"
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about the rounding of f32, which the Lean model over the reals does not have.
+    test: crates/aprender-core/src/nn/normalization/tests_batchnorm_contract.rs::falsify_brs_002_running_mean_has_the_closed_form
+- id: BRS-BND-006
+  type: bound
+  property: "In f32, for the same momenta and passes, running_var is within (8/m + 16) * 2^-24 * max(v, 1) of its closed form"
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about the rounding of f32, which the Lean model over the reals does not have.
+    test: crates/aprender-core/src/nn/normalization/tests_batchnorm_contract.rs::falsify_brs_003_running_var_has_the_closed_form
 
 falsification_tests:
 - id: FALSIFY-BN-RUNSTAT-001
@@ -110,6 +154,39 @@ falsification_tests:
     inside the `if self.training` arm, per crates/aprender-contracts batchnorm.rs.
   test: cargo test -p aprender-core --lib falsify_bn_007_training_updates_running_stats
   evidence: cargo test -p aprender-core --lib falsify_bn_007_training_updates_running_stats
+
+- id: FALSIFY-BN-RUNSTAT-002
+  rule: running_mean has its closed form
+  prediction: |
+    For four momenta, six batches and 100 passes, running_mean is within
+    (8/m + N) * 2^-24 * max|x| of mu * (1 - (1-m)^K).
+  if_fails: |
+    The EMA weights are swapped, or the batch mean is wrong.
+  test: cargo test -p aprender-core --lib falsify_brs_002_running_mean_has_the_closed_form
+- id: FALSIFY-BN-RUNSTAT-003
+  rule: running_var has its closed form
+  prediction: |
+    running_var is within (8/m + 16) * 2^-24 * max(v, 1) of
+    1 + (v - 1) * (1 - (1-m)^K), and stays at 1 for the batch -1, 0, 1 with v = 1.
+  if_fails: |
+    The biased variance is used, or the update is left out.
+  test: cargo test -p aprender-core --lib falsify_brs_003_running_var_has_the_closed_form
+- id: FALSIFY-BN-RUNSTAT-004
+  rule: running_var is never negative
+  prediction: |
+    It stays >= 0 over batches of different size and scale, and a batch with one
+    value leaves it as it is.
+  if_fails: |
+    A single value gives 0/0, or the variance is taken as a difference of squares.
+  test: cargo test -p aprender-core --lib falsify_brs_004_running_var_is_never_negative
+- id: FALSIFY-BN-RUNSTAT-005
+  rule: eval mode uses and keeps the buffers
+  prediction: |
+    In eval mode the output at a value has the same bits whatever the rest of the
+    batch is, and the buffers keep their bits.
+  if_fails: |
+    Eval mode uses batch statistics, or updates the buffers.
+  test: cargo test -p aprender-core --lib falsify_brs_005_eval_uses_and_keeps_the_buffers
 
 qa_gate:
   id: F-BN-RUNSTAT-001

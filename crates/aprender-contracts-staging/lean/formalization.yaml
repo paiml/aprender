@@ -692,3 +692,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/nn/linear_tests.rs::falsify_lp_bias_878_zero_only_for_the_middle_draw
       evidence: FT-LBI-004 (contracts/linear-bias-init-v1.yaml), the zeros of the bias against the draws of the generator (the companion falsify_lp_bias_878_uniform_init checks the bound)
+  - module: ProvableContracts/Theorems/BatchNorm/RunningBuffers.lean
+    model_of: aprender::nn::BatchNorm1d::forward
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/normalization/tests_batchnorm_contract.rs::falsify_brs_002_running_mean_has_the_closed_form
+      evidence: FALSIFY-BN-RUNSTAT-002 (contracts/batchnorm-running-stats-v1.yaml), the running mean against its closed form (the companions falsify_brs_003, falsify_brs_004 and falsify_brs_005 in the same file check the variance and eval mode)

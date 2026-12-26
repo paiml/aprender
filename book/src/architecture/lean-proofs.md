@@ -1171,6 +1171,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_lp_bias_878_zero_only_for_the_middle_draw`.
 - Not proved: that the generator draws uniformly.
 
+**`ProvableContracts.Theorems.BatchNorm.RunningBuffers`** (`contracts/batchnorm-running-stats-v1.yaml`)
+- Proved: after K training passes over one batch the running mean is mu (1 - (1-m)^K) and the running
+  variance 1 + (v - 1)(1 - (1-m)^K) for the unbiased variance v, so it leaves 1 exactly if v is not 1.
+  The variance is never negative. Eval mode uses the buffers and keeps them.
+- Code: `BatchNorm1d::forward` in `crates/aprender-core/src/nn/normalization/mod.rs`.
+- Test: `falsify_brs_002_running_mean_has_the_closed_form`.
+- Not proved: float rounding, which the tests bound. The code accepts a momentum outside [0, 1].
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
