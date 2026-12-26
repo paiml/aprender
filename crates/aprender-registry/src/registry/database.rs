@@ -6,7 +6,7 @@ use crate::experiment::{ExperimentRun, RunId};
 use crate::model::{Model, ModelId, ModelStage, ModelVersion};
 use crate::recipe::{RecipeReference, RecipeVersion, TrainingRecipe};
 use crate::storage::ContentAddress;
-use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
 
 /// The registry schema. Every statement is `IF NOT EXISTS`, so it also completes a partial schema.
@@ -103,14 +103,141 @@ pub struct RegistryDb {
 impl RegistryDb {
     /// Open or create a database at the given path.
     ///
+    /// Sets a 5-second busy timeout, enables SQLite WAL mode on writable
+    /// file-backed databases, and ensures the registry schema exists.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the database cannot be opened.
+    /// Returns an error if the database cannot be opened or WAL mode is
+    /// refused on a writable file-backed database.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let conn = Connection::open(path)?;
+        let path_ref = path.as_ref();
+        let conn = Connection::open(path_ref)?;
         let db = Self { conn };
+        db.enable_wal(path_ref)?;
+        db.conn.busy_timeout(std::time::Duration::from_secs(5))?;
         db.init_schema()?;
         Ok(db)
+    }
+
+    /// Open an existing database strictly read-only without modifying its
+    /// journal mode or schema.
+    ///
+    /// Safe for inspecting pre-WAL `VACUUM INTO` snapshots (including inside
+    /// read-only `0555` directories) without mutating the file header or
+    /// creating `-wal`/`-shm` sidecars.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database does not exist or cannot be opened
+    /// read-only.
+    pub fn open_read_only<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self { conn })
+    }
+
+    /// Validate that `PRAGMA journal_mode = WAL` actually took effect.
+    fn validate_wal_mode(mode: &str) -> Result<()> {
+        if mode.eq_ignore_ascii_case("wal") {
+            Ok(())
+        } else {
+            Err(PachaError::Validation(format!(
+                "SQLite refused WAL journal mode (effective mode: {mode})"
+            )))
+        }
+    }
+
+    /// Return true if a SQLite error is a transient busy/locked contention error.
+    fn is_busy_err(err: &rusqlite::Error) -> bool {
+        matches!(
+            err,
+            rusqlite::Error::SqliteFailure(e, _)
+                if matches!(
+                    e.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                )
+        )
+    }
+
+    /// Return true when the connection is already in WAL journal mode.
+    fn is_wal_mode(&self) -> std::result::Result<bool, rusqlite::Error> {
+        let mode: String = self.conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        Ok(mode.eq_ignore_ascii_case("wal"))
+    }
+
+    /// Handle a transient busy/locked error during `PRAGMA journal_mode = WAL`.
+    /// Always checks `is_wal_mode()` (even on the final attempt) so a racing opener
+    /// that completed WAL migration succeeds; treats transient busy from `is_wal_mode()`
+    /// as retryable while budget remains.
+    fn handle_wal_busy(&self, orig_err: rusqlite::Error, can_retry: bool) -> Result<bool> {
+        match self.is_wal_mode() {
+            Ok(true) => Ok(true),
+            Ok(false) if can_retry => Ok(false),
+            Err(ref e) if can_retry && Self::is_busy_err(e) => Ok(false),
+            Ok(false) => Err(orig_err.into()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Execute one attempt of `PRAGMA journal_mode = WAL`.
+    /// Returns `Ok(true)` when WAL is active (or file is read-only), `Ok(false)` to retry.
+    fn try_enable_wal_once(&self, can_retry: bool) -> Result<bool> {
+        match self.conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(new_mode) => Self::validate_wal_mode(&new_mode).map(|()| true),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::ReadOnly =>
+            {
+                Ok(true)
+            }
+            Err(err) if Self::is_busy_err(&err) => self.handle_wal_busy(err, can_retry),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Enable SQLite write-ahead logging (WAL) within a 5-second wall-clock budget.
+    fn enable_wal(&self, path: &Path) -> Result<()> {
+        self.enable_wal_with_budget(path, std::time::Duration::from_secs(5))
+    }
+
+    /// Enable SQLite write-ahead logging (WAL) so point-in-time `VACUUM INTO`
+    /// snapshots and concurrent writers never block each other.
+    ///
+    /// Checks the current journal mode first (read-only) so reopening an
+    /// already-WAL database takes no write lock. On concurrent first-open
+    /// races (`DatabaseBusy`/`DatabaseLocked`), retries with a short per-step
+    /// SQLite busy timeout bounded by a single wall-clock `budget` (no timeout
+    /// amplification). Read-only pre-WAL files (such as `0444` snapshots)
+    /// cannot update the database header and are left readable in their
+    /// existing journal mode.
+    fn enable_wal_with_budget(&self, path: &Path, budget: std::time::Duration) -> Result<()> {
+        if path.as_os_str().is_empty() {
+            return Ok(());
+        }
+
+        let step_timeout = budget.min(std::time::Duration::from_millis(50));
+        self.conn.busy_timeout(step_timeout)?;
+        let deadline = std::time::Instant::now() + budget;
+
+        match self.conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") || mode.eq_ignore_ascii_case("memory") => {
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(err) if Self::is_busy_err(&err) => {}
+            Err(err) => return Err(err.into()),
+        }
+
+        loop {
+            let can_retry = std::time::Instant::now() < deadline;
+            if self.try_enable_wal_once(can_retry)? {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// HELIX-IDEA-007 — atomic point-in-time snapshot via SQLite
@@ -144,10 +271,13 @@ impl RegistryDb {
 
     /// Initialize the database schema.
     ///
-    /// A registry that already has every object is left alone: opening it only reads, so it takes no
-    /// write lock and works on a read-only file. Otherwise the whole DDL runs in ONE transaction. As
-    /// 13 auto-commit statements it cost 13 journal cycles (52 `fdatasync` calls, about 4 s on a slow
-    /// disk), and a crash part way through left a half-made schema on disk.
+    /// An already-WAL registry that already has every object is left alone:
+    /// opening it only reads, so it takes no write lock (pre-WAL writable DBs
+    /// take a one-time write lock in [`Self::enable_wal`] to migrate to WAL;
+    /// use [`Self::open_read_only`] to inspect snapshots without mutating them).
+    /// Otherwise the whole DDL runs in ONE transaction. As 13 auto-commit
+    /// statements it cost 13 journal cycles (52 `fdatasync` calls, about 4 s on
+    /// a slow disk), and a crash part way through left a half-made schema on disk.
     fn init_schema(&self) -> Result<()> {
         if self.schema_is_complete()? {
             return Ok(());
@@ -804,5 +934,233 @@ mod tests {
 
         let retrieved = db.get_recipe("test-recipe", &RecipeVersion::new(1, 0, 0)).unwrap();
         assert_eq!(retrieved.id, recipe.id);
+    }
+
+    fn make_test_model(name: &str) -> Model {
+        Model {
+            id: ModelId::new(),
+            name: name.to_string(),
+            version: ModelVersion::new(1, 0, 0),
+            content_address: ContentAddress::from_bytes(name.as_bytes()),
+            card: ModelCard::new(name),
+            stage: ModelStage::Development,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    /// Opening a file-backed registry enables WAL mode so readers (`VACUUM INTO`)
+    /// and concurrent writers do not mutually block.
+    #[test]
+    fn open_enables_wal_journal_mode() {
+        let (_dir, db) = setup();
+        let mode: String = db
+            .conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .expect("query journal_mode");
+        assert_eq!(mode.to_lowercase(), "wal");
+    }
+
+    /// `validate_wal_mode` accepts WAL (case-insensitively) and rejects silent
+    /// fallbacks to non-WAL modes.
+    #[test]
+    fn validate_wal_mode_rejects_non_wal_fallback() {
+        assert!(RegistryDb::validate_wal_mode("wal").is_ok());
+        assert!(RegistryDb::validate_wal_mode("WAL").is_ok());
+        assert!(RegistryDb::validate_wal_mode("delete").is_err());
+        assert!(RegistryDb::validate_wal_mode("off").is_err());
+    }
+
+    /// `enable_wal_with_budget` must honor its wall-clock budget under an
+    /// active `SHARED` lock on a pre-WAL database (no 20x busy_timeout
+    /// amplification).
+    #[test]
+    fn enable_wal_respects_wall_clock_budget_under_shared_lock() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("prewal.db");
+
+        {
+            let setup_conn = Connection::open(&db_path).unwrap();
+            let mode: String =
+                setup_conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0)).unwrap();
+            assert_eq!(mode.to_lowercase(), "delete");
+            setup_conn.execute_batch("CREATE TABLE seed (x INTEGER)").unwrap();
+        }
+
+        let reader = Connection::open(&db_path).unwrap();
+        reader.execute_batch("BEGIN DEFERRED").unwrap();
+        let _: i64 = reader.query_row("SELECT COUNT(*) FROM seed", [], |r| r.get(0)).unwrap();
+
+        let opener = RegistryDb { conn: Connection::open(&db_path).unwrap() };
+        let start = std::time::Instant::now();
+        let res = opener.enable_wal_with_budget(&db_path, std::time::Duration::from_millis(150));
+        let elapsed = start.elapsed();
+
+        assert!(
+            matches!(res, Err(PachaError::Database(_))),
+            "expected DatabaseBusy error under active SHARED lock, got: {res:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "enable_wal exceeded wall-clock budget (elapsed: {elapsed:?})"
+        );
+        reader.execute_batch("COMMIT").unwrap();
+    }
+
+    /// With `busy_timeout(0)` on both connections (no retry masking), an active
+    /// `BEGIN EXCLUSIVE` write transaction does not block `vacuum_into` (fails
+    /// in `DELETE` mode), and an active read snapshot does not block concurrent
+    /// `insert_model`. Inspecting the snapshot via `open_read_only` does not
+    /// mutate it to WAL.
+    #[test]
+    fn snapshot_and_concurrent_writers_do_not_block_each_other() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("registry.db");
+        let writer = RegistryDb::open(&db_path).unwrap();
+        let reader = RegistryDb::open(&db_path).unwrap();
+
+        writer.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        reader.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+        writer.insert_model(&make_test_model("committed-0")).unwrap();
+
+        // Active BEGIN EXCLUSIVE write transaction holds EXCLUSIVE in DELETE mode
+        // (blocking VACUUM INTO with SQLITE_BUSY), but only WAL_WRITE_LOCK in WAL
+        // mode so VACUUM INTO must still succeed immediately with busy_timeout(0).
+        writer.conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        writer.insert_model(&make_test_model("uncommitted-1")).unwrap();
+
+        let snap_dir = TempDir::new().unwrap();
+        let snap_path = snap_dir.path().join("snapshot.db");
+        reader.vacuum_into(&snap_path).expect("VACUUM INTO must not block on an active WAL writer");
+
+        assert!(snap_path.is_file(), "snapshot file must exist");
+        let snap = RegistryDb::open_read_only(&snap_path).unwrap();
+        assert_eq!(
+            snap.count_models().unwrap(),
+            1,
+            "snapshot must capture committed state before uncommitted write"
+        );
+        let snap_mode: String =
+            snap.conn.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+        assert_eq!(
+            snap_mode.to_lowercase(),
+            "delete",
+            "open_read_only must not mutate a VACUUM INTO snapshot to WAL"
+        );
+        assert!(
+            !snap_dir.path().join("snapshot.db-wal").exists()
+                && !snap_dir.path().join("snapshot.db-shm").exists(),
+            "open_read_only must leave VACUUM INTO snapshot self-contained without sidecars"
+        );
+        drop(snap);
+
+        writer.conn.execute_batch("COMMIT").unwrap();
+
+        // Active read snapshot must not block concurrent writers.
+        reader.conn.execute_batch("BEGIN DEFERRED").unwrap();
+        assert_eq!(reader.count_models().unwrap(), 2);
+        writer
+            .insert_model(&make_test_model("concurrent-2"))
+            .expect("concurrent writer must not block on active WAL read snapshot");
+        reader.conn.execute_batch("COMMIT").unwrap();
+        assert_eq!(reader.count_models().unwrap(), 3);
+    }
+
+    /// Concurrent `RegistryDb::open` calls racing on a brand-new path and on a
+    /// pre-WAL (`DELETE`-mode) database must all succeed and converge on WAL.
+    #[test]
+    fn concurrent_open_on_new_and_pre_wal_db_succeeds() {
+        use std::sync::{Arc, Barrier};
+
+        for pre_wal in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let db_path = dir.path().join("concurrent.db");
+            if pre_wal {
+                let conn = Connection::open(&db_path).unwrap();
+                let mode: String =
+                    conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0)).unwrap();
+                assert_eq!(mode.to_lowercase(), "delete");
+                conn.execute_batch("CREATE TABLE seed (x INTEGER)").unwrap();
+            }
+
+            let threads = 8;
+            let barrier = Arc::new(Barrier::new(threads));
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    let p = db_path.clone();
+                    let b = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        b.wait();
+                        let db = RegistryDb::open(&p).expect("concurrent open must succeed");
+                        let mode: String =
+                            db.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+                        assert_eq!(mode.to_lowercase(), "wal");
+                    })
+                })
+                .collect();
+            for h in handles {
+                h.join().expect("thread must not panic");
+            }
+        }
+    }
+
+    /// Opening a read-only (`0444`) pre-WAL snapshot inside a read-only (`0555`)
+    /// directory succeeds via both `open_read_only` (including under uid 0) and
+    /// `open` without mutating the snapshot to WAL.
+    #[cfg(unix)]
+    #[test]
+    fn opening_readonly_snapshot_succeeds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct PermRestore {
+            dir: std::path::PathBuf,
+            file: std::path::PathBuf,
+        }
+        impl Drop for PermRestore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o755));
+                let _ =
+                    std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o644));
+            }
+        }
+
+        let (_dir, db) = setup();
+        db.insert_model(&make_test_model("snap-model")).unwrap();
+
+        let snap_dir = TempDir::new().unwrap();
+        let snap_path = snap_dir.path().join("readonly.db");
+        db.vacuum_into(&snap_path).unwrap();
+
+        let _guard = PermRestore { dir: snap_dir.path().to_path_buf(), file: snap_path.clone() };
+        std::fs::set_permissions(&snap_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(snap_dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        // open_read_only works unconditionally (even as uid 0) and never mutates journal_mode.
+        let ro = RegistryDb::open_read_only(&snap_path)
+            .expect("open_read_only on 0444 snapshot in 0555 dir must succeed");
+        assert_eq!(ro.count_models().unwrap(), 1);
+        let ro_mode: String = ro.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(ro_mode.to_lowercase(), "delete");
+        assert!(
+            !snap_dir.path().join("readonly.db-wal").exists()
+                && !snap_dir.path().join("readonly.db-shm").exists()
+        );
+        drop(ro);
+
+        // open() also succeeds on 0444 in 0555 dir; when non-root, prove ReadOnly fallback fired.
+        let is_non_root = std::fs::OpenOptions::new().write(true).open(&snap_path).is_err();
+        let snap =
+            RegistryDb::open(&snap_path).expect("opening a 0444 snapshot in 0555 dir must succeed");
+        assert_eq!(snap.count_models().unwrap(), 1);
+        if is_non_root {
+            let mode: String =
+                snap.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+            assert_eq!(
+                mode.to_lowercase(),
+                "delete",
+                "non-root open on 0444 snapshot must hit ReadOnly fallback and stay in delete mode"
+            );
+        }
     }
 }
