@@ -946,6 +946,15 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `test_dequantize_q3_k_golden_values`.
 - Not proved: that every other block decodes as in ggml, and what happens when sizes overflow.
 
+**`ProvableContracts.Theorems.Rand.CounterGenerators`** (`contracts/rand-counter-v1.yaml`)
+- Proved: Philox 4x32-10 and Threefry 4x64-20 give their published known answers; call number t of a
+  generator with state gives the output at its first counter plus t; on the input of the test, each
+  of the 704 bit flips changes between a third and two thirds of the output bits.
+- Code: `crates/aprender-rand/src/philox.rs` and `crates/aprender-rand/src/threefry.rs`.
+- Test: `falsify_rand_counter_philox_known_answers`.
+- Not proved: anything about the quality of the numbers on other inputs, and the step from words to
+  floats.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

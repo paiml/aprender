@@ -29,21 +29,52 @@ proof_obligations:
   property: Philox4x32::generate_at gives the known answers of the reference implementation
   formal: 'key = 0, counter = 0 ⇒ [6627e8d5, e169c58d, bc57ac4c, 9b00dbd8]; every bit set ⇒ [408f276d, 41c83b0e, a20bc7c6, 6d5451fd]; counter = [243f6a88, 85a308d3, 13198a2e, 03707344], key = [a4093822, 299f31d0] ⇒ [d16cfe09, 94fdcceb, 5001e420, 24126ea1]'
   applies_to: philox_round
+  lean_theorem: ProvableContracts.Rand.CounterGenerators.philox_known_answers
+  lean:
+    theorem: Rand.CounterGenerators.philox_known_answers
+    module: ProvableContracts.Theorems.Rand.CounterGenerators
+    status: proved
+    notes: >-
+      Computed by the Lean kernel on whole numbers, for the ten rounds as the code runs them.
 - id: RANDCTR-INV-002
   type: invariant
   property: Threefry4x64::generate_at gives the known answers of the reference implementation
   formal: 'key = 0, counter = 0 ⇒ [09218ebde6c85537, 55941f5266d86105, 4bd25e16282434dc, ee29ec846bd2e40b]; every bit set ⇒ [29c24097942bba1b, 0371bbfb0f6f4e11, 3c231ffa33f83a1c, cd29113fde32d168]'
   applies_to: threefry_mix
+  lean_theorem: ProvableContracts.Rand.CounterGenerators.threefry_known_answers
+  lean:
+    theorem: Rand.CounterGenerators.threefry_known_answers
+    module: ProvableContracts.Theorems.Rand.CounterGenerators
+    status: proved
+    notes: >-
+      Computed by the Lean kernel on whole numbers, for the twenty rounds as the code runs them.
 - id: RANDCTR-INV-003
   type: invariant
   property: generate_at is a function of its key and counter alone. A generator with state gives generate_at of its key and its counter, and then adds one to the counter, carrying from word 0 upward
   formal: 'g = with_key_counter(k, c) ⇒ the first output of g = generate_at(k, c) and the second = generate_at(k, c + 1), with c read as one number whose lowest word is c[0]'
   applies_to: philox_round
+  lean_theorem: ProvableContracts.Rand.CounterGenerators.stateful_generator_walks_the_counters
+  lean:
+    theorem: Rand.CounterGenerators.stateful_generator_walks_the_counters
+    module: ProvableContracts.Theorems.Rand.CounterGenerators
+    status: proved
+    notes: >-
+      For both generators and every call, not only the first two. After the largest counter comes
+      zero. That generate_at depends on nothing else is part of the model: it is a function of two
+      arguments, as in Rust, where it takes no self and reads no global.
 - id: RANDCTR-INV-004
   type: invariant
   property: A flip of any one bit of the counter or of the key changes between a third and two thirds of the output bits, on the tested input
   formal: 'for each of the 192 input bits of Philox, 43 <= changed <= 85 of 128; for each of the 512 input bits of Threefry, 85 <= changed <= 171 of 256'
   applies_to: threefry_mix
+  lean_theorem: ProvableContracts.Rand.CounterGenerators.one_bit_changes_about_half
+  lean:
+    theorem: Rand.CounterGenerators.one_bit_changes_about_half
+    module: ProvableContracts.Theorems.Rand.CounterGenerators
+    status: proved
+    notes: >-
+      On the input of the test, as the property says, for all 704 flips. Computed by the Lean
+      kernel. It says nothing about other inputs.
 falsification_tests:
 - id: FALSIFY-RANDCTR-001
   description: 'RANDCTR-INV-001: Philox known answers'
