@@ -15,8 +15,16 @@
 ///
 /// # Returns
 /// 0.0 if there are no relevant documents or k is 0.
+///
+/// # Panics
+/// Panics if a score is negative or not finite, at any place in the list: the result would not be in
+/// [0, 1].
 pub fn ndcg_at_k(relevance_scores: &[f64], k: usize) -> f64 {
     contract_pre_ndcg_at_k!();
+    assert!(
+        relevance_scores.iter().all(|r| r.is_finite() && *r >= 0.0),
+        "relevance scores must be finite and not negative"
+    );
     if k == 0 || relevance_scores.is_empty() {
         return 0.0;
     }

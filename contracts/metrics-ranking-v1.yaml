@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.1
+  version: 1.0.2
   created: '2026-02-19'
   author: PAIML Engineering
   description: Ranking metrics -- Hit@K, Reciprocal Rank, MRR, and NDCG@K
@@ -61,9 +61,9 @@ proof_obligations:
     module: ProvableContracts.Theorems.Metrics.RankingScores
     status: proved
     notes: >-
-      Over the reals. The condition on the relevance is needed: ndcg_at_k(&[-1.0, 1.0], 2) is about
-      -1, and the code does not refuse it. f32 can lift NDCG a little above 1; RANK-BND-005 bounds
-      by how much.
+      Over the reals. The condition on the relevance is needed: for [-1, 1] and k = 2 the formula
+      gives about -1. ndcg_at_k panics for a relevance that is negative or not finite. f32 can lift
+      NDCG a little above 1; RANK-BND-005 bounds by how much.
 - id: RANK-INV-002
   type: invariant
   property: NDCG perfect ranking
@@ -112,6 +112,19 @@ proof_obligations:
     reason: >-
       The promise is about the rounding of f32, which the Lean model over the reals does not have.
     test: crates/aprender-core/src/metrics/tests_ranking_contract.rs::falsify_rank_005_ndcg_stays_in_the_unit_interval_up_to_rounding
+- id: RANK-BND-006
+  type: bound
+  property: "NDCG@k with the gain 2^rel - 1 is in [0, 1] when no relevance is negative, and equals the NDCG@k of the gains"
+  applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RankingScores.exponential_gain_in_unit
+  lean:
+    theorem: Metrics.RankingScores.exponential_gain_in_unit
+    module: ProvableContracts.Theorems.Metrics.RankingScores
+    status: proved
+    notes: >-
+      About ndcg_at_k of aprender-train (eval/generative/retrieval.rs), over the reals. It panics
+      for a relevance that is negative or not finite. In f64 the gain is infinite from a relevance
+      of 1024 on, and the result is then NaN.
 falsification_tests:
 - id: FALSIFY-RANK-001
   rule: hit@k binary
@@ -143,6 +156,16 @@ falsification_tests:
   prediction: hit@k, RR and MRR keep their bounds for seeded lists and targets, in f32 without a margin
   test: cargo test -p aprender-core --lib falsify_rank_006_hits_and_reciprocal_ranks_are_bounded
   if_fails: A rank counts from 0, or MRR divides by the wrong number of queries
+- id: FALSIFY-RANK-007
+  rule: bad relevance is refused
+  prediction: "ndcg_at_k panics for a relevance that is negative, NaN or infinite, at every place and for every k, and takes -0"
+  test: cargo test -p aprender-core --lib falsify_rank_007_bad_relevance_is_refused
+  if_fails: "The check is missing, or comes after an early return"
+- id: FALSIFY-RANK-008
+  rule: bad relevance is refused in aprender-train
+  prediction: "ndcg_at_k of the generative evaluation panics for the same relevances"
+  test: cargo test -p aprender-train --lib falsify_rank_008_bad_relevance_is_refused
+  if_fails: "The check is missing, or comes after an early return"
 enforcement:
   hit_binary:
     description: hit@k must return exactly 0 or 1

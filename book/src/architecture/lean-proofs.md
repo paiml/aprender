@@ -1119,11 +1119,12 @@ float rounding is not covered, except where an entry says that the values may be
 
 **`ProvableContracts.Theorems.Metrics.RankingScores`** (`contracts/metrics-ranking-v1.yaml`)
 - Proved: Hit@K is 0 or 1; the reciprocal rank and MRR lie in [0, 1]; NDCG@K lies in [0, 1] if no
-  relevance is negative, and is 1 for items in order of decreasing relevance with a positive one.
-- Code: `crates/aprender-core/src/metrics/ranking.rs`.
+  relevance is negative, and is 1 for items in order of decreasing relevance with a positive one. With the
+  gain 2^rel - 1 it lies in [0, 1] too.
+- Code: `crates/aprender-core/src/metrics/ranking.rs`, and `ndcg_at_k` in
+  `crates/aprender-train/src/eval/generative/retrieval.rs`.
 - Test: `falsify_rank_005_ndcg_stays_in_the_unit_interval_up_to_rounding`.
-- Not proved: float rounding, which can lift NDCG just above 1; the test bounds by how much. The code
-  accepts a negative relevance, for which NDCG can be anything.
+- Not proved: float rounding, which can lift NDCG just above 1; the test bounds by how much.
 
 **`ProvableContracts.Theorems.Training.PreferenceLoss`** (`contracts/dpo-loss-v1.yaml`)
 - Proved: the DPO loss is not negative, is log 2 at the reference policy, and falls strictly as the log

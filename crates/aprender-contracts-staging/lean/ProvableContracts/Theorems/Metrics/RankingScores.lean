@@ -177,4 +177,35 @@ theorem ndcg_of_sorted_items {r : Fin n → ℝ} (hsorted : Antitone r) (hr : �
     unfold ndcgAt
     rw [hid, if_pos (by simp [dcgAt, h])]
 
+/-! ## NDCG with the gain `2^rel - 1`
+
+`ndcg_at_k` in `crates/aprender-train/src/eval/generative/retrieval.rs` sorts by relevance and then counts
+`2^rel - 1` for an item instead of its relevance. -/
+
+/-- The gain of an item in `dcg` of `aprender-train` -/
+noncomputable def gainOf (r : Fin n → ℝ) (i : Fin n) : ℝ := (2 : ℝ) ^ r i - 1
+
+/-- `ndcg_at_k` of `aprender-train` -/
+noncomputable def ndcgExpAt (r : Fin n → ℝ) (k : ℕ) : ℝ :=
+  if dcgAt (gainOf (idealOrder r)) k = 0 then 0
+  else dcgAt (gainOf r) k / dcgAt (gainOf (idealOrder r)) k
+
+-- Status: proved
+/-- **NDCG@K with the gain `2^rel - 1` lies in `[0, 1]`** when no relevance is negative. It is the plain
+NDCG@K of the gains: sorting by relevance and sorting by gain give the same ideal list. -/
+theorem exponential_gain_in_unit (r : Fin n → ℝ) (k : ℕ) :
+    ndcgExpAt r k = ndcgAt (gainOf r) k ∧
+      ((∀ i, 0 ≤ r i) → 0 ≤ ndcgExpAt r k ∧ ndcgExpAt r k ≤ 1) := by
+  have hmono : ∀ {a b : ℝ}, a ≤ b → (2 : ℝ) ^ a - 1 ≤ 2 ^ b - 1 := fun h =>
+    sub_le_sub_right (Real.rpow_le_rpow_of_exponent_le one_le_two h) 1
+  have hideal : gainOf (idealOrder r) = idealOrder (gainOf r) := by
+    have h1 : Monotone ((OrderDual.toDual ∘ gainOf r) ∘ Tuple.sort (OrderDual.toDual ∘ r)) :=
+      fun _ _ h => hmono (idealOrder_anti r h)
+    exact Tuple.unique_monotone h1 (Tuple.monotone_sort (OrderDual.toDual ∘ gainOf r))
+  have heq : ndcgExpAt r k = ndcgAt (gainOf r) k := by rw [ndcgExpAt, ndcgAt, hideal]
+  refine ⟨heq, fun hr => ?_⟩
+  rw [heq]
+  refine (ranking_scores_in_unit (α := ℕ)).2.2.2 n (gainOf r) k fun i => ?_
+  simpa [gainOf] using hmono (hr i)
+
 end ProvableContracts.Metrics.RankingScores

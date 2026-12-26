@@ -145,6 +145,25 @@ fn falsify_rank_006_hits_and_reciprocal_ranks_are_bounded() {
     }
 }
 
+/// FALSIFY-RANK-007: relevance that is negative or not finite is refused, also past position k.
+#[test]
+fn falsify_rank_007_bad_relevance_is_refused() {
+    for bad in [-1.0_f32, -1e-40, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for place in 0..3 {
+            for k in [0, 1, 3] {
+                let mut relevance = vec![2.0, 1.0, 0.0];
+                relevance[place] = bad;
+                let got = std::panic::catch_unwind(|| ndcg_at_k(&relevance, k));
+                assert!(
+                    got.is_err(),
+                    "FALSIFIED RANK-007: {bad} at {place}, k {k}: {got:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(ndcg_at_k(&[0.0, -0.0], 2), 0.0);
+}
+
 mod rk_proptest_falsify {
     use super::*;
     use proptest::prelude::*;
