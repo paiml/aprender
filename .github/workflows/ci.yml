@@ -294,7 +294,7 @@ jobs:
             --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e USER=runner -e CARGO_HOME=/tmp/cargo \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/tmp/workspace \
-            -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
+            -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" -e RAYON_NUM_THREADS= \
             -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G \
             -e BUILD_PERF_MARKS_FILE=/bp/marks.txt -e BUILD_PERF_REPORTED_FLAG=/bp/reported \

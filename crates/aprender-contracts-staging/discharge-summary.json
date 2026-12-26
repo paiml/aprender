@@ -1,5 +1,5 @@
 {
-  "tree_sha": "58978e6238d9e71aeb12727e79a1a847ff2e8bb8",
+  "tree_sha": "6e19c7ceaad62eefefd927969a76b119c468cc24",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "527/527",
+  "challenges_closed": "531/531",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "91cde1af4305b4f07cf8c05850bb24ad8d9f30468183e2295a38096b8b9a6206",
+      "blake3": "ab08deb7ea42aafcac500688bceafbd97d69c92469378d6cbb9dc33927ff0322",
       "theorems": []
     },
     {
@@ -167,11 +167,6 @@
     {
       "path": "ProvableContracts/Defs/Transpose.lean",
       "blake3": "93e185d9d031ef6f23ea7bc2b5f9783f72eef1d214f2d3731287d2214ed16b5b",
-      "theorems": []
-    },
-    {
-      "path": "ProvableContracts/Tactics.lean",
-      "blake3": "2526ad641f2a6b3bb55c165c710de1f97f1e86adb03ddfbcfcd3ceb5658b4258",
       "theorems": []
     },
     {
@@ -427,6 +422,17 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Compute/SwigluKernel.lean",
+      "blake3": "58ced3f63608c4fdfa213332365a02f105383c234307c0efec5f2213266292eb",
+      "theorems": [
+        "ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_zero_preservation",
+        "ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_silu_zero_and_strictMono_pos",
+        "ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_fused_eq_unfused",
+        "ProvableContracts.Theorems.Compute.SwigluKernel.simd8Sum_eq_sum",
+        "ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_simd8_eq_scalar"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Conv1D/Bound.lean",
       "blake3": "92da3d34ef89e580c1c134eb6da50f3e42ae80c6e844203ca0087034bb61126e",
       "theorems": [
@@ -637,7 +643,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/FP8/Interchange.lean",
-      "blake3": "5b06308a81de0a4f6df01488129a25a47280380183e4dcc5d60d38ed8244c0db",
+      "blake3": "7a89af611dc4fd6d4bb63d1bf88e984f20a1a77ac61d35eb12f8adab2126ad97",
       "theorems": [
         "ProvableContracts.FP8.roundtrip_ulp",
         "ProvableContracts.FP8.roundtrip_e4m3",
@@ -650,7 +656,8 @@
         "ProvableContracts.FP8.sign_preservation_pos",
         "ProvableContracts.FP8.sign_preservation_neg",
         "ProvableContracts.FP8.zero_roundtrip",
-        "ProvableContracts.FP8.gridRound_mono"
+        "ProvableContracts.FP8.gridRound_mono",
+        "ProvableContracts.FP8.sign_preservation"
       ]
     },
     {
@@ -1982,6 +1989,17 @@
         "ProvableContracts.Tokenizer.SpecialTokenRegistry.checkToken_ok_iff",
         "ProvableContracts.Tokenizer.SpecialTokenRegistry.validate_accepts_iff",
         "ProvableContracts.Tokenizer.SpecialTokenRegistry.validate_examples"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/CrossEntropyKernel.lean",
+      "blake3": "118c3609d491afc68d46f337060cb222fc77c8692127fd92d2854a69d8521ea8",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.CrossEntropyKernel.log_softmax_decomposition",
+        "ProvableContracts.Theorems.Training.CrossEntropyKernel.ce_finite_bounded",
+        "ProvableContracts.Theorems.Training.CrossEntropyKernel.ce_simd_equiv_and_rounding",
+        "ProvableContracts.Theorems.Training.CrossEntropyKernel.ce_reduction_backward",
+        "ProvableContracts.Theorems.Training.CrossEntropyKernel.ce_label_smoothing"
       ]
     },
     {

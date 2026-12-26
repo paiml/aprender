@@ -211,3 +211,5 @@ import ProvableContracts.Theorems.Serving.SharedPageUpdate
 import ProvableContracts.Theorems.Serving.TensorRange
 import ProvableContracts.Theorems.Inference.ServeStreamToolCalls
 import ProvableContracts.Theorems.Compute.FftF32
+import ProvableContracts.Theorems.Training.CrossEntropyKernel
+import ProvableContracts.Theorems.Compute.SwigluKernel

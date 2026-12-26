@@ -21,7 +21,7 @@ equations:
     - x.len() > 0
     - gate.len() == x.len()
     - x.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Swiglu
+    lean_theorem: ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_zero_preservation
     postconditions:
     - result.len() == x.len()
     - result.iter().all(|v| v.is_finite())
@@ -47,27 +47,25 @@ equations:
     preconditions:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
-    lean_theorem: Theorems.Silu
+    lean_theorem: ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_silu_zero_and_strictMono_pos
 proof_obligations:
 - id: SG-INV-001
   type: invariant
   property: Zero preservation
   formal: SwiGLU(0, W, V, 0, 0) = 0
   applies_to: all
-  # Not proved: the theorem covers one gate and one value of 0; the projections by W and V are not in it.
   lean:
-    theorem: Sigmoid.swiglu_zero_preservation
-    module: ProvableContracts.Sigmoid
-    status: wip
+    theorem: ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_zero_preservation
+    module: ProvableContracts.Theorems.Compute.SwigluKernel
+    status: proved
     depends_on:
     - Sigmoid.silu_zero
-    - Sigmoid.swiglu_gate_zero
-    mathlib_imports: []
+    mathlib_imports:
+    - Mathlib.Algebra.BigOperators.Fin
     notes: >-
-      With x=0, b=c=0 both affine projections collapse to 0 (0·W=0, 0·V=0),
-      so each component is SiLU(0)·0 = 0·0 = 0. Reuses silu_zero. The stronger
-      gate-zero lemma swiglu_gate_zero proves the output component is 0 for ANY
-      value pre-activation when the gate pre-activation is 0.
+      Proved over R with full affine projections xW + b and xV + c for
+      arbitrary matrices W, V: at x = 0, b = 0, c = 0, both sums vanish
+      and SiLU(0) * 0 = 0.
 - id: SG-EQ-002
   type: equivalence
   property: Gating identity
@@ -148,33 +146,29 @@ proof_obligations:
   formal: '|fused_swiglu(x) - (silu(xW+b) * (xV+c))| < eps'
   tolerance: 1.0e-06
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_fused_eq_unfused
+    module: ProvableContracts.Theorems.Compute.SwigluKernel
+    status: proved
+    notes: Proved as exact real-arithmetic equality; f32 rounding is tested by FALSIFY-SG-002.
 - id: SG-EQ-007
   type: equivalence
   property: SIMD matches scalar within ULP
   tolerance: 8.0
   applies_to: simd
+  lean:
+    theorem: ProvableContracts.Theorems.Compute.SwigluKernel.swiglu_simd8_eq_scalar
+    module: ProvableContracts.Theorems.Compute.SwigluKernel
+    status: proved
+    notes: Proved as exact 8-lane chunk + tail real-arithmetic equality; f32 ULP parity is tested by FALSIFY-SG-004.
 verification_summary:
   total_obligations: 7
   l2_property_tested: 7
   l3_kani_proved: 3
-  l4_lean_proved: 4
-  l4_sorry_count: 1
-  l4_not_applicable: 2
+  l4_lean_proved: 7
+  l4_sorry_count: 0
+  l4_not_applicable: 0
   honest_level: L4
-  not_applicable_detail:
-  - property: Fused matches unfused
-    reason: >-
-      Floating-point reassociation/parity claim (|fused - reference| < 1e-6):
-      the fused kernel must match the composed reference within tolerance. Over
-      ℝ this is the trivial definitional identity; the obligation's real content
-      is runtime FP behaviour (implementation-parity), an empirical (b)-class
-      property with no non-trivial algebraic statement — analogous to
-      SIMD-within-ULP.
-  - property: SIMD matches scalar within ULP
-    reason: >-
-      Runtime SIMD-vs-scalar numeric equivalence within 8 ULP (applies_to simd).
-      Depends on FMA/reduction order of a concrete backend; no algebraic content
-      over ℝ. Genuine (b)-class not-applicable.
 kernel_structure:
   phases:
   - name: linear_gate
@@ -207,7 +201,7 @@ falsification_tests:
 - id: FALSIFY-SG-001
   rule: Zero preservation
   prediction: SwiGLU(0, W, V, 0, 0) = 0 for random W, V
-  test: proptest with random W, V matrices, zero x/b/c
+  test: 'cargo test -p aprender-core --lib falsify_sg_001_zero_x_preservation'
   if_fails: Bias term incorrectly initialized or fused
 - id: FALSIFY-SG-002
   rule: Fused equivalence
