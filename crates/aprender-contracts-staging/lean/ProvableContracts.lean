@@ -164,3 +164,4 @@ import ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits
 import ProvableContracts.Theorems.Clustering.KMeansAssignEquiv
 import ProvableContracts.Theorems.Mining.AprioriSingleItemSkip
 import ProvableContracts.Theorems.Quantization.GgufKQuantSize
+import ProvableContracts.Theorems.Quantization.QuantizeRoundtrip
