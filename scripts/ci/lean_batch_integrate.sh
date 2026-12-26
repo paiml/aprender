@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# Single-integrator Lean batch validator (Piece 1 of 2): validates single-commit
-# proof branches (0 Rust, fail-closed 0 sorry/admit/sorryAx in Lean, 0 binaries,
-# 0 symlinks/submodules, no .git/traversal paths, ins+del non-Lean cap, >=1
-# applicable file, no overlap) using immutable commit SHAs.
+# Single-integrator Lean batch assembler: validates single-commit proof branches
+# (0 Rust, fail-closed 0 sorry/admit/sorryAx in Lean, 0 binaries, 0 symlinks/
+# submodules, no .git/traversal paths, ins+del non-Lean cap, >=1 applicable
+# file, no overlap) using immutable commit SHAs, applies cleanly with global
+# EXIT-trap rollback to ORIG_HEAD, and syncs ProvableContracts.lean imports.
 set -euo pipefail
 die() { printf 'lean_batch_integrate: error: %s\n' "$*" >&2; exit 1; }
 
+_ROLLBACK_WT=""
+_ROLLBACK_ORIG=""
 _CLEANUP_FILES=()
 cleanup() {
-  local f files=("${_CLEANUP_FILES[@]}")
-  _CLEANUP_FILES=()
+  local f rb_wt="${_ROLLBACK_WT:-}" rb_orig="${_ROLLBACK_ORIG:-}"
+  local files=("${_CLEANUP_FILES[@]}")
+  _ROLLBACK_WT=""; _ROLLBACK_ORIG=""; _CLEANUP_FILES=()
   for f in "${files[@]}"; do [ -n "$f" ] && rm -f -- "$f"; done
+  if [ -n "$rb_wt" ] && [ -n "$rb_orig" ]; then
+    git -C "$rb_wt" reset -q --hard "$rb_orig" >/dev/null 2>&1 || true
+    git -C "$rb_wt" clean -fdq >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -29,6 +37,19 @@ check_no_sorry_token() {
   # exits 0 when clean, 1 when sorry/admit/sorryAx appears anywhere in Lean files
   # so pipe failures under set -o pipefail also fail closed under `if ! ...`.
   awk '/(^|[^A-Za-z0-9_])(sorry|admit|sorryAx)([^A-Za-z0-9_]|$)/ { f=1 } END { exit (f ? 1 : 0) }'
+}
+
+assert_no_symlink_components() {
+  local wt="$1" path="$2" rem="$2" cur="$1" comp
+  while [ -n "$rem" ]; do
+    case "$rem" in
+      */*) comp="${rem%%/*}"; rem="${rem#*/}" ;;
+      *) comp="$rem"; rem="" ;;
+    esac
+    [ -n "$comp" ] || continue
+    cur="$cur/$comp"
+    [ ! -L "$cur" ] || die "refusing to traverse or overwrite symlink in path: $path"
+  done
 }
 
 validate_branch() {
@@ -69,13 +90,100 @@ validate_branch() {
   [ "$nl" -le "$max_nl" ] || die "branch $branch exceeds non-Lean cap ($nl > $max_nl)"
 }
 
-WORKTREE="." MANIFEST="" MAX_NON_LEAN=180 DRY_RUN=0 SELF_TEST=0
+apply_branch() {
+  local wt="$1" branch="$2" parent diff_f path b_mode p_mode h_mode out_mode hh ph bh h_type p_type b_type b_f o_f m_f msg
+  parent="$(git -C "$wt" rev-parse --verify "${branch}^^{commit}")"
+  diff_f="$(mktemp)"; _CLEANUP_FILES+=("$diff_f")
+  git -C "$wt" diff --no-renames --name-only -z "$parent" "$branch" -- > "$diff_f"
+  while IFS= read -r -d '' path; do
+    [ -n "$path" ] || continue
+    case "$path" in *$'\n'*) die "newline in path not supported: $branch" ;; esac
+    case "/$path/" in
+      //*) die "absolute path not allowed: $path ($branch)" ;;
+      */../*) die "path traversal not allowed: $path ($branch)" ;;
+      */.[Gg][Ii][Tt]/*) die ".git path not allowed: $path ($branch)" ;;
+    esac
+    is_shared_generated "$path" && continue
+    hh=0; ph=0; bh=0
+    if h_type="$(git -C "$wt" cat-file -t "HEAD:${path}" 2>/dev/null)"; then
+      [ "$h_type" = "blob" ] || die "file/directory conflict on $path ($branch)"
+      hh=1
+    fi
+    if p_type="$(git -C "$wt" cat-file -t "${parent}:${path}" 2>/dev/null)"; then
+      [ "$p_type" = "blob" ] || die "file/directory conflict on $path ($branch)"
+      ph=1
+    fi
+    if b_type="$(git -C "$wt" cat-file -t "${branch}:${path}" 2>/dev/null)"; then
+      [ "$b_type" = "blob" ] || die "file/directory conflict on $path ($branch)"
+      bh=1
+    fi
+    if [ "$bh" -eq 1 ]; then
+      assert_no_symlink_components "$wt" "$path"
+      mkdir -p -- "$wt/$(dirname -- "$path")"
+      if [ "$hh" -eq 1 ] && [ "$ph" -eq 0 ]; then die "add/add conflict on $path ($branch)"
+      elif [ "$hh" -eq 0 ] && [ "$ph" -eq 1 ]; then die "modify/delete conflict on $path ($branch)"
+      elif [ "$hh" -eq 1 ] && [ "$ph" -eq 1 ] && ! git -C "$wt" diff --quiet "$parent" HEAD -- ":(literal)$path"; then
+        b_f="$(mktemp)"; o_f="$(mktemp)"; m_f="$(mktemp)"; _CLEANUP_FILES+=("$b_f" "$o_f" "$m_f")
+        # $wt canonicalized via cd -- && pwd -P; $path validated no leading '/' or '..'
+        # bashrs disable-next-line=SEC010
+        git -C "$wt" show "${parent}:${path}" > "$b_f"; git -C "$wt" show "${branch}:${path}" > "$o_f"; cp -- "$wt/$path" "$m_f"
+        git merge-file -q "$m_f" "$b_f" "$o_f" || die "3-way merge conflict on $path ($branch)"
+        # bashrs disable-next-line=SEC010
+        mv -f -- "$m_f" "$wt/$path"
+      else git -C "$wt" show "${branch}:${path}" > "$wt/$path"; fi
+      b_mode="$(git -C "$wt" ls-tree "$branch" -- ":(literal)$path" | awk '{print $1}')"
+      out_mode="$b_mode"
+      if [ "$hh" -eq 1 ] && [ "$ph" -eq 1 ]; then
+        p_mode="$(git -C "$wt" ls-tree "$parent" -- ":(literal)$path" | awk '{print $1}')"
+        h_mode="$(git -C "$wt" ls-tree HEAD -- ":(literal)$path" | awk '{print $1}')"
+        if [ "$b_mode" != "$p_mode" ] && [ "$h_mode" != "$p_mode" ] && [ "$b_mode" != "$h_mode" ]; then
+          die "mode conflict on $path ($branch)"
+        elif [ "$b_mode" = "$p_mode" ]; then out_mode="$h_mode"; fi
+      fi
+      if [ "$out_mode" = "100755" ]; then chmod 0755 -- "$wt/$path"; else chmod 0644 -- "$wt/$path"; fi
+      git -C "$wt" add -- ":(literal)$path"
+    else
+      if [ "$hh" -eq 1 ] && [ "$ph" -eq 1 ] && ! git -C "$wt" diff --quiet "$parent" HEAD -- ":(literal)$path"; then
+        die "delete/modify conflict on $path ($branch)"
+      fi
+      # git rm uses :(literal)$path; $wt canonicalized, $path validated no leading '/' or '..'
+      # bashrs disable-next-line=SEC010
+      git -C "$wt" rm -q --ignore-unmatch -- ":(literal)$path"
+    fi
+  done < "$diff_f"
+  if ! git -C "$wt" diff --cached --quiet; then
+    msg="$(git -C "$wt" log -1 --format=%B "$branch" --)"
+    git -C "$wt" -c user.name='paiml-fleet[bot]' -c user.email='342943712+paiml-fleet[bot]@users.noreply.github.com' commit -q -m "$msg"
+  fi
+}
+
+sync_root_imports() {
+  local wt="$1" lean_dir="$1/crates/aprender-contracts-staging/lean" root_file tmp_out
+  root_file="$lean_dir/ProvableContracts.lean"; [ -f "$root_file" ] || return 0
+  tmp_out="$(mktemp "$lean_dir/.ProvableContracts-XXXXXX.lean")"; _CLEANUP_FILES+=("$tmp_out")
+  {
+    {
+      grep '^import ' "$root_file" | grep -v '^import ProvableContracts\.Theorems\.' || true
+      if [ -d "$lean_dir/ProvableContracts/Theorems" ]; then
+        find "$lean_dir/ProvableContracts/Theorems" -name '*.lean' -type f | while IFS= read -r f; do
+          printf 'import %s\n' "${f#"$lean_dir/"}" | sed 's/\.lean$//' | tr '/' '.'
+        done
+      fi
+    } | LC_ALL=C sort -u
+    grep -v '^import ' "$root_file" || true
+  } > "$tmp_out"
+  chmod 0644 "$tmp_out" && mv -f "$tmp_out" "$root_file"
+}
+
+WORKTREE="." MANIFEST="" MAX_NON_LEAN=180 PV_BIN="${LEAN_DISCHARGE_PV:-pv}" DRY_RUN=0 SKIP_PV=0 SELF_TEST=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --worktree) [ "$#" -ge 2 ] || die "--worktree requires a value"; WORKTREE="$2"; shift 2 ;;
     --manifest) [ "$#" -ge 2 ] || die "--manifest requires a value"; MANIFEST="$2"; shift 2 ;;
     --max-non-lean-lines) [ "$#" -ge 2 ] || die "--max-non-lean-lines requires a value"; MAX_NON_LEAN="$2"; shift 2 ;;
+    --pv) [ "$#" -ge 2 ] || die "--pv requires a value"; PV_BIN="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --skip-pv) SKIP_PV=1; shift ;;
     --self-test) SELF_TEST=1; shift ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -109,4 +217,13 @@ done
 SEEN_FILES="$(mktemp)"; _CLEANUP_FILES+=("$SEEN_FILES")
 for sha in "${COMMITS[@]}"; do validate_branch "$WORKTREE" "$sha" "$MAX_NON_LEAN" "$SEEN_FILES"; done
 if [ "$DRY_RUN" -eq 1 ]; then printf 'lean_batch_integrate: dry-run ok (%d branches validated)\n' "${#COMMITS[@]}"; exit 0; fi
-die "apply mode lands in follow-up PR; pass --dry-run to validate"
+_ROLLBACK_WT="$WORKTREE"; _ROLLBACK_ORIG="$(git -C "$WORKTREE" rev-parse HEAD)"
+for sha in "${COMMITS[@]}"; do apply_branch "$WORKTREE" "$sha"; done
+sync_root_imports "$WORKTREE"
+if [ "$SKIP_PV" -eq 0 ]; then
+  # WORKTREE canonicalized via cd -- && pwd -P and verified as git worktree root
+  # bashrs disable-next-line=SEC010
+  (CDPATH='' cd -- "$WORKTREE" && "$PV_BIN" challenge gen contracts crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gen-axioms crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gate contracts --lower && "$PV_BIN" extract && "$PV_BIN" discharge check --no-lake crates/aprender-contracts-staging/lean && "$PV_BIN" lint contracts/ --severity error)
+fi
+_ROLLBACK_WT=""; _ROLLBACK_ORIG=""
+printf 'lean_batch_integrate: ok (%d branches integrated)\n' "${#COMMITS[@]}"
