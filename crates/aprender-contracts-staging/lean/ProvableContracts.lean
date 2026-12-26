@@ -193,3 +193,4 @@ import ProvableContracts.Theorems.Document.DocumentIntegrityA
 import ProvableContracts.Theorems.Document.DocumentIntegrityB
 import ProvableContracts.Theorems.Security.AprModelSecurity
 import ProvableContracts.Theorems.Training.MoeLoadBalanceLoss
+import ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow

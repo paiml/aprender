@@ -500,3 +500,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/ensemble/moe_tests.rs::test_moe_load_balance_uses_full_softmax_p_topk1
       evidence: FT-MOE-LB-001 (contracts/moe-load-balance-loss-v1.yaml), verifies full-softmax Switch Transformer load-balance loss and top-k undercount separation
+  - module: ProvableContracts/Theorems/Training/PoolFlattenEmbeddingGradflow.lean
+    model_of: aprender::autograd::grad_fn::FlattenBackward::backward
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/conv/tests_pool_flatten_backward_gradflow.rs::flatten_backward_flows_grad_to_input
+      evidence: FALSIFY-FLATTEN-BACKWARD-GRAD-FLOW-001 (contracts/pool-flatten-embedding-backward-gradflow-v1.yaml), verifies Flatten/Pool/Embedding VJP gradcheck
