@@ -156,6 +156,12 @@ pub(super) fn should_skip_quantization(name: &str, element_count: usize) -> bool
     name_matches_any(name, NORM_BIAS_PATTERNS) || element_count < 1024
 }
 
+/// #9749: Embeddings stay unquantized on Q4K import so non-256-aligned hidden sizes
+/// are not row-padded (untied `lm_head.weight` / `output.weight` remain Q4K-eligible).
+pub(super) fn is_embedding_tensor(name: &str) -> bool {
+    name.contains("embed") || name.contains("embd") || name.contains("wte")
+}
+
 /// GH-237: Write a tensor to the APR writer with correct dtype dispatch.
 ///
 /// Applies skip logic for sensitive tensors and dispatches to the correct

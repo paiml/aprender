@@ -426,6 +426,10 @@ fn st_cpu_generate(
 #[path = "tests_st_serve_session_4269.rs"]
 mod tests_st_serve_session_4269;
 
+#[cfg(all(test, feature = "inference"))]
+#[path = "tests/tests_9749_empty_decode.rs"]
+mod tests_9749_empty_decode;
+
 /// FX-14: SafeTensors router assembly wrapped in `auth::layer` from `config.api_key` / env.
 /// Shared by both single-file and sharded SafeTensors startups and unit tests.
 #[cfg(feature = "inference")]

@@ -79,21 +79,11 @@ pub(crate) async fn safetensors_generate_handler(
     };
     let elapsed = start.elapsed();
 
-    // Decode using BPE tokenizer (PMAT-093)
+    // Decode using BPE tokenizer (PMAT-093 / #9749)
     let new_tokens = super::handlers::generated_reply_tokens(&output_ids, input_ids.len(), &gen_config);
-    let output_text = if let Some(ref tok_info) = state.tokenizer_info {
-        match tok_info.tokenizer.decode(new_tokens) {
-            Ok(text) => text,
-            Err(e) => {
-                eprintln!("Warning: BPE decode failed, falling back to vocab lookup: {e}");
-                simple_decode(new_tokens, &tok_info.vocab)
-            }
-        }
-    } else {
-        new_tokens
-            .iter()
-            .map(|&id| char::from_u32(id.min(127)).unwrap_or('?'))
-            .collect()
+    let output_text = match decode_safetensors_tokens(state.tokenizer_info.as_ref(), new_tokens) {
+        Ok(text) => text,
+        Err(err_resp) => return err_resp,
     };
 
     let tokens_generated = new_tokens.len();

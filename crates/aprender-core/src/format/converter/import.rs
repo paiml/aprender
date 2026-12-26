@@ -724,7 +724,7 @@ fn streaming_dispatch_quantize(
         Some(QuantizationType::Fp16) => writer.add_f16_tensor(name, shape, data),
         Some(QuantizationType::Int8) if !should_skip => writer.add_q8_tensor(name, shape, data),
         Some(QuantizationType::Int4) if !should_skip => writer.add_q4_tensor(name, shape, data),
-        Some(QuantizationType::Q4K) if !should_skip => {
+        Some(QuantizationType::Q4K) if !should_skip && !super::is_embedding_tensor(name) => {
             let q4k_bytes = super::quantize_q4_k_matrix_parallel(data, &shape);
             writer.add_q4k_raw_tensor(name, shape, &q4k_bytes)
         }
