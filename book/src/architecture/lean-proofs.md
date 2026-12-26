@@ -1257,6 +1257,16 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: that the code finds every loss and gradient that is not finite, which is tested. Gradients that
   stay on a CUDA device are not checked.
 
+**`ProvableContracts.Theorems.Training.MicroBatchStep`** (`contracts/batch-training-v1.yaml`)
+- Proved: micro-batches of any sizes give the gradient of the whole batch, no longer than the longest gradient
+  of a sample; clipping gives the norm min(norm, limit) and keeps the direction; the mean loss lies in the
+  range of the losses. If one shard is not finite no replica steps, else all end with the same weights.
+- Code: `accumulate_gradients`, `apply_accumulated_gradients` and `train_batch` in
+  `crates/aprender-train/src/finetune/classify_pipeline/training.rs`, `clip_grad_norm_refs` in
+  `crates/aprender-train/src/optim/clip.rs`, `train_batch_parallel` in `finetune/data_parallel.rs`.
+- Test: `falsify_batch_003_clipping_bounds_the_norm_and_keeps_the_direction`.
+- Not proved: rounding, and that the code finds every gradient that is not finite.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

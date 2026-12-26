@@ -746,3 +746,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-train/src/train/loss/bce_with_logits.rs::falsify_closs_007_classification_losses_stay_in_their_bounds
       evidence: FALSIFY-CLOSS-007 (contracts/classification-loss-v1.yaml), the three losses against their bounds for seeded logits (the falsify_closs_003 tests in finetune/classify_pipeline/tests.rs check the skipped batch)
+  - module: ProvableContracts/Theorems/Training/MicroBatchStep.lean
+    model_of: entrenar::finetune::ClassifyPipeline
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/optim/clip.rs::falsify_batch_003_clipping_bounds_the_norm_and_keeps_the_direction
+      evidence: FALSIFY-BATCH-003 (contracts/batch-training-v1.yaml), the norm and direction of clipped gradients (falsify_batch_001 in finetune/classify_pipeline/tests.rs checks the micro-batches and no_replica_steps_when_one_shard_is_not_finite in finetune/data_parallel.rs the replicas)

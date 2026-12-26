@@ -2426,3 +2426,84 @@ fn falsify_closs_002_evaluation_shows_a_bad_loss() {
         assert!(!loss.is_finite(), "FALSIFIED CLOSS-002: forward_only_with_probs gives {loss}");
     }
 }
+
+// =========================================================================
+// contracts/batch-training-v1.yaml: one step per batch, however it is cut
+// =========================================================================
+
+fn seven_samples() -> Vec<SafetySample> {
+    let sample =
+        |i: usize| SafetySample { input: format!("echo {}", "ab ".repeat(i)), label: i % 3 };
+    (1..8).map(sample).collect()
+}
+
+/// Micro-batches of any sizes make the step that the whole batch makes, and it is one step.
+#[test]
+fn falsify_batch_001_micro_batches_make_the_step_of_the_whole_batch() {
+    let samples = seven_samples();
+    let start = pipeline_with_clip(None).classifier;
+    for clip in [None, Some(0.01)] {
+        let fresh = || {
+            let mut p = pipeline_with_clip(clip);
+            p.classifier.weight.data_mut().assign(start.weight.data());
+            p.classifier.bias.data_mut().assign(start.bias.data());
+            p
+        };
+        let mut whole = fresh();
+        let before = weight_bits(&mut whole);
+        let loss = whole.train_batch(&samples).avg_loss;
+        let want = weight_bits(&mut whole);
+        assert!(before != want && whole.optimizer.step_count() == 1);
+        for size in [1, 2, 3, 7] {
+            let mut p = fresh();
+            assert!(before == weight_bits(&mut p), "the comparison needs the same start");
+            let mut sum = 0.0;
+            for micro in samples.chunks(size) {
+                sum += p.accumulate_gradients(micro).avg_loss * micro.len() as f32;
+                assert!(before == weight_bits(&mut p), "no step before the last micro-batch");
+            }
+            p.apply_accumulated_gradients(samples.len());
+            assert!(want == weight_bits(&mut p), "FALSIFIED BATCH-001: size {size}, {clip:?}");
+            assert_eq!(p.optimizer.step_count(), 1);
+            assert!((sum / 7.0 - loss).abs() <= 1e-5 * loss);
+        }
+    }
+}
+
+/// Gradients left from before do not reach the step of the next batch.
+#[test]
+fn falsify_batch_005_no_stale_gradients() {
+    let samples = seven_samples();
+    let mut clean = pipeline_with_clip(None);
+    let mut stale = pipeline_with_clip(None);
+    stale.classifier.weight.data_mut().assign(clean.classifier.weight.data());
+    stale.classifier.bias.data_mut().assign(clean.classifier.bias.data());
+    let _ = stale.accumulate_gradients(&samples[..3]);
+    let _ = clean.train_batch(&samples[3..]);
+    let _ = stale.train_batch(&samples[3..]);
+    assert!(weight_bits(&mut clean) == weight_bits(&mut stale), "FALSIFIED BATCH-005");
+}
+
+/// The loss of a batch is the mean of the losses of its samples, in `[0, w * ln(1e10)]`.
+#[test]
+fn falsify_batch_002_batch_loss_is_the_bounded_mean() {
+    for w in [0.0f32, 0.5, 4.0] {
+        for shift in [0.0f32, 1.0, 1e4, 1e30] {
+            let mut p = pipeline_with_clip(None);
+            p.config.class_weights = Some(vec![w; 3]);
+            p.classifier.bias.data_mut()[0] = shift;
+            let mean = seven_samples()
+                .iter()
+                .map(|s| f64::from(p.accumulate_gradients(std::slice::from_ref(s)).avg_loss))
+                .sum::<f64>()
+                / 7.0;
+            let loss = f64::from(p.train_batch(&seven_samples()).avg_loss);
+            assert!((loss - mean).abs() <= 1e-5 * mean, "{w} {shift}: {loss} is not {mean}");
+            let top = f64::from(w) * 1e10f64.ln();
+            assert!(
+                (0.0..=top * (1.0 + 1e-6)).contains(&loss),
+                "FALSIFIED BATCH-002: {loss} {top}"
+            );
+        }
+    }
+}
