@@ -33,11 +33,11 @@ is_shared_generated() {
   esac
 }
 
-has_sorry_token() {
+check_no_sorry_token() {
   # Fail-closed across all lines (drains stdin completely to avoid SIGPIPE):
-  # refuses sorry/admit/sorryAx anywhere in Lean files so Lean 4 lexical forms
-  # (/- -/ gluing, '"', raw r#"..."#, interpolated s!"...") cannot bypass.
-  awk '/(^|[^A-Za-z0-9_])(sorry|admit|sorryAx)([^A-Za-z0-9_]|$)/ { f=1 } END { exit (f ? 0 : 1) }'
+  # exits 0 when clean, 1 when sorry/admit/sorryAx appears anywhere in Lean files
+  # so pipe failures under set -o pipefail also fail closed under `if ! ...`.
+  awk '/(^|[^A-Za-z0-9_])(sorry|admit|sorryAx)([^A-Za-z0-9_]|$)/ { f=1 } END { exit (f ? 1 : 0) }'
 }
 
 assert_no_symlink_components() {
@@ -64,6 +64,7 @@ validate_branch() {
     case "/$path/" in
       //*) die "absolute path not allowed: $path ($branch)" ;;
       */../*) die "path traversal not allowed: $path ($branch)" ;;
+      */.[Gg][Ii][Tt]/*) die ".git path not allowed: $path ($branch)" ;;
     esac
     case "$path" in *.rs) die "branch $branch modifies Rust file: $path" ;; esac
     is_shared_generated "$path" && continue
@@ -71,13 +72,13 @@ validate_branch() {
     if grep -qxF -- "$path" "$seen" </dev/null 2>/dev/null; then die "overlapping non-shared file: $path ($branch)"; fi
     printf '%s\n' "$path" >> "$seen"
     case "$ins" in '-') die "branch $branch contains binary file: $path" ;; esac
-    if git -C "$wt" ls-tree "$branch" -- ":(literal)$path" | awk '$1=="120000"||$1=="160000"{f=1} END{exit !f}'; then
-      die "branch $branch contains symlink/submodule: $path"
+    if ! git -C "$wt" ls-tree "$branch" -- ":(literal)$path" | awk '$1=="120000"||$1=="160000"{f=1} END{exit (f ? 1 : 0)}'; then
+      die "branch $branch contains symlink/submodule (or ls-tree failed): $path"
     fi
     case "$path" in
       *.lean)
         if git -C "$wt" cat-file -e "${branch}:${path}" 2>/dev/null; then
-          if git -C "$wt" show "${branch}:${path}" | has_sorry_token; then die "branch $branch contains sorry/admit/sorryAx in $path"; fi
+          if ! git -C "$wt" show "${branch}:${path}" | check_no_sorry_token; then die "branch $branch contains sorry/admit/sorryAx (or read failed) in $path"; fi
         fi ;;
       *)
         case "$ins" in ''|*[!0-9]*) die "non-numeric ins for $path" ;; esac
@@ -98,6 +99,7 @@ apply_branch() {
     case "/$path/" in
       //*) die "absolute path not allowed: $path ($branch)" ;;
       */../*) die "path traversal not allowed: $path ($branch)" ;;
+      */.[Gg][Ii][Tt]/*) die ".git path not allowed: $path ($branch)" ;;
     esac
     is_shared_generated "$path" && continue
     hh=0; ph=0; bh=0
@@ -254,7 +256,7 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$SELF_TEST" -eq 1 ]; then run_self_test; exit 0; fi
 case "$MAX_NON_LEAN" in ''|*[!0-9]*) die "--max-non-lean-lines must be a non-negative integer: $MAX_NON_LEAN" ;; esac
-[ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || die "--manifest file is required"
+[ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] && [ -r "$MANIFEST" ] || die "--manifest file is required"
 # Canonicalize existing worktree root portably (handles CDPATH, '-', leading '-', and '..' in dir names).
 [ -n "$WORKTREE" ] && [ -d "$WORKTREE" ] || die "invalid worktree path: $WORKTREE"
 case "$WORKTREE" in /*) _WT_TARGET="$WORKTREE" ;; *) _WT_TARGET="./$WORKTREE" ;; esac
@@ -265,7 +267,7 @@ WORKTREE="$_WT_CANON"
 [ -z "$(git -C "$WORKTREE" rev-parse --show-prefix 2>/dev/null)" ] || die "--worktree must be a git repository root: $WORKTREE"
 WT_STATUS="$(git -C "$WORKTREE" status --porcelain)" || die "git status failed in: $WORKTREE"
 [ -z "$WT_STATUS" ] || die "worktree is dirty: $WORKTREE"
-mapfile -t BRANCHES < <(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' "$MANIFEST" | awk 'NF > 0')
+mapfile -t BRANCHES < <(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' < "$MANIFEST" | awk 'NF > 0')
 [ "${#BRANCHES[@]}" -gt 0 ] || die "manifest contains 0 branches (anti-vacuity)"
 SEEN_FILES="$(mktemp)"; _CLEANUP_FILES+=("$SEEN_FILES")
 for b in "${BRANCHES[@]}"; do validate_branch "$WORKTREE" "$b" "$MAX_NON_LEAN" "$SEEN_FILES"; done
