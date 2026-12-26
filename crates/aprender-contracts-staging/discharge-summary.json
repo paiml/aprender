@@ -1,5 +1,5 @@
 {
-  "tree_sha": "6d99ca61ffd09ec32b17843ea5a02a8148e56f86",
+  "tree_sha": "0284dd2120b01cceeb9822e32a4505c67ebd3f50",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "266/266",
+  "challenges_closed": "276/276",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "5277bc88f8023b353d40233905605ac42a7827d0af70c820d5b4f8c3b965dcf8",
+      "blake3": "ce5c9028dae2ea1d142814cb5f2aa39243d1b81a8d7bb6257682d41b3b44ffe7",
       "theorems": []
     },
     {
@@ -603,6 +603,19 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Inference/ChatHistory.lean",
+      "blake3": "b42647d2037629cabec2e3aa8fcd8225cb1fe0d653966fc413369e59319975eb",
+      "theorems": [
+        "ProvableContracts.ChatHistory.lost_turn_changes_nothing",
+        "ProvableContracts.ChatHistory.history_is_the_kept_pairs",
+        "ProvableContracts.ChatHistory.after_first_mark",
+        "ProvableContracts.ChatHistory.no_mark_no_answer",
+        "ProvableContracts.ChatHistory.kept_answer",
+        "ProvableContracts.ChatHistory.answer_cases_hold",
+        "ProvableContracts.ChatHistory.talk_cases_hold"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Inference/DecodeLoop.lean",
       "blake3": "aa0518fb0da45cf6c02bb5db3d32078e827bae7c5d04c093f3a5863342da28ae",
       "theorems": [
@@ -661,6 +674,17 @@
         "ProvableContracts.RequestFields.limit_cases_hold",
         "ProvableContracts.RequestFields.roles_stay_apart",
         "ProvableContracts.RequestFields.role_cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/RunOptions.lean",
+      "blake3": "0e38c59a7b198fe1b069b8b434c78988b75fad2d8f052769414440144fbbd4b5",
+      "theorems": [
+        "ProvableContracts.RunOptions.refused_for_a_reason",
+        "ProvableContracts.RunOptions.passes_iff",
+        "ProvableContracts.RunOptions.penalty_asks_nothing",
+        "ProvableContracts.RunOptions.first_check",
+        "ProvableContracts.RunOptions.cases_hold"
       ]
     },
     {
