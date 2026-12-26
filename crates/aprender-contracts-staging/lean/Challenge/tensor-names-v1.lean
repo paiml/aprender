@@ -13,20 +13,20 @@ end
 section
 namespace ProvableContracts.Tensor.TensorNameSearch
 variable {T : Type}
-theorem _root_.PvlChallenge.ProvableContracts.Tensor.TensorNameSearch.bare_names_come_last (get : Name → Option T) (own fallback : List Name) : ((∀ n ∈ own, get n = none) → (∀ t, IsFirst get fallback t → resolve get own fallback = .inl t) ∧ ((∀ n ∈ fallback, get n = none) → (∀ t, IsFirst get (own.filterMap stripModel) t → resolve get own fallback = .inl t) ∧ ((∀ n ∈ own.filterMap stripModel, get n = none) → resolve get own fallback = .inr (own ++ fallback ++ own.filterMap stripModel)))) ∧ (∀ b, b ∈ own.filterMap stripModel ↔ .toList ++ b ∈ own) ∧ (∀ has : Name → Bool, (∀ n, has n = (get n).isSome) → (isThere has own fallback = true ↔ ∃ t, resolve get own fallback = .inl t)) ∧ ∀ fill, resolveLayer fill get own fallback = resolve get (own.map fill) (fallback.map fill) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Tensor.TensorNameSearch.bare_names_come_last (get : Name → Option T) (own fallback : List Name) : ((∀ n ∈ own, get n = none) → (∀ t, IsFirst get fallback t → resolve get own fallback = .inl t) ∧ ((∀ n ∈ fallback, get n = none) → (∀ t, IsFirst get (own.filterMap stripModel) t → resolve get own fallback = .inl t) ∧ ((∀ n ∈ own.filterMap stripModel, get n = none) → resolve get own fallback = .inr (own ++ fallback ++ own.filterMap stripModel)))) ∧ (∀ b, b ∈ own.filterMap stripModel ↔ "model.".toList ++ b ∈ own) ∧ (∀ has : Name → Bool, (∀ n, has n = (get n).isSome) → (isThere has own fallback = true ↔ ∃ t, resolve get own fallback = .inl t)) ∧ ∀ fill, resolveLayer fill get own fallback = resolve get (own.map fill) (fallback.map fill) := sorry
 end ProvableContracts.Tensor.TensorNameSearch
 end
 
 section
 namespace ProvableContracts.Tensor.TensorNameSearch
 variable {T : Type}
-theorem _root_.PvlChallenge.ProvableContracts.Tensor.TensorNameSearch.spelling_must_match_exactly (map : List (String × String)) (distinct : (map.map Prod.fst).Nodup) : (∀ (fold : String → String) (raw key arch : String), (key, arch) ∈ map → fold raw = fold key → raw ∉ map.map Prod.fst → normalize map key = arch ∧ normalize map raw = ) ∧ (( , ) ∈ map → ∉ map.map Prod.fst → normalize map ≠ normalize map ) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Tensor.TensorNameSearch.spelling_must_match_exactly (map : List (String × String)) (distinct : (map.map Prod.fst).Nodup) : (∀ (fold : String → String) (raw key arch : String), (key, arch) ∈ map → fold raw = fold key → raw ∉ map.map Prod.fst → normalize map key = arch ∧ normalize map raw = "llama") ∧ (("Qwen2ForCausalLM", "qwen2") ∈ map → "qwen2forcausallm" ∉ map.map Prod.fst → normalize map "Qwen2ForCausalLM" ≠ normalize map "qwen2forcausallm") := sorry
 end ProvableContracts.Tensor.TensorNameSearch
 end
 
 section
 namespace ProvableContracts.Tensor.TensorNameSearch
 variable {T : Type}
-theorem _root_.PvlChallenge.ProvableContracts.Tensor.TensorNameSearch.unknown_architecture_is_llama (map : List (String × String)) (distinct : (map.map Prod.fst).Nodup) (raw : String) : (∀ arch, (raw, arch) ∈ map → normalize map raw = arch) ∧ (raw ∉ map.map Prod.fst → normalize map raw = ) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Tensor.TensorNameSearch.unknown_architecture_is_llama (map : List (String × String)) (distinct : (map.map Prod.fst).Nodup) (raw : String) : (∀ arch, (raw, arch) ∈ map → normalize map raw = arch) ∧ (raw ∉ map.map Prod.fst → normalize map raw = "llama") := sorry
 end ProvableContracts.Tensor.TensorNameSearch
 end

@@ -54,7 +54,7 @@ pub fn render(lean_dir: &Path, contract_dir: &Path) -> Result<Rendered, String> 
     // challenge cannot elaborate and the comparator would withhold every row of that file (#4502).
     let cone = tree.cone();
     let mut out = Rendered::default();
-    let mut sources: BTreeMap<&str, String> = BTreeMap::new();
+    let mut sources: BTreeMap<&str, Source> = BTreeMap::new();
     // Two obligations may bind one theorem; a second restatement is a duplicate declaration and the file fails to
     // elaborate (silu-kernel-v1: `sigmoid_lt_exp`, #4244). So may two CONTRACTS (attention-kernel-v1 and
     // attention-scaling-v1: `attention_weight_pos`, #4502): the root imports every Challenge file, so the second
@@ -109,7 +109,7 @@ fn file_text(stem: &str, imports: &BTreeSet<String>, blocks: &[String]) -> Strin
 fn restate<'t>(
     tree: &'t Tree,
     root: &Root,
-    sources: &mut BTreeMap<&'t str, String>,
+    sources: &mut BTreeMap<&'t str, Source>,
 ) -> Result<String, String> {
     let file = tree
         .files
@@ -124,16 +124,16 @@ fn restate<'t>(
     if !sources.contains_key(file.rel.as_str()) {
         let src = std::fs::read_to_string(tree.dir.join(&file.rel))
             .map_err(|e| format!("{}: {e}", file.rel))?;
-        sources.insert(file.rel.as_str(), lex::blank(&src));
+        sources.insert(file.rel.as_str(), Source::read(&src));
     }
-    let blanked = &sources[file.rel.as_str()];
-    let (universes, stmt) = statement(blanked, decl.line, &decl.keyword).ok_or_else(|| {
+    let source = &sources[file.rel.as_str()];
+    let (universes, stmt) = statement(source, decl.line, &decl.keyword).ok_or_else(|| {
         format!(
             "{}:{}: no `:=` closes the statement of {}",
             file.rel, decl.line, root.fqn
         )
     })?;
-    let scope = preamble(blanked, decl.line);
+    let scope = preamble(&source.blanked, decl.line);
     let mut b = String::from("section\n");
     for cmd in &scope.top {
         b.push_str(cmd);
@@ -162,10 +162,27 @@ fn restate<'t>(
 const OPENERS: &[char] = &['(', '[', '{', '⟨', '⦃'];
 const CLOSERS: &[char] = &[')', ']', '}', '⟩', '⦄'];
 
-/// The statement of the theorem declared at 1-based `line`, from blanked source: `(universe params, text)`, the
+/// One Lean file, read twice: the statement is found in the text without comments and literals, and written from the
+/// one that keeps its literals.
+struct Source {
+    blanked: String,
+    kept: String,
+}
+
+impl Source {
+    fn read(src: &str) -> Self {
+        Self {
+            blanked: lex::blank(src),
+            kept: lex::blank_comments(src),
+        }
+    }
+}
+
+/// The statement of the theorem declared at 1-based `line`: `(universe params, text)`, the
 /// text running from after the name to the `:=` that closes it (see [`statement_text`]). `None` when the
 /// declaration is not found, or the end of the statement cannot be told.
-fn statement(blanked: &str, line: usize, keyword: &str) -> Option<(String, String)> {
+fn statement(source: &Source, line: usize, keyword: &str) -> Option<(String, String)> {
+    let blanked = source.blanked.as_str();
     let start_of_line: usize = blanked
         .split_inclusive('\n')
         .take(line.checked_sub(1)?)
@@ -192,7 +209,18 @@ fn statement(blanked: &str, line: usize, keyword: &str) -> Option<(String, Strin
     // `body` is a suffix of `blanked`: its column is what stands before it on its line.
     let before = &blanked[..blanked.len() - body.len()];
     let column = before.rsplit('\n').next()?.chars().count();
-    statement_text(body, column).map(|text| (universes, text))
+    let end = statement_len(body)?;
+    // The two texts are equally long in chars, not in bytes.
+    let head: String = source
+        .kept
+        .chars()
+        .skip(before.chars().count())
+        .take(body[..end].chars().count())
+        .collect();
+    let has_let = LET_WORDS
+        .iter()
+        .any(|w| find_word(&body[..end], w).is_some());
+    written(&head, column, has_let).map(|text| (universes, text))
 }
 
 /// Byte length of the name as written (`foo`, `Foo.bar`, `«x»`-free); a `.` continues it only when an identifier
@@ -213,10 +241,10 @@ fn name_len(named: &str) -> usize {
     end
 }
 
-/// The statement text of `body` (everything after the name and universes, starting at `column`): up to the first
-/// `:=` outside brackets that no `let` or `have` takes, or the first equation arm, whitespace collapsed. `None`
-/// when empty, when a new command starts first, or when a `let` leaves the end in doubt ([`Lets::read`]).
-fn statement_text(body: &str, column: usize) -> Option<String> {
+/// The statement text of `body` (everything after the name and universes), as its byte length: up to the first `:=`
+/// outside brackets that no `let` or `have` takes, or the first equation arm. `None` when a new command starts first,
+/// or when a `let` leaves the end in doubt ([`Lets::read`]).
+fn statement_len(body: &str) -> Option<usize> {
     let mut depth = 0usize;
     let mut prev = ' ';
     let mut lets = Lets::default();
@@ -228,7 +256,7 @@ fn statement_text(body: &str, column: usize) -> Option<String> {
             depth = depth.saturating_sub(1);
         } else if depth == 0 {
             if let Some(end) = statement_end(&chars, k, body, prev, &mut lets) {
-                return written(&body[..end?], column, lets.seen);
+                return end;
             }
         }
         prev = c;
@@ -237,7 +265,7 @@ fn statement_text(body: &str, column: usize) -> Option<String> {
 }
 
 /// The statement `head` as the challenge writes it: on one line, `None` when empty. A `let` with no `;` is closed
-/// by its line break and column, so with a `let` over several lines it keeps them, starting on a new line and the
+/// by its line break and column, inside brackets too, so with a `let` over several lines it keeps them, starting on a new line and the
 /// first one padded back to the `column` it started at.
 fn written(head: &str, column: usize, has_let: bool) -> Option<String> {
     if !has_let || !head.trim().contains('\n') {
@@ -364,8 +392,22 @@ fn find_word(line: &str, word: &str) -> Option<usize> {
     })
 }
 
+/// `s` with every run of whitespace outside its literals as one space, and none at the ends.
 fn collapse(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let c: Vec<char> = s.trim().chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut until = 0;
+    for (i, &ch) in c.iter().enumerate() {
+        if i >= until {
+            until = i + lex::literal_or_comment_len(&c, i, out.chars().next_back());
+        }
+        if i < until || !ch.is_whitespace() {
+            out.push(ch);
+        } else if !c[i - 1].is_whitespace() {
+            out.push(' ');
+        }
+    }
+    out
 }
 
 /// One `namespace`/`section` still open at the declaration: the line that opened it, the `end` that closes it, and

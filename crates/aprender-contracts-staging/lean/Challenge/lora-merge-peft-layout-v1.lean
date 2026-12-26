@@ -18,7 +18,17 @@ section
 open Finset
 namespace ProvableContracts.Training.PeftLayoutMerge
 open LoraMergeSeveral
-theorem _root_.PvlChallenge.ProvableContracts.Training.PeftLayoutMerge.merge_reads_peft_layout : (∀ (engine alpha : ℝ) (w a b : ℕ → ℝ) (dout din r row col : ℕ), 0 < r → row < dout → col < din → merge (fun n => (n : ℝ)) engine (dout * din) w a b (r * din) (dout * r) alpha r (row * din + col) = w (row * din + col) + engine * alpha / r * ∑ k ∈ range r, b (row * r + k) * a (k * din + col)) ∧ (let a : ℕ → ℚ := fun i => [1, 0, 0, 0, 2, 0].getD i 0 let b : ℕ → ℚ := fun i => [1, 0, 0, 1].getD i 0 (List.range 6).map (merge (fun n => (n : ℚ)) 1 6 (fun _ => 0) a b 6 4 2 2) = [1, 0, 0, 0, 2, 0] ∧ (List.range 6).map (fun i => transposedMerge (fun _ => 0) a b 1 2 3 2 (i / 3) (i % 3)) = [1, 0, 2, 0, 0, 0]) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Training.PeftLayoutMerge.merge_reads_peft_layout 
+                                :
+    (∀ (engine alpha : ℝ) (w a b : ℕ → ℝ) (dout din r row col : ℕ), 0 < r → row < dout → col < din →
+      merge (fun n => (n : ℝ)) engine (dout * din) w a b (r * din) (dout * r) alpha r (row * din + col) =
+        w (row * din + col) +
+          engine * alpha / r * ∑ k ∈ range r, b (row * r + k) * a (k * din + col)) ∧
+    (let a : ℕ → ℚ := fun i => [1, 0, 0, 0, 2, 0].getD i 0
+     let b : ℕ → ℚ := fun i => [1, 0, 0, 1].getD i 0
+     (List.range 6).map (merge (fun n => (n : ℚ)) 1 6 (fun _ => 0) a b 6 4 2 2) = [1, 0, 0, 0, 2, 0] ∧
+     (List.range 6).map (fun i => transposedMerge (fun _ => 0) a b 1 2 3 2 (i / 3) (i % 3)) =
+       [1, 0, 2, 0, 0, 0]) := sorry
 end ProvableContracts.Training.PeftLayoutMerge
 end
 

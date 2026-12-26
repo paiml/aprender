@@ -5,22 +5,38 @@
 /// `src` with every comment (`--` to end of line, `/- … -/` nested) and string/char literal replaced by spaces.
 #[must_use]
 pub fn blank(src: &str) -> String {
+    blanked(src, false)
+}
+
+/// `src` with every comment replaced by spaces and its literals kept: char for char as long as [`blank`]'s text, so
+/// what is found in one is cut out of the other.
+#[must_use]
+pub fn blank_comments(src: &str) -> String {
+    blanked(src, true)
+}
+
+fn blanked(src: &str, keep_literals: bool) -> String {
     // A `for` over the chars, not an index loop: no mutation of the stepping can hang the lexer (a hung mutant is
     // a timeout, which the mutants gate counts as a survivor).
     let c: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
-    let mut until = 0;
+    let (mut until, mut keep) = (0, false);
     for (i, &ch) in c.iter().enumerate() {
         if i >= until {
             until = i + literal_or_comment_len(&c, i, out.chars().next_back());
+            keep = keep_literals && matches!(ch, '"' | '\'');
         }
-        out.push(if i >= until || ch == '\n' { ch } else { ' ' });
+        out.push(if i >= until || keep || ch == '\n' {
+            ch
+        } else {
+            ' '
+        });
     }
     out
 }
 
 /// How many chars from `i` belong to a comment or literal that starts there (0 when none does).
-fn literal_or_comment_len(c: &[char], i: usize, prev: Option<char>) -> usize {
+pub(crate) fn literal_or_comment_len(c: &[char], i: usize, prev: Option<char>) -> usize {
     let at = |k: usize| c.get(k).copied();
     match (c[i], at(i + 1)) {
         ('-', Some('-')) => (i..c.len()).find(|&k| c[k] == '\n').unwrap_or(c.len()) - i,
