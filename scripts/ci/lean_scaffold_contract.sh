@@ -134,7 +134,11 @@ valid_lean_mod "$STEM" || die "invalid --stem (expected ^[A-Z][A-Za-z0-9_]*$): $
 mapfile -t POS < <(extract_obligations "$CONTRACT")
 [ "${#POS[@]}" -gt 0 ] || die "no proof_obligations found in $CONTRACT (anti-vacuity)"
 [ -n "$OUT_DIR" ] || OUT_DIR="crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/$DOMAIN"
-mkdir -p "$OUT_DIR"
+OUT_DIR="$(realpath -m "$OUT_DIR")"
+[ -n "$OUT_DIR" ] && [[ "$OUT_DIR" != *..* ]] || die "invalid --out-dir: $OUT_DIR"
+# OUT_DIR canonicalized via realpath -m and checked for no '..'
+# bashrs disable-next-line=SEC010
+mkdir -p -- "$OUT_DIR"
 TARGET="$OUT_DIR/$STEM.lean"
 [ ! -e "$TARGET" ] || [ "$FORCE" -eq 1 ] || die "target already exists (use --force): $TARGET"
 
