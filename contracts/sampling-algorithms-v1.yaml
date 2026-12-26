@@ -1,5 +1,5 @@
 metadata:
-  version: 1.3.0
+  version: 1.3.1
   created: '2026-02-18'
   author: PAIML Engineering
   description: Sampling algorithm invariants for autoregressive generation
@@ -370,6 +370,12 @@ falsification_tests:
     both signs give the index that the loop over all logits gives
   test: cargo test -p aprender-serve --lib falsify_sa_016_blocks_find_the_token_of_the_plain_loop
   if_fails: A later maximum wins a tie, a NaN is taken, or the last block is skipped
+- id: FALSIFY-SA-017
+  rule: A draw from a long row lands where r says
+  prediction: Of 100000 equal logits, the token drawn at r is number ceil(100000 r), give or take
+    one, and so is the last token that top-p keeps for top_p = r
+  test: cargo test -p aprender-serve --lib falsify_sa_017_a_draw_from_a_long_row_lands_where_r_says
+  if_fails: The running sum is kept in f32 and drifts over the vocabulary
 kani_harnesses:
 - id: KANI-SA-001
   obligation: SA-EQ-001

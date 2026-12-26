@@ -184,13 +184,14 @@ pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) 
     if top_p > 0.0 && top_p < 1.0 {
         let max_val = indexed.first().map_or(0.0, |(_, v)| *v);
         let exp_vals: Vec<f32> = indexed.iter().map(|(_, v)| (v - max_val).exp()).collect();
-        let total: f32 = exp_vals.iter().sum();
+        // Sums over a whole vocabulary are in f64: an f32 sum loses digits at each step.
+        let total: f64 = exp_vals.iter().map(|&e| f64::from(e)).sum();
         if total > 0.0 {
-            let mut cumulative = 0.0;
+            let mut cumulative = 0.0f64;
             let mut cutoff = indexed.len();
             for (i, &ev) in exp_vals.iter().enumerate() {
-                cumulative += ev / total;
-                if cumulative >= top_p {
+                cumulative += f64::from(ev) / total;
+                if cumulative >= f64::from(top_p) {
                     cutoff = i + 1;
                     break;
                 }
@@ -201,17 +202,18 @@ pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) 
 
     // Softmax over the filtered set
     let max_val = indexed.first().map_or(0.0, |(_, v)| *v);
-    let exp_sum: f32 = indexed.iter().map(|(_, v)| (v - max_val).exp()).sum();
-    let probs: Vec<(usize, f32)> = indexed
+    let weight = |v: f32| f64::from((v - max_val).exp());
+    let exp_sum: f64 = indexed.iter().map(|&(_, v)| weight(v)).sum();
+    let probs: Vec<(usize, f64)> = indexed
         .iter()
-        .map(|(i, v)| (*i, (v - max_val).exp() / exp_sum))
+        .map(|&(i, v)| (i, weight(v) / exp_sum))
         .collect();
 
     // Inverse-CDF draw from the categorical distribution
-    let mut cumulative = 0.0;
+    let mut cumulative = 0.0f64;
     for &(idx, prob) in &probs {
         cumulative += prob;
-        if cumulative >= r {
+        if cumulative >= f64::from(r) {
             return idx as u32;
         }
     }

@@ -135,8 +135,8 @@ impl Vector<f32> {
         // Compute exp(x - max) for each element
         let exp_vals: Vec<f32> = self.data.iter().map(|&x| (x - max_val).exp()).collect();
 
-        // Compute sum of exponentials
-        let sum_exp: f32 = exp_vals.iter().sum();
+        // Compute sum of exponentials, in f64: an f32 sum loses digits on a long row
+        let sum_exp = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
 
         // Normalize by sum (guard against sum=0 from underflow)
         let safe_sum = sum_exp.max(f32::EPSILON);
@@ -202,8 +202,8 @@ impl Vector<f32> {
         // Compute exp(x - max) for each element
         let exp_vals: Vec<f32> = self.data.iter().map(|&x| (x - max_val).exp()).collect();
 
-        // Compute log of sum of exponentials
-        let sum_exp: f32 = exp_vals.iter().sum();
+        // Compute log of sum of exponentials, in f64 as in `softmax`
+        let sum_exp = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
         let log_sum_exp = sum_exp.max(f32::EPSILON).ln();
 
         // log_softmax(x)[i] = x[i] - max - log_sum_exp
