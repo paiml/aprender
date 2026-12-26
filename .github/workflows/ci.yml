@@ -1491,8 +1491,6 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-      pages: write
-      id-token: write
     steps:
       - uses: actions/checkout@v7
       - name: Enable sccache (when present on runner)
@@ -1547,31 +1545,6 @@ jobs:
           bash scripts/cargo_step.sh 'pv validate (book completeness)' -- \
             cargo run --quiet -p aprender-contracts-cli --bin pv -- \
             validate contracts/apr-book-completeness-v1.yaml
-      - name: Upload artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: ./book/book
-
-  book-deploy:
-    name: Deploy to GitHub Pages
-    runs-on: [self-hosted, Linux, X64, clean-room, release]
-    timeout-minutes: 60
-    needs: [book-build]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    concurrency:
-      group: "pages"
-      cancel-in-progress: false
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v5
 
   book-chapter-examples-compile:
     name: Chapter Examples Compile
