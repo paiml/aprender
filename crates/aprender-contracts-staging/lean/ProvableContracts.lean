@@ -1,3 +1,4 @@
+import ProvableContracts.Tactics
 -- Root module: imports all definitions and theorems
 -- Linear algebra definitions
 -- Linear algebra theorems
