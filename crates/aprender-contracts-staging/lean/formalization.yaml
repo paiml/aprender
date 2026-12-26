@@ -320,3 +320,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-contracts/src/doc_integrity_tests.rs::falsify_doc_001_heading_skip
       evidence: FALSIFY-DOC-001 (contracts/document-integrity-v1.yaml), verifies heading hierarchy skip rejection in validate_heading_hierarchy (companion SVG and table tests live in doc_integrity_tests.rs)
+  - module: ProvableContracts/Theorems/Document/DocumentIntegrityB.lean
+    model_of: provable_contracts::doc_integrity::detect_readme_drift
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/doc_integrity_tests.rs::falsify_doc_007_readme_drift
+      evidence: FALSIFY-DOC-007 (contracts/document-integrity-v1.yaml), verifies README drift detection in detect_readme_drift (companion link and code-fence tests live in doc_integrity_tests.rs)
