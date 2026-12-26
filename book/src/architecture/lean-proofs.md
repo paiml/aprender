@@ -930,6 +930,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_st_001_rust_constructors_match_yaml`.
 - Not proved: that the ids are those of the published tokenizers.
 
+**`ProvableContracts.Theorems.Training.SgdFitModes`** (`contracts/apr-stochastic-lr-v1.yaml`)
+- Proved, for values of any type: the default fit is full-batch gradient descent, and a mini-batch of
+  all samples gives the same model. The stochastic fit shuffles in every epoch and visits each sample
+  once. The shuffle is a permutation, and the same one where `usize` has 32 bits.
+- Code: `LogisticRegression::fit` and `shuffle_partner` in `crates/aprender-core/src/classification/mod.rs`.
+- Test: `test_minibatch_equals_batch`.
+- Not proved: how random the orders are, and that the stochastic fit converges or helps a rare class.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
