@@ -372,6 +372,12 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 
 ## Kernels
 
+**`ProvableContracts.Theorems.Compute.FftF32`**
+- Proved: over exact complex numbers, octant indices stay within zero through seven and the eight-point impulse transform hits the exact axes and diagonals; four-point and one-point transforms satisfy exact closed forms and invert cleanly; plan and buffer validation reject zero, non-power-of-two, and mismatched lengths without writing outputs; real inputs satisfy Hermitian conjugate symmetry at every size and two-point complex-to-real keeps the real part; the two-dimensional separable transform matches its two-by-two closed form and the three-dimensional separable transform inverts at two-by-two-by-two alongside dimension and batch-zero guards; and the Bluestein chirp-z reformulation equals the defining discrete Fourier transform at every positive size.
+- Code: `FftPlan::forward` (`crates/aprender-fft/src/stockham.rs`), `turn` (`crates/aprender-fft/src/trig.rs`), `fft_3d` and `fft_batched` (`crates/aprender-fft/src/fft3d.rs`), and `bluestein_fft` (`crates/aprender-fft/src/bluestein.rs`).
+- Test: `crates/aprender-fft/src/tests.rs::falsify_fft_f32_size_4_exact_forward_and_inverse` (`FALSIFY-FFTF32-002`; companion twiddle, plan-error, real-to-complex, multidimensional, and Bluestein tests live in the same file).
+- Not proved: IEEE-754 `f32` rounding, pinned FNV-1a hashes, Stockham butterfly indexing, two-dimensional inversion, three-dimensional closed-form entries, or general multi-dimensional inversion beyond two-by-two-by-two three-dimensional transforms.
+
 **`ProvableContracts.Theorems.GEMV.TiledMatvec`**
 - Proved: a matrix-vector product may be cut into chunks of rows. Every row is computed exactly
   once, and from the same bytes as in one call over the whole matrix.
@@ -729,6 +735,12 @@ date and no theorem counts.
 - Not proved: host pointer stability across allocations, `cuda.rs:406` generic fallback, other weight-cache writers, SwiGLU FFN dispatch, or CUDA kernel numerical parity.
 
 ## Inference
+
+**`ProvableContracts.Theorems.Inference.ServeStreamToolCalls`**
+- Proved: for marker sets with no marker strictly nested inside another (shown for the concrete ASCII markers `<tool_call>` and `<function=`), the streaming detector's emitted text, extracted calls, and finish reason depend only on the flattened byte stream, while extracted calls and finish reason match non-streaming detection; extracted calls never leak into emitted text; streams without extracted calls lose no bytes; the held suffix is strictly shorter than the longest marker (at most ten bytes for the concrete markers); and requests without tools or with `tool_choice` set to none pass through unchanged.
+- Code: `ToolCallDetector` in `crates/aprender-serve/src/api/stream_tool_calls.rs`.
+- Test: `crates/aprender-serve/src/api/tests/stream_tool_calls_4918.rs::t3_any_split_emits_the_calls_of_the_captured_text` (`FALSIFY-SSTC-003`).
+- Not proved: emitted-text parity with non-streaming detection (streamed pre-marker text may differ per contract), JSON or XML payload parsing of captured call text, UTF-8 multi-byte boundary framing, or SSE HTTP transport framing.
 
 **`ProvableContracts.Theorems.Inference.Qwen4Messages`**
 - Proved: two conversations that give a Qwen4 file the same prompt say the same, message by message.
