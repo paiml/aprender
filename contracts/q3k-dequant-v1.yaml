@@ -57,12 +57,28 @@ proof_obligations:
   formal: |
     For every data with data.len() % 110 != 0: dequantize_q3_k(data) returns
     Err(InvalidShape); it never panics and never reads out of bounds.
+  lean_theorem: ProvableContracts.Quantization.Q3kSuperBlock.partial_block_is_refused
+  lean:
+    theorem: Quantization.Q3kSuperBlock.partial_block_is_refused
+    module: ProvableContracts.Theorems.Quantization.Q3kSuperBlock
+    status: proved
+    notes: >-
+      And only such a length is refused. For any float arithmetic. The model reads no byte before
+      the check; that the Rust code cannot read outside a block follows from its fixed-size array
+      types.
 - id: QD-INV-002
   type: invariant
   property: output length is exactly num_super_blocks * 256
   formal: |
     For every data with data.len() % 110 == 0: the returned Vec has length
     (data.len() / 110) * 256.
+  lean_theorem: ProvableContracts.Quantization.Q3kSuperBlock.whole_blocks_give_256_each
+  lean:
+    theorem: Quantization.Q3kSuperBlock.whole_blocks_give_256_each
+    module: ProvableContracts.Theorems.Quantization.Q3kSuperBlock
+    status: proved
+    notes: >-
+      For any float arithmetic.
 - id: QD-INV-003
   type: invariant
   property: golden bit-unpacking is exact
@@ -70,6 +86,14 @@ proof_obligations:
     For the canonical block (d=2.0, scale[0]=33, hmask all-set except byte 2,
     qs[0]=1): output[0]==2.0, output[1]==0.0, output[2]==-8.0. This pins low-bit
     extraction, high-bit recentering (both branches), and scale reconstruction.
+  lean_theorem: ProvableContracts.Quantization.Q3kSuperBlock.canonical_block_values
+  lean:
+    theorem: Quantization.Q3kSuperBlock.canonical_block_values
+    module: ProvableContracts.Theorems.Quantization.Q3kSuperBlock
+    status: proved
+    notes: >-
+      With exact products. In f32 these values are exact too, since all are small whole numbers. The
+      bits of d are read as a finite half-precision number.
 - id: QD-CLS-004
   type: classification
   property: get_tensor_f32 no longer rejects type 11
@@ -77,6 +101,16 @@ proof_obligations:
     For every GGUF tensor with qtype == GGUF_TYPE_Q3_K (11): get_tensor_f32
     dispatches to dequantize_q3_k instead of returning
     "Unsupported quantization type: 11".
+  lean_theorem: ProvableContracts.Quantization.Q3kSuperBlock.type_11_reaches_the_decoder
+  lean:
+    theorem: Quantization.Q3kSuperBlock.type_11_reaches_the_decoder
+    module: ProvableContracts.Theorems.Quantization.Q3kSuperBlock
+    status: proved
+    notes: >-
+      No tensor of type 11 gives the error of an unsupported type. The decoder runs if the file
+      holds the bytes of the tensor; if not, or if the dimensions or the offset overflow,
+      get_tensor_f32 gives another error first. Overflow is not in the model. For any arms of the
+      other types and any float arithmetic.
 
 falsification_tests:
 - id: FT-Q3K-001
@@ -88,6 +122,7 @@ falsification_tests:
     Low-bit shift, high-bit recenter offset (the -4), or the scale
     reconstruction (aux[] manipulation) is wrong. Check dequant_q4k.rs
     dequantize_q3_k against ggml dequantize_row_q3_K.
+  test: cargo test -p aprender-serve --lib test_dequantize_q3_k_golden_values
   evidence: cargo test -p aprender-serve --lib test_dequantize_q3_k_golden_values
 - id: FT-Q3K-002
   rule: d == 0 zeroes the whole block without panic

@@ -937,6 +937,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `LogisticRegression::fit` and `shuffle_partner` in `crates/aprender-core/src/classification/mod.rs`.
 - Test: `test_minibatch_equals_batch`.
 - Not proved: how random the orders are, and that the stochastic fit converges or helps a rare class.
+**`ProvableContracts.Theorems.Quantization.Q3kSuperBlock`** (`contracts/q3k-dequant-v1.yaml`)
+- Proved, for any float arithmetic: data that is not whole 110-byte blocks is refused; each block gives
+  256 values; a GGUF tensor of type 11 reaches this decoder and is never an unsupported type.
+- Proved, with exact products: the first three values of the hand-computed block are 2, 0 and -8.
+- Code: `dequantize_q3_k` in `crates/aprender-serve/src/quantize/dequant_q4k.rs` and
+  `GGUFModel::get_tensor_f32` in `crates/aprender-serve/src/gguf/metadata.rs`.
+- Test: `test_dequantize_q3_k_golden_values`.
+- Not proved: that every other block decodes as in ggml, and what happens when sizes overflow.
 
 ## Definitions Without a Proof
 

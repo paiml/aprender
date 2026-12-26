@@ -548,3 +548,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/classification/tests_sgd_portable_shuffle.rs::test_minibatch_equals_batch
       evidence: FALSIFY-SGD-003 (contracts/apr-stochastic-lr-v1.yaml), the default, the batch and the full mini-batch fit give the same bits on 20 samples (the tests of shuffle_partner and of the permutation live in the same file)
+  - module: ProvableContracts/Theorems/Quantization/Q3kSuperBlock.lean
+    model_of: realizar::quantize::dequantize_q3_k
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/quantize/tests/dequantize.rs::test_dequantize_q3_k_golden_values
+      evidence: FT-Q3K-001 (contracts/q3k-dequant-v1.yaml), the hand-computed first three values of the canonical block (companion length tests live in the same file, the get_tensor_f32 test test_gguf_model_get_tensor_f32_q3_k in crates/aprender-serve/src/gguf/loader_gguf_model_02.rs)
