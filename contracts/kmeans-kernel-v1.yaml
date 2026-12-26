@@ -66,6 +66,12 @@ proof_obligations:
   property: SIMD matches scalar within ULP
   tolerance: 8.0
   applies_to: simd
+- id: KM-EQ-006
+  type: equivalence
+  property: Feature-major blocked transpose, threshold dispatch, and parallel assignment match row-major reference
+  formal: blocked_tile_covers_all ∧ feature_major_index_inj ∧ feature_loop_eq_row_loop ∧ assign_labels_equiv ∧ lloyd_iter_equiv
+  applies_to: all
+  lean_theorem: ProvableContracts.Theorems.Clustering.KMeansAssignEquiv.kmeans_assign_equiv_sound
 kernel_structure:
   phases:
   - name: initialize
@@ -125,6 +131,11 @@ falsification_tests:
   prediction: All points assigned to cluster 0, centroid = mean(x)
   test: proptest with K=1
   if_fails: Single-cluster degenerate case not handled
+- id: FALSIFY-KM-007
+  rule: Feature-major and parallel assignment parity
+  prediction: feature-major and parallel chunked assignment loops match reference across 396 shapes and >= 524288 ops
+  test: cargo test -p aprender-core --lib both_assignment_loops_match_the_reference && cargo test -p aprender-core --lib parallel_assignment_matches_the_reference
+  if_fails: feature-major transpose or parallel chunking diverges from reference
 kani_harnesses:
 - id: KANI-KM-001
   obligation: KM-INV-001
@@ -174,5 +185,5 @@ qa_gate:
   - monotone_convergence
   - objective_bound
   - simd_equivalence
-  pass_criteria: All 6 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 7 falsification tests pass + Kani harnesses verify
   falsification: Use random assignment instead of nearest centroid
