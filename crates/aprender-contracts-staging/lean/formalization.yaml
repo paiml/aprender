@@ -530,3 +530,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-contracts/src/kernels/matmul.rs::test_matmul_non_square
       evidence: FALSIFY-MM-001 (contracts/matmul-kernel-v1.yaml), verifies length and entries of a 2 x 3 by 3 x 2 product (the quantized part models fused_q8_0_q8_0_dot_scalar in aprender-serve, tested by test_fused_q8_0_q8_0_dot_scalar_multi_block)
+  - module: ProvableContracts/Theorems/BLAS/FusedDotKernel.lean
+    model_of: trueno::backends::avx2::Avx2Backend::dot
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-compute/src/backends/avx2_tests/compound_ops.rs::falsify_dot_001_avx2_within_4_ulp_of_the_terms
+      evidence: FALSIFY-DOT-001 (contracts/avx2-fma-dot-v1.yaml), verifies the AVX2 dot product against the plain loop and the scalar backend for lengths 1 to 2048
