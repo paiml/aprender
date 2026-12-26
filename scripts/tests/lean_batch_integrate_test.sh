@@ -21,8 +21,9 @@ assert_fail() {
   grep -qF -- "$want" <<< "$err" || die "self-test: expected stderr '$want', got: $err"
 }
 
-_SELF_DIR="${0%/*}"; [ "$_SELF_DIR" = "$0" ] && _SELF_DIR="."
-TARGET_BIN="${1:-${_SELF_DIR}/../ci/lean_batch_integrate.sh}"
+_SELF_REAL="$(readlink -f -- "$0")" || die "cannot resolve test script path: $0"
+_SELF_DIR="${_SELF_REAL%/*}"
+TARGET_BIN="${1:-${_SELF_DIR%/*}/ci/lean_batch_integrate.sh}"
 
 _SELF_TEST_TMP="$(mktemp -d)"; [ -n "$_SELF_TEST_TMP" ] && [ "$_SELF_TEST_TMP" != "/" ] || die "mktemp failed"
 wt="$_SELF_TEST_TMP/v1..v2/repo"; mkdir -p "$wt/crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Demo" "$wt/crates/aprender-contracts-staging/lean/Challenge" "$wt/contracts" "$wt/src"
@@ -48,23 +49,24 @@ git -C "$wt" checkout -q -b bad-dash main && printf 'x\n' > "$wt/-i" && printf '
 git -C "$wt" checkout -q -b bad-del main && git -C "$wt" rm -q contracts/del.yaml && git -C "$wt" -c user.name=t -c user.email=t@t commit -q -m "del"
 git -C "$wt" checkout -q main
 
-assert_fail "requires a value" bash "$TARGET_BIN" --worktree
+assert_fail "requires a value" bash -- "$TARGET_BIN" --worktree
 printf 'good-b\n' > "$_SELF_TEST_TMP/m.txt"
-assert_fail "invalid worktree path" bash "$TARGET_BIN" --worktree "" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-assert_fail "invalid worktree path" bash "$TARGET_BIN" --worktree "--version" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-assert_fail "not a git worktree" bash "$TARGET_BIN" --worktree "$wt/.git" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-assert_fail "git repository root" bash "$TARGET_BIN" --worktree "$wt/contracts" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf '# only\n' > "$_SELF_TEST_TMP/e.txt"; assert_fail "0 branches" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/e.txt" --dry-run
-printf 'bad-rs\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "modifies Rust file" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-glue\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-chr\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-raw\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-interp\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-shared\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "0 applicable non-shared files" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-sym\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "symlink/submodule" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-bin\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "binary file" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-dash\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "modifies Rust file" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
-printf 'bad-del\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "exceeds non-Lean cap" bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --max-non-lean-lines 5 --dry-run
+assert_fail "invalid worktree path" bash -- "$TARGET_BIN" --worktree "" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+assert_fail "invalid worktree path" bash -- "$TARGET_BIN" --worktree "--version" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+assert_fail "not a git worktree" bash -- "$TARGET_BIN" --worktree "$wt/.git" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+assert_fail "git repository root" bash -- "$TARGET_BIN" --worktree "$wt/contracts" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf '# only\n' > "$_SELF_TEST_TMP/e.txt"; assert_fail "0 branches" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/e.txt" --dry-run
+printf 'bad-rs\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "modifies Rust file" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-glue\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-chr\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-raw\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-interp\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-shared\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "0 applicable non-shared files" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-sym\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "symlink/submodule" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-bin\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "binary file" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-dash\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "modifies Rust file" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --dry-run
+printf 'bad-del\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "exceeds non-Lean cap" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --max-non-lean-lines 5 --dry-run
 printf 'good-b\n' > "$_SELF_TEST_TMP/g.txt"
-bash "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/g.txt" --dry-run | grep -qF 'dry-run ok (1 branches validated)' || die "self-test: dry-run happy path failed"
-printf 'lean_batch_integrate: self-test ok (17 validation checks passed)\n'
+assert_fail "pass --dry-run" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/g.txt"
+bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/g.txt" --dry-run | grep -qF 'dry-run ok (1 branches validated)' || die "self-test: dry-run happy path failed"
+printf 'lean_batch_integrate: self-test ok (18 validation checks passed)\n'

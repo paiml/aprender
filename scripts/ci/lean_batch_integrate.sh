@@ -81,8 +81,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ "$SELF_TEST" -eq 1 ]; then
-  _SELF_DIR="${0%/*}"; [ "$_SELF_DIR" = "$0" ] && _SELF_DIR="."
-  exec bash "${_SELF_DIR}/../tests/lean_batch_integrate_test.sh" "$0"
+  _SELF_REAL="$(readlink -f -- "$0")" || die "cannot resolve script path: $0"
+  _SELF_DIR="${_SELF_REAL%/*}"
+  exec bash -- "${_SELF_DIR%/*}/tests/lean_batch_integrate_test.sh" "$_SELF_REAL"
 fi
 case "$MAX_NON_LEAN" in ''|*[!0-9]*) die "--max-non-lean-lines must be a non-negative integer: $MAX_NON_LEAN" ;; esac
 [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] && [ -r "$MANIFEST" ] || die "--manifest file is required"
