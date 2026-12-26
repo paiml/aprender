@@ -1207,6 +1207,13 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_rext_004_effective_frequencies`.
 - Not proved: rounding. `falsify_rext_005_blocks_are_rotations` checks the blocks in f32 to 2^-22.
 
+**`ProvableContracts.Theorems.Rope.YarnOriginalBase`** (`contracts/yarn-rope-original-base-v1.yaml`)
+- Proved, over the reals: YaRN keeps the original base; past the first pair its frequencies differ from
+  the NTK ones exactly if the scale is not 1; only the two NTK scalings change the base.
+- Code: `crates/aprender-serve/src/layers/scaled_rope.rs`.
+- Test: `falsify_yrob_001_yarn_keeps_the_original_base`.
+- Not proved: rounding.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

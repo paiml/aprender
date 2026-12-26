@@ -716,3 +716,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::falsify_rext_004_effective_frequencies
       evidence: FALSIFY-REXT-004 (contracts/rope-extrapolation-v1.yaml), the angles of linear scaling and YaRN read back from forward (the companions falsify_rext_001, 002, 005 and 009 check the frequencies, the NTK base, the rotation blocks and the refused dimension)
+  - module: ProvableContracts/Theorems/Rope/YarnOriginalBase.lean
+    model_of: realizar::layers::ScaledRoPE::compute_frequencies
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::falsify_yrob_001_yarn_keeps_the_original_base
+      evidence: FT-YARN-874-004 (contracts/yarn-rope-original-base-v1.yaml), base and frequencies of YaRN against plain RoPE and dynamic NTK, for four dimensions and four scales

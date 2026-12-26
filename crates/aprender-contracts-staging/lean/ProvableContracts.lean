@@ -229,3 +229,4 @@ import ProvableContracts.Theorems.BatchNorm.RunningBuffers
 import ProvableContracts.Theorems.Training.RouterBalance
 import ProvableContracts.Theorems.Serving.PagePool
 import ProvableContracts.Theorems.Rope.ScaledFrequencies
+import ProvableContracts.Theorems.Rope.YarnOriginalBase

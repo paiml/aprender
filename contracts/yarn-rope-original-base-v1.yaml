@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-20'
   author: PAIML Engineering
   description: |
@@ -24,6 +24,10 @@ metadata:
     This matches HuggingFace `modeling_rope_utils._compute_yarn_parameters`, where
     `inv_freq_extrapolation = 1.0 / pos_freqs` (pos_freqs = base^(arange/dim),
     ORIGINAL base) and `inv_freq_interpolation = 1.0 / (factor * pos_freqs)`.
+
+    Changed in 1.0.1. YROB-INV-001 said that the YaRN frequency always differs from the NTK one. For
+    S = 1 (L_new = L_orig) the NTK base is the original base, and both agree. The three obligations are
+    now proved for the Rust code.
   references:
   - 'Peng et al. (2023) YaRN: Efficient Context Window Extension of Large Language Models (arXiv:2309.00071)'
   - 'HuggingFace transformers modeling_rope_utils._compute_yarn_parameters (inv_freq_extrapolation uses the original base)'
@@ -34,7 +38,7 @@ metadata:
   - rope-kernel-v1
 
 name: yarn-rope-original-base
-version: 1.0.0
+version: 1.0.1
 scope: aprender-serve ScaledRoPE YaRN frequency derivation (compute_frequencies + forward)
 
 equations:
@@ -51,7 +55,7 @@ equations:
     - 'inv_freq[i] == base^(-2i/dim) (original base), NOT (base*scale^(dim/(dim-2)))^(-2i/dim)'
     - 'inv_freq[0] == 1.0'
     - 'inv_freq strictly decreasing in i; all entries > 0'
-    lean_theorem: Theorems.Yarn_Extrap_Original_Base
+    lean_theorem: ProvableContracts.Rope.YarnOriginalBase.yarn_frequencies_from_original_base
   C-YARN-INTERP-BASE-OVER-SCALE:
     formula: |
       For YaRN scaling, the interpolated (low-frequency / long-wavelength) dims use
@@ -65,27 +69,39 @@ equations:
     - 'extrapolation regime (ramp=0): effective freq == original-base inv_freq[i]'
     - 'interpolation regime (ramp=1): effective freq == inv_freq[i] / scale'
     - 'both endpoints derive from the ORIGINAL base (NTK base never appears)'
-    lean_theorem: Theorems.Yarn_Interp_Base_Over_Scale
+    lean_theorem: ProvableContracts.Rope.ScaledFrequencies.yarn_mixes_two_frequencies
 
 proof_obligations:
 - id: YROB-INV-001
   type: invariant
-  property: YaRN extrapolated dims use the original base, not the NTK-modified base
-  formal: |
-    For a YaRN ScaledRoPE with base B, dim D, scale S = L_new/L_orig:
-    inv_freq[1] == B^(-2/D)  AND  inv_freq[1] != (B*S^(D/(D-2)))^(-2/D).
-    Equivalently scaled_base == B (not B*S^(D/(D-2))).
+  property: 'for YaRN with base B > 0, dimension D > 2 and scale S = L_new / L_orig > 0: inv_freq[i] = B^(-2i/D), and for i >= 1 this differs from the NTK value (B * S^(D/(D-2)))^(-2i/D) if and only if S != 1'
+  lean_theorem: ProvableContracts.Rope.YarnOriginalBase.yarn_frequencies_from_original_base
+  lean:
+    theorem: Rope.YarnOriginalBase.yarn_frequencies_from_original_base
+    module: ProvableContracts.Theorems.Rope.YarnOriginalBase
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. 
 - id: YROB-INV-002
   type: invariant
-  property: YaRN base equals the original base
-  formal: |
-    ScaledRoPE::scaled_base() == original base for RopeScalingType::Yarn (the NTK
-    base modification is a property of RopeScalingType::Ntk / DynamicNtk only).
+  property: 'YaRN base equals the original base: ScaledRoPE::scaled_base() = B for RopeScalingType::Yarn'
+  lean_theorem: ProvableContracts.Rope.YarnOriginalBase.yarn_base_is_original
+  lean:
+    theorem: Rope.YarnOriginalBase.yarn_base_is_original
+    module: ProvableContracts.Theorems.Rope.YarnOriginalBase
+    status: proved
+    notes: >-
+      For all lengths and factors.
 - id: YROB-CLS-003
   type: classification
-  property: NTK base modification is exclusive to NTK scaling types
-  formal: |
-    base*scale^(dim/(dim-2)) is applied for Ntk and DynamicNtk, and NEVER for Yarn.
+  property: 'the NTK base change is exclusive to the NTK scaling types: None, Linear and Yarn keep B; Ntk gives B * S^(D/(D-2)), which is B only for S = 1; DynamicNtk is Ntk with S = L_new / L_orig'
+  lean_theorem: ProvableContracts.Rope.YarnOriginalBase.only_ntk_changes_the_base
+  lean:
+    theorem: Rope.YarnOriginalBase.only_ntk_changes_the_base
+    module: ProvableContracts.Theorems.Rope.YarnOriginalBase
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. Assumes B > 0, D > 2 and S > 0.
 
 falsification_tests:
 - id: FT-YARN-874-001
@@ -114,6 +130,11 @@ falsification_tests:
     applied for Ntk/DynamicNtk only, never for Yarn.
   if_fails: 'the NTK base modification was removed from the Ntk/DynamicNtk arms, or re-added to the Yarn arm.'
   evidence: cargo test -p aprender-serve --lib test_scaled_rope_ntk_scaling test_scaled_rope_dynamic_ntk_scaling
+- id: FT-YARN-874-004
+  rule: 'YaRN has the base and the frequencies of plain RoPE'
+  prediction: 'for D in {4, 6, 64, 128} and S in {1, 2, 4, 16}: scaled_base and inv_freq are those of RopeScalingType::None, bit for bit, and past the first pair they equal the NTK ones for S = 1 only'
+  test: cargo test -p aprender-serve --lib falsify_yrob_001_yarn_keeps_the_original_base
+  if_fails: 'the YaRN arm takes the NTK base again'
 
 kani_harnesses:
 - id: KANI-YARN-874-001
