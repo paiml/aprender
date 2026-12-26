@@ -188,3 +188,4 @@ import ProvableContracts.Theorems.Security.AprModelSecurity
 import ProvableContracts.Theorems.Quantization.NeonDequant
 import ProvableContracts.Theorems.GPU.PtxCodegenSafety
 import ProvableContracts.Theorems.Training.AprFinetune
+import ProvableContracts.Theorems.Inference.AprGpuBackend

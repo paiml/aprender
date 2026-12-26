@@ -36,7 +36,7 @@ equations:
     postconditions:
     - selected backend matches actual inference compute path
     - --backend cpu => no GPU memory allocated
-    lean_theorem: Theorems.BackendSelection
+    lean_theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.backend_selection_sound
 
   gpu_detection_accuracy:
     formula: |
@@ -54,7 +54,7 @@ equations:
     - GPU query API available (wgpu or CUDA)
     postconditions:
     - reported compute_mode matches actual inference device
-    lean_theorem: Theorems.GpuDetectionAccuracy
+    lean_theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.gpu_detection_and_json_sound
 
   generation_temperature_zero:
     formula: |
@@ -75,7 +75,7 @@ equations:
     postconditions:
     - output.len() > 0 for temperature=0.0
     - output is deterministic for temperature=0.0
-    lean_theorem: Theorems.GenerationTemperatureZero
+    lean_theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.generationTemperatureZero_sound
 
   gpu_cpu_parity:
     formula: |
@@ -116,7 +116,7 @@ equations:
     postconditions:
     - output parses as valid JSON
     - serde_json::from_str(output).is_ok()
-    lean_theorem: Theorems.JsonOutputConsistency
+    lean_theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.gpu_detection_and_json_sound
 
 kernel_structure:
   phases:
@@ -134,24 +134,27 @@ proof_obligations:
   formal: '--backend cpu => no GPU allocation'
   applies_to: backend_selection
   lean:
-    theorem: Theorems.BackendSelection
-    status: sorry
+    theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.backend_selection_sound
+    module: ProvableContracts.Theorems.Inference.AprGpuBackend
+    status: proved
 - id: AGB-INV-002
   type: invariant
   property: GPU detection matches actual device
   formal: 'health.compute_mode == actual_device'
   applies_to: gpu_detection_accuracy
   lean:
-    theorem: Theorems.GpuDetectionAccuracy
-    status: sorry
+    theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.gpu_detection_and_json_sound
+    module: ProvableContracts.Theorems.Inference.AprGpuBackend
+    status: proved
 - id: AGB-POST-003
   type: postcondition
   property: Temperature zero produces non-empty output
   formal: 'temperature == 0.0 => output.len() > 0'
   applies_to: generation_temperature_zero
   lean:
-    theorem: Theorems.GenerationTemperatureZero
-    status: sorry
+    theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.generationTemperatureZero_sound
+    module: ProvableContracts.Theorems.Inference.AprGpuBackend
+    status: proved
 - id: AGB-BND-004
   type: bound
   property: GPU/CPU parity within tolerance
@@ -167,21 +170,27 @@ proof_obligations:
   formal: 'json_flag => serde_json::from_str(output).is_ok()'
   applies_to: json_output_consistency
   lean:
-    theorem: Theorems.JsonOutputConsistency
-    status: sorry
+    theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.gpu_detection_and_json_sound
+    module: ProvableContracts.Theorems.Inference.AprGpuBackend
+    status: proved
 - id: AGB-INV-006
   type: invariant
   property: >-
     A refused forced accelerator is refused before the CPU forward: when the accelerator is forced, GPU is not
     disabled, a GPU attempt was made and the GPU did not serve, the run exits 14 and makes zero CPU forward calls
   applies_to: backend_selection
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.AprGpuBackend.backend_selection_sound
+    module: ProvableContracts.Theorems.Inference.AprGpuBackend
+    status: proved
 
 falsification_tests:
 - id: FALSIFY-GPU-001
   rule: Backend flag respected
   prediction: apr run --backend cpu on GPU system uses CPU only
   test: |
-    Run apr run --backend cpu --json, assert used_gpu == false.
+    cargo test -p apr-cli --lib no_gpu_wins_and_the_backend_flag_names_its_kind
+    # CLI integration: apr run --backend cpu --json, assert used_gpu == false.
   if_fails: --backend cpu flag ignored, GPU used anyway (GH-614)
 - id: FALSIFY-GPU-002
   rule: GPU detection matches actual device
@@ -193,7 +202,7 @@ falsification_tests:
   rule: A CPU fallback is announced in text mode
   prediction: a default run that attempted a GPU backend and ran on CPU prints one stderr line naming the CPU fallback, without --verbose; the line and --json backend.fell_back share one predicate
   test: |
-    cargo test -p apr-cli --lib a_default_run_that_attempted_gpu_and_ran_on_cpu_gets_one_notice no_notice_without_a_fallback notice_and_json_fell_back_agree text_mode_fallback_line_is_on_stderr_exactly_once_and_never_on_stdout json_mode_never_prints_the_fallback_line_but_reports_fell_back a_cpu_run_that_attempted_no_gpu_prints_no_line
+    cargo test -p apr-cli --lib a_default_run_that_attempted_gpu_and_ran_on_cpu_gets_one_notice && cargo test -p apr-cli --lib no_notice_without_a_fallback && cargo test -p apr-cli --lib notice_and_json_fell_back_agree && cargo test -p apr-cli --lib text_mode_fallback_line_is_on_stderr_exactly_once_and_never_on_stdout && cargo test -p apr-cli --lib json_mode_never_prints_the_fallback_line_but_reports_fell_back && cargo test -p apr-cli --lib a_cpu_run_that_attempted_no_gpu_prints_no_line
   if_fails: dense GGUF CUDA-init failure is silent in text mode (#4977)
 - id: FALSIFY-GPU-004
   rule: Temperature zero non-empty output
