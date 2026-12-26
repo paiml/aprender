@@ -237,7 +237,7 @@ falsification_tests:
 - id: FALSIFY-ASCL-006
   rule: Shape correctness
   prediction: score shape is [n_queries, n_keys]
-  test: proptest with random n and m
+  test: cargo test -p aprender-core --lib falsify_ascl_006_shape_correctness
   if_fails: Transposition error in Q @ K^T
 - id: FALSIFY-ASCL-007
   rule: Entropy upper bound

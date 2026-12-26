@@ -130,7 +130,7 @@ falsification_tests:
 - id: FALSIFY-DO-002
   rule: Unbiased expectation
   prediction: mean(dropout_train(x, p)) converges to x over 10000 trials
-  test: statistical test with fixed seed, check |E[y] - x| < 0.05 for each element
+  test: cargo test -p aprender-core --lib falsify_do_002_unbiased_expectation
   if_fails: Scale factor not 1/(1-p) or mask probability incorrect
 - id: FALSIFY-DO-003
   rule: Shape preservation

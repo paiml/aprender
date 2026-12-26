@@ -155,12 +155,12 @@ falsification_tests:
 - id: FALSIFY-DOT-003
   rule: Dimension match for decoder
   prediction: dot_fma_avx2 matches scalar for d_model=384 and d_ff=1536
-  test: deterministic test with known Whisper dimensions
+  test: cargo test -p aprender-compute --test dot_zero_alloc falsify_dot_avx2_allocates_nothing
   if_fails: Alignment or remainder handling error at d_model boundary
 - id: FALSIFY-DOT-004
   rule: Commutativity
   prediction: dot(a, b) = dot(b, a) within 1 ULP
-  test: proptest with random vectors
+  test: cargo test -p aprender-compute --lib falsify_dot_004_avx2_dot_is_symmetric_and_self_dot_non_negative
   if_fails: Asymmetric accumulation order
 - id: FALSIFY-DOT-005
   rule: NaN propagation

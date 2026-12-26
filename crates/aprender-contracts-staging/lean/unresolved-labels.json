@@ -1850,14 +1850,6 @@
       "label": "Theorems.Delta"
     },
     {
-      "contract": "gated-delta-net-v1",
-      "label": "Theorems.Output"
-    },
-    {
-      "contract": "gated-delta-net-v1",
-      "label": "Theorems.Read"
-    },
-    {
       "contract": "gbm-v1",
       "label": "Theorems.Gradient_Boost"
     },
@@ -2411,23 +2403,11 @@
     },
     {
       "contract": "loss-functions-v1",
-      "label": "Theorems.Bce"
-    },
-    {
-      "contract": "loss-functions-v1",
-      "label": "Theorems.Huber"
-    },
-    {
-      "contract": "loss-functions-v1",
       "label": "Theorems.L1_Loss"
     },
     {
       "contract": "loss-functions-v1",
       "label": "Theorems.Mse_Loss"
-    },
-    {
-      "contract": "loss-functions-v1",
-      "label": "Theorems.Nll"
     },
     {
       "contract": "loss-functions-v1",
@@ -3776,10 +3756,6 @@
     {
       "contract": "sgd-momentum-lrsched-v1",
       "label": "Theorems.Sgd_Parameter_Update_Fresh_Lr"
-    },
-    {
-      "contract": "shannon-entropy-v1",
-      "label": "Theorems.Entropy"
     },
     {
       "contract": "shannon-entropy-v1",

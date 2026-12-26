@@ -534,5 +534,5 @@ models:
     model_of: trueno::backends::avx2::Avx2Backend::dot
     relation:
       kind: test_witnessed
-      test: crates/aprender-compute/src/backends/avx2_tests/compound_ops.rs::falsify_dot_001_avx2_within_4_ulp_of_the_terms
-      evidence: FALSIFY-DOT-001 (contracts/avx2-fma-dot-v1.yaml), verifies the AVX2 dot product against the plain loop and the scalar backend for lengths 1 to 2048
+      test: crates/aprender-compute/src/vector/tests/unit/core/reductions/dot_sum_minmax.rs::falsify_dot_004_avx2_dot_is_symmetric_and_self_dot_non_negative
+      evidence: FALSIFY-DOT-004 (contracts/avx2-fma-dot-v1.yaml), verifies the symmetry bit for bit, the sign of a self dot and the empty case of the AVX2 dot product at 104 lengths (rounding against the plain loop is tested by falsify_dot_001_avx2_within_4_ulp_of_the_terms)

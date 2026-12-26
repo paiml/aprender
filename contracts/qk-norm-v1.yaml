@@ -177,6 +177,11 @@ falsification_tests:
   prediction: "the CPU-vs-simulation proptest (the old QKN-006 body) still passes — it guards the algorithm, and is recorded as NOT guarding the dispatch"
   test: proptest comparing GPU reference simulation vs CPU at Qwen3-8B dimensions
   if_fails: GPU algorithm diverges from CPU — check argument order, head count, or rsqrt precision
+- id: FALSIFY-QKN-009
+  rule: The CPU kernel is RMSNorm with a weight
+  prediction: apply_per_head_rms_norm on one head gives x / sqrt(mean(x^2) + eps) * weight within 1e-6
+  test: cargo test -p aprender-serve --lib pmat799_qk_norm_matches_independent_reference
+  if_fails: Wrong mean, epsilon outside the root, or weight applied before the norm
 kani_harnesses:
 - id: KANI-QKN-001
   obligation: QKN-INV-001
