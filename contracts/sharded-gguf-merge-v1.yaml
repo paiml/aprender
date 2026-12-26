@@ -46,7 +46,7 @@ equations:
     - 'every part-0 metadata key survives except split.* and general.alignment (NO architecture whitelist)'
     - 'duplicate tensor name across parts -> Err (never silently merged)'
     - 'the merged file is accepted by realizar GGUFModel::from_bytes'
-    lean_theorem: Theorems.Lossless_Merge
+    lean_theorem: ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_tensors_unioned_bytes_preserved
   bounded_memory:
     formula: |
       Peak heap during merge is O(largest single part), not O(total model size):
@@ -56,7 +56,7 @@ equations:
     invariants:
     - 'the whole merged model is never materialized in a single in-RAM buffer'
     - 'at most one part''s bytes are resident at once'
-    lean_theorem: Theorems.Bounded_Memory
+    lean_theorem: ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_bounded_memory
 
 proof_obligations:
 - id: SGM-INV-001
@@ -65,26 +65,43 @@ proof_obligations:
   formal: |
     For a 2-part split, the merged file contains every source tensor with
     byte-identical data and stripped split.* metadata.
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_tensors_unioned_bytes_preserved
+    module: ProvableContracts.Theorems.Inference.ShardedGgufMerge
+    status: proved
 - id: SGM-INV-002
   type: invariant
   property: lossless metadata for non-whitelisted architectures
   formal: |
     For a gemma-arch split, the merged file retains gemma.embedding_length /
     gemma.block_count / gemma.attention.head_count.
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_lossless_nonwhitelisted_metadata
+    module: ProvableContracts.Theorems.Inference.ShardedGgufMerge
+    status: proved
 - id: SGM-INV-003
   type: invariant
   property: duplicate tensor names rejected
   formal: 'A tensor name present in two parts makes merge return Err.'
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_duplicate_tensor_rejected
+    module: ProvableContracts.Theorems.Inference.ShardedGgufMerge
+    status: proved
 - id: SGM-CLS-004
   type: classification
   property: real-loader acceptance
   formal: 'realizar::gguf::GGUFModel::from_bytes(merged) is Ok.'
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ShardedGgufMerge.sgm_merged_loader_accepts
+    module: ProvableContracts.Theorems.Inference.ShardedGgufMerge
+    status: proved
 
 falsification_tests:
 - id: FT-MERGE-001
   rule: tensors unioned, split.* stripped, bytes preserved
   prediction: 'a 2-part split round-trips with both tensors and no split.* keys.'
   if_fails: 'offset/alignment or union logic wrong. Check the pass-1/pass-2 offset math.'
+  test: cargo test -p aprender-core --lib format::gguf::merge::tests::merge_two_part_roundtrip
   evidence: cargo test -p aprender-core --lib format::gguf::merge::tests::merge_two_part_roundtrip
 - id: FT-MERGE-004
   rule: non-whitelisted arch (gemma) config metadata survives the merge
