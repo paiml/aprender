@@ -73,7 +73,7 @@ verification_summary:
   lean_proved_obligations:
   - obligation: Zero-byte tied output layer resolves to canonical non-empty embedding and untied/mismatched zero-byte layer is refused
     theorem: ProvableContracts.Embedding.zero_byte_tied_output_reads_embedding
-    file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Embedding/TiedZeroByte.lean
+    lean_file: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Embedding/TiedZeroByte.lean
 kernel_structure:
   phases:
   - name: transpose_embed
