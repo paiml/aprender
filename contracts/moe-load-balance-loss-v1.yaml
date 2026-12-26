@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-20'
   author: PAIML Engineering
   description: |
@@ -35,7 +35,7 @@ metadata:
   - 'crates/aprender-core/src/ensemble/gating.rs — SoftmaxGating::forward (full softmax over experts)'
 
 name: moe-load-balance-loss
-version: 1.0.0
+version: 1.0.1
 scope: aprender-core MoE Switch-Transformer load-balance auxiliary loss (ensemble/moe.rs)
 
 equations:
@@ -50,44 +50,77 @@ equations:
           P_i   = (1 / n_samples) * sum_{t=1..n_samples} softmax(router(x_t))_i
                   # MEAN of the FULL router softmax over ALL tokens, every expert
     domain: |
-      n_samples >= 1 tokens, N >= 1 experts, top_k in [1, N], alpha >= 0;
+      n_samples >= 1 tokens, N >= 1 experts, top_k in [1, N] (a larger top_k counts as N), alpha >= 0;
       router softmax weights for each token sum to 1 over the N experts.
     codomain: loss in R_>=0
     invariants:
     - 'P_i accumulates the full softmax for EVERY expert on EVERY token, not top-k-only'
     - 'sum_i P_i == 1 (P_i is a mean of per-token softmaxes, each summing to 1)'
     - 'sum_i f_i == 1 when normalized by (n_samples * top_k)'
-    - 'under uniform routing (f_i = 1/N, P_i = 1/N for all i) loss == alpha (its minimum)'
+    - 'loss == alpha if f_i = 1/N for all i or P_i = 1/N for all i; this is not the minimum: alpha / n_samples <= loss <= alpha * N / top_k'
     - 'an expert with f_i > 0 contributes its FULL mean softmax mass to the loss, including mass from tokens routed elsewhere'
     lean_theorem: Theorems.Switch_Load_Balance_Loss
 
 proof_obligations:
 - id: MLBL-PRE-001
   type: precondition
-  property: Hyperparameters valid, non-empty batch
-  formal: 'n_samples >= 1 ∧ N >= 1 ∧ 1 <= top_k <= N ∧ alpha >= 0'
+  property: "MoeBuilder::build refuses top_k = 0 and an alpha that is negative, NaN or infinite; top_k > N counts as N; a batch without rows, or a model without experts, has the loss 0"
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about the errors that the builder returns, also for NaN and infinity, which
+      real numbers do not have.
+    test: crates/aprender-core/src/ensemble/moe_tests.rs::falsify_moe_lb_007_builder_refuses_bad_hyperparameters
 - id: MLBL-INV-002
   type: invariant
   property: P_i is the mean FULL router softmax over all tokens
   formal: |
     P_i = (1/n_samples) * Σ_t softmax(router(x_t))_i, summed over ALL N experts
     on EVERY token (NOT restricted to a token's top-k set).
+  lean_theorem: ProvableContracts.Training.RouterBalance.probabilities_and_shares_sum_to_one
+  lean:
+    theorem: Training.RouterBalance.probabilities_and_shares_sum_to_one
+    module: ProvableContracts.Theorems.Training.RouterBalance
+    status: proved
+    notes: >-
+      Also proved: the P_i sum to 1, and so do the f_i. Over the reals, for router rows that are
+      probabilities.
 - id: MLBL-POST-003
   type: postcondition
   property: Loss equals the Switch Transformer aux loss
   formal: 'loss = alpha * N * Σ_i f_i * P_i  with P_i = mean full-softmax, f_i = top-k dispatch fraction'
   requires: MOE-PRE-001
+  lean_theorem: ProvableContracts.Training.RouterBalance.code_computes_switch_loss
+  lean:
+    theorem: Training.RouterBalance.code_computes_switch_loss
+    module: ProvableContracts.Theorems.Training.RouterBalance
+    status: proved
+    notes: >-
+      For n_samples >= 1 and top_k >= 1, over the reals.
 - id: MLBL-BND-004
   type: bound
-  property: Loss minimized under uniform routing
-  formal: 'uniform routing (f_i = P_i = 1/N ∀i) ⇒ loss = alpha (the minimum)'
+  property: "Balance gives the loss alpha: (f_i = 1/N for all i) or (P_i = 1/N for all i) => loss = alpha. In general alpha / n_samples <= loss <= alpha * N / top_k, and f = P => loss >= alpha"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.RouterBalance.balanced_loss_and_bounds
+  lean:
+    theorem: Training.RouterBalance.balanced_loss_and_bounds
+    module: ProvableContracts.Theorems.Training.RouterBalance
+    status: proved
+    notes: >-
+      For alpha >= 0, over the reals. alpha is not the least value: shares (1/3, 2/3) with mean
+      probabilities (0.66, 0.34) give 0.893 * alpha. The lower bound uses that a token goes to its
+      top_k most probable experts.
 - id: MLBL-EQ-005
   type: equivalence
-  property: Top-k-only P_i is wrong unless routing is uniform
-  formal: |
-    full-softmax P_i ≠ top-k-only P_i whenever some expert with f_i > 0 also
-    carries softmax mass on tokens where it is NOT in the top-k.
+  property: "Top-k-only P_i gives a loss that is never larger, and smaller exactly if some expert with f_i > 0 has a positive probability on a token that does not go to it"
+  lean_theorem: ProvableContracts.Training.RouterBalance.top_only_loss_is_too_small
+  lean:
+    theorem: Training.RouterBalance.top_only_loss_is_too_small
+    module: ProvableContracts.Theorems.Training.RouterBalance
+    status: proved
+    notes: >-
+      For alpha > 0, over the reals.
 
 falsification_tests:
 - id: FT-MOE-LB-001
@@ -109,13 +142,13 @@ falsification_tests:
   if_fails: 'top-k-only accumulation regressed for multi-expert dispatch.'
   evidence: cargo test -p aprender-core --lib test_moe_load_balance_uses_full_softmax_p_topk2
 - id: FT-MOE-LB-003
-  rule: Loss minimized at alpha under uniform routing
+  rule: Loss equals alpha under uniform routing
   prediction: |
     With near-zero inputs (uniform softmax) and top_k = N, every f_i = 1/N and
-    every P_i = 1/N, so compute_load_balance_loss == alpha (the minimum).
+    every P_i = 1/N, so compute_load_balance_loss == alpha.
   if_fails: |
     The alpha * N scaling or the f_i / P_i normalization convention is wrong, so
-    the loss does not bottom out at alpha for a perfectly balanced router.
+    the loss is not alpha for a perfectly balanced router.
   evidence: cargo test -p aprender-core --lib test_moe_load_balance_minimized_under_uniform_routing
 - id: FT-MOE-LB-004
   rule: Empty batch yields zero loss (precondition / boundary)
@@ -133,6 +166,25 @@ falsification_tests:
     f_i was also switched to the full softmax (e.g. counting every expert per
     token), making every f_i = 1 and breaking the dispatch-fraction semantics.
   evidence: cargo test -p aprender-core --lib test_moe_load_balance_uses_full_softmax_p_topk2
+
+- id: FT-MOE-LB-006
+  rule: the loss has its bounds, and can be below alpha
+  prediction: |
+    Counts (1, 2) with mean probabilities (0.66, 0.34) and alpha = 0.01 give the
+    loss 0.00893. Balanced shares alone, or balanced probabilities alone, give
+    alpha. Every loss is in [alpha / n, alpha * N / top_k].
+  if_fails: |
+    f_i or P_i is normalized by the wrong number.
+  test: cargo test -p aprender-core --lib falsify_moe_lb_006_loss_bounds_and_a_loss_below_alpha
+- id: FT-MOE-LB-007
+  rule: the builder refuses bad hyperparameters
+  prediction: |
+    build() returns InvalidHyperparameter for top_k = 0 and for a
+    load_balance_weight of -0.01, NaN and both infinities, and accepts 0.
+  if_fails: |
+    A check in MoeBuilder::build is missing: top_k = 0 gives the loss 0 for every
+    batch, and a negative weight rewards imbalance.
+  test: cargo test -p aprender-core --lib falsify_moe_lb_007_builder_refuses_bad_hyperparameters
 
 kani_harnesses:
 - id: KANI-MOE-LB-001

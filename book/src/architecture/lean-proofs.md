@@ -1179,6 +1179,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_brs_002_running_mean_has_the_closed_form`.
 - Not proved: float rounding, which the tests bound. The code accepts a momentum outside [0, 1].
 
+**`ProvableContracts.Theorems.Training.RouterBalance`** (`contracts/moe-load-balance-loss-v1.yaml`)
+- Proved: the code computes alpha N sum f_i P_i with the full softmax in P_i; the f_i and the P_i sum to
+  1. Balanced shares, or balanced mean probabilities, give the loss alpha, which is not the least value:
+  the loss lies between alpha / n and alpha N / k. The old sum over the routed tokens was too small.
+- Code: `MixtureOfExperts::compute_load_balance_loss` in `crates/aprender-core/src/ensemble/moe.rs`.
+- Test: `falsify_moe_lb_006_loss_bounds_and_a_loss_below_alpha`.
+- Not proved: float rounding. A model loaded from a file does not go through the checks of the builder.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

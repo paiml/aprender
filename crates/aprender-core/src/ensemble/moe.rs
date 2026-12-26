@@ -410,6 +410,12 @@ impl<E: Estimator, G: GatingNetwork> MoeBuilder<E, G> {
         self
     }
 
+    /// Build the mixture.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no gating network, if `top_k` is 0, or if `load_balance_weight` is
+    /// negative or not finite.
     pub fn build(self) -> Result<MixtureOfExperts<E, G>> {
         let gating = self
             .gating
@@ -418,6 +424,21 @@ impl<E: Estimator, G: GatingNetwork> MoeBuilder<E, G> {
                 value: "None".into(),
                 constraint: "GatingNetwork required".into(),
             })?;
+        if self.config.top_k == 0 {
+            return Err(crate::AprenderError::InvalidHyperparameter {
+                param: "top_k".into(),
+                value: "0".into(),
+                constraint: ">= 1".into(),
+            });
+        }
+        let weight = self.config.load_balance_weight;
+        if !weight.is_finite() || weight < 0.0 {
+            return Err(crate::AprenderError::InvalidHyperparameter {
+                param: "load_balance_weight".into(),
+                value: weight.to_string(),
+                constraint: "finite and >= 0".into(),
+            });
+        }
         Ok(MixtureOfExperts {
             experts: self.experts,
             gating,
