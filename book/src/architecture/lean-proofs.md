@@ -1090,6 +1090,17 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: that the Rust tables are those of the contract, which
   `falsify_tname_001_yaml_and_rust_state_the_same_names` compares, and that real models use these names.
 
+**`ProvableContracts.Theorems.Quantization.Int8PerRow`** (`contracts/int8-symmetric-quant-v1.yaml`)
+- Proved with the f32 rounding of the code: quantizing to INT8 with a scale per row moves each weight by at
+  most `(1/2 + 2^-15) * scale`. So row `r` of a matrix-vector product moves by at most that times the sum
+  of `|x|`. The scale is positive for every row, the integers lie in -127 to 127, and a zero row gives the
+  bias.
+- Code: `calibrate_per_channel`, `quantize_with_params` and `dequantize_with_params` in
+  `crates/aprender-train/src/quant/granularity/`.
+- Test: `falsify_i8q_001_matvec_error_is_within_the_row_bound`.
+- Not proved: the rounding of the sum over a row, and the block formats `Q8_0`, which use a scale per 32
+  values. Assumed: finite weights up to `2^127`; beyond that a dequantized weight can overflow.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

@@ -8,6 +8,8 @@
 //! Per-channel is critical for weight quantization where channels have different ranges.
 
 mod calibrate;
+#[cfg(test)]
+mod int8_contract_tests;
 mod metrics;
 mod params;
 mod quantize;

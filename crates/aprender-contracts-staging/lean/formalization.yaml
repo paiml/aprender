@@ -638,3 +638,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/tensor_names_contract_tests.rs::falsify_tname_008_names_are_tried_in_order
       evidence: FALSIFY-TNAME-008 (contracts/tensor-names-v1.yaml), every architecture and role with every subset of the possible names present (falsify_tname_001_yaml_and_rust_state_the_same_names compares the tables with the contract in the same file)
+  - module: ProvableContracts/Theorems/Quantization/Int8PerRow.lean
+    model_of: entrenar::quant::granularity::quantize_tensor
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/quant/granularity/int8_contract_tests.rs::falsify_i8q_001_matvec_error_is_within_the_row_bound
+      evidence: FALSIFY-I8Q-001 (contracts/int8-symmetric-quant-v1.yaml), both forms of the product and each weight against the proved bound for 1200 rows from 1e-45 to 2^127

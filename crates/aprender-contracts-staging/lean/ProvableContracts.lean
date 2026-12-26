@@ -216,3 +216,4 @@ import ProvableContracts.Theorems.Training.AdamWStepRange
 import ProvableContracts.Theorems.Sparse.PageRankAndReach
 import ProvableContracts.Theorems.Quantization.InterleavedQ4kDot
 import ProvableContracts.Theorems.Tensor.TensorNameSearch
+import ProvableContracts.Theorems.Quantization.Int8PerRow
