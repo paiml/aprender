@@ -1178,7 +1178,7 @@ float rounding is not covered, except where an entry says that the values may be
   The variance is never negative. Eval mode uses the buffers and keeps them.
 - Code: `BatchNorm1d::forward` in `crates/aprender-core/src/nn/normalization/mod.rs`.
 - Test: `falsify_brs_002_running_mean_has_the_closed_form`.
-- Not proved: float rounding, which the tests bound. The code accepts a momentum outside [0, 1].
+- Not proved: float rounding, which the tests bound.
 
 **`ProvableContracts.Theorems.Training.RouterBalance`** (`contracts/moe-load-balance-loss-v1.yaml`)
 - Proved: the code computes alpha N sum f_i P_i with the full softmax in P_i; the f_i and the P_i sum to

@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.1
+  version: 1.0.2
   created: '2026-06-21'
   author: PAIML Engineering
   registry: true
@@ -29,7 +29,7 @@ metadata:
   - 'crates/aprender-contracts/src/kernels/batchnorm.rs — reference EMA update'
 
 name: batchnorm-running-stats
-version: 1.0.1
+version: 1.0.2
 scope: crates/aprender-core/src/nn/normalization/ — BatchNorm1d running-statistics buffers
 
 description: |
@@ -100,9 +100,9 @@ proof_obligations:
     module: ProvableContracts.Theorems.BatchNorm.RunningBuffers
     status: proved
     notes: >-
-      For any sequence of training and eval passes over batches of any size, and m in [0, 1]. The
-      code does not check m: a momentum above 1 can give a negative variance. In f32 sums and
-      products of numbers that are not negative are not negative.
+      For any sequence of training and eval passes over batches of any size, and m in [0, 1].
+      with_momentum panics for any other m; a momentum above 1 can give a negative variance. In f32
+      sums and products of numbers that are not negative are not negative.
 - id: BRS-EQ-004
   type: equivalence
   property: Eval mode freezes and uses running stats
@@ -187,6 +187,11 @@ falsification_tests:
   if_fails: |
     Eval mode uses batch statistics, or updates the buffers.
   test: cargo test -p aprender-core --lib falsify_brs_005_eval_uses_and_keeps_the_buffers
+- id: FALSIFY-BN-RUNSTAT-006
+  rule: a momentum outside [0, 1] is refused
+  prediction: "with_momentum panics for -0.1, -1e-40, 1.0000001, 2, NaN and both infinities, and accepts 0, 0.1 and 1"
+  test: cargo test -p aprender-core --lib falsify_brs_006_bad_momentum_is_refused
+  if_fails: "The check in with_momentum is missing, or lets NaN pass."
 
 qa_gate:
   id: F-BN-RUNSTAT-001

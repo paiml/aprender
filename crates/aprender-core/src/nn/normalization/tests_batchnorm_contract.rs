@@ -374,3 +374,26 @@ mod bn_proptest_falsify {
         }
     }
 }
+
+/// FALSIFY-BN-RUNSTAT-006: a momentum outside [0, 1] is refused; both ends are accepted.
+#[test]
+fn falsify_brs_006_bad_momentum_is_refused() {
+    for bad in [
+        -0.1_f32,
+        -1e-40,
+        1.000_000_1,
+        2.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        let got = std::panic::catch_unwind(|| BatchNorm1d::new(1).with_momentum(bad));
+        assert!(
+            got.is_err(),
+            "FALSIFIED BRS-006: momentum {bad} was accepted"
+        );
+    }
+    for good in [0.0_f32, 0.1, 1.0] {
+        let _ = BatchNorm1d::new(1).with_momentum(good);
+    }
+}
