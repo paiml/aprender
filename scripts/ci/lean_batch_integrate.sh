@@ -54,9 +54,10 @@ assert_no_symlink_components() {
 }
 
 validate_branch() {
-  local wt="$1" branch="$2" max_nl="$3" seen="$4" parent nl=0 app=0 rec ins del path rest
-  git -C "$wt" rev-parse --verify "$branch" >/dev/null 2>&1 || die "branch not found: $branch"
-  parent="$(git -C "$wt" rev-parse "${branch}^")" || die "branch has no parent: $branch"
+  local wt="$1" branch="$2" max_nl="$3" seen="$4" parent diff_f nl=0 app=0 rec ins del path rest
+  parent="$(git -C "$wt" rev-parse --verify "${branch}^^{commit}" 2>/dev/null)" || die "branch has no parent: $branch"
+  diff_f="$(mktemp)"; _CLEANUP_FILES+=("$diff_f")
+  git -C "$wt" diff --no-renames --numstat -z "$parent" "$branch" -- > "$diff_f"
   while IFS= read -r -d '' rec; do
     ins="${rec%%$'\t'*}"; rest="${rec#*$'\t'}"; del="${rest%%$'\t'*}"; path="${rest#*$'\t'}"
     [ -n "$path" ] || continue
@@ -85,14 +86,16 @@ validate_branch() {
         case "$del" in ''|*[!0-9]*) die "non-numeric del for $path" ;; esac
         nl=$((nl + ins + del)) ;;
     esac
-  done < <(git -C "$wt" diff --no-renames --numstat -z "$parent" "$branch")
+  done < "$diff_f"
   [ "$app" -gt 0 ] || die "branch $branch has 0 applicable non-shared files"
   [ "$nl" -le "$max_nl" ] || die "branch $branch exceeds non-Lean cap ($nl > $max_nl)"
 }
 
 apply_branch() {
-  local wt="$1" branch="$2" parent path b_mode p_mode h_mode out_mode hh ph bh h_type p_type b_type b_f o_f m_f msg
-  parent="$(git -C "$wt" rev-parse "${branch}^")"
+  local wt="$1" branch="$2" parent diff_f path b_mode p_mode h_mode out_mode hh ph bh h_type p_type b_type b_f o_f m_f msg
+  parent="$(git -C "$wt" rev-parse --verify "${branch}^^{commit}")"
+  diff_f="$(mktemp)"; _CLEANUP_FILES+=("$diff_f")
+  git -C "$wt" diff --no-renames --name-only -z "$parent" "$branch" -- > "$diff_f"
   while IFS= read -r -d '' path; do
     [ -n "$path" ] || continue
     case "$path" in *$'\n'*) die "newline in path not supported: $branch" ;; esac
@@ -148,9 +151,9 @@ apply_branch() {
       # bashrs disable-next-line=SEC010
       git -C "$wt" rm -q --ignore-unmatch -- ":(literal)$path"
     fi
-  done < <(git -C "$wt" diff --no-renames --name-only -z "$parent" "$branch")
+  done < "$diff_f"
   if ! git -C "$wt" diff --cached --quiet; then
-    msg="$(git -C "$wt" log -1 --format=%B "$branch")"
+    msg="$(git -C "$wt" log -1 --format=%B "$branch" --)"
     git -C "$wt" -c user.name='paiml-fleet[bot]' -c user.email='342943712+paiml-fleet[bot]@users.noreply.github.com' commit -q -m "$msg"
   fi
 }
@@ -267,13 +270,20 @@ WORKTREE="$_WT_CANON"
 [ -z "$(git -C "$WORKTREE" rev-parse --show-prefix 2>/dev/null)" ] || die "--worktree must be a git repository root: $WORKTREE"
 WT_STATUS="$(git -C "$WORKTREE" status --porcelain)" || die "git status failed in: $WORKTREE"
 [ -z "$WT_STATUS" ] || die "worktree is dirty: $WORKTREE"
-mapfile -t BRANCHES < <(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' < "$MANIFEST" | awk 'NF > 0')
-[ "${#BRANCHES[@]}" -gt 0 ] || die "manifest contains 0 branches (anti-vacuity)"
+MANIFEST_CLEAN="$(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' < "$MANIFEST" | awk 'NF > 0')"
+[ -n "$MANIFEST_CLEAN" ] || die "manifest contains 0 branches (anti-vacuity)"
+mapfile -t BRANCHES <<< "$MANIFEST_CLEAN"
+COMMITS=()
+for b in "${BRANCHES[@]}"; do
+  case "$b" in -*) die "branch name cannot start with '-': $b" ;; esac
+  sha="$(git -C "$WORKTREE" rev-parse --verify --end-of-options "${b}^{commit}" 2>/dev/null)" || die "branch not found: $b"
+  COMMITS+=("$sha")
+done
 SEEN_FILES="$(mktemp)"; _CLEANUP_FILES+=("$SEEN_FILES")
-for b in "${BRANCHES[@]}"; do validate_branch "$WORKTREE" "$b" "$MAX_NON_LEAN" "$SEEN_FILES"; done
-if [ "$DRY_RUN" -eq 1 ]; then printf 'lean_batch_integrate: dry-run ok (%d branches validated)\n' "${#BRANCHES[@]}"; exit 0; fi
+for sha in "${COMMITS[@]}"; do validate_branch "$WORKTREE" "$sha" "$MAX_NON_LEAN" "$SEEN_FILES"; done
+if [ "$DRY_RUN" -eq 1 ]; then printf 'lean_batch_integrate: dry-run ok (%d branches validated)\n' "${#COMMITS[@]}"; exit 0; fi
 _ROLLBACK_WT="$WORKTREE"; _ROLLBACK_ORIG="$(git -C "$WORKTREE" rev-parse HEAD)"
-for b in "${BRANCHES[@]}"; do apply_branch "$WORKTREE" "$b"; done
+for sha in "${COMMITS[@]}"; do apply_branch "$WORKTREE" "$sha"; done
 sync_root_imports "$WORKTREE"
 if [ "$SKIP_PV" -eq 0 ]; then
   # WORKTREE canonicalized via cd -- && pwd -P and verified as git worktree root
