@@ -95,25 +95,31 @@ impl DpoLoss {
         Self { config }
     }
 
+    /// log π(y|x) - log π_ref(y|x), or log π(y|x) alone if `use_reference` is off.
+    fn log_ratio(&self, policy_logprob: f64, ref_logprob: f64) -> f64 {
+        if self.config.use_reference {
+            policy_logprob - ref_logprob
+        } else {
+            policy_logprob
+        }
+    }
+
+    /// The log ratios of the chosen and the rejected response.
+    fn log_ratios(&self, pair: &PreferencePair) -> (f64, f64) {
+        (
+            self.log_ratio(pair.chosen_logprob, pair.ref_chosen_logprob),
+            self.log_ratio(pair.rejected_logprob, pair.ref_rejected_logprob),
+        )
+    }
+
     /// Compute DPO loss for a single preference pair.
     ///
     /// L = -log σ(β · (log_ratio_chosen - log_ratio_rejected))
     ///
-    /// where log_ratio = log π(y|x) - log π_ref(y|x)
+    /// where log_ratio = log π(y|x) - log π_ref(y|x), or log π(y|x) if `use_reference` is off
     #[must_use]
     pub fn compute(&self, pair: &PreferencePair) -> f64 {
-        let log_ratio_chosen = if self.config.use_reference {
-            pair.chosen_logprob - pair.ref_chosen_logprob
-        } else {
-            pair.chosen_logprob
-        };
-
-        let log_ratio_rejected = if self.config.use_reference {
-            pair.rejected_logprob - pair.ref_rejected_logprob
-        } else {
-            pair.rejected_logprob
-        };
-
+        let (log_ratio_chosen, log_ratio_rejected) = self.log_ratios(pair);
         let logit = self.config.beta * (log_ratio_chosen - log_ratio_rejected);
 
         // -log σ(logit) with label smoothing
@@ -135,31 +141,26 @@ impl DpoLoss {
         pairs.iter().map(|p| self.compute(p)).sum::<f64>() / pairs.len() as f64
     }
 
-    /// Compute gradient of DPO loss w.r.t. policy log-probs.
+    /// Compute gradient of DPO loss w.r.t. policy log-probs: the derivative of [`compute`](Self::compute),
+    /// label smoothing included.
     ///
     /// Returns (grad_chosen, grad_rejected) — gradients for the policy's
     /// log-probabilities of chosen and rejected responses.
     #[must_use]
     pub fn gradient(&self, pair: &PreferencePair) -> (f64, f64) {
-        let log_ratio_chosen = if self.config.use_reference {
-            pair.chosen_logprob - pair.ref_chosen_logprob
-        } else {
-            pair.chosen_logprob
-        };
-
-        let log_ratio_rejected = if self.config.use_reference {
-            pair.rejected_logprob - pair.ref_rejected_logprob
-        } else {
-            pair.rejected_logprob
-        };
-
+        let (log_ratio_chosen, log_ratio_rejected) = self.log_ratios(pair);
         let logit = self.config.beta * (log_ratio_chosen - log_ratio_rejected);
 
-        // σ(-logit) = 1 - σ(logit)
-        let s = sigmoid(-logit);
+        // s = -dL/d(logit), which is σ(-logit) = 1 - σ(logit) without label smoothing
+        let s = if self.config.label_smoothing > 0.0 {
+            let eps = self.config.label_smoothing;
+            (1.0 - eps) * sigmoid(-logit) - eps * sigmoid(logit)
+        } else {
+            sigmoid(-logit)
+        };
 
-        // dL/d(log_ratio_chosen) = -β * σ(-logit) = -β * (1 - σ(logit))
-        // dL/d(log_ratio_rejected) = β * σ(-logit)
+        // dL/d(log_ratio_chosen) = -β * s
+        // dL/d(log_ratio_rejected) = β * s
         let grad_chosen = -self.config.beta * s;
         let grad_rejected = self.config.beta * s;
 
@@ -168,16 +169,18 @@ impl DpoLoss {
 
     /// Compute implicit reward for a response.
     ///
-    /// r(x, y) = β * (log π(y|x) - log π_ref(y|x))
+    /// r(x, y) = β * (log π(y|x) - log π_ref(y|x)), or β * log π(y|x) if `use_reference` is off
     #[must_use]
     pub fn implicit_reward(&self, policy_logprob: f64, ref_logprob: f64) -> f64 {
-        self.config.beta * (policy_logprob - ref_logprob)
+        self.config.beta * self.log_ratio(policy_logprob, ref_logprob)
     }
 
     /// Compute the accuracy of the policy's preference ranking.
     ///
-    /// Returns the fraction of pairs where the policy assigns higher
-    /// probability to the chosen response.
+    /// Returns the fraction of pairs where the chosen response has the higher log ratio, and so (for
+    /// β > 0) the higher [`implicit_reward`](Self::implicit_reward) and a loss below log 2 without label
+    /// smoothing. That is the higher log π(y|x) - log π_ref(y|x), which can differ from the higher
+    /// probability; with `use_reference` off it is the higher probability. Ties count as wrong.
     #[must_use]
     pub fn accuracy(&self, pairs: &[PreferencePair]) -> f64 {
         if pairs.is_empty() {
@@ -186,8 +189,7 @@ impl DpoLoss {
         let correct = pairs
             .iter()
             .filter(|p| {
-                let chosen_ratio = p.chosen_logprob - p.ref_chosen_logprob;
-                let rejected_ratio = p.rejected_logprob - p.ref_rejected_logprob;
+                let (chosen_ratio, rejected_ratio) = self.log_ratios(p);
                 chosen_ratio > rejected_ratio
             })
             .count();

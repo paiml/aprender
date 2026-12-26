@@ -1128,11 +1128,13 @@ float rounding is not covered, except where an entry says that the values may be
 **`ProvableContracts.Theorems.Training.PreferenceLoss`** (`contracts/dpo-loss-v1.yaml`)
 - Proved: the DPO loss is not negative, is log 2 at the reference policy, and falls strictly as the log
   ratio of the preferred answer grows. At the reference the gradient in the two log ratios is
-  (-beta/2, beta/2), not 0. A log ratio is bounded if the token probabilities are.
-- Code: `DpoLoss::compute`, `DpoLoss::gradient` and `log_sigmoid` in
+  (-beta/2, beta/2), not 0. `gradient` is the derivative of `compute` for every label smoothing.
+  `accuracy` counts the pairs with a loss below log 2. A log ratio is bounded if the token probabilities
+  are.
+- Code: `DpoLoss::compute`, `DpoLoss::gradient`, `DpoLoss::accuracy` and `log_sigmoid` in
   `crates/aprender-core/src/online/dpo.rs`.
 - Test: `falsify_dpo_003_loss_falls_with_the_chosen_ratio`.
-- Not proved: float rounding. `gradient` leaves out label smoothing, which `compute` applies.
+- Not proved: float rounding.
 
 **`ProvableContracts.Theorems.Training.SoftTargetKl`** (`contracts/kd-loss-forward-kl-v1.yaml`)
 - Proved: the forward divergence is not negative, and 0 exactly for equal distributions. The code, which

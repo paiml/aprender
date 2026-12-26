@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.1
+  version: 1.0.2
   created: '2026-03-25'
   author: PAIML Engineering
   description: Direct Preference Optimization (DPO) loss function — aligns language models to human preferences without explicit
@@ -99,7 +99,7 @@ proof_obligations:
     status: proved
     notes: >-
       For beta > 0 and no label smoothing, over the reals; at log-ratios of 0 the f64 values -beta/2
-      and beta/2 are exact. DpoLoss::gradient leaves out label smoothing, which compute applies.
+      and beta/2 are exact. DL-EQ-006 has the gradient with label smoothing.
 - id: DL-BND-004
   type: bound
   property: DPO loss is non-negative
@@ -126,6 +126,31 @@ proof_obligations:
     status: proved
     notes: >-
       For any beta and any label smoothing, over the reals; the tolerance is for f64.
+- id: DL-EQ-006
+  type: equivalence
+  property: "DpoLoss::gradient is the derivative of DpoLoss::compute in the two log-ratios, for every beta and every label smoothing eps >= 0; for beta > 0 it is 0 exactly where sigma(beta * (log_ratio_w - log_ratio_l)) = 1 - eps"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.PreferenceLoss.gradient_with_label_smoothing
+  lean:
+    theorem: Training.PreferenceLoss.gradient_with_label_smoothing
+    module: ProvableContracts.Theorems.Training.PreferenceLoss
+    status: proved
+    notes: >-
+      Over the reals. At the reference the gradient is beta/2 * (1 - 2 eps) in size. Before version
+      1.0.2 the code returned the gradient for eps = 0 whatever eps was.
+- id: DL-EQ-007
+  type: equivalence
+  property: "DpoLoss::accuracy counts the pairs with log_ratio_w > log_ratio_l, which for beta > 0 are those whose loss without label smoothing is below log(2)"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.PreferenceLoss.ranked_right_iff_loss_below_log_two
+  lean:
+    theorem: Training.PreferenceLoss.ranked_right_iff_loss_below_log_two
+    module: ProvableContracts.Theorems.Training.PreferenceLoss
+    status: proved
+    notes: >-
+      Over the reals. The log-ratios are those of the loss: without a reference (use_reference =
+      false) they are the log-probabilities of the policy. Before version 1.0.2 accuracy and the
+      rewards subtracted the reference in that case too.
 kernel_structure:
   phases:
   - name: compute_log_probs
@@ -172,6 +197,16 @@ falsification_tests:
   prediction: gradient(0, 0) is exactly (-beta/2, beta/2), and agrees with the difference quotient of the loss
   test: cargo test -p aprender-core --lib falsify_dpo_006_gradient_at_the_reference_is_half_beta
   if_fails: Sign error in the gradient, or beta is left out
+- id: FALSIFY-DPO-007
+  rule: Gradient with label smoothing
+  prediction: "gradient agrees with the difference quotient of the loss for label smoothing from 0 to 0.9, with and without a reference"
+  test: cargo test -p aprender-core --lib falsify_dpo_007_gradient_is_the_slope_with_label_smoothing
+  if_fails: "gradient leaves out label smoothing or the reference"
+- id: FALSIFY-DPO-008
+  rule: Accuracy ranks as the loss does
+  prediction: "a pair that the policy prefers less than the reference does counts as wrong with a reference and as right without one, and the reward margin has the same sign"
+  test: cargo test -p aprender-core --lib falsify_dpo_008_accuracy_ranks_as_the_loss_does
+  if_fails: "accuracy or implicit_reward ignores use_reference"
 kani_harnesses:
 - id: KANI-DPO-001
   obligation: DPO loss non-negativity
@@ -229,5 +264,5 @@ qa_gate:
   - monotonicity
   - numerical_stability
   - preference_symmetry
-  pass_criteria: All 6 falsification tests pass + 3 Kani harnesses verify
+  pass_criteria: All 8 falsification tests pass + 3 Kani harnesses verify
   falsification: Swap y_w and y_l labels to invert optimization direction

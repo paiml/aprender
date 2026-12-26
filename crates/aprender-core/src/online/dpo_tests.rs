@@ -393,3 +393,74 @@ fn falsify_dpo_006_gradient_at_the_reference_is_half_beta() {
         );
     }
 }
+
+/// FALSIFY-DPO-007: `gradient` is the slope of `compute` for every label smoothing, with and without a
+/// reference.
+#[test]
+fn falsify_dpo_007_gradient_is_the_slope_with_label_smoothing() {
+    for label_smoothing in [0.0, 0.1, 0.3, 0.5, 0.9] {
+        for use_reference in [true, false] {
+            let loss = DpoLoss::new(DpoConfig {
+                beta: 0.7,
+                label_smoothing,
+                use_reference,
+                ..DpoConfig::default()
+            });
+            for (w, l) in [(0.0, 0.0), (3.0, -2.0), (-4.0, 1.5), (30.0, -30.0)] {
+                let pair = |dw: f64, dl: f64| PreferencePair {
+                    chosen_logprob: w + dw,
+                    rejected_logprob: l + dl,
+                    ref_chosen_logprob: 0.4,
+                    ref_rejected_logprob: -0.2,
+                };
+                let h = 1e-5;
+                let slope = |up: &PreferencePair, down: &PreferencePair| {
+                    (loss.compute(up) - loss.compute(down)) / (2.0 * h)
+                };
+                let (chosen, rejected) = loss.gradient(&pair(0.0, 0.0));
+                let by_chosen = slope(&pair(h, 0.0), &pair(-h, 0.0));
+                let by_rejected = slope(&pair(0.0, h), &pair(0.0, -h));
+                assert!(
+                    (by_chosen - chosen).abs() < 1e-8 && (by_rejected - rejected).abs() < 1e-8,
+                    "FALSIFIED DPO-007: ({chosen}, {rejected}) but slopes ({by_chosen}, \
+                     {by_rejected}), smoothing {label_smoothing}, reference {use_reference}"
+                );
+            }
+        }
+    }
+}
+
+/// FALSIFY-DPO-008: a pair counts as ranked right exactly if its loss without smoothing is below log 2,
+/// with a reference and without one, and the metrics use the same reward.
+#[test]
+fn falsify_dpo_008_accuracy_ranks_as_the_loss_does() {
+    // The policy prefers the chosen answer, but less than the reference does.
+    let pair = PreferencePair {
+        chosen_logprob: -1.0,
+        rejected_logprob: -2.0,
+        ref_chosen_logprob: -1.0,
+        ref_rejected_logprob: -5.0,
+    };
+    for (use_reference, right) in [(true, 0.0), (false, 1.0)] {
+        let loss = DpoLoss::new(DpoConfig {
+            use_reference,
+            ..DpoConfig::default()
+        });
+        let pairs = [pair.clone()];
+        let below = loss.compute(&pair) < std::f64::consts::LN_2;
+        assert_eq!(below, right == 1.0);
+        assert_eq!(
+            loss.accuracy(&pairs),
+            right,
+            "FALSIFIED DPO-008: reference {use_reference}"
+        );
+        let metrics = DpoMetrics::from_batch(&loss, &pairs);
+        assert_eq!(metrics.accuracy, right);
+        assert_eq!(
+            metrics.reward_margin > 0.0,
+            right == 1.0,
+            "FALSIFIED DPO-008: margin {}, reference {use_reference}",
+            metrics.reward_margin
+        );
+    }
+}
