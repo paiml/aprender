@@ -571,3 +571,31 @@ fn falsify_moe_lb_007_builder_refuses_bad_hyperparameters() {
     assert_eq!(moe(2).compute_load_balance_loss(&empty), 0.0);
     assert_eq!(moe(0).compute_load_balance_loss(&inputs), 0.0);
 }
+
+/// FT-MOE-LB-008: loading a file checks what the builder checks.
+#[test]
+fn falsify_moe_lb_008_load_refuses_bad_hyperparameters() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("moe.bin");
+    let load_with = |config: MoeConfig| {
+        let moe = MixtureOfExperts {
+            experts: vec![crate::linear_model::LinearRegression::new()],
+            gating: SoftmaxGating::new(2, 1),
+            config,
+        };
+        moe.save(&path).expect("save");
+        MixtureOfExperts::<crate::linear_model::LinearRegression, SoftmaxGating>::load(&path)
+    };
+    let refused = |config: MoeConfig, param: &str| match load_with(config) {
+        Err(e) => assert!(e.to_string().contains(param), "FALSIFIED MOE-LB-008: {e}"),
+        Ok(_) => panic!("FALSIFIED MOE-LB-008: a file with a bad {param} was loaded"),
+    };
+    refused(MoeConfig::default().with_top_k(0), "top_k");
+    for weight in [-0.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        refused(
+            MoeConfig::default().with_load_balance_weight(weight),
+            "load_balance_weight",
+        );
+    }
+    assert!(load_with(MoeConfig::default()).is_ok());
+}

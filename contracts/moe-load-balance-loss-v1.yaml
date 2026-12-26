@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.1
+  version: 1.0.2
   created: '2026-06-20'
   author: PAIML Engineering
   description: |
@@ -35,7 +35,7 @@ metadata:
   - 'crates/aprender-core/src/ensemble/gating.rs — SoftmaxGating::forward (full softmax over experts)'
 
 name: moe-load-balance-loss
-version: 1.0.1
+version: 1.0.2
 scope: aprender-core MoE Switch-Transformer load-balance auxiliary loss (ensemble/moe.rs)
 
 equations:
@@ -64,12 +64,12 @@ equations:
 proof_obligations:
 - id: MLBL-PRE-001
   type: precondition
-  property: "MoeBuilder::build refuses top_k = 0 and an alpha that is negative, NaN or infinite; top_k > N counts as N; a batch without rows, or a model without experts, has the loss 0"
+  property: "MoeBuilder::build and MixtureOfExperts::load refuse top_k = 0 and an alpha that is negative, NaN or infinite; top_k > N counts as N; a batch without rows, or a model without experts, has the loss 0"
   lean:
     theorem: none
     status: not-applicable
     reason: >-
-      The promise is about the errors that the builder returns, also for NaN and infinity, which
+      The promise is about the errors that the code returns, also for NaN and infinity, which
       real numbers do not have.
     test: crates/aprender-core/src/ensemble/moe_tests.rs::falsify_moe_lb_007_builder_refuses_bad_hyperparameters
 - id: MLBL-INV-002
@@ -185,6 +185,11 @@ falsification_tests:
     A check in MoeBuilder::build is missing: top_k = 0 gives the loss 0 for every
     batch, and a negative weight rewards imbalance.
   test: cargo test -p aprender-core --lib falsify_moe_lb_007_builder_refuses_bad_hyperparameters
+- id: FT-MOE-LB-008
+  rule: loading refuses bad hyperparameters
+  prediction: "load() returns an error for a file with top_k = 0 or a load_balance_weight of -0.01, NaN or an infinity, and loads the default"
+  test: cargo test -p aprender-core --lib falsify_moe_lb_008_load_refuses_bad_hyperparameters
+  if_fails: "load skips the checks of the builder."
 
 kani_harnesses:
 - id: KANI-MOE-LB-001

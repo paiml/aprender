@@ -1242,6 +1242,7 @@ float rounding is not covered, except where an entry says that the values may be
   `gpu/streaming_kv.rs`, `arch_requirements.rs` and `layers/linear.rs`.
 - Test: `falsify_kv_001_memory_breakdown_kv_term`.
 - Not proved: quantized caches, and overflow of `usize` in the streaming caches.
+- Not proved: float rounding.
 
 ## Definitions Without a Proof
 
