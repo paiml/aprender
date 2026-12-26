@@ -542,3 +542,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/format/special_tokens_contract_falsify.rs::falsify_st_001_rust_constructors_match_yaml
       evidence: FALSIFY-ST-001 (contracts/special-tokens-registry-v1.yaml), every id of the nine Rust constructors against the registry file (the load-time check has its own tests in crates/aprender-serve/src/gguf/config_gguf.rs, such as test_validated_config_rejects_eos_ge_vocab)
+  - module: ProvableContracts/Theorems/Training/SgdFitModes.lean
+    model_of: aprender::classification::LogisticRegression
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/classification/tests_sgd_portable_shuffle.rs::test_minibatch_equals_batch
+      evidence: FALSIFY-SGD-003 (contracts/apr-stochastic-lr-v1.yaml), the default, the batch and the full mini-batch fit give the same bits on 20 samples (the tests of shuffle_partner and of the permutation live in the same file)

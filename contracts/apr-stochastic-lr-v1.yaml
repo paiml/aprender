@@ -79,8 +79,7 @@ falsification_tests:
 - id: FALSIFY-SGD-003
   rule: mini-batch gradient unbiased
   prediction: "mini-batch(n) == full-batch for same data"
-  test: |
-    cargo test -p aprender-core --lib -- test_minibatch_equals_batch 2>&1 | grep "ok"
+  test: cargo test -p aprender-core --lib test_minibatch_equals_batch
   if_fails: "mini-batch gradient diverges from full-batch"
 
 - id: FALSIFY-SGD-004
@@ -103,21 +102,64 @@ proof_obligations:
 - id: ASL-INV-001
   type: invariant
   property: "default FitMode::Batch backward compatible"
+  lean_theorem: ProvableContracts.Training.SgdFitModes.default_fit_is_modeless
+  lean:
+    theorem: Training.SgdFitModes.default_fit_is_modeless
+    module: ProvableContracts.Theorems.Training.SgdFitModes
+    status: proved
+    notes: >-
+      new sets the mode Batch, and fit then returns the model of full-batch gradient descent written from
+      its formula, for any number type, so for f32 too. The code from before the modes is not in the
+      tree, so the comparison is with the formula, not with that code.
 - id: ASL-INV-002
   type: invariant
   property: "stochastic mode shuffles samples each epoch"
+  lean_theorem: ProvableContracts.Training.SgdFitModes.stochastic_shuffles_every_epoch
+  lean:
+    theorem: Training.SgdFitModes.stochastic_shuffles_every_epoch
+    module: ProvableContracts.Theorems.Training.SgdFitModes
+    status: proved
+    notes: >-
+      Every epoch does one Fisher-Yates pass with the epoch as seed over the order of the epoch before,
+      and visits each sample once in the new order. A pass can by chance leave the order as it is, as
+      with two samples in the first epoch. How random the orders are is not covered.
 - id: ASL-INV-003
   type: invariant
   property: "mini-batch(n) == full-batch for complete dataset"
+  lean_theorem: ProvableContracts.Training.SgdFitModes.full_mini_batch_is_batch
+  lean:
+    theorem: Training.SgdFitModes.full_mini_batch_is_batch
+    module: ProvableContracts.Theorems.Training.SgdFitModes
+    status: proved
+    notes: >-
+      For every batch size of n_samples or more, and for any number type: the results are equal, not
+      just close.
 - id: ASL-INV-004
   type: invariant
   property: "shuffle_partner(seed, i) in [0, i] for all seed, i — the Fisher-Yates pass is a permutation"
+  lean_theorem: ProvableContracts.Training.SgdFitModes.partner_in_prefix_and_pass_permutes
+  lean:
+    theorem: Training.SgdFitModes.partner_in_prefix_and_pass_permutes
+    module: ProvableContracts.Theorems.Training.SgdFitModes
+    status: proved
+    notes: >-
+      Assumes: i + 1 fits in u64. i is a position in a vector, as the comment in the code says, so it is
+      below that. For every seed, every vector and every width of usize.
 - id: ASL-INV-005
   type: invariant
   property: "shuffle_partner uses wrapping u64, never usize, so it is width-portable and cannot overflow"
+  lean_theorem: ProvableContracts.Training.SgdFitModes.partner_is_width_portable
+  lean:
+    theorem: Training.SgdFitModes.partner_is_width_portable
+    module: ProvableContracts.Theorems.Training.SgdFitModes
+    status: proved
+    notes: >-
+      For usize of 32 and of 64 bits: the same partner and the same order, and the cast back loses
+      nothing. Assumes: i + 1 fits in u64, as above; i + 1 is the one plain addition. That the crate
+      compiles for wasm32 is checked by scripts/check_wasm32_core_builds.sh.
 
 verification_summary:
   total_obligations: 5
-  proven: 0
+  proven: 5
   tested: 2
-  status: pending
+  status: proved

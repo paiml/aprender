@@ -126,3 +126,32 @@ fn test_minibatch_fit_survives_overflowing_epoch_and_index() {
         "mini-batch fit on a separable set scored {acc}, below the 0.9 floor"
     );
 }
+
+/// FALSIFY-SGD-003 (`apr-stochastic-lr-v1.yaml`): a mini-batch of all samples, or more, gives the
+/// model of the full batch, bit for bit. The default mode is the full batch too (FALSIFY-SGD-001).
+#[test]
+fn test_minibatch_equals_batch() {
+    let (x, y) = separable_dataset();
+    let bits = |model: LogisticRegression| {
+        let mut model = model.with_max_iter(50).with_l2_penalty(1e-3);
+        model.fit(&x, &y).expect("fit must succeed");
+        let coefficients = model.coefficients().as_slice().iter();
+        coefficients
+            .map(|c| c.to_bits())
+            .chain([model.intercept().to_bits()])
+            .collect::<Vec<u32>>()
+    };
+    let batch = bits(LogisticRegression::new().with_fit_mode(FitMode::Batch));
+    assert_eq!(bits(LogisticRegression::new()), batch, "default mode");
+    for size in [20, 21, 1000] {
+        let mode = FitMode::MiniBatch(size);
+        assert_eq!(
+            bits(LogisticRegression::new().with_fit_mode(mode)),
+            batch,
+            "MiniBatch({size}) on 20 samples"
+        );
+    }
+    // The comparison can fail: a smaller batch gives another model.
+    let half = bits(LogisticRegression::new().with_fit_mode(FitMode::MiniBatch(10)));
+    assert_ne!(half, batch, "MiniBatch(10) on 20 samples");
+}
