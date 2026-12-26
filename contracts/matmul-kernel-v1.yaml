@@ -163,7 +163,7 @@ falsification_tests:
 - id: FALSIFY-MM-001
   rule: Shape correctness
   prediction: matmul(A[m,p], B[p,n]) has shape [m,n]
-  test: proptest with random dimensions
+  test: cargo test -p aprender-contracts --lib test_matmul_non_square
   if_fails: Dimension transposition error
 - id: FALSIFY-MM-002
   rule: Numerical accuracy

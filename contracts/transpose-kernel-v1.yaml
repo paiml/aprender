@@ -148,7 +148,7 @@ falsification_tests:
 - id: FALSIFY-TP-004
   rule: AVX2 vs scalar parity
   prediction: AVX2 output == scalar output (bitwise exact, no FP rounding)
-  test: proptest comparing avx2 vs scalar at 2048×128
+  test: cargo test -p aprender-contracts --lib falsify_tp_004_avx2_scalar_parity
   if_fails: Shuffle phase error — wrong permute immediate
 - id: FALSIFY-TP-005
   rule: Identity matrix
