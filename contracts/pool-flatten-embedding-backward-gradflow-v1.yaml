@@ -35,6 +35,10 @@ proof_obligations:
       shape, and equals grad_output reshaped to the input shape (Flatten is a pure
       view: dL/dx = reshape(grad_output, input_shape)). Matches a central
       finite-difference gradcheck within tolerance.
+    lean:
+      theorem: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.flatten_backward_vjp
+      module: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
+      status: proved
   - id: PFEBG-INV-002
     type: invariant
     property: >
@@ -44,6 +48,10 @@ proof_obligations:
       of max; ties to the first max). dL/dx[argmax(window)] += grad_out[window].
       Matches a central finite-difference gradcheck within tolerance (distinct
       per-window maxima so argmax is unambiguous).
+    lean:
+      theorem: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.maxpool1d_backward_vjp
+      module: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
+      status: proved
   - id: PFEBG-INV-003
     type: invariant
     property: >
@@ -52,6 +60,10 @@ proof_obligations:
       is routed to the argmax position of each 2D window per channel.
       dL/dx[argmax(window)] += grad_out[window]. Matches a central
       finite-difference gradcheck within tolerance.
+    lean:
+      theorem: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.maxpool2d_backward_vjp
+      module: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
+      status: proved
   - id: PFEBG-INV-004
     type: invariant
     property: >
@@ -60,6 +72,10 @@ proof_obligations:
       is distributed evenly: each input element in a window receives
       grad_out[window] / (kernel_h*kernel_w). Matches a central finite-difference
       gradcheck within tolerance.
+    lean:
+      theorem: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.avgpool2d_backward_vjp
+      module: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
+      status: proved
   - id: PFEBG-INV-005
     type: invariant
     property: >
@@ -67,6 +83,10 @@ proof_obligations:
       containing GlobalAvgPool2d::forward, get_grad is Some for the input x. Each
       input element in plane (n,c) receives grad_out[n,c] / (H*W). Matches a
       central finite-difference gradcheck within tolerance.
+    lean:
+      theorem: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.globalavgpool2d_backward_vjp
+      module: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
+      status: proved
   - id: PFEBG-INV-006
     type: invariant
     property: >
@@ -76,6 +96,10 @@ proof_obligations:
       corresponding table row by index: dW[idx[i]] += grad_out[i]. Repeated token
       ids ACCUMULATE (ADD, not overwrite). Rows for never-referenced ids stay zero.
       Matches a central finite-difference gradcheck of the table within tolerance.
+    lean:
+      theorem: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.pfebg_embedding_backward_scatter_add
+      module: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
+      status: proved
   - id: PFEBG-EQ-007
     type: equivalence
     property: >
@@ -86,6 +110,10 @@ proof_obligations:
       and Embedding scatter ADD -> overwrite each make the corresponding gradcheck
       go RED. The Embedding additive test uses a REPEATED index so an overwrite
       (last-write-wins) is observably wrong.
+    lean:
+      theorem: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.gradcheck_central_diff_and_additive_witness
+      module: ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
+      status: proved
 
 falsification_tests:
   - id: FALSIFY-FLATTEN-BACKWARD-GRAD-FLOW-001
