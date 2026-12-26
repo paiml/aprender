@@ -1071,6 +1071,24 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-core/src/format/gguf/merge.rs::merge_two_part_roundtrip`.
 - Not proved: filesystem I/O, OS allocator or header-buffer heap overhead outside tensor payloads, or GGUF binary header wire parsing (checked by `merged_sharded_gguf_loads_in_realizar` in `crates/apr-cli/src/commands/pull.rs`).
 
+**`ProvableContracts.Theorems.Compute.PtxCodegenSafety`** (`contracts/trueno/ptx-codegen-safety-v1.yaml`)
+- Proved: in pure Lean 4 core, `emitModuleForTarget` emits exact header prefix `.version maj min :: .target sm :: .addressSize 64 :: rest` (matching `ptxVersionForTarget` with unique `.target sm`) on supported SM targets and fails closed (`none`) otherwise; `validateLaunch` enforces block, device, shared-memory, per-block register, and per-thread (`numRegs <= 255`) caps (failing closed unconditionally when `numRegs > 255`); and fail-closed `validateModule` accepts iff `sm` is supported and all kernel opcodes satisfy `minSm op <= sm`, monotone in `sm`, rejecting `cp.async`/`mma.sp` on `sm_70` and `dp4a` on `sm_50`.
+- Code: `emit_ptx_for_target` (`crates/aprender-gpu/src/kernels/mod.rs`), `PtxModule::emit` (`crates/aprender-gpu/src/ptx/builder/ptx_module.rs`), and `validate_launch` (`crates/aprender-gpu/src/launch_budget.rs`).
+- Test: `crates/aprender-gpu/src/launch_budget.rs::rejects_block_above_kernel_max`.
+- Not proved: PTX assembly string formatting, `cuModuleLoadDataEx` driver acceptance, hardware `cuDeviceGetAttribute` / occupancy queries, and `u32` saturating overflow beyond `Nat`.
+
+**`ProvableContracts.Theorems.Quantization.NeonDequant`** (`contracts/trueno/neon-dequant-v1.yaml`)
+- Proved: every unpacked Q4_K nibble (both low and high via `q4kNibble : Fin n ⊕ Fin n -> Nat`) stays in `[0, 15]` and yields a non-zero output for `scale != 0` under either `minVal = 0` with a non-zero nibble or any two distinct nibbles; Q6_K 6-bit bit assembly `((ql & 0xF) | ((qh & 3) << 4))` equals disjoint `low4 + 16 * high2`, maps to `[-32, 31]`, and yields non-zero output when `d != 0`, `sc != 0`, `u6 != 32`; and NEON vs scalar dequantization across `{Q4K, Q6K, Q8_0}` are algebraically identical over `R` with triangle-inequality perturbation lifting for bounded FP rounding errors.
+- Code: `dequantize_q4k_to_f32` (`crates/aprender-compute/src/backends/q4k/dequant.rs`) and `dequantize_q6k_to_f32` (`crates/aprender-compute/src/inference/model.rs`).
+- Test: `crates/aprender-compute/src/backends/q4k/tests_core/f16_and_dequant.rs::test_dequantize_q4k_to_f32_basic`.
+- Not proved: IEEE-754 `f32` rounding/FMA error magnitudes, `NaN`/`Inf` propagation, NEON 128-bit lane packing (`vld1q_u8`/`vuzp`), and Q4_K 6-bit packed `scales`/`mins` extraction.
+
+**`ProvableContracts.Theorems.Inference.RopeExtrapolation`** (`contracts/rope-extrapolation-v1.yaml`)
+- Proved: over exact real arithmetic, base RoPE frequencies `theta^(-2i/d)` start at `1`, stay positive, and strictly decrease in `i`; NTK-scaled base (`alpha = 1`, matching `ScaledRoPE`) is identity at `L_new = L_orig` and strictly grows for `L_new > L_orig`; linear interpolation preserves frequency ratios and strictly lowers frequencies for `scale > 1`; the YaRN clamp ramp stays in `[0, 1]`, clamps at `lo`/`hi`, is monotone non-decreasing, and preserves positivity of mixed frequencies; and 2D rotary blocks satisfy `R^T R = I`, `det R = 1`, Euclidean norm preservation, and identity at `pos = 0`.
+- Code: `ScaledRoPE::compute_frequencies` and `ScaledRoPE::forward` in `crates/aprender-serve/src/layers/scaled_rope.rs`.
+- Test: `crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling`.
+- Not proved: IEEE-754 `f32` rounding in `powf`/`sin`/`cos`, YaRN `mscale` attention-temperature rescaling in `ScaledRoPE::forward`, general `alpha != 1` NTK formula variants, and non-even / zero `dim` checks.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
