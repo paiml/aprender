@@ -43,7 +43,7 @@ equations:
     postconditions:
     - decrypt(encrypt(model, key), key) == model
     - encrypt(model, key1) != encrypt(model, key2) when key1 != key2
-    lean_theorem: Theorems.EncryptionRoundtrip
+    lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.encryption_roundtrip
 
   authentication_integrity:
     formula: |
@@ -67,7 +67,7 @@ equations:
     - tampered ciphertext => Err(AuthenticationError)
     - wrong key => Err(AuthenticationError)
     - correct key + unmodified ciphertext => Ok(plaintext)
-    lean_theorem: Theorems.AuthenticationIntegrity
+    lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.authentication_integrity
 
   publish_manifest_integrity:
     formula: |
@@ -93,7 +93,7 @@ equations:
     - manifest.entries.len() == model.tensors.len()
     - verify(published, original_model) == Ok(())
     - verify(published, modified_model) == Err(IntegrityViolation)
-    lean_theorem: Theorems.PublishManifestIntegrity
+    lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.publish_manifest_integrity
 
   key_derivation_correctness:
     formula: |
@@ -137,25 +137,31 @@ proof_obligations:
   formal: "decrypt(encrypt(model, key), key) == model for all model, key"
   tolerance: 0
   applies_to: encryption_roundtrip
+  lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.encryption_roundtrip
   lean:
-    theorem: Theorems.EncryptionRoundtrip
-    status: sorry
+    theorem: encryption_roundtrip
+    module: ProvableContracts.Theorems.Security.AprModelSecurity
+    status: proved
 - id: AMS-INV-002
   type: invariant
   property: Tampered ciphertext fails authentication
   formal: "for all i in 0..ct.len(): decrypt(tamper(ct, i), key) => Err(AuthenticationError)"
   applies_to: authentication_integrity
+  lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.authentication_integrity
   lean:
-    theorem: Theorems.AuthenticationIntegrity
-    status: sorry
+    theorem: authentication_integrity
+    module: ProvableContracts.Theorems.Security.AprModelSecurity
+    status: proved
 - id: AMS-POST-003
   type: postcondition
   property: Published manifest detects tensor modification
   formal: "modify(tensor_j) => verify(manifest, model') == Err(IntegrityViolation)"
   applies_to: publish_manifest_integrity
+  lean_theorem: ProvableContracts.Theorems.Security.AprModelSecurity.publish_manifest_integrity
   lean:
-    theorem: Theorems.PublishManifestIntegrity
-    status: sorry
+    theorem: publish_manifest_integrity
+    module: ProvableContracts.Theorems.Security.AprModelSecurity
+    status: proved
 - id: AMS-DET-004
   type: determinism
   property: Key derivation is deterministic and salt-sensitive
@@ -169,56 +175,17 @@ falsification_tests:
 - id: FALSIFY-SEC-001
   rule: Encryption roundtrip is byte-exact
   prediction: Encrypting and decrypting a model produces identical bytes
-  test: |
-    #[test]
-    fn falsify_encryption_roundtrip() {
-        let model_bytes = b"GGUF\x03\x00\x00\x00tensor_data_here_1234567890";
-        let key = Key256::from([0xABu8; 32]);
-        let ciphertext = encrypt(model_bytes, &key).expect("encrypt failed");
-        let plaintext = decrypt(&ciphertext, &key).expect("decrypt failed");
-        assert_eq!(model_bytes.as_slice(), plaintext.as_slice(),
-            "Roundtrip produced different bytes");
-        // Verify ciphertext length invariant
-        assert_eq!(ciphertext.len(), model_bytes.len() + 12 + 16,
-            "Ciphertext length != plaintext + nonce(12) + tag(16)");
-    }
+  test: cargo test -p aprender-registry --lib test_encrypt_decrypt_roundtrip
   if_fails: AES-GCM nonce prepended incorrectly or tag not appended, causing length mismatch or decryption failure
 - id: FALSIFY-SEC-002
   rule: Tampered ciphertext fails authentication
   prediction: Flipping any byte in ciphertext produces AuthenticationError
-  test: |
-    #[test]
-    fn falsify_tamper_detection() {
-        let model_bytes = b"model_weights_placeholder_data";
-        let key = Key256::from([0xCDu8; 32]);
-        let ciphertext = encrypt(model_bytes, &key).expect("encrypt failed");
-        for i in 0..ciphertext.len() {
-            let mut tampered = ciphertext.clone();
-            tampered[i] ^= 0xFF; // flip all bits in byte i
-            let result = decrypt(&tampered, &key);
-            assert!(result.is_err(),
-                "Tampered byte at index {} did not fail authentication", i);
-        }
-    }
+  test: cargo test -p aprender-registry --lib adversarial_2590_every_single_bit_flip_is_rejected
   if_fails: GCM tag not verified before returning plaintext, allowing partial decryption of tampered data
 - id: FALSIFY-SEC-003
   rule: Published manifest detects tensor modification
   prediction: Modifying one tensor byte after publish causes verification failure
-  test: |
-    #[test]
-    fn falsify_manifest_integrity() {
-        let mut model = create_test_model(vec![
-            ("weight.0", vec![1.0f32; 768]),
-            ("weight.1", vec![2.0f32; 768]),
-        ]);
-        let manifest = publish(&model, &signing_key).expect("publish failed");
-        assert_eq!(manifest.entries.len(), 2, "Manifest must cover all tensors");
-        // Tamper with one tensor
-        model.tensors.get_mut("weight.0").unwrap().data[0] = 999.0;
-        let result = verify(&manifest, &model);
-        assert!(result.is_err(),
-            "Modified tensor not detected by manifest verification");
-    }
+  test: cargo test -p apr-cli --lib test_falsify_pub_extra_002_sha_mismatch_aborts
   if_fails: Manifest hash computed over metadata instead of raw tensor bytes, missing data-level tampering
 - id: FALSIFY-SEC-004
   rule: Key derivation is deterministic and salt-sensitive

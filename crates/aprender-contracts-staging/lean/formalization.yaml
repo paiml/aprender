@@ -326,3 +326,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-contracts/src/doc_integrity_tests.rs::falsify_doc_007_readme_drift
       evidence: FALSIFY-DOC-007 (contracts/document-integrity-v1.yaml), verifies README drift detection in detect_readme_drift (companion link and code-fence tests live in doc_integrity_tests.rs)
+  - module: ProvableContracts/Theorems/Security/AprModelSecurity.lean
+    model_of: pacha::crypto::encrypt_model
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip
+      evidence: FALSIFY-SEC-001 (contracts/apr-model-security-v1.yaml), verifies AEAD encrypt/decrypt byte-exact roundtrip (companion tamper and manifest tests live in crypto.rs and publish_tests.rs)
