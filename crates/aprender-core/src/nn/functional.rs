@@ -201,11 +201,12 @@ pub fn log_softmax_1d(logits: &[f32]) -> Vec<f32> {
         max_val = max_val.max(v);
     }
 
-    let mut sum_exp = 0.0f32;
+    // f64: an f32 sum loses digits on a long row (softmax-kernel-v1)
+    let mut sum_exp = 0.0f64;
     for &v in logits {
-        sum_exp += (v - max_val).exp();
+        sum_exp += f64::from((v - max_val).exp());
     }
-    let log_sum_exp = sum_exp.ln();
+    let log_sum_exp = sum_exp.ln() as f32;
 
     for i in 0..n {
         out[i] = logits[i] - max_val - log_sum_exp;
@@ -267,16 +268,17 @@ pub fn softmax(x: &Tensor, _dim: i32) -> Tensor {
             max_val = max_val.max(v);
         }
 
-        // Pass 2: exp + sum — auto-vectorizable
-        let mut sum = 0.0f32;
+        // Pass 2: exp + sum. In f64: an f32 sum loses digits on a long row
+        // (softmax-kernel-v1)
+        let mut sum = 0.0f64;
         for i in 0..last_dim {
             let e = (row[i] - max_val).exp();
             out[i] = e;
-            sum += e;
+            sum += f64::from(e);
         }
 
         // Pass 3: normalize — auto-vectorizable
-        let inv_sum = 1.0 / sum;
+        let inv_sum = (1.0 / sum) as f32;
         for i in 0..last_dim {
             out[i] *= inv_sum;
         }
@@ -314,7 +316,8 @@ pub fn log_softmax(x: &Tensor, _dim: i32) -> Tensor {
         let row = &x.data()[start..start + last_dim];
 
         let max_val = row.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-        let log_sum_exp: f32 = row.iter().map(|&v| (v - max_val).exp()).sum::<f32>().ln();
+        let sum_exp: f64 = row.iter().map(|&v| f64::from((v - max_val).exp())).sum();
+        let log_sum_exp = sum_exp.ln() as f32;
 
         for j in 0..last_dim {
             output[start + j] = row[j] - max_val - log_sum_exp;
@@ -327,8 +330,16 @@ pub fn log_softmax(x: &Tensor, _dim: i32) -> Tensor {
 }
 
 /// Dropout (must be called with training flag)
+///
+/// # Panics
+///
+/// Panics if `p` is not in [0, 1), in both modes, as `Dropout::new` does.
 #[must_use]
 pub fn dropout(x: &Tensor, p: f32, training: bool) -> Tensor {
+    assert!(
+        (0.0..1.0).contains(&p),
+        "Dropout probability must be in [0, 1), got {p}",
+    );
     if !training || p == 0.0 {
         return x.clone();
     }
@@ -1001,3 +1012,7 @@ mod functional_tests_relu_contract;
 mod functional_tests_sigmoid_contract;
 
 include!("functional_include_01.rs");
+
+#[cfg(test)]
+#[path = "functional_tests_softmax_sum.rs"]
+mod tests_softmax_sum;

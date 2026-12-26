@@ -85,9 +85,9 @@ proof_obligations:
     status: proved
     notes: >-
       Dropout::new and with_seed accept exactly the values in [0, 1), the layer keeps the value in
-      both modes, and 1 - p is then positive. Over the reals; NaN is not covered. This is about the
-      layer: the free function nn::functional::dropout takes p without a check, and so does
-      MultiHeadAttention::with_dropout, which feeds it.
+      both modes, and 1 - p is then positive. Over the reals; NaN is not covered. The free function
+      nn::functional::dropout and the with_dropout of the attention layers and of GATConv make the
+      same check; that, and NaN, are tested by falsify_do_005_every_entry_refuses_a_bad_probability.
 kernel_structure:
   phases:
   - name: generate_mask
@@ -140,8 +140,13 @@ falsification_tests:
 - id: FALSIFY-DO-004
   rule: Probability boundary
   prediction: p = 0.0 yields identity, p near 1.0 drops almost all, p = 1.0 panics or errors
-  test: direct evaluation at p = 0.0, p = 0.5, p = 0.999; verify p = 1.0 is rejected
+  test: cargo test -p aprender-core --lib falsify_do_004_invalid_probability_panics
   if_fails: Missing guard for p = 1.0 causing division by zero
+- id: FALSIFY-DO-005
+  rule: Probability boundary at every entry
+  prediction: dropout, MultiHeadAttention, GroupedQueryAttention and GATConv refuse 1, 1.5, -0.1, NaN and infinity
+  test: cargo test -p aprender-core --lib falsify_do_005_every_entry_refuses_a_bad_probability
+  if_fails: An entry passes the probability on without a check
 kani_harnesses:
 - id: KANI-DO-001
   obligation: DO-INV-001

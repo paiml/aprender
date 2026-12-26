@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   created: '2026-03-05'
   author: PAIML Engineering
   description: Learned absolute position embeddings (RoBERTa-style)
@@ -23,25 +23,49 @@ equations:
 proof_obligations:
 - id: LPE-BND-001
   type: bound
-  property: Position in range
+  property: Position in range; any position past the table is an error
   formal: 0 <= pos < max_positions
   applies_to: all
+  lean_theorem: ProvableContracts.Training.LearnedPositions.result_iff_positions_in_table
+  lean:
+    theorem: Training.LearnedPositions.result_iff_positions_in_table
+    module: ProvableContracts.Theorems.Training.LearnedPositions
+    status: proved
+    notes: >-
+      Both ways: there is a result exactly when every position has a row. For the table of the training
+      code and for the rows the serving code adds. For values of any type. Assumes: rows of at least one
+      value, a table of max_positions rows, and no overflow of usize in the serving code, where the
+      product saturates and so gives the error too.
 - id: LPE-EQ-002
   type: equivalence
-  property: Deterministic lookup
-  formal: PE(pos) = PE(pos) for same weights (idempotent)
+  property: Position pos gets row pos of the table, for any sequence length and start
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.Training.LearnedPositions.each_position_gets_its_own_row
+  lean:
+    theorem: Training.LearnedPositions.each_position_gets_its_own_row
+    module: ProvableContracts.Theorems.Training.LearnedPositions
+    status: proved
+    notes: >-
+      Bit for bit, since it holds for values of any type and any addition. So two calls with one table
+      give one answer.
 - id: LPE-INV-003
   type: invariant
   property: Output dimension
   formal: PE(pos).len() == d_model for all valid pos
   applies_to: all
+  lean_theorem: ProvableContracts.Training.LearnedPositions.output_holds_d_values_per_position
+  lean:
+    theorem: Training.LearnedPositions.output_holds_d_values_per_position
+    module: ProvableContracts.Theorems.Training.LearnedPositions
+    status: proved
+    notes: >-
+      As the length of the whole output, d_model values for each position.
 falsification_tests:
 - id: FALSIFY-POS-001
   rule: Out-of-bounds position
   prediction: pos >= max_positions causes error, not silent truncation
-  test: kani proof with pos = max_positions
+  test: cargo test -p aprender-train --lib falsify_pos_001_a_sequence_past_the_table_is_an_error
   if_fails: Missing bounds check on position index
 - id: FALSIFY-POS-002
   rule: Deterministic lookup
@@ -53,6 +77,21 @@ falsification_tests:
   prediction: PE(pos).len() == d_model for all valid positions
   test: proptest with random valid pos, assert output length equals d_model
   if_fails: Embedding table has mismatched column dimension
+- id: FALSIFY-POS-004
+  rule: The serving code adds the rows from the given position on
+  prediction: two tokens from position 1 get rows 1 and 2
+  test: cargo test -p aprender-serve --lib falsify_pos_004_rows_are_added_from_the_given_position
+  if_fails: The start of the rows is wrong
+- id: FALSIFY-POS-005
+  rule: Out-of-bounds position in the serving code
+  prediction: one row past the table, also as the last of several, is an error, and nothing is changed
+  test: cargo test -p aprender-serve --lib falsify_pos_005_a_position_past_the_table_is_an_error
+  if_fails: A token past the table goes on without a position
+- id: FALSIFY-POS-006
+  rule: Out-of-bounds position in a whole model
+  prediction: a model with 4 positions refuses the fifth token, as part of a prompt and with a cache
+  test: cargo test -p aprender-serve --lib falsify_pos_006_the_model_refuses_a_token_past_its_position_table
+  if_fails: A forward pass does not go through add_learned_positions
 kani_harnesses:
 - id: KANI-POS-001
   obligation: Position in range

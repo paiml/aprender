@@ -153,8 +153,8 @@ pub fn softmax(input: &Tensor<f32>) -> Result<Tensor<f32>> {
         // Compute exp(x - max) for each element
         let exp_vals: Vec<f32> = group.iter().map(|&x| (x - max_val).exp()).collect();
 
-        // Sum of exponentials
-        let sum_exp: f32 = exp_vals.iter().sum();
+        // Sum of exponentials. In f64: an f32 sum loses digits on a long row
+        let sum_exp = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
 
         // Normalize to get probabilities — check postcondition per row (contract is 1D)
         let row_start = output.len();

@@ -159,20 +159,7 @@ impl OwnedQuantizedModel {
 
         // 1. Token embedding
         let mut hidden = self.embed(token_ids);
-        if self.config.constraints.uses_absolute_positions() {
-            if let Some(ref pos_emb) = self.position_embedding {
-                for (s, _) in token_ids.iter().enumerate() {
-                    let pos_start = s * hidden_dim;
-                    let pos_end = pos_start + hidden_dim;
-                    if pos_end <= pos_emb.len() {
-                        let h_start = s * hidden_dim;
-                        for i in 0..hidden_dim {
-                            hidden[h_start + i] += pos_emb[pos_start + i];
-                        }
-                    }
-                }
-            }
-        }
+        self.add_position_embedding(&mut hidden, 0)?;
         let embed_stats = ActivationStats::from_slice(&hidden[last_start..last_start + hidden_dim]);
 
         let use_rmsnorm = self.config.constraints.uses_rmsnorm();

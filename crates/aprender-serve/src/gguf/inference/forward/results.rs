@@ -575,17 +575,7 @@ impl OwnedQuantizedModel {
         self.embed_into(token_id, &mut scratch.hidden);
 
         // GH-278: Add learned position embedding for absolute encoding (GPT-2, BERT, whisper)
-        if self.config.constraints.uses_absolute_positions() {
-            if let Some(ref pos_emb) = self.position_embedding {
-                let start = position * hidden_dim;
-                let end = start + hidden_dim;
-                if end <= pos_emb.len() {
-                    for i in 0..hidden_dim {
-                        scratch.hidden[i] += pos_emb[start + i];
-                    }
-                }
-            }
-        }
+        self.add_position_embedding(&mut scratch.hidden[..hidden_dim], position)?;
 
         // 2. Process through transformer layers
         for (layer_idx, layer) in self.layers.iter().enumerate() {

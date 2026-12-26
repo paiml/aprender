@@ -590,3 +590,21 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/gguf/metadata_range_tests.rs::falsify_gtr_002_range_ends_with_the_file
       evidence: FALSIFY-GTR-002 (contracts/gguf-tensor-range-v1.yaml), ranges up to and past the end of a file (the companions falsify_gtr_001 and falsify_gtr_003 check sizes and offsets that wrap)
+  - module: ProvableContracts/Theorems/Softmax/RoundedSum.lean
+    model_of: aprender::nn::functional::softmax_1d
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/functional_tests_softmax_sum.rs::falsify_sm_010_long_rows_sum_to_one
+      evidence: FALSIFY-SM-010 (contracts/softmax-kernel-v1.yaml), rows of 2000 and 151936 entries, summed in f64 (the companion falsify_sm_012 in crates/aprender-compute/src/blis/softmax.rs does the same for the scalar and AVX2 kernels)
+  - module: ProvableContracts/Theorems/Softmax/ChosenAxis.lean
+    model_of: aprender::nn::activation::Softmax
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/activation.rs::test_softmax_dim0_column_pmat867
+      evidence: contracts/nn-softmax-dim-v1.yaml, axis 0 of [[1,2],[3,4]] against PyTorch (the companions check the last axis, a matrix that is not square, and the gradient)
+  - module: ProvableContracts/Theorems/Training/LearnedPositions.lean
+    model_of: entrenar::transformer::embedding::LearnedPositionEmbedding
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/transformer/embedding.rs::falsify_pos_001_a_sequence_past_the_table_is_an_error
+      evidence: FALSIFY-POS-001 (contracts/learned-position-embedding-v1.yaml), as many tokens as rows and one more (the companions falsify_pos_004 and 005 in crates/aprender-serve/src/gguf/ops_learned_position_tests.rs check the serving code)

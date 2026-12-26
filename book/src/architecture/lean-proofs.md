@@ -895,7 +895,8 @@ float rounding is not covered, except where an entry says that the values may be
   the draws are independent and uniform; the constructor takes exactly the p in [0, 1).
 - Code: `Dropout` in `crates/aprender-core/src/nn/dropout/`.
 - Test: `falsify_do_002_unbiased_expectation`.
-- Not proved: the quality of the generator. The free function `nn::functional::dropout` does not check p.
+- Not proved: the quality of the generator. That the free function and the attention layers check p too is
+  tested, by `falsify_do_005_every_entry_refuses_a_bad_probability`.
 
 **`ProvableContracts.Theorems.Training.LossFunctions`** (`contracts/loss-functions-v1.yaml`)
 - Proved: all losses are non-negative on their domains; a perfect prediction gives zero; BCE grows as
@@ -907,7 +908,7 @@ float rounding is not covered, except where an entry says that the values may be
 
 **`ProvableContracts.Theorems.Clustering.LloydIteration`** (`contracts/kmeans-kernel-v1.yaml`)
 - Proved: each point gets a nearest centroid; the objective is non-negative and never grows from round
-  to round, whatever centroid an empty cluster gets; the code gives it zero. For values of any type:
+  to round; a cluster with points gets their mean, and an empty one keeps its centroid. For values of any type:
   labels are below K, and the loops by feature and in parallel give the labels of the loop by row.
 - Code: `kmeans_assign_scalar` and `kmeans_update_scalar` in
   `crates/aprender-contracts/src/kernels/kmeans.rs`, and `KMeans` in
@@ -1004,6 +1005,32 @@ float rounding is not covered, except where an entry says that the values may be
   `crates/aprender-serve/src/gguf/metadata.rs`.
 - Test: `falsify_gtr_002_range_ends_with_the_file`.
 - Not proved: the other readers of tensor bytes.
+
+**`ProvableContracts.Theorems.Softmax.RoundedSum`** (`contracts/softmax-kernel-v1.yaml`)
+- Proved: for a row of up to 2^31 entries the sum of the rounded output is off from one by less than
+  10^-6, if the exponentials are added up one by one in f64. No output is negative or above 1 + 10^-6.
+  In exact arithmetic every output lies above 0 and is at most 1, and the sum is one.
+- Code: `softmax` in `crates/aprender-core/src/nn/functional.rs`, `softmax_scalar` in
+  `crates/aprender-compute/src/blis/softmax.rs`, and the softmax functions of the serving code.
+- Test: `falsify_sm_010_long_rows_sum_to_one`.
+- Not proved: that rounding on the machine keeps to the error bounds of IEEE 754; the error of `exp`
+  itself, which the sum does not depend on. The AVX2 path adds in blocks of 256 values, and is tested.
+
+**`ProvableContracts.Theorems.Softmax.ChosenAxis`** (`contracts/nn-softmax-dim-v1.yaml`)
+- Proved: for axis 0 of a matrix each column of the result is the row kernel applied to that column, so
+  it sums to one as closely as the kernel does; `-1` and `ndim - 1` give the last axis, for any number of
+  axes. For `[[1, 2], [3, 4]]` the two axes give 0.1192 and 0.2689 in the first place, to 0.0001.
+- Code: `Softmax` in `crates/aprender-core/src/nn/activation.rs`.
+- Test: `test_softmax_dim0_column_pmat867`.
+- Not proved: that the gradient gets through, which is tested. Other axes panic.
+
+**`ProvableContracts.Theorems.Training.LearnedPositions`** (`contracts/learned-position-embedding-v1.yaml`)
+- Proved: there is a result exactly when every position has a row in the table; position `pos` gets row
+  `pos`, for any length and start; the output holds one row for each position. For values of any type.
+- Code: `LearnedPositionEmbedding` in `crates/aprender-train/src/transformer/embedding.rs` and
+  `add_learned_positions` in `crates/aprender-serve/src/gguf/ops.rs`.
+- Test: `falsify_pos_001_a_sequence_past_the_table_is_an_error`.
+- Not proved: that every forward pass calls the function. One model is tested as a whole.
 
 ## Definitions Without a Proof
 

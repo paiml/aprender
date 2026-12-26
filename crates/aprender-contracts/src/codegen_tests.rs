@@ -1072,3 +1072,11 @@ fn test_emit_precondition_generic_non_ident_var_not_remapped() {
     // → safe_method = false → not remapped → still unbound → skipped
     assert_eq!(count, 0);
 }
+
+/// The postcondition of softmax-kernel-v1 adds up in f64. If the generator took one of its words
+/// for an unknown variable, it would leave the check out without a word.
+#[test]
+fn a_sum_in_f64_is_not_left_out() {
+    let post = "(_contract_result.iter().map(|v| f64::from(*v)).sum::<f64>() - 1.0).abs() < 1e-5";
+    assert!(!has_unbound_vars(post, "_contract_result"));
+}

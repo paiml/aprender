@@ -233,7 +233,7 @@ impl OwnedQuantizedModel {
 
         // Compute exp(x - max) and sum
         let exp_scores: Vec<f32> = scores.iter().map(|&s| (s - max_score).exp()).collect();
-        let sum: f32 = exp_scores.iter().sum();
+        let sum = exp_scores.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
 
         // Normalize
         let result: Vec<f32> = exp_scores.iter().map(|&e| e / sum).collect();

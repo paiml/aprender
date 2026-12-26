@@ -135,7 +135,11 @@ impl EncoderModel {
     ///
     /// # Returns
     /// Hidden states tensor (seq_len * hidden_size, flattened)
-    pub fn forward(&self, token_ids: &[u32]) -> Tensor {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there are more tokens than position embeddings.
+    pub fn forward(&self, token_ids: &[u32]) -> Result<Tensor> {
         let seq_len = token_ids.len();
         let h = self.config.hidden_size;
 
@@ -143,7 +147,7 @@ impl EncoderModel {
         let token_emb = self.embed_tokens.forward(token_ids);
 
         // Position embeddings
-        let pos_emb = self.position_embeddings.forward(seq_len);
+        let pos_emb = self.position_embeddings.forward(seq_len)?;
 
         // Add token + position embeddings
         let mut combined = add(&token_emb, &pos_emb);
@@ -163,19 +167,23 @@ impl EncoderModel {
             hidden = layer.forward(&hidden, seq_len);
         }
 
-        hidden
+        Ok(hidden)
     }
 
     /// Extract [CLS] embedding (position 0) from hidden states.
     ///
     /// For classification, the [CLS] token at position 0 attends bidirectionally
     /// to all other tokens, making it a summary representation.
-    pub fn cls_embedding(&self, token_ids: &[u32]) -> Tensor {
-        let hidden = self.forward(token_ids);
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there are more tokens than position embeddings.
+    pub fn cls_embedding(&self, token_ids: &[u32]) -> Result<Tensor> {
+        let hidden = self.forward(token_ids)?;
         let h = self.config.hidden_size;
         let data = hidden.data();
         let slice = data.as_slice().expect("hidden contiguous");
-        Tensor::from_vec(slice[..h].to_vec(), false)
+        Ok(Tensor::from_vec(slice[..h].to_vec(), false))
     }
 
     /// Get total parameter count.
@@ -221,7 +229,7 @@ mod tests {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
         let token_ids = vec![1, 2, 3, 4];
-        let output = model.forward(&token_ids);
+        let output = model.forward(&token_ids).expect("forward");
         assert_eq!(output.len(), 4 * config.hidden_size);
     }
 
@@ -230,7 +238,7 @@ mod tests {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
         let token_ids = vec![10, 20, 30];
-        let output = model.forward(&token_ids);
+        let output = model.forward(&token_ids).expect("forward");
         let data = output.data();
         let slice = data.as_slice().unwrap();
         assert!(slice.iter().all(|v| v.is_finite()));
@@ -241,7 +249,7 @@ mod tests {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
         let token_ids = vec![5, 10, 15];
-        let cls = model.cls_embedding(&token_ids);
+        let cls = model.cls_embedding(&token_ids).expect("forward");
         assert_eq!(cls.len(), config.hidden_size);
     }
 
@@ -250,8 +258,8 @@ mod tests {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
         let token_ids = vec![1, 2, 3];
-        let cls1 = model.cls_embedding(&token_ids);
-        let cls2 = model.cls_embedding(&token_ids);
+        let cls1 = model.cls_embedding(&token_ids).expect("forward");
+        let cls2 = model.cls_embedding(&token_ids).expect("forward");
         let d1 = cls1.data();
         let d2 = cls2.data();
         let s1 = d1.as_slice().unwrap();
@@ -272,7 +280,7 @@ mod tests {
     fn test_encoder_forward_single_token() {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
-        let output = model.forward(&[42]);
+        let output = model.forward(&[42]).expect("forward");
         assert_eq!(output.len(), config.hidden_size);
         let data = output.data();
         let slice = data.as_slice().unwrap();
@@ -283,7 +291,7 @@ mod tests {
     fn test_encoder_cls_embedding_finite() {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
-        let cls = model.cls_embedding(&[1, 2, 3, 4, 5]);
+        let cls = model.cls_embedding(&[1, 2, 3, 4, 5]).expect("forward");
         let data = cls.data();
         let slice = data.as_slice().unwrap();
         assert!(slice.iter().all(|v| v.is_finite()));
@@ -334,7 +342,7 @@ mod tests {
 
         for seq_len in [1, 2, 4, 8, 16] {
             let token_ids: Vec<u32> = (0..seq_len as u32).collect();
-            let output = model.forward(&token_ids);
+            let output = model.forward(&token_ids).expect("forward");
             assert_eq!(
                 output.len(),
                 seq_len * config.hidden_size,
@@ -370,7 +378,7 @@ mod tests {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
         // Use token ID at the edge of vocab
-        let output = model.forward(&[99]); // vocab_size = 100, max valid = 99
+        let output = model.forward(&[99]).expect("forward"); // vocab_size = 100, max valid = 99
         assert_eq!(output.len(), config.hidden_size);
     }
 
@@ -380,8 +388,8 @@ mod tests {
         let model = EncoderModel::new(&config);
         let ids = vec![10, 20, 30, 40];
 
-        let out1 = model.forward(&ids);
-        let out2 = model.forward(&ids);
+        let out1 = model.forward(&ids).expect("forward");
+        let out2 = model.forward(&ids).expect("forward");
 
         let d1 = out1.data();
         let d2 = out2.data();
@@ -398,7 +406,7 @@ mod tests {
         let model = EncoderModel::new(&config);
         // Use a range of token IDs
         let ids: Vec<u32> = (0..20).collect();
-        let output = model.forward(&ids);
+        let output = model.forward(&ids).expect("forward");
         assert_eq!(output.len(), 20 * config.hidden_size);
         let data = output.data();
         let slice = data.as_slice().unwrap();
@@ -425,8 +433,8 @@ mod tests {
     fn test_encoder_cls_embedding_different_inputs_differ() {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
-        let cls1 = model.cls_embedding(&[1, 2, 3]);
-        let cls2 = model.cls_embedding(&[10, 20, 30]);
+        let cls1 = model.cls_embedding(&[1, 2, 3]).expect("forward");
+        let cls2 = model.cls_embedding(&[10, 20, 30]).expect("forward");
         let d1 = cls1.data();
         let d2 = cls2.data();
         let s1 = d1.as_slice().unwrap();
@@ -479,7 +487,7 @@ mod tests {
     fn test_encoder_forward_two_tokens() {
         let config = tiny_encoder_config();
         let model = EncoderModel::new(&config);
-        let output = model.forward(&[5, 10]);
+        let output = model.forward(&[5, 10]).expect("forward");
         assert_eq!(output.len(), 2 * config.hidden_size);
     }
 
@@ -489,7 +497,7 @@ mod tests {
         let model = EncoderModel::new(&config);
         // Use max_position_embeddings tokens
         let ids: Vec<u32> = (0..config.max_position_embeddings as u32).collect();
-        let output = model.forward(&ids);
+        let output = model.forward(&ids).expect("forward");
         assert_eq!(output.len(), config.max_position_embeddings * config.hidden_size);
     }
 
@@ -499,7 +507,7 @@ mod tests {
         let mut model = EncoderModel::new(&config);
         // Remove token type embeddings
         model.token_type_embeddings = None;
-        let output = model.forward(&[1, 2, 3]);
+        let output = model.forward(&[1, 2, 3]).expect("forward");
         assert_eq!(output.len(), 3 * config.hidden_size);
         let data = output.data();
         let slice = data.as_slice().unwrap();

@@ -69,7 +69,7 @@ fn assert_same_fit(x: &Matrix<f32>, mut model: KMeans) {
     for iter in 0..model.max_iter {
         labels = assign_reference(&model, x, &centroids);
         assert_eq!(model.assign_labels(x, &centroids), labels);
-        let updated = model.update_centroids(x, &labels);
+        let updated = model.update_centroids(x, &labels, &centroids);
         n_iter = iter + 1;
         let converged = model.centroids_converged(&centroids, &updated);
         centroids = updated;
@@ -229,4 +229,13 @@ fn samples_without_features_share_one_label() {
         assert_eq!(model.centroids().shape(), (k, 0));
         assert_eq!((model.inertia(), model.n_iter()), (0.0, 1));
     }
+}
+
+/// FALSIFY-KM-008: a cluster that loses its points keeps its centroid.
+#[test]
+fn falsify_km_008_empty_cluster_keeps_its_centroid() {
+    let x = Matrix::from_vec(3, 2, vec![1.0, 2.0, 3.0, 4.0, 5.0, 9.0]).expect("shape");
+    let old = Matrix::from_vec(3, 2, vec![0.5, 0.5, 7.0, -5.0, 4.0, 4.0]).expect("shape");
+    let new = KMeans::new(3).update_centroids(&x, &[0, 0, 2], &old);
+    assert_eq!(new.as_slice(), [2.0, 3.0, 7.0, -5.0, 5.0, 9.0]);
 }

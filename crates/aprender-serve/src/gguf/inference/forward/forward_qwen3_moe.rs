@@ -101,20 +101,7 @@ impl OwnedQuantizedModel {
 
         // GH-278: absolute-position embedding (qwen3_moe doesn't use this, but
         // mirror the dense path for correctness on edge configurations).
-        if self.config.constraints.uses_absolute_positions() {
-            if let Some(ref pos_emb) = self.position_embedding {
-                for (s, _) in token_ids.iter().enumerate() {
-                    let pos_start = s * hidden_dim;
-                    let pos_end = pos_start + hidden_dim;
-                    if pos_end <= pos_emb.len() {
-                        let h_start = s * hidden_dim;
-                        for i in 0..hidden_dim {
-                            hidden[h_start + i] += pos_emb[pos_start + i];
-                        }
-                    }
-                }
-            }
-        }
+        self.add_position_embedding(&mut hidden, 0)?;
 
         let use_rmsnorm = self.config.constraints.uses_rmsnorm();
         let intermediate = moe_intermediate;
@@ -384,17 +371,7 @@ impl OwnedQuantizedModel {
         // (Optional) absolute position embedding — mirrors the dense
         // `forward_single_with_cache` for parity; qwen3_moe doesn't
         // currently use this path but the check is cheap.
-        if self.config.constraints.uses_absolute_positions() {
-            if let Some(ref pos_emb) = self.position_embedding {
-                let start = position * hidden_dim;
-                let end = start + hidden_dim;
-                if end <= pos_emb.len() {
-                    for i in 0..hidden_dim {
-                        hidden[i] += pos_emb[start + i];
-                    }
-                }
-            }
-        }
+        self.add_position_embedding(&mut hidden, position)?;
 
         let use_rmsnorm = self.config.constraints.uses_rmsnorm();
         let num_kv_heads = self.config.num_kv_heads;

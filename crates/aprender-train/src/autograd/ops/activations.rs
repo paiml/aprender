@@ -175,7 +175,8 @@ pub fn softmax(a: &Tensor) -> Tensor {
     contract_pre_softmax!(a.data().as_slice().unwrap_or(&[]));
     let max_val = a.data().iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let exp_vals = a.data().mapv(|x| (x - max_val).exp());
-    let sum_exp = exp_vals.sum();
+    // f64: an f32 sum loses digits on a long row (softmax-kernel-v1)
+    let sum_exp = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
     let data = exp_vals / sum_exp;
 
     let requires_grad = a.requires_grad();

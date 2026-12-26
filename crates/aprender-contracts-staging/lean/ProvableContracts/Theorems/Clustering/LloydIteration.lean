@@ -20,8 +20,8 @@ centroid `k`. The two loops for the labels and the reordering of the centroids a
 values of any type, so no law of real numbers is used and floats are included. The minimum, the
 sign and the descent of the objective are over the reals.
 
-A cluster without points gets the centroid zero in both updates (`meanStep_empty`). The descent
-does not depend on that: it is proved for any centroid of an empty cluster.
+A cluster without points keeps its centroid in both updates (`meanStep_empty`). The descent does not
+depend on that: it is proved for any centroid of an empty cluster.
 -/
 
 namespace ProvableContracts.Clustering.LloydIteration
@@ -93,12 +93,12 @@ def assignLabels (byFeature : Bool) (chunk : Option ℕ) (top : β) (key : α �
 
 /-- The loop of `fit`: assign, update, stop when converged or after `max_iter` rounds. Gives the
 centroids, the last labels and the number of rounds. -/
-def fitLoop {C : Type} (assign : C → List ℕ) (upd : List ℕ → C) (converged : C → C → Bool) :
+def fitLoop {C : Type} (assign : C → List ℕ) (upd : C → List ℕ → C) (converged : C → C → Bool) :
     ℕ → ℕ → C → List ℕ → C × List ℕ × ℕ
   | 0, done, c, labels => (c, labels, done)
   | fuel + 1, done, c, _ =>
     let labels := assign c
-    let c' := upd labels
+    let c' := upd c labels
     if converged c c' then (c', labels, done + 1)
     else fitLoop assign upd converged fuel (done + 1) c' labels
 
@@ -111,24 +111,26 @@ noncomputable def sumsAndCounts (n : ℕ) (x : ℕ → ℕ → ℝ) (label : ℕ
       Function.update s.2 (label i) (s.2 (label i) + 1))) (fun _ _ => 0, fun _ => 0)
 
 /-- `update_centroids` and `kmeans_update_scalar`: divide where the count is positive. A cluster
-without points keeps its sum, which is zero. -/
-noncomputable def meanStep (n : ℕ) (x : ℕ → ℕ → ℝ) (label : ℕ → ℕ) (k j : ℕ) : ℝ :=
+without points keeps its old centroid `c k`. -/
+noncomputable def meanStep (n : ℕ) (x : ℕ → ℕ → ℝ) (label : ℕ → ℕ) (c : ℕ → ℕ → ℝ) (k j : ℕ) : ℝ :=
   let s := sumsAndCounts n x label
-  if 0 < s.2 k then s.1 k j / s.2 k else s.1 k j
+  if 0 < s.2 k then s.1 k j / s.2 k else c k j
 
 /-- The objective of the contract. -/
 noncomputable def objective (n D : ℕ) (x c : ℕ → ℕ → ℝ) (label : ℕ → ℕ) : ℝ :=
   ∑ i ∈ range n, sqDist D (x i) (c (label i))
 
-/-- The label the code gives point `i`. `top` is infinity in `KMeans` and `f32::MAX` in
-`kmeans_assign_scalar`. -/
+/-- The label the code gives point `i`. `top` is infinity in `KMeans` and in `kmeans_assign_scalar`.
+-/
 noncomputable def labelOf (top : WithTop ℝ) (K D : ℕ) (x c : ℕ → ℕ → ℝ) (i : ℕ) : ℕ :=
   rowLabel top (fun r : ℝ => (r : WithTop ℝ)) K D (x i) c
 
 /-- Centroids after `t` rounds of assignment and update. -/
 noncomputable def centroidsAfter (top : WithTop ℝ) (n K D : ℕ) (x c₀ : ℕ → ℕ → ℝ) : ℕ → ℕ → ℕ → ℝ
   | 0 => c₀
-  | t + 1 => meanStep n x (labelOf top K D x (centroidsAfter top n K D x c₀ t))
+  | t + 1 =>
+    let c := centroidsAfter top n K D x c₀ t
+    meanStep n x (labelOf top K D x c) c
 
 /-! ## Labels: valid, and the same on every path, for values of any type -/
 
@@ -346,8 +348,7 @@ theorem nearest_le {β : Type} [LinearOrder β] (top : β) (dist : ℕ → β) {
   exact h2 j hj
 
 /-- KM-INV-001. The label is a cluster, and no centroid is nearer. For a start value of infinity,
-as in `KMeans`, always; for a finite start value, as in `kmeans_assign_scalar`, if some centroid is
-nearer than that. -/
+as in the code, always; for a finite start value, if some centroid is nearer than that. -/
 theorem chosen_centroid_is_nearest (K D : ℕ) (x c : ℕ → ℕ → ℝ) (i : ℕ) (top : WithTop ℝ)
     (hK : 0 < K) (htop : top = ⊤ ∨ ∃ k < K, ((sqDist D (x i) (c k) : ℝ) : WithTop ℝ) < top) :
     labelOf top K D x c i < K ∧
@@ -389,9 +390,9 @@ theorem sumsAndCounts_eq (n : ℕ) (x : ℕ → ℕ → ℝ) (label : ℕ → �
       exact ih
 
 /-- What the update does with a cluster that has points: its centroid is their mean. -/
-theorem meanStep_of_points {n : ℕ} (x : ℕ → ℕ → ℝ) (label : ℕ → ℕ) {k : ℕ}
+theorem meanStep_of_points {n : ℕ} (x : ℕ → ℕ → ℝ) (label : ℕ → ℕ) (c : ℕ → ℕ → ℝ) {k : ℕ}
     (h : ∃ i < n, label i = k) (j : ℕ) :
-    meanStep n x label k j =
+    meanStep n x label c k j =
       (∑ i ∈ range n with label i = k, x i j) / #{i ∈ range n | label i = k} := by
   obtain ⟨i, hi, hik⟩ := h
   have hpos : 0 < #{i ∈ range n | label i = k} :=
@@ -399,14 +400,22 @@ theorem meanStep_of_points {n : ℕ} (x : ℕ → ℕ → ℝ) (label : ℕ → 
   simp only [meanStep, (sumsAndCounts_eq n x label k j).1, (sumsAndCounts_eq n x label k j).2,
     if_pos hpos]
 
-/-- What the update does with a cluster without points: its centroid becomes zero. The old one is
-not kept. -/
-theorem meanStep_empty {n : ℕ} (x : ℕ → ℕ → ℝ) (label : ℕ → ℕ) {k : ℕ}
-    (h : ∀ i < n, label i ≠ k) (j : ℕ) : meanStep n x label k j = 0 := by
+/-- What the update does with a cluster without points: its centroid stays where it was. -/
+theorem meanStep_empty {n : ℕ} (x : ℕ → ℕ → ℝ) (label : ℕ → ℕ) (c : ℕ → ℕ → ℝ) {k : ℕ}
+    (h : ∀ i < n, label i ≠ k) (j : ℕ) : meanStep n x label c k j = c k j := by
   have he : {i ∈ range n | label i = k} = (∅ : Finset ℕ) :=
     Finset.filter_eq_empty_iff.mpr fun i hi => h i (Finset.mem_range.mp hi)
-  simp only [meanStep, (sumsAndCounts_eq n x label k j).1, (sumsAndCounts_eq n x label k j).2, he]
+  simp only [meanStep, (sumsAndCounts_eq n x label k j).2, he]
   simp
+
+/-- KM-INV-007. The update equation, both halves: a cluster with points gets their mean, and a
+cluster without points keeps its centroid. -/
+theorem new_centroid_is_mean_or_old (n : ℕ) (x : ℕ → ℕ → ℝ) (label : ℕ → ℕ) (c : ℕ → ℕ → ℝ)
+    (k j : ℕ) :
+    ((∃ i < n, label i = k) → meanStep n x label c k j =
+      (∑ i ∈ range n with label i = k, x i j) / #{i ∈ range n | label i = k}) ∧
+    ((∀ i < n, label i ≠ k) → meanStep n x label c k j = c k j) :=
+  ⟨fun h => meanStep_of_points x label c h j, fun h => meanStep_empty x label c h j⟩
 
 /-- The mean of some numbers has the smallest sum of squared differences to them. -/
 theorem mean_minimizes (s : Finset ℕ) (y : ℕ → ℝ) (a : ℝ) :
@@ -430,7 +439,7 @@ theorem mean_minimizes (s : Finset ℕ) (y : ℕ → ℝ) (a : ℝ) :
 /-- With the labels fixed, moving each centroid that has points to their mean does not raise the
 objective. The other centroids may be anything. -/
 theorem objective_mean_le (n D : ℕ) (x c c' : ℕ → ℕ → ℝ) (label : ℕ → ℕ)
-    (hc' : ∀ k, (∃ i < n, label i = k) → c' k = meanStep n x label k) :
+    (hc' : ∀ k, (∃ i < n, label i = k) → c' k = meanStep n x label c k) :
     objective n D x c' label ≤ objective n D x c label := by
   simp only [objective, sqDist_eq_sum]
   rw [Finset.sum_comm, Finset.sum_comm (s := range n)]
@@ -445,7 +454,7 @@ theorem objective_mean_le (n D : ℕ) (x c c' : ℕ → ℕ → ℝ) (label : �
       ∑ i ∈ range n with label i = k, (x i j -
         (∑ i ∈ range n with label i = k, x i j) / #{i ∈ range n | label i = k}) ^ 2 :=
     Finset.sum_congr rfl fun i hi => by
-      rw [(Finset.mem_filter.mp hi).2, hc' k hp, meanStep_of_points x label hp]
+      rw [(Finset.mem_filter.mp hi).2, hc' k hp, meanStep_of_points x label c hp]
   have e2 : ∑ i ∈ range n with label i = k, (x i j - c (label i) j) ^ 2 =
       ∑ i ∈ range n with label i = k, (x i j - c k j) ^ 2 :=
     Finset.sum_congr rfl fun i hi => by rw [(Finset.mem_filter.mp hi).2]
@@ -455,24 +464,24 @@ theorem objective_mean_le (n D : ℕ) (x c c' : ℕ → ℕ → ℝ) (label : �
 /-- KM-MON-002. Write `J c` for the objective of centroids `c` with the labels the code gives them.
 
 One round of assignment and update, then the next assignment, does not raise `J`. This holds for the
-centroids of the code, where a cluster without points gets zero, and for any other choice for those
-clusters, so also for keeping the old centroid. So `J` never grows from round to round, from any
-starting centroids. The start value `top` of the search is infinity, as in `KMeans`, or else must
+centroids of the code, where a cluster without points keeps its own, and for any other choice for
+those clusters. So `J` never grows from round to round, from any
+starting centroids. The start value `top` of the search is infinity, as in the code, or else must
 exceed some distance of each point. -/
 theorem objective_never_grows (n K D : ℕ) (hK : 0 < K) (x : ℕ → ℕ → ℝ) (top : WithTop ℝ) :
     let J := fun c => objective n D x c (labelOf top K D x c)
     let inRange := fun c : ℕ → ℕ → ℝ =>
       top = ⊤ ∨ ∀ i < n, ∃ k < K, ((sqDist D (x i) (c k) : ℝ) : WithTop ℝ) < top
-    (∀ c, inRange (meanStep n x (labelOf top K D x c)) →
-      J (meanStep n x (labelOf top K D x c)) ≤ J c) ∧
+    (∀ c, inRange (meanStep n x (labelOf top K D x c) c) →
+      J (meanStep n x (labelOf top K D x c) c) ≤ J c) ∧
     (∀ c c' : ℕ → ℕ → ℝ, inRange c' →
-      (∀ k, (∃ i < n, labelOf top K D x c i = k) → c' k = meanStep n x (labelOf top K D x c) k) →
+      (∀ k, (∃ i < n, labelOf top K D x c i = k) → c' k = meanStep n x (labelOf top K D x c) c k) →
       J c' ≤ J c) ∧
     (∀ c₀ t, inRange (centroidsAfter top n K D x c₀ (t + 1)) →
       J (centroidsAfter top n K D x c₀ (t + 1)) ≤ J (centroidsAfter top n K D x c₀ t)) := by
   intro J inRange
   have key : ∀ c c' : ℕ → ℕ → ℝ, inRange c' →
-      (∀ k, (∃ i < n, labelOf top K D x c i = k) → c' k = meanStep n x (labelOf top K D x c) k) →
+      (∀ k, (∃ i < n, labelOf top K D x c i = k) → c' k = meanStep n x (labelOf top K D x c) c k) →
       J c' ≤ J c := by
     intro c c' hr hc'
     refine le_trans (Finset.sum_le_sum fun i hi => ?_) (objective_mean_le n D x c c' _ hc')

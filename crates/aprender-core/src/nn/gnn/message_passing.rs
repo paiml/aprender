@@ -51,8 +51,16 @@ impl GATConv {
     }
 
     /// Set dropout probability.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the probability is not in [0, 1).
     #[must_use]
     pub fn with_dropout(mut self, p: f32) -> Self {
+        assert!(
+            (0.0..1.0).contains(&p),
+            "Dropout probability must be in [0, 1), got {p}",
+        );
         self.dropout = p;
         self
     }

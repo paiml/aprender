@@ -1296,6 +1296,26 @@ fn falsify_ap_001_shape_preservation() {
     }
 }
 
+/// FALSIFY-POS-006: a model with 4 positions takes 4 tokens and refuses the fifth, both for a whole
+/// prompt and token by token with a cache.
+#[test]
+fn falsify_pos_006_the_model_refuses_a_token_past_its_position_table() {
+    let model = create_test_model_with_pos_embed(32, 50, 4);
+    assert!(model.forward(&[1, 2, 3, 4]).is_ok());
+    let error = model
+        .forward(&[1, 2, 3, 4, 5])
+        .expect_err("no fifth position");
+    assert!(error.to_string().contains("5 tokens > max 4"), "{error}");
+
+    let mut cache = crate::gguf::OwnedQuantizedKVCache::from_config(&model.config, 8);
+    for position in 0..4 {
+        assert!(model
+            .forward_single_with_cache(1, &mut cache, position)
+            .is_ok());
+    }
+    assert!(model.forward_single_with_cache(1, &mut cache, 4).is_err());
+}
+
 /// FALSIFY-AP-002: Additive identity — zero position embed preserves token embed
 #[test]
 fn falsify_ap_002_additive_identity() {

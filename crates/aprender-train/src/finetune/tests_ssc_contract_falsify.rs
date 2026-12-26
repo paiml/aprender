@@ -43,8 +43,8 @@ fn falsify_biatt_001_no_causal_mask() {
     let tokens_a = vec![1, 2, 3, 4];
     let tokens_b = vec![1, 2, 99, 4]; // change position 2
 
-    let out_a = encoder.cls_embedding(&tokens_a);
-    let out_b = encoder.cls_embedding(&tokens_b);
+    let out_a = encoder.cls_embedding(&tokens_a).expect("forward");
+    let out_b = encoder.cls_embedding(&tokens_b).expect("forward");
 
     let da = out_a.data();
     let db = out_b.data();
@@ -73,8 +73,8 @@ fn falsify_biatt_002_single_token_deterministic() {
     let encoder = EncoderModel::new(&config);
 
     // Single token: no mask matters (1x1 attention matrix)
-    let out1 = encoder.cls_embedding(&[42]);
-    let out2 = encoder.cls_embedding(&[42]);
+    let out1 = encoder.cls_embedding(&[42]).expect("forward");
+    let out2 = encoder.cls_embedding(&[42]).expect("forward");
 
     let d1 = out1.data();
     let d2 = out2.data();
@@ -100,7 +100,7 @@ fn falsify_biatt_003_output_finite() {
     let encoder = EncoderModel::new(&config);
 
     let tokens = vec![10, 20, 30, 40, 50];
-    let output = encoder.forward(&tokens);
+    let output = encoder.forward(&tokens).expect("forward");
     let data = output.data();
     let slice = data.as_slice().expect("contiguous");
 
@@ -124,7 +124,7 @@ fn falsify_probe_001_encoder_frozen() {
 
     // Snapshot encoder CLS embedding before training
     let tokens = vec![1, 2, 3];
-    let before = encoder.cls_embedding(&tokens);
+    let before = encoder.cls_embedding(&tokens).expect("forward");
     let before_data = before.data();
     let before_slice = before_data.as_slice().expect("contiguous").to_vec();
 
@@ -132,7 +132,7 @@ fn falsify_probe_001_encoder_frozen() {
     let embeddings: Vec<Vec<f32>> = (0..20)
         .map(|i| {
             let t = vec![i as u32 % 100 + 1; 3];
-            let cls = encoder.cls_embedding(&t);
+            let cls = encoder.cls_embedding(&t).expect("forward");
             let d = cls.data();
             d.as_slice().expect("contiguous").to_vec()
         })
@@ -143,7 +143,7 @@ fn falsify_probe_001_encoder_frozen() {
     probe.train(&embeddings, &labels, 50, 0.1, None);
 
     // Verify encoder weights unchanged after probe training
-    let after = encoder.cls_embedding(&tokens);
+    let after = encoder.cls_embedding(&tokens).expect("forward");
     let after_data = after.data();
     let after_slice = after_data.as_slice().expect("contiguous");
 
@@ -242,7 +242,7 @@ fn falsify_enc_001_shape_preservation() {
 
     for seq_len in [1, 3, 5, 10] {
         let tokens: Vec<u32> = (0..seq_len).map(|i| (i as u32) + 1).collect();
-        let output = encoder.forward(&tokens);
+        let output = encoder.forward(&tokens).expect("forward");
         assert_eq!(
             output.len(),
             seq_len * config.hidden_size,
@@ -274,7 +274,7 @@ fn falsify_enc_002_no_nan_inf() {
     ];
 
     for tokens in &test_cases {
-        let output = encoder.forward(tokens);
+        let output = encoder.forward(tokens).expect("forward");
         let data = output.data();
         let slice = data.as_slice().expect("contiguous");
 
@@ -297,8 +297,8 @@ fn falsify_pos_001_deterministic_lookup() {
     let encoder = EncoderModel::new(&config);
 
     let tokens = vec![1, 2, 3, 4, 5];
-    let out1 = encoder.forward(&tokens);
-    let out2 = encoder.forward(&tokens);
+    let out1 = encoder.forward(&tokens).expect("forward");
+    let out2 = encoder.forward(&tokens).expect("forward");
 
     let d1 = out1.data();
     let d2 = out2.data();
@@ -364,7 +364,7 @@ mod proptests {
             let config = tiny_encoder_config();
             let encoder = EncoderModel::new(&config);
             let tokens: Vec<u32> = (0..seq_len).map(|i| (i as u32) % 100 + 1).collect();
-            let output = encoder.forward(&tokens);
+            let output = encoder.forward(&tokens).expect("forward");
             let expected = seq_len * config.hidden_size;
             prop_assert_eq!(
                 output.len(),

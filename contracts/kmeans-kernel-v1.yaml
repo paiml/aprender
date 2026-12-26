@@ -1,8 +1,12 @@
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   created: '2026-02-18'
   author: PAIML Engineering
-  description: K-Means kernel — Lloyd's algorithm for cluster assignment
+  description: >-
+    K-Means kernel — Lloyd's algorithm for cluster assignment. The promises about the objective hold
+    for exact sums. In f32 the objective can grow a little when the points lie far from zero compared
+    with their spread: with 200 uniform points of spread 1 at offset 100000 and K = 4 it grew in 1096
+    of 20000 rounds, by up to 0.96 percent; at offsets 0, 10 and 1000 it never did.
   references:
   - Lloyd (1982) Least Squares Quantization in PCM
   - 'Arthur & Vassilvitskii (2007) k-means++: The Advantages of Careful Seeding'
@@ -52,13 +56,12 @@ proof_obligations:
     module: ProvableContracts.Theorems.Clustering.LloydIteration
     status: proved
     notes: >-
-      Assumes: K >= 1, as the domain says. For KMeans, whose search starts at infinity, for all points
-      and centroids. kmeans_assign_scalar starts at f32::MAX: there some centroid must be nearer than
-      that. The loops of KMeans that go by feature or in parallel give the same labels, by KM-EQ-006.
+      Assumes: K >= 1, as the domain says. For all points and centroids, since the search starts at
+      infinity. The loops of KMeans that go by feature or in parallel give the same labels, by KM-EQ-006.
       Over the reals; float rounding and overflow not covered.
 - id: KM-MON-002
   type: monotonicity
-  property: Objective non-increasing
+  property: Objective non-increasing in exact arithmetic (f32 rounding can raise it, see the description)
   formal: J_{t+1} <= J_t after each assignment+update step
   applies_to: all
   lean_theorem: ProvableContracts.Clustering.LloydIteration.objective_never_grows
@@ -67,11 +70,9 @@ proof_obligations:
     module: ProvableContracts.Theorems.Clustering.LloydIteration
     status: proved
     notes: >-
-      Assumes: K >= 1; for kmeans_assign_scalar also that each point has a centroid at a squared
-      distance below f32::MAX. Holds for the code, which sets the centroid of an empty cluster to
-      zero, and for any other centroid there, so also for the old one that the equation update asks
-      for. Over the reals; float rounding not covered. In f32 the sums of the update lose digits when
-      the points lie far from zero compared with their spread, and J can then grow.
+      Assumes: K >= 1. Holds for the code, which keeps the centroid of an empty cluster, and for any
+      other centroid there. Over the reals; float rounding not covered. In f32 the sums of the update
+      lose digits when the points lie far from zero compared with their spread, and J can then grow.
 - id: KM-BND-003
   type: bound
   property: Objective non-negative
@@ -128,6 +129,17 @@ proof_obligations:
       fit. It counts both sums as starting from the same zero: in Rust one starts at -0.0, which
       changes no comparison. The older theorem in lean_theorem proves the parts listed in formal, but
       takes for granted that the reordered copy is right; this one proves that too.
+- id: KM-INV-007
+  type: invariant
+  property: The update gives a cluster with points their mean and leaves the centroid of an empty cluster unchanged
+  applies_to: all
+  lean_theorem: ProvableContracts.Clustering.LloydIteration.new_centroid_is_mean_or_old
+  lean:
+    theorem: Clustering.LloydIteration.new_centroid_is_mean_or_old
+    module: ProvableContracts.Theorems.Clustering.LloydIteration
+    status: proved
+    notes: >-
+      For any labels. Over the reals; float rounding not covered.
 kernel_structure:
   phases:
   - name: initialize
@@ -159,8 +171,8 @@ enforcement:
 falsification_tests:
 - id: FALSIFY-KM-001
   rule: Nearest assignment
-  prediction: dist(x_i, mu_{c_i}) <= dist(x_i, mu_j) for all j
-  test: proptest with random points and centroids, K=2..8, d=1..16
+  prediction: dist(x_i, mu_{c_i}) <= dist(x_i, mu_j) for all j, also when a distance is f32::MAX
+  test: cargo test -p aprender-contracts --lib falsify_km_001_a_distance_of_f32_max_still_counts
   if_fails: Distance comparison or argmin implementation incorrect
 - id: FALSIFY-KM-002
   rule: Monotone convergence
@@ -192,6 +204,11 @@ falsification_tests:
   prediction: feature-major and parallel chunked assignment loops match reference across 396 shapes and >= 524288 ops
   test: cargo test -p aprender-core --lib both_assignment_loops_match_the_reference && cargo test -p aprender-core --lib parallel_assignment_matches_the_reference
   if_fails: feature-major transpose or parallel chunking diverges from reference
+- id: FALSIFY-KM-008
+  rule: An empty cluster keeps its centroid
+  prediction: with labels [0, 0, 2] and K = 3 the second centroid is the one from before the update
+  test: cargo test -p aprender-core --lib falsify_km_008_empty_cluster_keeps_its_centroid
+  if_fails: The update writes to the centroid of a cluster without points
 kani_harnesses:
 - id: KANI-KM-001
   obligation: KM-INV-001
@@ -241,5 +258,5 @@ qa_gate:
   - monotone_convergence
   - objective_bound
   - simd_equivalence
-  pass_criteria: All 7 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 8 falsification tests pass + Kani harnesses verify
   falsification: Use random assignment instead of nearest centroid

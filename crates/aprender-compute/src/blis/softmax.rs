@@ -71,14 +71,14 @@ fn softmax_scalar(logits: &[f32]) -> Vec<f32> {
         out[i] = (logits[i] - max_val).exp();
     }
 
-    // Pass 3: sum
-    let mut sum = 0.0f32;
+    // Pass 3: sum. In f64: an f32 sum loses digits on a long row (softmax-kernel-v1)
+    let mut sum = 0.0f64;
     for &v in &out {
-        sum += v;
+        sum += f64::from(v);
     }
 
     // Pass 4: normalize (guard against sum=0 from underflow)
-    let inv_sum = 1.0 / sum.max(f32::EPSILON);
+    let inv_sum = (1.0 / sum.max(f64::from(f32::EPSILON))) as f32;
     for v in &mut out {
         *v *= inv_sum;
     }
@@ -151,16 +151,14 @@ unsafe fn softmax_avx2(logits: &[f32]) -> Vec<f32> {
     unsafe {
         out.set_len(n);
     }
-    let mut sum0;
-    let mut sum1;
-    let mut sum2;
-    let mut sum3;
+    let mut sum;
     unsafe {
         let max_v = _mm256_set1_ps(max_val);
-        sum0 = _mm256_setzero_ps();
-        sum1 = sum0;
-        sum2 = sum0;
-        sum3 = sum0;
+        sum = _mm256_setzero_pd();
+        let mut sum0 = _mm256_setzero_ps();
+        let mut sum1 = sum0;
+        let mut sum2 = sum0;
+        let mut sum3 = sum0;
 
         for i in 0..chunks {
             let base = i * 32;
@@ -183,30 +181,33 @@ unsafe fn softmax_avx2(logits: &[f32]) -> Vec<f32> {
             sum1 = _mm256_add_ps(sum1, e1);
             sum2 = _mm256_add_ps(sum2, e2);
             sum3 = _mm256_add_ps(sum3, e3);
+
+            // Every 256 values, and at the end, the f32 sums move into an f64 one: an f32 sum over
+            // the whole row loses digits on a long one (softmax-kernel-v1)
+            if i % 8 == 7 || i + 1 == chunks {
+                let block = _mm256_add_ps(_mm256_add_ps(sum0, sum1), _mm256_add_ps(sum2, sum3));
+                sum = _mm256_add_pd(sum, widen_and_add_avx2(block));
+                sum0 = _mm256_setzero_ps();
+                sum1 = sum0;
+                sum2 = sum0;
+                sum3 = sum0;
+            }
         }
-
-        sum0 = _mm256_add_ps(sum0, sum1);
-        sum2 = _mm256_add_ps(sum2, sum3);
-        sum0 = _mm256_add_ps(sum0, sum2);
-
-        let hi = _mm256_permute2f128_ps(sum0, sum0, 1);
-        sum0 = _mm256_add_ps(sum0, hi);
-        let shuf = _mm256_shuffle_ps(sum0, sum0, 0b01_00_11_10);
-        sum0 = _mm256_add_ps(sum0, shuf);
-        let shuf2 = _mm256_shuffle_ps(sum0, sum0, 0b10_11_00_01);
-        sum0 = _mm256_add_ps(sum0, shuf2);
     }
 
-    let mut sum_val = _mm_cvtss_f32(_mm256_castps256_ps128(sum0));
+    let mut lanes = [0.0f64; 4];
+    // SAFETY: `lanes` holds the four f64 that the store writes.
+    unsafe { _mm256_storeu_pd(lanes.as_mut_ptr(), sum) };
+    let mut sum_val: f64 = lanes.iter().sum();
     // Scalar remainder
     for i in remainder_32..n {
         let e = (logits[i] - max_val).exp();
         out[i] = e;
-        sum_val += e;
+        sum_val += f64::from(e);
     }
 
     // ── Pass 3: AVX2 normalize ──────────────────────────────────────────
-    let inv_sum = 1.0 / sum_val.max(f32::EPSILON);
+    let inv_sum = (1.0 / sum_val.max(f64::from(f32::EPSILON))) as f32;
     unsafe {
         let inv = _mm256_set1_ps(inv_sum);
 
@@ -227,6 +228,22 @@ unsafe fn softmax_avx2(logits: &[f32]) -> Vec<f32> {
     }
 
     out
+}
+
+/// Adds the low four and the high four lanes of `v`, in f64.
+///
+/// # Safety
+///
+/// Requires AVX2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn widen_and_add_avx2(v: std::arch::x86_64::__m256) -> std::arch::x86_64::__m256d {
+    use std::arch::x86_64::*;
+
+    let low = _mm256_cvtps_pd(_mm256_castps256_ps128(v));
+    let high = _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1));
+    _mm256_add_pd(low, high)
 }
 
 /// Fast SIMD exp(x) via range reduction + 6th-order polynomial.
@@ -302,6 +319,56 @@ mod tests {
             let result = softmax_1d_alloc(&data);
             let sum: f32 = result.iter().sum();
             assert!((sum - 1.0).abs() < 1e-5, "sum = {sum} for n={n}, expected 1.0");
+        }
+    }
+
+    /// FALSIFY-SM-012: rows of the size of a vocabulary, for both code paths
+    #[test]
+    fn falsify_sm_012_long_rows_sum_to_one_scalar_and_simd() {
+        for n in [2_000_usize, 151_936] {
+            for row in [vec![0.0; n], (0..n).map(|i| (i % 7) as f32 * -0.1).collect::<Vec<f32>>()] {
+                for (name, out) in
+                    [("scalar", softmax_scalar(&row)), ("dispatch", softmax_1d_alloc(&row))]
+                {
+                    let sum: f64 = out.iter().map(|&v| f64::from(v)).sum();
+                    assert!((sum - 1.0).abs() < 1e-6, "{name}, n = {n}: sum {sum}");
+                }
+            }
+        }
+    }
+
+    /// The place of `v` in the order of the f32 values, so that neighbours differ by one.
+    fn ulp_index(v: f32) -> i64 {
+        i64::from(v.to_bits())
+    }
+
+    /// FALSIFY-SM-004: within 8 ULP of the scalar code down to 87 below the maximum. Further down the
+    /// AVX2 code stops at exp(-87.34) and the scalar code goes on to zero; both are then below 2e-38.
+    #[test]
+    fn falsify_sm_004_simd_is_within_8_ulp_of_scalar() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next_unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / 16_777_216.0
+        };
+        for span in [1.0_f32, 10.0, 87.0, 200.0] {
+            for n in [2_usize, 31, 32, 33, 300, 1000] {
+                for _ in 0..20 {
+                    let row: Vec<f32> = (0..n).map(|_| 50.0 - span * next_unit()).collect();
+                    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let (fast, scalar) = (softmax_1d_alloc(&row), softmax_scalar(&row));
+                    for ((&x, &a), &b) in row.iter().zip(&fast).zip(&scalar) {
+                        if x - max >= -87.0 {
+                            let ulp = (ulp_index(a) - ulp_index(b)).abs();
+                            assert!(ulp <= 8, "{a} and {b} at {}: {ulp} ULP", x - max);
+                        } else {
+                            assert!((0.0..2e-38).contains(&a) && (0.0..2e-38).contains(&b));
+                        }
+                    }
+                }
+            }
         }
     }
 

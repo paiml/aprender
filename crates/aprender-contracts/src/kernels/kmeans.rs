@@ -29,7 +29,7 @@ pub fn kmeans_assign_scalar(
     assert!(d > 0, "d must be > 0");
 
     for p in 0..n {
-        let mut best_dist = f32::MAX;
+        let mut best_dist = f32::INFINITY;
         let mut best_k = 0_u32;
         for c in 0..k {
             let mut dist = 0.0_f32;
@@ -52,7 +52,7 @@ pub fn kmeans_assign_scalar(
 /// - `assignments`: length `n`, each entry in `0..k`
 /// - `centroids`: flattened `k x d`, updated in-place
 ///
-/// If a cluster has no assigned points, its centroid is left at zero.
+/// If a cluster has no assigned points, its centroid is left unchanged.
 ///
 /// # Panics
 ///
@@ -69,17 +69,21 @@ pub fn kmeans_update_scalar(
     assert_eq!(assignments.len(), n, "assignments length mismatch");
     assert_eq!(centroids.len(), k * d, "centroids length mismatch");
 
-    // Zero out centroids
-    for c in centroids.iter_mut() {
-        *c = 0.0;
+    let mut counts = vec![0_u32; k];
+    for &c in assignments {
+        counts[c as usize] += 1;
     }
 
-    let mut counts = vec![0_u32; k];
+    // Zero out the centroids that get a new mean
+    for c in 0..k {
+        if counts[c] > 0 {
+            centroids[c * d..(c + 1) * d].fill(0.0);
+        }
+    }
 
     // Accumulate
     for p in 0..n {
         let c = assignments[p] as usize;
-        counts[c] += 1;
         for j in 0..d {
             centroids[c * d + j] += points[p * d + j];
         }
@@ -186,7 +190,7 @@ pub fn kmeans_assign_ptx() -> &'static str {
     ld.param.u32 %d, [d];
 
     // best_dist = MAX_FLOAT
-    mov.f32 %best_dist, 0f7F7FFFFF;
+    mov.f32 %best_dist, 0f7F800000;
     mov.u32 %best_k, 0;
 
     // p_off = idx * d
@@ -364,16 +368,30 @@ mod tests {
         // 2 points, 2 clusters, but all assigned to cluster 0
         let points = [1.0_f32, 2.0, 3.0, 4.0];
         let assignments = [0_u32, 0];
-        let mut centroids = [0.0_f32; 4];
+        let mut centroids = [9.0_f32, 9.0, 7.0, -5.0];
 
         kmeans_update_scalar(&points, &assignments, 2, 2, 2, &mut centroids);
 
         // Cluster 0: mean of (1,2) and (3,4) = (2,3)
         assert!((centroids[0] - 2.0).abs() < 1e-6);
         assert!((centroids[1] - 3.0).abs() < 1e-6);
-        // Cluster 1: no points -> zero
-        assert_eq!(centroids[2], 0.0);
-        assert_eq!(centroids[3], 0.0);
+        // Cluster 1: no points -> unchanged
+        assert_eq!(centroids[2..], [7.0, -5.0]);
+    }
+
+    /// FALSIFY-KM-001: the squared distance to the first centroid is infinite, that to the second is
+    /// `f32::MAX`. So the second is nearer.
+    #[test]
+    fn falsify_km_001_a_distance_of_f32_max_still_counts() {
+        // u * u rounds to the float below f32::MAX, and 2^104 is the step to it
+        let u = 18_446_742_974_197_923_840.0_f32; // 2^64 - 2^40
+        let v = 4_503_599_627_370_496.0_f32; // 2^52
+        assert_eq!(u * u + v * v, f32::MAX);
+
+        let centroids = [f32::MAX, 0.0, u, v];
+        let mut labels = [9_u32];
+        kmeans_assign_scalar(&[0.0, 0.0], &centroids, 1, 2, 2, &mut labels);
+        assert_eq!(labels, [1]);
     }
 
     #[test]
@@ -454,7 +472,7 @@ mod tests {
     }
 
     /// FALSIFY-KM-002: over 100 rounds the objective never grows. The last centroid starts far away,
-    /// so its cluster is empty and the update puts it at zero.
+    /// so its cluster is empty and the update leaves it there.
     #[test]
     fn falsify_km_002_objective_never_grows_with_an_empty_cluster() {
         let (n, k, d) = (200, 5, 2);
@@ -484,7 +502,7 @@ mod tests {
             for round in 0..100 {
                 kmeans_update_scalar(&points, &labels, n, k, d, &mut centroids);
                 if round == 0 {
-                    assert_eq!(centroids[(k - 1) * d..], [0.0; 2]);
+                    assert_eq!(centroids[(k - 1) * d..], [1.0e6; 2]);
                 }
                 kmeans_assign_scalar(&points, &centroids, n, k, d, &mut labels);
                 let now = objective(&centroids, &labels);

@@ -337,6 +337,8 @@ fn has_unbound_vars(expr: &str, primary_var: &str) -> bool {
             || token == "len"
             || token == "abs"
             || token == "sum"
+            || token == "map"
+            || token == "from"
         {
             continue;
         }

@@ -208,3 +208,6 @@ import ProvableContracts.Theorems.Training.LoraMergeSeveral
 import ProvableContracts.Theorems.Serving.BidirectionalWindow
 import ProvableContracts.Theorems.Serving.SharedPageUpdate
 import ProvableContracts.Theorems.Serving.TensorRange
+import ProvableContracts.Theorems.Softmax.RoundedSum
+import ProvableContracts.Theorems.Softmax.ChosenAxis
+import ProvableContracts.Theorems.Training.LearnedPositions

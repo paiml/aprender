@@ -89,17 +89,7 @@ impl OwnedQuantizedModel {
 
         // 1. Token embedding + position (matches results.rs:463-477)
         self.embed_into(last_token, &mut scratch.hidden);
-        if self.config.constraints.uses_absolute_positions() {
-            if let Some(pos_emb) = self.position_embedding() {
-                let start = last_position * hidden_dim;
-                let end = start + hidden_dim;
-                if end <= pos_emb.len() {
-                    for i in 0..hidden_dim {
-                        scratch.hidden[i] += pos_emb[start + i];
-                    }
-                }
-            }
-        }
+        self.add_position_embedding(&mut scratch.hidden[..hidden_dim], last_position)?;
         let embed_stats = ActivationStats::from_slice(&scratch.hidden[..hidden_dim]);
 
         let mut layer_activations: Vec<LayerActivation> = Vec::with_capacity(num_layers);

@@ -292,7 +292,7 @@ impl KMeansClustering {
             }
 
             // Update centroids
-            centroids = self.update_centroids(embeddings, &assignments, actual_k, dim);
+            centroids = self.update_centroids(embeddings, &assignments, centroids, dim);
 
             if !changed {
                 break;
@@ -383,13 +383,15 @@ impl KMeansClustering {
             .map_or(0, |(i, _)| i)
     }
 
+    /// Means of the assigned embeddings. A cluster without any keeps its centroid.
     fn update_centroids(
         &self,
         embeddings: &[CodeEmbedding],
         assignments: &[usize],
-        k: usize,
+        old: Vec<CodeEmbedding>,
         dim: usize,
     ) -> Vec<CodeEmbedding> {
+        let k = old.len();
         let mut sums: Vec<Vec<f32>> = vec![vec![0.0; dim]; k];
         let mut counts = vec![0usize; k];
 
@@ -406,12 +408,13 @@ impl KMeansClustering {
 
         sums.into_iter()
             .zip(counts)
-            .map(|(sum, count)| {
+            .zip(old)
+            .map(|((sum, count), old)| {
                 if count > 0 {
                     let features: Vec<f32> = sum.into_iter().map(|s| s / count as f32).collect();
                     CodeEmbedding::from_vec(features)
                 } else {
-                    CodeEmbedding::new(dim)
+                    old
                 }
             })
             .collect()
@@ -708,6 +711,17 @@ pub struct ClusterStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cluster that no embedding was assigned to stays where it was, and does not move to zero.
+    #[test]
+    fn falsify_km_009_empty_cluster_keeps_its_centroid() {
+        let embedding = |v: [f32; 2]| CodeEmbedding::from_vec(v.to_vec());
+        let points = [embedding([1.0, 2.0]), embedding([3.0, 6.0])];
+        let old = vec![embedding([0.0, 0.0]), embedding([9.0, -9.0])];
+        let new = KMeansClustering::new(2).update_centroids(&points, &[0, 0], old, 2);
+        assert_eq!(new[0].features, [2.0, 4.0]);
+        assert_eq!(new[1].features, [9.0, -9.0]);
+    }
 
     fn sample_codes() -> Vec<&'static str> {
         vec![

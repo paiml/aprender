@@ -24,21 +24,7 @@ impl OwnedQuantizedModel {
         let mut hidden = self.embed(token_ids);
 
         // GH-278: Add learned position embeddings for absolute encoding (GPT-2, BERT, whisper)
-        if self.config.constraints.uses_absolute_positions() {
-            if let Some(ref pos_emb) = self.position_embedding {
-                let hidden_dim = self.config.hidden_dim;
-                for (s, _) in token_ids.iter().enumerate() {
-                    let pos_start = s * hidden_dim;
-                    let pos_end = pos_start + hidden_dim;
-                    if pos_end <= pos_emb.len() {
-                        let h_start = s * hidden_dim;
-                        for i in 0..hidden_dim {
-                            hidden[h_start + i] += pos_emb[pos_start + i];
-                        }
-                    }
-                }
-            }
-        }
+        self.add_position_embedding(&mut hidden, 0)?;
 
         // GH-278: Use contract-derived norm type instead of runtime heuristics.
         // Source: ArchConstraints::from_architecture() ← aprender/contracts/model-families/*.yaml
