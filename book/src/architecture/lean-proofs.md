@@ -921,6 +921,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `test_reduce_on_plateau_patience_strictly_greater`.
 - Not proved: a metric that is NaN, and a call of `step`, which takes no metric, before the first
   `step_with_metric`. After such a call the scheduler never reads the rate and never lowers it.
+**`ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry`** (`contracts/special-tokens-registry-v1.yaml`)
+- Proved: every special token id of the nine families is below the vocabulary size of its family; every
+  mapped architecture leads to exactly one family; a loaded model is accepted exactly if its present eos
+  and bos ids are below its vocabulary size and the other checks pass.
+- Code: `SpecialTokens` in `crates/aprender-core/src/demo/mod.rs` and `ValidatedModelConfig::validate` in
+  `crates/aprender-serve/src/gguf/config.rs`.
+- Test: `falsify_st_001_rust_constructors_match_yaml`.
+- Not proved: that the ids are those of the published tokenizers.
 
 ## Definitions Without a Proof
 

@@ -199,3 +199,4 @@ import ProvableContracts.Theorems.Training.LossFunctions
 import ProvableContracts.Theorems.Transpose.BlockedKernel
 import ProvableContracts.Theorems.Clustering.LloydIteration
 import ProvableContracts.Theorems.Training.PlateauScheduler
+import ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry
