@@ -1,5 +1,5 @@
 {
-  "tree_sha": "22398aa9b6cd6f416468055c1868e7b85a3dd56b",
+  "tree_sha": "58978e6238d9e71aeb12727e79a1a847ff2e8bb8",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -11,7 +11,7 @@
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "5a8707dc831da02823fbf847148014d63c317491c27f07647373804398d3d7e7",
+      "blake3": "91cde1af4305b4f07cf8c05850bb24ad8d9f30468183e2295a38096b8b9a6206",
       "theorems": []
     },
     {
@@ -167,6 +167,11 @@
     {
       "path": "ProvableContracts/Defs/Transpose.lean",
       "blake3": "93e185d9d031ef6f23ea7bc2b5f9783f72eef1d214f2d3731287d2214ed16b5b",
+      "theorems": []
+    },
+    {
+      "path": "ProvableContracts/Tactics.lean",
+      "blake3": "2526ad641f2a6b3bb55c165c710de1f97f1e86adb03ddfbcfcd3ceb5658b4258",
       "theorems": []
     },
     {
