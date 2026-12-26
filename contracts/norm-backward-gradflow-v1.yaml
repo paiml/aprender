@@ -36,6 +36,10 @@ proof_obligations:
       central finite-difference gradcheck within tolerance: dL/dgamma_i =
       sum_batch g_i * x_hat_i; dL/dbeta_i = sum_batch g_i; and dL/dx flows through
       the mean/var normalization (std_inv * (g' - mean(g') - x_hat*mean(g'*x_hat))).
+    lean:
+      theorem: ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_layernorm_backward
+      module: ProvableContracts.Theorems.Training.NormBackwardGradflow
+      status: proved
   - id: NBG-INV-002
     type: invariant
     property: >
@@ -45,6 +49,10 @@ proof_obligations:
       gradcheck within tolerance: dL/dgamma_i = sum_batch g_i * x_hat_i (x_hat =
       x/rms); dL/dx_j = (1/rms) * (g'_j - x_hat_j * mean_i(g'_i * x_hat_i)), with
       NO mean-subtraction term (unlike LayerNorm).
+    lean:
+      theorem: ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_rmsnorm_backward
+      module: ProvableContracts.Theorems.Training.NormBackwardGradflow
+      status: proved
   - id: NBG-INV-003
     type: invariant
     property: >
@@ -56,6 +64,10 @@ proof_obligations:
       central finite-difference gradcheck within tolerance: dL/dgamma_j =
       sum_set g * x_hat; dL/dbeta_j = sum_set g; and the standard batchnorm-backward
       dL/dx_k = (gamma_j*std_inv/m) * (m*g_k - sum_set(g) - x_hat_k*sum_set(g*x_hat)).
+    lean:
+      theorem: ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_batchnorm1d_backward
+      module: ProvableContracts.Theorems.Training.NormBackwardGradflow
+      status: proved
   - id: NBG-INV-004
     type: invariant
     property: >
@@ -66,6 +78,10 @@ proof_obligations:
       central finite-difference gradcheck within tolerance: dL/dgamma_c =
       sum_{n,spatial} g*x_hat; dL/dbeta_c = sum_{n,spatial} g; and dL/dx like
       LayerNorm but within each group (std_inv*(g' - mean_grp(g') - x_hat*mean_grp(g'*x_hat))).
+    lean:
+      theorem: ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_groupnorm_backward
+      module: ProvableContracts.Theorems.Training.NormBackwardGradflow
+      status: proved
   - id: NBG-EQ-005
     type: equivalence
     property: >
@@ -76,6 +92,10 @@ proof_obligations:
       *= 1.5 fails the corresponding gradcheck). For BatchNorm1d the loss
       coefficient varies across the BATCH reduction so dL/dgamma is genuinely
       nonzero (a feature-constant coefficient gives sum_b x_hat == 0, vacuous).
+    lean:
+      theorem: ProvableContracts.Theorems.Training.NormBackwardGradflow.nbg_gradcheck_non_tautological
+      module: ProvableContracts.Theorems.Training.NormBackwardGradflow
+      status: proved
 
 falsification_tests:
   - id: FALSIFY-LAYERNORM-BACKWARD-GRAD-FLOW-001
