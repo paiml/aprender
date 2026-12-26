@@ -120,7 +120,7 @@ apply_branch() {
       elif [ "$hh" -eq 0 ] && [ "$ph" -eq 1 ]; then die "modify/delete conflict on $path ($branch)"
       elif [ "$hh" -eq 1 ] && [ "$ph" -eq 1 ] && ! git -C "$wt" diff --quiet "$parent" HEAD -- ":(literal)$path"; then
         b_f="$(mktemp)"; o_f="$(mktemp)"; m_f="$(mktemp)"; _CLEANUP_FILES+=("$b_f" "$o_f" "$m_f")
-        # $wt canonicalized via realpath -m; $path validated no leading '/' or '..'
+        # $wt canonicalized via cd -- && pwd -P; $path validated no leading '/' or '..'
         # bashrs disable-next-line=SEC010
         git -C "$wt" show "${parent}:${path}" > "$b_f"; git -C "$wt" show "${branch}:${path}" > "$o_f"; cp -- "$wt/$path" "$m_f"
         git merge-file -q "$m_f" "$b_f" "$o_f" || die "3-way merge conflict on $path ($branch)"
@@ -142,7 +142,7 @@ apply_branch() {
       if [ "$hh" -eq 1 ] && [ "$ph" -eq 1 ] && ! git -C "$wt" diff --quiet "$parent" HEAD -- ":(literal)$path"; then
         die "delete/modify conflict on $path ($branch)"
       fi
-      # git rm uses :(literal)$path; $wt canonicalized, $path validated no '/' or '..'
+      # git rm uses :(literal)$path; $wt canonicalized, $path validated no leading '/' or '..'
       # bashrs disable-next-line=SEC010
       git -C "$wt" rm -q --ignore-unmatch -- ":(literal)$path"
     fi
@@ -180,7 +180,7 @@ assert_fail() {
 run_self_test() {
   local wt orig_sha outside
   _SELF_TEST_TMP="$(mktemp -d)"; [ -n "$_SELF_TEST_TMP" ] && [ "$_SELF_TEST_TMP" != "/" ] || die "mktemp failed"
-  wt="$_SELF_TEST_TMP/repo"; outside="$_SELF_TEST_TMP/outside"; mkdir -p "$outside"
+  wt="$_SELF_TEST_TMP/v1..v2/repo"; outside="$_SELF_TEST_TMP/outside"; mkdir -p "$wt" "$outside"
   mkdir -p "$wt/crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Demo" "$wt/crates/aprender-contracts-staging/lean/Challenge" "$wt/contracts" "$wt/src"
   printf 'import ProvableContracts.Basic\nimport ProvableContracts.Theorems.Demo.Old\n' > "$wt/crates/aprender-contracts-staging/lean/ProvableContracts.lean"
   printf 'theorem old : True := trivial\n' > "$wt/crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Demo/Old.lean"
@@ -210,6 +210,8 @@ run_self_test() {
 
   assert_fail "requires a value" bash "$0" --worktree
   printf 'good-b\n' > "$_SELF_TEST_TMP/m.txt"
+  assert_fail "invalid worktree path" bash "$0" --worktree "" --manifest "$_SELF_TEST_TMP/m.txt" --skip-pv
+  assert_fail "invalid worktree path" bash "$0" --worktree "--version" --manifest "$_SELF_TEST_TMP/m.txt" --skip-pv
   assert_fail "not a git worktree" bash "$0" --worktree "$wt/.git" --manifest "$_SELF_TEST_TMP/m.txt" --skip-pv
   assert_fail "git repository root" bash "$0" --worktree "$wt/contracts" --manifest "$_SELF_TEST_TMP/m.txt" --skip-pv
   printf '# only\n' > "$_SELF_TEST_TMP/e.txt"; assert_fail "0 branches" bash "$0" --worktree "$wt" --manifest "$_SELF_TEST_TMP/e.txt" --skip-pv
@@ -234,7 +236,7 @@ run_self_test() {
   [ ! -x "$wt/contracts/run.sh" ] || die "self-test: mode downgrade dropped"
   [ -x "$wt/contracts/merge.yaml" ] || die "self-test: 3-way merge clobbered HEAD +x mode"
   git -C "$wt" log -2 --format=%B | grep -qF 'Signed-off-by: demo <demo@example.com>' || die "self-test: trailer dropped"
-  printf 'lean_batch_integrate: self-test ok (22 checks passed)\n'
+  printf 'lean_batch_integrate: self-test ok (24 checks passed)\n'
 }
 
 WORKTREE="." MANIFEST="" MAX_NON_LEAN=180 PV_BIN="${LEAN_DISCHARGE_PV:-pv}" DRY_RUN=0 SKIP_PV=0 SELF_TEST=0
@@ -253,8 +255,10 @@ done
 if [ "$SELF_TEST" -eq 1 ]; then run_self_test; exit 0; fi
 case "$MAX_NON_LEAN" in ''|*[!0-9]*) die "--max-non-lean-lines must be a non-negative integer: $MAX_NON_LEAN" ;; esac
 [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || die "--manifest file is required"
-WORKTREE="$(realpath -m "$WORKTREE")"
-[ -n "$WORKTREE" ] && [[ "$WORKTREE" != *..* ]] || die "invalid worktree path: $WORKTREE"
+# Canonicalize existing worktree root portably (handles leading '-' and '..' in dir names).
+[ -n "$WORKTREE" ] && [ -d "$WORKTREE" ] || die "invalid worktree path: $WORKTREE"
+# bashrs disable-next-line=SEC010
+WORKTREE="$(cd -- "$WORKTREE" && pwd -P)" || die "invalid worktree path: $WORKTREE"
 [ "$(git -C "$WORKTREE" rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ] || die "not a git worktree: $WORKTREE"
 [ -z "$(git -C "$WORKTREE" rev-parse --show-prefix 2>/dev/null)" ] || die "--worktree must be a git repository root: $WORKTREE"
 WT_STATUS="$(git -C "$WORKTREE" status --porcelain)" || die "git status failed in: $WORKTREE"
@@ -268,9 +272,9 @@ _ROLLBACK_WT="$WORKTREE"; _ROLLBACK_ORIG="$(git -C "$WORKTREE" rev-parse HEAD)"
 for b in "${BRANCHES[@]}"; do apply_branch "$WORKTREE" "$b"; done
 sync_root_imports "$WORKTREE"
 if [ "$SKIP_PV" -eq 0 ]; then
-  # WORKTREE canonicalized via realpath -m and checked for no '..'
+  # WORKTREE canonicalized via cd -- && pwd -P and verified as git worktree root
   # bashrs disable-next-line=SEC010
-  (cd "$WORKTREE" && "$PV_BIN" challenge gen contracts crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gen-axioms crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gate contracts --lower && "$PV_BIN" extract && "$PV_BIN" discharge check --no-lake crates/aprender-contracts-staging/lean && "$PV_BIN" lint contracts/ --severity error)
+  (cd -- "$WORKTREE" && "$PV_BIN" challenge gen contracts crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gen-axioms crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gate contracts --lower && "$PV_BIN" extract && "$PV_BIN" discharge check --no-lake crates/aprender-contracts-staging/lean && "$PV_BIN" lint contracts/ --severity error)
 fi
 _ROLLBACK_WT=""; _ROLLBACK_ORIG=""
 printf 'lean_batch_integrate: ok (%d branches integrated)\n' "${#BRANCHES[@]}"
