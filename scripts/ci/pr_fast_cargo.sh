@@ -360,7 +360,7 @@ case "$mode" in
       run_nextest nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
     fi
     check_read   # where the check stood in a partial plan: after the unit tests (ALL reads it before them)
-    run_phase_jobs integration_build "$test_build_jobs" test "${all[@]}" --tests --no-run --locked
+    CARGO_BUILD_JOBS="$test_build_jobs" run_phase integration_build test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
     # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with
     # none gets a skip line, never a silent pass. A missing list is an error.
