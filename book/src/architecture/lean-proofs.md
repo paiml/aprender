@@ -1224,6 +1224,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: rounding. The test checks the bounds for f32. There a weight can be 0. Before December
   2026 the running sum was f32, and drifted on long inputs.
 
+**`ProvableContracts.Theorems.Attention.SlidingWindowMasks`** (`contracts/sliding-window-attention-v1.yaml`)
+- Proved: which keys a query sees in the causal and the symmetric mode, and how many: up to `W` and up to
+  `2 (W / 2) + 1`; the effective context; the sparsity of wide windows; the reach of `L` causal layers;
+  over the reals, that the weights of a query sum to 1.
+- Code: `crates/aprender-serve/src/layers/sliding_window.rs`.
+- Test: `falsify_swa_001_who_sees_whom`.
+- Not proved: rounding, and causal attention with more queries than keys.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

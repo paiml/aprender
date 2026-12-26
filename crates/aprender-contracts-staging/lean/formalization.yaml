@@ -728,3 +728,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/gguf/inference/forward/batch_tests.rs::falsify_osm_001_online_softmax_in_f32
       evidence: FALSIFY-OSM-001 (contracts/online-softmax-v1.yaml), 1 to 4096 scores in four tile sizes against the softmax in f64 (the companions falsify_osm_004 and falsify_osm_011 check exact shifts, single scores and long sums)
+  - module: ProvableContracts/Theorems/Attention/SlidingWindowMasks.lean
+    model_of: realizar::layers::SlidingWindowAttention
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/layers/tests/sliding_window_02.rs::falsify_swa_001_who_sees_whom
+      evidence: FALSIFY-SWA-001 (contracts/sliding-window-attention-v1.yaml), every query and key for 1 to 9 positions and 20 windows in both modes (the companions falsify_swa_005 and falsify_swa_006 check layers in a row and the sums of the weights)

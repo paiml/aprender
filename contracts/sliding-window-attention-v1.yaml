@@ -1,8 +1,20 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-18'
   author: PAIML Engineering
-  description: Sliding window attention — bounded context for efficient long-sequence inference
+  description: |
+    Sliding window attention: bounded context for long sequences, as in SlidingWindowAttention of
+    crates/aprender-serve/src/layers/sliding_window.rs. Queries and keys are the same seq_len positions.
+
+    Changed in 1.0.1. Every obligation is now proved for the Rust code, so these were corrected:
+    SWA-BND-003 said at most W keys per query. The symmetric mask |i - j| <= W/2 has up to W + 1 for an
+    even W. For W = 2 and three positions, query 1 sees 3 keys.
+    SWA-INV-005 said sparsity 0 for W >= seq_len. The causal mask is a triangle there: for
+    W = seq_len = 2 its sparsity is 1/4. The symmetric one needs W/2 >= seq_len - 1: for W = seq_len = 4
+    query 0 does not see key 3.
+    SWA-MON-006 needs W >= 2. For W = 1 the receptive field is 1 for any number of layers.
+    SWA-CON-007 had the tolerance 1e-6, which f32 does not keep for long windows. It is exact over the
+    reals now, and SWA-BND-008 states the bound for f32.
   references:
   - 'Beltagy et al. (2020) Longformer: The Long-Document Transformer'
   - Jiang et al. (2023) Mistral 7B — Sliding Window Attention
@@ -13,131 +25,191 @@ metadata:
 equations:
   window_mask:
     formula: mask(i,j) = 1 if |i - j| <= W/2 else 0
-    domain: i,j ∈ [0, seq_len), W = window_size (even positive integer)
+    domain: i,j ∈ [0, seq_len), W = window_size > 0, W/2 rounded down
     invariants:
     - 'Mask is symmetric: mask(i,j) = mask(j,i)'
     - 'Diagonal always attended: mask(i,i) = 1'
-    - At most W attended positions per query
+    - At most 2 * (W/2) + 1 attended positions per query (W + 1 for an even W)
     preconditions:
     - q.len() > 0
     - k.len() == v.len()
-    lean_theorem: Theorems.Window_Mask
+    lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.masks_and_diagonal
   causal_window_mask:
     formula: mask(i,j) = 1 if j <= i and i - j < W else 0
     domain: Causal (autoregressive) variant
     invariants:
-    - Strictly lower-triangular within window
+    - Lower-triangular within window, with the diagonal
     - 'Causal masking: mask(i,j) = 0 for j > i (no future positions visible)'
     - At most min(i+1, W) attended positions for query i
     preconditions:
     - q.len() > 0
     - k.len() == v.len()
-    lean_theorem: Theorems.Causal_Window_Mask
+    lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.causal_never_looks_ahead
   effective_context:
     formula: ctx(i) = min(i + 1, W)
     domain: Number of tokens visible to position i
     invariants:
     - ctx(0) = 1 (only self)
-    - ctx(i) = W for i >= W - 1
+    - ctx(i) = W for i >= W - 1 (i < seq_len)
     - Monotonically non-decreasing
     preconditions:
     - q.len() > 0
     - k.len() == v.len()
-    lean_theorem: Theorems.Effective_Context
+    lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.context_grows_with_position
   attention_sparsity:
     formula: sparsity = 1 - (sum(mask) / seq_len^2)
     domain: Fraction of zeroed attention weights
     invariants:
     - sparsity ≈ 1 - W/seq_len for large seq_len
-    - sparsity = 0 when W >= seq_len (dense attention)
+    - 'causal: sparsity = (seq_len - 1) / (2 * seq_len) when W >= seq_len (full triangle)'
+    - 'symmetric: sparsity = 0 if and only if W/2 >= seq_len - 1 (dense attention)'
     preconditions:
     - q.len() > 0
     - k.len() == v.len()
-    lean_theorem: Theorems.Attention_Sparsity
+    lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.sparsity_of_wide_windows
   multi_layer_receptive_field:
     formula: receptive(L) = 1 + L * (W - 1)
     domain: L layers of sliding window attention
     invariants:
     - receptive(1) = W
-    - Monotonically increasing in L
+    - Strictly increasing in L for W >= 2, constant 1 for W = 1
     - Full context reached when receptive(L) >= seq_len
     preconditions:
     - q.len() > 0
     - k.len() == v.len()
-    lean_theorem: Theorems.Multi_Layer_Receptive_Field
+    lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.receptive_field_of_layers
 proof_obligations:
 - id: SWA-INV-001
   type: invariant
-  property: Diagonal always attended
-  formal: '∀i: mask(i,i) = 1'
+  property: 'Diagonal always attended'
   applies_to: all
+  formal: '∀i: mask(i,i) = 1'
+  lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.masks_and_diagonal
+  lean:
+    theorem: Attention.SlidingWindowMasks.masks_and_diagonal
+    module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
+    status: proved
+    notes: >-
+      In both modes, for W > 0. Proved too: the window bounds of the code give the two mask formulas, and the symmetric mask is symmetric.
 - id: SWA-INV-002
   type: invariant
-  property: Causal constraint
-  formal: '∀i,j: j > i → mask(i,j) = 0'
+  property: 'Causal constraint'
   applies_to: all
+  formal: '∀i,j: j > i → mask(i,j) = 0'
+  lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.causal_never_looks_ahead
+  lean:
+    theorem: Attention.SlidingWindowMasks.causal_never_looks_ahead
+    module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
+    status: proved
+    notes: >-
+      For the causal mask, also with more queries than keys.
 - id: SWA-BND-003
   type: bound
-  property: Attention count bounded by window
-  formal: '∀i: sum_j(mask(i,j)) <= W'
+  property: 'a causal query sees min(i + 1, W) <= W keys; a symmetric one sees at most 2 * (W/2) + 1 <= W + 1 keys, and W + 1 is reached (W = 2, seq_len = 3, i = 1)'
   applies_to: all
+  lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.keys_seen_by_a_query
+  lean:
+    theorem: Attention.SlidingWindowMasks.keys_seen_by_a_query
+    module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
+    status: proved
+    notes: >-
+      For queries below seq_len.
 - id: SWA-MON-004
   type: monotonicity
-  property: Effective context non-decreasing
-  formal: i < j → ctx(i) <= ctx(j)
+  property: 'Effective context non-decreasing'
   applies_to: all
+  formal: i < j → ctx(i) <= ctx(j)
+  lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.context_grows_with_position
+  lean:
+    theorem: Attention.SlidingWindowMasks.context_grows_with_position
+    module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
+    status: proved
+    notes: >-
+      ctx is effective_context, which is also cut at seq_len. Proved too: it is the number of keys that a causal query sees.
 - id: SWA-INV-005
   type: invariant
-  property: Sparsity zero for dense case
-  formal: W >= seq_len → sparsity = 0
+  property: 'causal: W >= seq_len => sparsity = (seq_len - 1) / (2 * seq_len); symmetric: sparsity = 0 if and only if W/2 >= seq_len - 1'
   applies_to: all
+  lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.sparsity_of_wide_windows
+  lean:
+    theorem: Attention.SlidingWindowMasks.sparsity_of_wide_windows
+    module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
+    status: proved
+    notes: >-
+      For seq_len > 0. No code computes a sparsity; the theorem is about the masks of the code.
 - id: SWA-MON-006
   type: monotonicity
-  property: Receptive field grows with layers
-  formal: L1 < L2 → receptive(L1) < receptive(L2)
+  property: 'L causal layers reach from position i exactly the last receptive(L) = 1 + L * (W - 1) positions; for W >= 2, L1 < L2 => receptive(L1) < receptive(L2); for W = 1 it is always 1'
   applies_to: all
+  lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.receptive_field_of_layers
+  lean:
+    theorem: Attention.SlidingWindowMasks.receptive_field_of_layers
+    module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
+    status: proved
+    notes: >-
+      A position reaches another if a chain of L attended keys leads there. For W > 0.
 - id: SWA-CON-007
   type: conservation
-  property: Attention weight normalization within window
-  formal: '∀i: |sum_j(attn(i,j)) - 1.0| < ε where mask(i,j) = 1'
-  tolerance: 1.0e-06
+  property: 'over the reals the weights of every query sum to 1 in both modes, and a weight is positive exactly where mask(i,j) = 1'
   applies_to: all
+  lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.window_weights_sum_to_one
+  lean:
+    theorem: Attention.SlidingWindowMasks.window_weights_sum_to_one
+    module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. SWA-BND-008 has the bound for f32.
+- id: SWA-BND-008
+  type: bound
+  property: 'in f32 the weights of a query with m <= 64 keys in its window add up, in f64, to 1 within (m + 2) * 2^-24'
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The rounding of f32 exp, sums and products is not in the Lean model.
+    test: crates/aprender-serve/src/layers/tests/sliding_window_02.rs::falsify_swa_006_window_weights_sum_to_one
 falsification_tests:
 - id: FALSIFY-SWA-001
-  rule: Window symmetry (non-causal)
-  prediction: mask(i,j) = mask(j,i)
-  test: proptest with random (i,j,W) triples
-  if_fails: Off-by-one in window boundary
+  rule: 'The masks'
+  prediction: 'for 1 to 9 positions and windows of 1 to 20 the keys with a positive weight are those of the two mask formulas'
+  test: cargo test -p aprender-serve --lib falsify_swa_001_who_sees_whom
+  if_fails: 'Off-by-one in window boundary'
 - id: FALSIFY-SWA-002
-  rule: Causal masking
-  prediction: No future positions attended
-  test: 'proptest: ∀j > i, mask(i,j) = 0'
-  if_fails: Missing causal constraint
+  rule: 'Causal masking'
+  prediction: 'no weight for a key past the query'
+  test: cargo test -p aprender-serve --lib falsify_swa_001_who_sees_whom
+  if_fails: 'Missing causal constraint'
 - id: FALSIFY-SWA-003
-  rule: Effective context formula
-  prediction: ctx(i) = min(i+1, W)
-  test: proptest with random i and W
-  if_fails: Context count formula wrong
+  rule: 'Effective context formula'
+  prediction: 'effective_context(i) = min(i+1, W) = the number of keys with a positive weight'
+  test: cargo test -p aprender-serve --lib falsify_swa_001_who_sees_whom
+  if_fails: 'Context count formula wrong'
 - id: FALSIFY-SWA-004
-  rule: Dense degeneration
-  prediction: W >= seq_len produces full attention
-  test: 'proptest: window larger than sequence'
-  if_fails: Sparsity non-zero for dense window
+  rule: 'Wide windows'
+  prediction: 'the causal mask is the full triangle exactly for W >= n, and the symmetric mask is dense exactly for W/2 >= n - 1'
+  test: cargo test -p aprender-serve --lib falsify_swa_001_who_sees_whom
+  if_fails: 'The window is cut too early or too late'
 - id: FALSIFY-SWA-005
-  rule: Multi-layer receptive field
-  prediction: receptive(L) = 1 + L*(W-1)
-  test: proptest with random L and W
-  if_fails: Receptive field accumulation error
+  rule: 'Multi-layer receptive field'
+  prediction: 'L causal layers in a row, fed with unit vectors, reach exactly the last 1 + L*(W-1) positions'
+  test: cargo test -p aprender-serve --lib falsify_swa_005_receptive_field_of_layers
+  if_fails: 'Receptive field accumulation error'
 - id: FALSIFY-SWA-006
-  rule: Attention normalization
-  prediction: Windowed softmax sums to 1
-  test: proptest with random logits and window mask
-  if_fails: Masked softmax not properly normalized
+  rule: 'Attention normalization'
+  prediction: 'the weights of each query sum to 1 within (m + 2) * 2^-24, for scores spread over up to 300'
+  test: cargo test -p aprender-serve --lib falsify_swa_006_window_weights_sum_to_one
+  if_fails: 'Masked softmax not properly normalized'
 - id: FALSIFY-SWA-007
-  rule: Attention count bounded
-  prediction: count(mask(i,:) == 1) <= W for all i
-  test: proptest with random seq_len and W
-  if_fails: Window boundary off-by-one expands count
+  rule: 'Attention count bounded'
+  prediction: 'causal: at most W keys; symmetric: at most 2 * (W/2) + 1'
+  test: cargo test -p aprender-serve --lib falsify_swa_001_who_sees_whom
+  if_fails: 'Window boundary off-by-one expands count'
+- id: FALSIFY-SWA-008
+  rule: 'An even symmetric window'
+  prediction: 'W = 2, three positions: query 1 sees all 3'
+  test: cargo test -p aprender-serve --lib falsify_swa_001_who_sees_whom
+  if_fails: 'The symmetric window changed'
 kani_harnesses:
 - id: KANI-SWA-001
   obligation: SWA-INV-001
@@ -147,7 +219,7 @@ kani_harnesses:
   solver: cadical
   harness: verify_window_mask
 - id: KANI-SWA-002
-  obligation: SWA-BND-001
+  obligation: SWA-BND-003
   property: Attention count bounded
   bound: 16
   strategy: exhaustive
@@ -163,7 +235,7 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-SLIDIN-005
-  obligation: Attention count bounded by window
+  obligation: SWA-BND-003
   property: Attention count bounded by window
   bound: 8
   strategy: stub_float
@@ -173,17 +245,17 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-SLIDIN-007
-  obligation: Sparsity zero for dense case
-  property: Sparsity zero for dense case
+  obligation: SWA-INV-005
+  property: Sparsity of wide windows
   bound: 8
   strategy: exhaustive
 - id: KANI-SLIDIN-008
-  obligation: Receptive field grows with layers
+  obligation: SWA-MON-006
   property: Receptive field grows with layers
   bound: 8
   strategy: exhaustive
 - id: KANI-SLIDIN-009
-  obligation: Attention weight normalization within window
+  obligation: SWA-CON-007
   property: Attention weight normalization within window
   bound: 8
   strategy: exhaustive
@@ -197,5 +269,5 @@ qa_gate:
   - effective_context
   - attention_sparsity
   - multi_layer_receptive_field
-  pass_criteria: All 7 falsification tests pass
+  pass_criteria: All 8 falsification tests pass
   falsification: Set W=0 to break diagonal attendance invariant
