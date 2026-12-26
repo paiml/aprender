@@ -350,3 +350,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-train-lora/src/memory.rs::test_qlora_saves_more_than_lora
       evidence: FALSIFY-FT-004 (contracts/aprender/apr-finetune-v1.yaml), verifies QLoRA VRAM estimate is strictly lower than LoRA estimate
+  - module: ProvableContracts/Theorems/Inference/AprGpuBackend.lean
+    model_of: apr_cli::registry::Request::wanted
+    relation:
+      kind: test_witnessed
+      test: crates/apr-cli/src/registry.rs::no_gpu_wins_and_the_backend_flag_names_its_kind
+      evidence: FALSIFY-GPU-001 (contracts/aprender/apr-gpu-backend-v1.yaml), verifies Request::wanted dispatch across --no-gpu, --backend cpu/cuda, --gpu, layers_want_accelerator, and default
