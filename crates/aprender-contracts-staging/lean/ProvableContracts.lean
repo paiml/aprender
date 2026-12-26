@@ -162,3 +162,4 @@ import ProvableContracts.Theorems.Inference.Wasm32InferenceParity
 import ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy
 import ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits
 import ProvableContracts.Theorems.Clustering.KMeansAssignEquiv
+import ProvableContracts.Theorems.Mining.AprioriSingleItemSkip
