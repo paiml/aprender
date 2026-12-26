@@ -39,8 +39,7 @@ equations:
 proof_obligations:
 - id: LMM-INV-001
   type: invariant
-  property: every merged entry is the base entry plus the scaled matrix products of all adapters
-  formal: 'W_merged[row, col] = W[row, col] + sum_i s_i * (B_i A_i)[row, col] for all row < d_out, col < d_in'
+  property: 'every merged entry is the base entry plus the scaled matrix products of all adapters: W_merged[row, col] = W[row, col] + sum_i s_i * (B_i A_i)[row, col] for all row < d_out, col < d_in'
   applies_to: all
   lean_theorem: ProvableContracts.Training.LoraMergeSeveral.merged_entry_is_matrix_sum
   lean:
@@ -52,8 +51,7 @@ proof_obligations:
       entry by entry in the order of the loops. Over the reals; float rounding not covered.
 - id: LMM-EQ-002
   type: equivalence
-  property: merging a list is merging its adapters one after the other
-  formal: 'merge_multiple(W, d :: l) = merge_multiple(merge(W, d), l), merge_multiple(W, []) = W, and an adapter that does not fit changes nothing'
+  property: 'merging a list is merging its adapters one after the other: merge_multiple(W, d :: l) = merge_multiple(merge(W, d), l), merge_multiple(W, []) = W, and an adapter that does not fit changes nothing'
   applies_to: all
   lean_theorem: ProvableContracts.Training.LoraMergeSeveral.several_is_one_after_the_other
   lean:
@@ -65,8 +63,7 @@ proof_obligations:
       scale is that of the engine times that of the adapter.
 - id: LMM-EQ-003
   type: equivalence
-  property: the merged weights act as the base with its adapters
-  formal: 'W_merged x = W x + sum_i s_i * B_i (A_i x) for every x'
+  property: 'the merged weights act as the base with its adapters: W_merged x = W x + sum_i s_i * B_i (A_i x) for every x'
   applies_to: all
   lean_theorem: ProvableContracts.Training.LoraMergeSeveral.merged_forward_is_base_plus_adapters
   lean:
@@ -77,8 +74,7 @@ proof_obligations:
       Assumes: the lengths of the precondition. Over the reals; float rounding not covered.
 - id: LMM-INV-004
   type: invariant
-  property: the order of the adapters does not matter
-  formal: 'merge_multiple(W, l) = merge_multiple(W, p) for every reordering p of l'
+  property: 'the order of the adapters does not matter: merge_multiple(W, l) = merge_multiple(W, p) for every reordering p of l'
   applies_to: all
   lean_theorem: ProvableContracts.Training.LoraMergeSeveral.order_of_adapters_is_irrelevant
   lean:
@@ -90,8 +86,7 @@ proof_obligations:
       digits.
 - id: LMM-INV-005
   type: invariant
-  property: the element-wise product of the old code is not the merge
-  formal: 'A = [1, 2], B = [3, 4], W = 0: the merge is [3, 6, 4, 8], the old code gave [3, 8, 3, 8]'
+  property: 'the element-wise product of the old code is not the merge: A = [1, 2], B = [3, 4], W = 0: the merge is [3, 6, 4, 8], the old code gave [3, 8, 3, 8]'
   applies_to: all
   lean_theorem: ProvableContracts.Training.LoraMergeSeveral.elementwise_merge_is_wrong
   lean:

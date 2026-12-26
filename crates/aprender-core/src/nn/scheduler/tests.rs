@@ -336,7 +336,10 @@ fn test_reduce_on_plateau_plain_steps_change_no_rate() {
     };
     let metrics = [Some(1.0); 3];
     assert_eq!(run(&metrics), (0.05, 0.05));
-    assert_eq!(run(&[None, metrics[0], metrics[1], metrics[2]]), (0.05, 0.05));
+    assert_eq!(
+        run(&[None, metrics[0], metrics[1], metrics[2]]),
+        (0.05, 0.05)
+    );
     assert_eq!(
         run(&[None, None, metrics[0], None, metrics[1], None, metrics[2], None]),
         (0.05, 0.05)

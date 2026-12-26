@@ -572,3 +572,21 @@ models:
       kind: test_witnessed
       test: crates/aprender-train-lora/src/merge.rs::falsify_lmm_001_merge_multiple_adds_matrix_products
       evidence: FALSIFY-LMM-001 (contracts/lora-merge-multiple-v1.yaml), two adapters of rank 1 and 2 on a 2x3 weight against values worked out by hand (the companion falsify_lmm_002_merge_multiple_is_repeated_merge compares with repeated merge bit for bit)
+  - module: ProvableContracts/Theorems/Serving/BidirectionalWindow.lean
+    model_of: realizar::layers::SlidingWindowAttention
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/layers/tests/sliding_window_02.rs::falsify_bdw_001_window_is_the_near_keys
+      evidence: FALSIFY-BDW-001 (contracts/bidirectional-window-v1.yaml), the output of every query against the mean over the near keys, for windows 1 to 6 and 1 to 9 queries and keys
+  - module: ProvableContracts/Theorems/Serving/SharedPageUpdate.lean
+    model_of: realizar::paged_kv::PagedKvCache::update_tokens
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/paged_kv/tests_seq.rs::falsify_pku_001_update_leaves_other_sequences_alone
+      evidence: FALSIFY-PKU-001 (contracts/paged-kv-update-cow-v1.yaml), a fork that grows and is cut, with its parent and a sibling (the companions falsify_pku_002 and falsify_pku_003 check the count and the error)
+  - module: ProvableContracts/Theorems/Serving/TensorRange.lean
+    model_of: realizar::gguf::loader::tensor_range
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/metadata_range_tests.rs::falsify_gtr_002_range_ends_with_the_file
+      evidence: FALSIFY-GTR-002 (contracts/gguf-tensor-range-v1.yaml), ranges up to and past the end of a file (the companions falsify_gtr_001 and falsify_gtr_003 check sizes and offsets that wrap)

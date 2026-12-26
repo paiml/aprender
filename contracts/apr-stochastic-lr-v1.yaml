@@ -164,8 +164,7 @@ proof_obligations:
       compiles for wasm32 is checked by scripts/check_wasm32_core_builds.sh.
 - id: ASL-INV-006
   type: invariant
-  property: "an SGD mode stops early only after an epoch in which every gradient, that of the intercept included, was below the tolerance"
-  formal: "epochs < max_iter => in the last epoch every update has |intercept gradient| < tol and |coefficient gradient j| < tol for all j"
+  property: "an SGD mode stops early only after an epoch in which every gradient, that of the intercept included, was below the tolerance: epochs < max_iter => in the last epoch every update has |intercept gradient| < tol and |coefficient gradient j| < tol for all j"
   lean_theorem: ProvableContracts.Training.SgdFitModes.early_stop_needs_small_intercept
   lean:
     theorem: Training.SgdFitModes.early_stop_needs_small_intercept

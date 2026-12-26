@@ -981,6 +981,30 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_lmm_001_merge_multiple_adds_matrix_products`.
 - Not proved: float rounding. An adapter that does not fit is left out with a warning, not an error.
 
+**`ProvableContracts.Theorems.Serving.BidirectionalWindow`** (`contracts/bidirectional-window-v1.yaml`)
+- Proved: in the bidirectional mode a query sees exactly the keys at most half a window away, also with
+  more queries than keys. The bounds are in order, so their difference is not negative.
+- Code: `SlidingWindowAttention` in `crates/aprender-serve/src/layers/sliding_window.rs`.
+- Test: `falsify_bdw_001_window_is_the_near_keys`.
+- Not proved: the attention scores.
+
+**`ProvableContracts.Theorems.Serving.SharedPageUpdate`** (`contracts/paged-kv-update-cow-v1.yaml`)
+- Proved: `update_tokens` changes the token count of one sequence and nothing that another sequence
+  sees; the count read back is the count set; it fails only if too few pages are free.
+- Code: `PagedKvCache::update_tokens` and `get_page_mut` in
+  `crates/aprender-serve/src/paged_kv/mod_paged.rs`.
+- Test: `falsify_pku_001_update_leaves_other_sequences_alone`.
+- Not proved: that the other methods keep the cache valid, which the proof assumes at the start.
+  `allocate_blocks` hands out pages that belong to no sequence.
+
+**`ProvableContracts.Theorems.Serving.TensorRange`** (`contracts/gguf-tensor-range-v1.yaml`)
+- Proved: a tensor gets a byte range exactly if its true bytes lie in the file, whatever size and offset
+  the file claims. The range holds all values.
+- Code: `tensor_range`, `GGUFModel::dequantize_at` and `GGUFModel::get_tensor_f32` in
+  `crates/aprender-serve/src/gguf/metadata.rs`.
+- Test: `falsify_gtr_002_range_ends_with_the_file`.
+- Not proved: the other readers of tensor bytes.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
