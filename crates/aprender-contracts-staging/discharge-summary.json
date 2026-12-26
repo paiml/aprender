@@ -1,5 +1,5 @@
 {
-  "tree_sha": "786baaaca76a14e56e2b265ff6d50a905a95dd68",
+  "tree_sha": "877851d7930d07666a171372d8ed73159e4e4631",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "703/703",
+  "challenges_closed": "720/720",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "c3988c27de5b6d6a64e59630e58509b217a7572ec255cde60133f08828d404b6",
+      "blake3": "3fdb4301d325cc8b0bd43a050c585d3b1538f41201afbeeb0660c7767a8cd03c",
       "theorems": []
     },
     {
@@ -195,6 +195,17 @@
         "ProvableContracts.AdamW.decay_update_eq",
         "ProvableContracts.AdamW.weight_decay_reduces_magnitude",
         "ProvableContracts.AdamW.weight_decay_strict"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Agent/AgentLoop.lean",
+      "blake3": "e81a01620e7dd5e0d5464c6c314aa6cea9d108cb171e11d4a670176cd8319319",
+      "theorems": [
+        "ProvableContracts.Theorems.Agent.AgentLoop.loop_termination_sound",
+        "ProvableContracts.Theorems.Agent.AgentLoop.agent_state_machine_sound",
+        "ProvableContracts.Theorems.Agent.AgentLoop.context_compaction_sound",
+        "ProvableContracts.Theorems.Agent.AgentLoop.parallel_recovery_hooks_sound",
+        "ProvableContracts.Theorems.Agent.AgentLoop.sandbox_enforcement_sound"
       ]
     },
     {
@@ -862,6 +873,23 @@
         "ProvableContracts.Inference.DictGet.lookup_alone_gives_no_value",
         "ProvableContracts.Inference.DictGet.content_none",
         "ProvableContracts.Inference.DictGet.cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/HybridLayerDispatch.lean",
+      "blake3": "7b6eac5684ae7eabd23c4dcfb3b2cac4372230e0ae17927856a9285307b21d96",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_dispatch_partition",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_dispatch_count",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.linear_associativity",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.matmul_assoc",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.linear_no_softmax",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.linear_shapes_asymmetric",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.residual_shape_preservation",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.head_grouping_exact",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_length",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_support",
+        "ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_layer_simd_linear_attn_equiv"
       ]
     },
     {
@@ -2348,6 +2376,20 @@
         "ProvableContracts.Training.AdamWStepRange.moments_are_averages",
         "ProvableContracts.Training.AdamWStepRange.decay_is_decoupled",
         "ProvableContracts.Training.AdamWStepRange.counter_reaches_max_steps"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/BayesianLogisticMap.lean",
+      "blake3": "533c8bedecd78aeec3c975405850ed6904bee00208468f3868e488fe5e3f73c2",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.one_sub_sigmoid",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_sigmoid_bounds",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.hasDerivAt_sigmoid",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.hasDerivAt_logLikElem",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_logpost_gradient",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_hessian_same_posterior",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_map_precision",
+        "ProvableContracts.Theorems.Training.BayesianLogisticMap.blm_step_scaling_fixed_point"
       ]
     },
     {
