@@ -866,7 +866,7 @@ const GUARD_LINES: [&str; 6] = [
     "reap",
     "trap reap EXIT INT TERM",
     "base=\"/mnt/nvme-raid0/targets/aprender-ci/spot-labels/run-${GITHUB_RUN_ID}\"",
-    "mkdir -p \"$base/registry\" \"$base/target\"",
+    "mkdir -p \"$base/registry\" \"$base/target\" \"$HOME/data/sccache\"",
 ];
 /// The one docker command, EXACT up to the image digest: every option, mount and env var is fixed text, so a
 /// second image, `-d`, `--entrypoint` (quoted or not), a cargo runner variable or any other extra word is red.
@@ -875,9 +875,11 @@ const GUARD_CMD_PREFIX: &str = concat!(
     "timeout --foreground -k 30 900 docker run --rm --init --name \"$cname\" ",
     "--cpus 4 --memory 8g --memory-swap 8g --pids-limit 2048 ",
     "-v \"$GITHUB_WORKSPACE:/w:ro\" -v \"$base/registry:/usr/local/cargo/registry\" -v \"$base/target:/t\" ",
+    "-v \"$HOME/data/sccache:/sccache\" ",
     "-e CARGO_TARGET_DIR=/t -e CARGO_BUILD_JOBS=\"${RUNNER_THREAD_CAP:-4}\" ",
     "-e RUST_TEST_THREADS=\"${RUNNER_THREAD_CAP:-4}\" -e CARGO_INCREMENTAL=0 ",
-    "-e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 -w /w ",
+    "-e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 ",
+    "-e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G -w /w ",
     "localhost:5000/sovereign-ci:stable@sha256:"
 );
 const GUARD_CMD_TAIL: &str =

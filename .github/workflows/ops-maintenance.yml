@@ -10,8 +10,6 @@ on:
     - cron: "*/10 6-19 * * *"
     # full-run-clock: every 3 hours. Off the top of the hour, where GitHub drops schedules.
     - cron: "41 */3 * * *"
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       lane:
@@ -94,7 +92,7 @@ jobs:
           rc=0
           cargo deny --locked --all-features --format json check advisories >/dev/null 2>"$out" || rc=$?
           bash scripts/ci/advisory_andon.sh emit "$out" "$rc"
-    if: github.event_name == 'push' || (github.event_name == 'schedule' && github.event.schedule == '17 */2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'advisory-andon')
+    if: (github.event_name == 'schedule' && github.event.schedule == '17 */2 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'advisory-andon')
     permissions:
       contents: read
       issues: write

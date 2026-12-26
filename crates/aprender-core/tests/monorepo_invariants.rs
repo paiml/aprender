@@ -1167,9 +1167,8 @@ fn draft_gate_canon() -> Vec<(&'static str, String)> {
         ("workspace-test", format!("always() && {PS}")),
         ("ci-gate", "always()".into()),
         ("gate", "always()".into()),
-        // PR-open guards: run on a draft too (a fork PR is refused whatever its draft state).
+        // PR-open guard: runs on a draft too (a fork PR is refused whatever its draft state).
         ("pr-authorize", PR_OPEN_SAME_REPO.into()),
-        ("no-pull-request-target", PR_OPEN_SAME_REPO.into()),
         // DEVOPS-001 PR 5 (#8065) consolidated book & install-script lanes: draft PRs skipped.
         ("ci-paths", format!("github.event_name != 'merge_group' && {DF}")),
         ("book-build", format!("github.event_name != 'merge_group' && {DF} && needs.ci-paths.outputs.book == 'true'")),
