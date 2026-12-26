@@ -1,0 +1,137 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-26'
+  author: PAIML Engineering
+  description: |
+    MergeEngine::merge_multiple (crates/aprender-train-lora/src/merge.rs) folds several LoRA adapters
+    into one base weight. Each adapter adds scale * (B @ A), a matrix product, in the PEFT layout of
+    lora-merge-peft-layout-v1: A is [rank, d_in], B is [d_out, rank], the weights are [d_out, d_in],
+    all row-major.
+
+    The code before this contract added scale * lora_a[i % len] * lora_b[i % len] to entry i. For
+    A = [1, 2] and B = [3, 4] it added [3, 8, 3, 8]; the product is [3, 6, 4, 8]. It also left out the
+    scale of the engine, which merge applies. Its only test used adapters of rank 64 with factors of
+    two values, and asked only that the result differ from the base.
+  references:
+  - 'crates/aprender-train-lora/src/merge.rs (merge_multiple, merge, add_delta)'
+  - 'contracts/lora-merge-peft-layout-v1.yaml (the layout of one adapter)'
+  - 'PEFT tuners/lora/layer.py get_delta_weight (scaling * (B @ A)), merge over several active adapters'
+
+name: lora-merge-multiple
+version: 1.0.0
+scope: aprender-train-lora MergeEngine::merge_multiple
+
+equations:
+  several_adapters:
+    formula: |
+      s_i = engine_scale * scale_i * alpha_i / rank_i
+      W_merged[row, col] = W[row, col] + sum_i s_i * sum_{k < rank_i} B_i[row, k] * A_i[k, col]
+    domain: each A_i in R^{rank_i x d_in}, B_i in R^{d_out x rank_i}, W in R^{d_out x d_in}, rank_i >= 1
+    codomain: W_merged in R^{d_out x d_in}
+    invariants:
+    - 'The ranks of the adapters may differ'
+    - 'An adapter whose shape does not fit W is left out, with a warning, as in merge'
+    preconditions:
+    - lora_a.len() == rank * d_in and lora_b.len() == d_out * rank and base.len() == d_out * d_in
+    lean_theorem: ProvableContracts.Training.LoraMergeSeveral.merged_entry_is_matrix_sum
+
+proof_obligations:
+- id: LMM-INV-001
+  type: invariant
+  property: every merged entry is the base entry plus the scaled matrix products of all adapters
+  formal: 'W_merged[row, col] = W[row, col] + sum_i s_i * (B_i A_i)[row, col] for all row < d_out, col < d_in'
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.LoraMergeSeveral.merged_entry_is_matrix_sum
+  lean:
+    theorem: Training.LoraMergeSeveral.merged_entry_is_matrix_sum
+    module: ProvableContracts.Theorems.Training.LoraMergeSeveral
+    status: proved
+    notes: >-
+      Assumes: the lengths of the precondition, for every adapter. The model writes the flat array
+      entry by entry in the order of the loops. Over the reals; float rounding not covered.
+- id: LMM-EQ-002
+  type: equivalence
+  property: merging a list is merging its adapters one after the other
+  formal: 'merge_multiple(W, d :: l) = merge_multiple(merge(W, d), l), merge_multiple(W, []) = W, and an adapter that does not fit changes nothing'
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.LoraMergeSeveral.several_is_one_after_the_other
+  lean:
+    theorem: Training.LoraMergeSeveral.several_is_one_after_the_other
+    module: ProvableContracts.Theorems.Training.LoraMergeSeveral
+    status: proved
+    notes: >-
+      For numbers of any type, so for f32 bit for bit. The merge of one adapter uses an engine whose
+      scale is that of the engine times that of the adapter.
+- id: LMM-EQ-003
+  type: equivalence
+  property: the merged weights act as the base with its adapters
+  formal: 'W_merged x = W x + sum_i s_i * B_i (A_i x) for every x'
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.LoraMergeSeveral.merged_forward_is_base_plus_adapters
+  lean:
+    theorem: Training.LoraMergeSeveral.merged_forward_is_base_plus_adapters
+    module: ProvableContracts.Theorems.Training.LoraMergeSeveral
+    status: proved
+    notes: >-
+      Assumes: the lengths of the precondition. Over the reals; float rounding not covered.
+- id: LMM-INV-004
+  type: invariant
+  property: the order of the adapters does not matter
+  formal: 'merge_multiple(W, l) = merge_multiple(W, p) for every reordering p of l'
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.LoraMergeSeveral.order_of_adapters_is_irrelevant
+  lean:
+    theorem: Training.LoraMergeSeveral.order_of_adapters_is_irrelevant
+    module: ProvableContracts.Theorems.Training.LoraMergeSeveral
+    status: proved
+    notes: >-
+      Assumes: the lengths of the precondition. Over the reals. In f32 the order can change the last
+      digits.
+- id: LMM-INV-005
+  type: invariant
+  property: the element-wise product of the old code is not the merge
+  formal: 'A = [1, 2], B = [3, 4], W = 0: the merge is [3, 6, 4, 8], the old code gave [3, 8, 3, 8]'
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.LoraMergeSeveral.elementwise_merge_is_wrong
+  lean:
+    theorem: Training.LoraMergeSeveral.elementwise_merge_is_wrong
+    module: ProvableContracts.Theorems.Training.LoraMergeSeveral
+    status: proved
+    notes: >-
+      Computed by the Lean kernel with exact fractions.
+
+falsification_tests:
+- id: FALSIFY-LMM-001
+  rule: merge_multiple adds matrix products
+  prediction: two adapters of rank 1 and 2 on a 2x3 weight give the values worked out by hand, and the scale of the engine counts
+  test: cargo test -p aprender-train-lora --lib falsify_lmm_001_merge_multiple_adds_matrix_products
+  if_fails: 'a factor is read transposed, the product is element-wise, or a scale is left out.'
+- id: FALSIFY-LMM-002
+  rule: a list is merged one adapter after the other
+  prediction: merge_multiple equals repeated merge, bit for bit, for five shapes and ranks 1 to 4
+  test: cargo test -p aprender-train-lora --lib falsify_lmm_002_merge_multiple_is_repeated_merge
+  if_fails: 'merge and merge_multiple use different arithmetic again.'
+- id: FALSIFY-LMM-003
+  rule: the merged weights act as the base with its adapters
+  prediction: with whole numbers, W_merged x equals W x + sum_i s_i * B_i (A_i x) exactly for three inputs
+  test: cargo test -p aprender-train-lora --lib falsify_lmm_003_merged_forward_is_base_plus_adapters
+  if_fails: 'the merge does not add the product the unmerged adapters apply.'
+- id: FALSIFY-LMM-004
+  rule: the order of the adapters does not matter
+  prediction: with whole numbers, two adapters give the same weights in both orders
+  test: cargo test -p aprender-train-lora --lib falsify_lmm_004_order_of_adapters_is_irrelevant
+  if_fails: 'one adapter changes what another adds.'
+- id: FALSIFY-LMM-005
+  rule: the product is not element-wise
+  prediction: 'A = [1, 2] and B = [3, 4] on zero weights give [3, 6, 4, 8]'
+  test: cargo test -p aprender-train-lora --lib falsify_lmm_005_not_the_elementwise_product
+  if_fails: 'the code from before this contract is back; it gives [3, 8, 3, 8].'
+
+qa_gate:
+  id: F-LMM-001
+  name: lora-merge-multiple-v1 Contract
+  description: merge_multiple folds the matrix product of every adapter into the base weights.
+  checks:
+  - validation
+  - falsification

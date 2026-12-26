@@ -920,11 +920,10 @@ float rounding is not covered, except where an entry says that the values may be
 **`ProvableContracts.Theorems.Training.PlateauScheduler`** (`contracts/reduce-lr-plateau-v1.yaml`)
 - Proved: with patience N, N bad epochs in a row keep the learning rate, and the next one multiplies it
   by the factor, down to `min_lr`. While the metric improves, the rate stays. All but the size of the
-  new rate holds for values of any type.
+  new rate holds for values of any type. Calls of `step`, which takes no metric, change no rate.
 - Code: `ReduceLROnPlateau` in `crates/aprender-core/src/nn/scheduler/improvement.rs`.
 - Test: `test_reduce_on_plateau_patience_strictly_greater`.
-- Not proved: a metric that is NaN, and a call of `step`, which takes no metric, before the first
-  `step_with_metric`. After such a call the scheduler never reads the rate and never lowers it.
+- Not proved: a metric that is NaN.
 
 **`ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry`** (`contracts/special-tokens-registry-v1.yaml`)
 - Proved: every special token id of the nine families is below the vocabulary size of its family; every
@@ -938,10 +937,12 @@ float rounding is not covered, except where an entry says that the values may be
 **`ProvableContracts.Theorems.Training.SgdFitModes`** (`contracts/apr-stochastic-lr-v1.yaml`)
 - Proved, for values of any type: the default fit is full-batch gradient descent, and a mini-batch of
   all samples gives the same model. The stochastic fit shuffles in every epoch and visits each sample
-  once. The shuffle is a permutation, and the same one where `usize` has 32 bits.
+  once. The shuffle is a permutation, and the same one where `usize` has 32 bits. An SGD mode stops
+  early only after an epoch in which every gradient, that of the intercept too, was small.
 - Code: `LogisticRegression::fit` and `shuffle_partner` in `crates/aprender-core/src/classification/mod.rs`.
 - Test: `test_minibatch_equals_batch`.
 - Not proved: how random the orders are, and that the stochastic fit converges or helps a rare class.
+  `test_stochastic_imbalanced` checks one such data set.
 
 **`ProvableContracts.Theorems.Quantization.Q3kSuperBlock`** (`contracts/q3k-dequant-v1.yaml`)
 - Proved, for any float arithmetic: data that is not whole 110-byte blocks is refused; each block gives
@@ -969,6 +970,16 @@ float rounding is not covered, except where an entry says that the values may be
   `TRAITS`.
 - Not proved: that the table is the one of upstream ggml, read at the pinned commit. Three more tests
   compare it with the extracted file, and that file with the pin.
+
+**`ProvableContracts.Theorems.Training.LoraMergeSeveral`** (`contracts/lora-merge-multiple-v1.yaml`)
+- Proved: merging several LoRA adapters adds, to every weight, the scaled matrix product `B A` of each;
+  the merged weights act as the base with its adapters on every input; the order does not matter. For
+  values of any type: a list is merged as its adapters one after the other. The code before December
+  2026 multiplied element by element, and an example refutes it.
+- Code: `MergeEngine::merge_multiple`, `MergeEngine::merge` and `add_delta` in
+  `crates/aprender-train-lora/src/merge.rs`.
+- Test: `falsify_lmm_001_merge_multiple_adds_matrix_products`.
+- Not proved: float rounding. An adapter that does not fit is left out with a warning, not an error.
 
 ## Definitions Without a Proof
 

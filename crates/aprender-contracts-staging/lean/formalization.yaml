@@ -566,3 +566,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-quant/src/ggml_type_tests.rs::falsify_ggmlt_003_ids_names_and_sizes
       evidence: FT-GGMLT-006 (contracts/ggml-type-v1.yaml), ids, names and sizes of the code, and the table of the Lean file against TRAITS row by row
+  - module: ProvableContracts/Theorems/Training/LoraMergeSeveral.lean
+    model_of: entrenar_lora::merge::MergeEngine::merge_multiple
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-lora/src/merge.rs::falsify_lmm_001_merge_multiple_adds_matrix_products
+      evidence: FALSIFY-LMM-001 (contracts/lora-merge-multiple-v1.yaml), two adapters of rank 1 and 2 on a 2x3 weight against values worked out by hand (the companion falsify_lmm_002_merge_multiple_is_repeated_merge compares with repeated merge bit for bit)
