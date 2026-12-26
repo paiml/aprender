@@ -186,3 +186,4 @@ import ProvableContracts.Theorems.Document.DocumentIntegrityA
 import ProvableContracts.Theorems.Document.DocumentIntegrityB
 import ProvableContracts.Theorems.Security.AprModelSecurity
 import ProvableContracts.Theorems.Quantization.NeonDequant
+import ProvableContracts.Theorems.GPU.PtxCodegenSafety

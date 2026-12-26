@@ -30,7 +30,7 @@ equations:
     - sm in supported_targets
     postconditions:
     - ptx starts with .version and .target directives
-    lean_theorem: Theorems.TargetDirectivePresent
+    lean_theorem: ProvableContracts.Theorems.GPU.PtxCodegenSafety.TargetDirectivePresent
 
   register_budget:
     formula: |
@@ -55,7 +55,7 @@ equations:
       in the required check)
     - crates/aprender-gpu/src/driver/budget_query.rs::enforce_register_budget (device
       query + the postcondition above)
-    lean_theorem: Theorems.RegisterBudget
+    lean_theorem: ProvableContracts.Theorems.GPU.PtxCodegenSafety.RegisterBudget
 
   instruction_validity:
     formula: |
@@ -73,7 +73,7 @@ equations:
     - ptx is syntactically valid
     postconditions:
     - cuModuleLoadDataEx returns CUDA_SUCCESS
-    lean_theorem: Theorems.InstructionValidity
+    lean_theorem: ProvableContracts.Theorems.GPU.PtxCodegenSafety.InstructionValidity
 
 kernel_structure:
   phases:
@@ -91,24 +91,27 @@ proof_obligations:
   formal: 'ptx.contains(".target sm_{device_sm}")'
   applies_to: target_directive_present
   lean:
-    theorem: Theorems.TargetDirectivePresent
-    status: sorry
+    theorem: ProvableContracts.Theorems.GPU.PtxCodegenSafety.TargetDirectivePresent
+    module: ProvableContracts.Theorems.GPU.PtxCodegenSafety
+    status: proved
 - id: PCSE2D1-BND-002
   type: bound
   property: Register budget within SM limits
   formal: 'reg_count <= 255'
   applies_to: register_budget
   lean:
-    theorem: Theorems.RegisterBudget
-    status: sorry
+    theorem: ProvableContracts.Theorems.GPU.PtxCodegenSafety.RegisterBudget
+    module: ProvableContracts.Theorems.GPU.PtxCodegenSafety
+    status: proved
 - id: PCSE2D1-INV-003
   type: invariant
   property: No undefined instructions for target
   formal: 'all opcodes valid for target SM'
   applies_to: instruction_validity
   lean:
-    theorem: Theorems.InstructionValidity
-    status: sorry
+    theorem: ProvableContracts.Theorems.GPU.PtxCodegenSafety.InstructionValidity
+    module: ProvableContracts.Theorems.GPU.PtxCodegenSafety
+    status: proved
 
 falsification_tests:
 - id: FALSIFY-PTX-001
@@ -130,8 +133,7 @@ falsification_tests:
     CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK is REFUSED, and a legal launch reports
     cuOccupancyMaxActiveBlocksPerMultiprocessor > 0.
   test: |
-    cargo test -p aprender-gpu --lib launch_budget
-    cargo test -p aprender-gpu --features cuda --lib launch_budget
+    cargo test -p aprender-gpu --lib launch_budget && cargo test -p aprender-gpu --features cuda --lib launch_budget && cargo test -p aprender-gpu --lib rejects_register_budget_overflow
   red_witness: |
     Each budget has its OWN mutation; one mutation does not falsify the others.
     Deleting the block-size comparison in launch_budget.rs::validate_launch turns RED:
