@@ -20,6 +20,17 @@ section Code
 variable {α : Type*} [LT α] [DecidableLT α]
 variable [Zero α] [Add α] [Sub α] [Mul α]
 variable [Div α]
+theorem _root_.PvlChallenge.ProvableContracts.Training.SgdFitModes.early_stop_needs_small_intercept (w : ℕ) (o : Ops α) (c : Settings α) (s : Samples α) (p : Params α) (hmax : ∀ a b t : α, o.max a b < t → a < t ∧ b < t) : ((fitStochastic w o c s p).2.length < c.maxIter → ∃ q last, (fitStochastic w o c s p).2.getLast? = some last ∧ (fitStochastic w o c s p).1 = (last.toList.foldl (stochasticStep o c s) (q, 0)).1 ∧ ∀ pre i post, last.toList = pre ++ i :: post → SampleSmall o c s (pre.foldl (stochasticStep o c s) (q, 0)).1 i) ∧ (∀ size, (fitMiniBatch w o c s size p).2.length < c.maxIter → ∃ q last, (fitMiniBatch w o c s size p).2.getLast? = some last ∧ (fitMiniBatch w o c s size p).1 = ((last.toList.toChunks size).foldl (miniBatchStep o c s) (q, 0)).1 ∧ ∀ pre batch post, last.toList.toChunks size = pre ++ batch :: post → BatchSmall o c s (pre.foldl (miniBatchStep o c s) (q, 0)).1 batch) := sorry
+end Code
+end ProvableContracts.Training.SgdFitModes
+end
+
+section
+namespace ProvableContracts.Training.SgdFitModes
+section Code
+variable {α : Type*} [LT α] [DecidableLT α]
+variable [Zero α] [Add α] [Sub α] [Mul α]
+variable [Div α]
 theorem _root_.PvlChallenge.ProvableContracts.Training.SgdFitModes.full_mini_batch_is_batch (w : ℕ) (o : Ops α) (c : Settings α) (s : Samples α) (k : ℕ) (hk : s.n ≤ k) : fit w o { c with fitMode := .miniBatch k } s = fit w o { c with fitMode := .batch } s := sorry
 end Code
 end ProvableContracts.Training.SgdFitModes

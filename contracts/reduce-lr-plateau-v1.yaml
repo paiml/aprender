@@ -106,9 +106,8 @@ proof_obligations:
       can count as a bad epoch. Also proved: one improving epoch sets the counter to 0 from any state.
 - id: RLP-INV-004
   type: invariant
-  property: PO-PLAIN-STEPS a step without a metric changes no rate
-  formal: |
-    For every sequence of calls of step() and step_with_metric(m), in any order, the rate of the
+  property: |
+    PO-PLAIN-STEPS a step without a metric changes no rate. For every sequence of calls of step() and step_with_metric(m), in any order, the rate of the
     scheduler, the rate of the optimizer, the best metric and num_bad_epochs are those after the calls
     of step_with_metric alone.
   lean_theorem: ProvableContracts.Training.PlateauScheduler.plain_steps_change_no_rate

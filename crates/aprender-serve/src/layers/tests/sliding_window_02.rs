@@ -53,6 +53,35 @@ fn test_sliding_window_bidirectional_more_queries_than_keys() {
     }
 }
 
+/// FALSIFY-BDW-001 (`bidirectional-window-v1.yaml`): with equal scores the output of query `i` is the
+/// mean of the values at most half a window away. The values are powers of two, so every set of keys
+/// has its own sum.
+#[test]
+fn falsify_bdw_001_window_is_the_near_keys() {
+    for window in 1..=6usize {
+        let half = window / 2;
+        let swa = SlidingWindowAttention::new(1, window).expect("test");
+        for queries in 1..=9usize {
+            for keys in 1..=9usize {
+                let q = Tensor::from_vec(vec![queries, 1], vec![1.0; queries]).expect("test");
+                let k = Tensor::from_vec(vec![keys, 1], vec![1.0; keys]).expect("test");
+                let values = (0..keys).map(|j| (1u32 << j) as f32).collect();
+                let v = Tensor::from_vec(vec![keys, 1], values).expect("test");
+                let output = swa.forward_with_mask(&q, &k, &v, false).expect("test");
+                for (i, got) in output.data().iter().enumerate() {
+                    let near: Vec<usize> = (0..keys).filter(|j| i.abs_diff(*j) <= half).collect();
+                    let sum: u32 = near.iter().map(|j| 1 << j).sum();
+                    let want = sum as f32 / near.len().max(1) as f32;
+                    assert!(
+                        (got - want).abs() <= want * 1e-5,
+                        "window {window}, {queries} queries, {keys} keys, query {i}: {got} != {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn test_sliding_window_bidirectional_long_sequence() {
     let swa = SlidingWindowAttention::new(4, 3).expect("test");

@@ -53,7 +53,12 @@ impl GGUFModel {
                 operation: "convert_offset".to_string(),
                 reason: format!("Offset {} exceeds platform usize limit", tensor.offset),
             })?;
-        let offset = self.tensor_data_start + tensor_offset;
+        let offset = self
+            .tensor_data_start
+            .checked_add(tensor_offset)
+            .ok_or_else(|| RealizarError::InvalidShape {
+                reason: format!("Tensor '{name}' starts past any file: offset {tensor_offset}"),
+            })?;
 
         Self::dequantize_at(tensor.qtype, file_data, offset, size)
     }
@@ -71,16 +76,12 @@ impl GGUFModel {
         size: usize,
     ) -> Result<Vec<f32>> {
         let (block_values, block_bytes, dequant) = Self::dequant_kernel(qtype)?;
-        let byte_size = size.div_ceil(block_values) * block_bytes;
-        let bytes = offset
-            .checked_add(byte_size)
-            .and_then(|end| file_data.get(offset..end))
+        let bytes = tensor_range(offset, size, block_values, block_bytes, file_data.len())
+            .map(|range| &file_data[range])
             .ok_or_else(|| RealizarError::UnsupportedOperation {
                 operation: "get_tensor_f32".to_string(),
                 reason: format!(
-                    "Data range [{}, {}) exceeds file size {}",
-                    offset,
-                    offset.saturating_add(byte_size),
+                    "Data range of {size} values of type {qtype} at offset {offset} exceeds file size {}",
                     file_data.len()
                 ),
             })?;
@@ -326,5 +327,26 @@ impl GGUFModel {
     }
 }
 
+/// The bytes of `size` values from `offset`, stored in blocks of `block_values` values and
+/// `block_bytes` bytes. `None` if they do not all lie in a file of `file_len` bytes, also if the end
+/// is past `usize::MAX`: the sizes come from the file. Contract: `gguf-tensor-range-v1`.
+fn tensor_range(
+    offset: usize,
+    size: usize,
+    block_values: usize,
+    block_bytes: usize,
+    file_len: usize,
+) -> Option<std::ops::Range<usize>> {
+    let end = size
+        .div_ceil(block_values)
+        .checked_mul(block_bytes)?
+        .checked_add(offset)?;
+    (end <= file_len).then_some(offset..end)
+}
+
 /// One GGUF type's whole-buffer dequantizer, as [`GGUFModel::dequantize_at`] picks it.
 type Dequantizer = fn(&[u8]) -> Result<Vec<f32>>;
+
+#[cfg(test)]
+#[path = "metadata_range_tests.rs"]
+mod metadata_range_tests;

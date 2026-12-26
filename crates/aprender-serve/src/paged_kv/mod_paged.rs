@@ -181,7 +181,16 @@ impl PagedKvCache {
         Ok(total_tokens)
     }
 
-    /// Update token count for sequence (after writing KV data)
+    /// Set the token count of a sequence (after writing KV data, or to cut it).
+    ///
+    /// The first pages are full, the next one holds the rest, and all later ones hold nothing. A
+    /// count above the capacity fills every page. A page that another sequence shares is copied
+    /// before its count changes, so no other sequence sees the change.
+    ///
+    /// Contract: paged-kv-update-cow-v1
+    ///
+    /// # Errors
+    /// The sequence is unknown, or too few pages are free for the copies. Then nothing has changed.
     pub fn update_tokens(
         &mut self,
         seq_id: SeqId,
@@ -191,15 +200,31 @@ impl PagedKvCache {
             .page_tables
             .get(&seq_id)
             .ok_or(PagedCacheError::SequenceNotFound(seq_id.value()))?;
+        let block_size = self.block_size;
+        let count = |index: usize| {
+            num_tokens
+                .saturating_sub(index * block_size)
+                .min(block_size)
+        };
 
-        let mut remaining = num_tokens;
-        for page_id in pages {
-            let page = &mut self.physical_pages[page_id.value() as usize];
-            let tokens_in_page = remaining.min(self.block_size);
-            page.num_tokens = tokens_in_page;
-            remaining = remaining.saturating_sub(self.block_size);
-            if remaining == 0 {
-                break;
+        let copies = pages
+            .iter()
+            .enumerate()
+            .filter(|&(index, page_id)| {
+                let page = &self.physical_pages[page_id.value() as usize];
+                page.is_shared() && page.num_tokens != count(index)
+            })
+            .count();
+        if self.free_pages.len() < copies {
+            return Err(PagedCacheError::OutOfMemory {
+                needed: copies,
+                available: self.free_pages.len(),
+            });
+        }
+
+        for (index, page_id) in pages.clone().into_iter().enumerate() {
+            if self.physical_pages[page_id.value() as usize].num_tokens != count(index) {
+                self.get_page_mut(seq_id, index * block_size)?.num_tokens = count(index);
             }
         }
 

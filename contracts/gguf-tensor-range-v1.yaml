@@ -1,0 +1,103 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-26'
+  author: PAIML Engineering
+  description: |
+    GGUFModel::get_tensor_f32 and dequantize_at read a tensor at an offset and with a size that both come
+    from the file. The byte range must be the true one, or an error.
+
+    The code before this contract multiplied blocks by bytes per block without a check. A tensor that
+    claims 2^62 f32 values has 2^64 bytes; a release build wrapped that to zero and returned an empty
+    tensor, not an error.
+  references:
+  - 'crates/aprender-serve/src/gguf/metadata.rs (tensor_range, dequantize_at, get_tensor_f32)'
+  - 'contracts/gguf-format-safety-v1.yaml (the format as a whole)'
+
+name: gguf-tensor-range
+version: 1.0.0
+
+equations:
+  tensor_bytes:
+    formula: 'range = [offset, offset + ceil(size / block_values) * block_bytes) if its end <= file_len, else an error'
+    domain: offset, size >= 0; block_values, block_bytes >= 1; all are whole numbers without a bound
+    codomain: a range inside the file, or an error
+    invariants:
+    - 'no product or sum of values from the file wraps'
+    lean_theorem: ProvableContracts.Serving.TensorRange.range_iff_true_bytes_in_file
+
+proof_obligations:
+- id: GTR-INV-001
+  type: invariant
+  property: 'a range is given exactly if the true bytes lie in the file: range = [offset, offset + n) <=> offset + n <= file_len, with n = ceil(size / block_values) * block_bytes over the whole numbers'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.TensorRange.range_iff_true_bytes_in_file
+  lean:
+    theorem: Serving.TensorRange.range_iff_true_bytes_in_file
+    module: ProvableContracts.Theorems.Serving.TensorRange
+    status: proved
+    notes: >-
+      For every width of usize, as long as the length of the file fits in it.
+- id: GTR-INV-002
+  type: invariant
+  property: 'the start of the data section is added without a wrap: the same with offset = tensor_data_start + tensor offset'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.TensorRange.named_range_iff_true_bytes_in_file
+  lean:
+    theorem: Serving.TensorRange.named_range_iff_true_bytes_in_file
+    module: ProvableContracts.Theorems.Serving.TensorRange
+    status: proved
+    notes: >-
+      For every width of usize. That tensor_data_start itself is right is not part of it.
+- id: GTR-BND-003
+  type: bound
+  property: 'the range holds all values and less than one block more: size <= ceil(size / block_values) * block_values < size + block_values'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.TensorRange.range_holds_all_values
+  lean:
+    theorem: Serving.TensorRange.range_holds_all_values
+    module: ProvableContracts.Theorems.Serving.TensorRange
+    status: proved
+    notes: >-
+      Assumes: a block has at least one value.
+- id: GTR-INV-004
+  type: invariant
+  property: 'the wrapped product accepted a tensor that is not there: 2^62 values of 4 bytes in a file of 64 bytes: the old range was empty and accepted, now it is an error'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.TensorRange.wrapped_product_accepts_missing_bytes
+  lean:
+    theorem: Serving.TensorRange.wrapped_product_accepts_missing_bytes
+    module: ProvableContracts.Theorems.Serving.TensorRange
+    status: proved
+    notes: >-
+      Computed by the Lean kernel with 64-bit words.
+
+falsification_tests:
+- id: FALSIFY-GTR-001
+  rule: a size that wraps is an error
+  prediction: '2^62 and more f32 values, and usize::MAX Q4_0 values, in a file of 64 bytes are errors'
+  test: cargo test -p aprender-serve --lib falsify_gtr_001_size_that_wraps_is_an_error
+  if_fails: 'the product of blocks and bytes is not checked: a panic in a debug build, an empty tensor in a release build.'
+- id: FALSIFY-GTR-002
+  rule: a range ends with the file
+  prediction: 'a tensor up to the last byte is read, and one value or one byte more is an error'
+  test: cargo test -p aprender-serve --lib falsify_gtr_002_range_ends_with_the_file
+  if_fails: 'the bound of the file is off, or the offset wraps.'
+- id: FALSIFY-GTR-003
+  rule: the start of the data section is added without a wrap
+  prediction: 'a tensor offset of 2^64 - 1 is an error'
+  test: cargo test -p aprender-serve --lib falsify_gtr_003_offset_that_wraps_is_an_error
+  if_fails: 'tensor_data_start + offset is not checked.'
+- id: FALSIFY-GTR-004
+  rule: the wrapped product is gone
+  prediction: 'the sizes of FALSIFY-GTR-001 give no empty tensor'
+  test: cargo test -p aprender-serve --lib falsify_gtr_001_size_that_wraps_is_an_error
+  if_fails: 'the unchecked product is back.'
+
+qa_gate:
+  id: F-GTR-001
+  name: gguf-tensor-range-v1 Contract
+  description: the byte range of a tensor is the true one or an error.
+  checks:
+  - validation
+  - falsification
