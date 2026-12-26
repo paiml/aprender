@@ -255,10 +255,12 @@ done
 if [ "$SELF_TEST" -eq 1 ]; then run_self_test; exit 0; fi
 case "$MAX_NON_LEAN" in ''|*[!0-9]*) die "--max-non-lean-lines must be a non-negative integer: $MAX_NON_LEAN" ;; esac
 [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || die "--manifest file is required"
-# Canonicalize existing worktree root portably (handles leading '-' and '..' in dir names).
+# Canonicalize existing worktree root portably (handles CDPATH, '-', leading '-', and '..' in dir names).
 [ -n "$WORKTREE" ] && [ -d "$WORKTREE" ] || die "invalid worktree path: $WORKTREE"
+case "$WORKTREE" in /*) _WT_TARGET="$WORKTREE" ;; *) _WT_TARGET="./$WORKTREE" ;; esac
 # bashrs disable-next-line=SEC010
-WORKTREE="$(cd -- "$WORKTREE" && pwd -P)" || die "invalid worktree path: $WORKTREE"
+_WT_CANON="$(CDPATH='' cd -- "$_WT_TARGET" && pwd -P)" || die "invalid worktree path: $WORKTREE"
+WORKTREE="$_WT_CANON"
 [ "$(git -C "$WORKTREE" rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ] || die "not a git worktree: $WORKTREE"
 [ -z "$(git -C "$WORKTREE" rev-parse --show-prefix 2>/dev/null)" ] || die "--worktree must be a git repository root: $WORKTREE"
 WT_STATUS="$(git -C "$WORKTREE" status --porcelain)" || die "git status failed in: $WORKTREE"
@@ -274,7 +276,7 @@ sync_root_imports "$WORKTREE"
 if [ "$SKIP_PV" -eq 0 ]; then
   # WORKTREE canonicalized via cd -- && pwd -P and verified as git worktree root
   # bashrs disable-next-line=SEC010
-  (cd -- "$WORKTREE" && "$PV_BIN" challenge gen contracts crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gen-axioms crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gate contracts --lower && "$PV_BIN" extract && "$PV_BIN" discharge check --no-lake crates/aprender-contracts-staging/lean && "$PV_BIN" lint contracts/ --severity error)
+  (CDPATH='' cd -- "$WORKTREE" && "$PV_BIN" challenge gen contracts crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gen-axioms crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gate contracts --lower && "$PV_BIN" extract && "$PV_BIN" discharge check --no-lake crates/aprender-contracts-staging/lean && "$PV_BIN" lint contracts/ --severity error)
 fi
 _ROLLBACK_WT=""; _ROLLBACK_ORIG=""
 printf 'lean_batch_integrate: ok (%d branches integrated)\n' "${#BRANCHES[@]}"
