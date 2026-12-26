@@ -344,3 +344,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-gpu/src/launch_budget.rs::rejects_register_budget_overflow
       evidence: FALSIFY-PTX-003 (contracts/trueno/ptx-codegen-safety-v1.yaml), verifies register budget overflow refusal in validate_launch chained with the full CPU and CUDA launch_budget suites
+  - module: ProvableContracts/Theorems/Training/AprFinetune.lean
+    model_of: entrenar_lora::memory::MemoryPlanner::estimate_qlora
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-lora/src/memory.rs::test_qlora_saves_more_than_lora
+      evidence: FALSIFY-FT-004 (contracts/aprender/apr-finetune-v1.yaml), verifies QLoRA VRAM estimate is strictly lower than LoRA estimate
