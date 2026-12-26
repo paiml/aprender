@@ -55,8 +55,8 @@ def resolveTiedEmbedName (m : AprContainerMeta) (name : String)
 theorem zero_byte_tied_output_reads_embedding
     (m : AprContainerMeta) (name : String) (v h : Nat)
     (htied : m.tiedEmbeddings = true) (hout : isTiedOutputName name = true)
-    (hvocab : match m.vocabSize with | some mv => mv = v | none => True)
-    (hhidden : match m.hiddenSize with | some mh => mh = h | none => True)
+    (hvocab : ∀ mv, m.vocabSize = some mv → mv = v)
+    (hhidden : ∀ mh, m.hiddenSize = some mh → mh = h)
     (hembed : hasNonEmptyTensorWithShape m.tensors canonicalEmbedName [v, h] = true) :
     resolveTiedEmbedName m name [v, h] = some canonicalEmbedName := by
   unfold resolveTiedEmbedName
@@ -64,11 +64,11 @@ theorem zero_byte_tied_output_reads_embedding
   have hv : (match m.vocabSize with | some mv => mv == v | none => true) = true := by
     cases hmv : m.vocabSize with
     | none => rfl
-    | some mv => rw [hmv] at hvocab; simp [hvocab]
+    | some mv => simp [hvocab mv hmv]
   have hh : (match m.hiddenSize with | some mh => mh == h | none => true) = true := by
     cases hmh : m.hiddenSize with
     | none => rfl
-    | some mh => rw [hmh] at hhidden; simp [hhidden]
+    | some mh => simp [hhidden mh hmh]
   simp only [hv, hh, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
   simp [tiedEmbedCandidates, hembed]
 
