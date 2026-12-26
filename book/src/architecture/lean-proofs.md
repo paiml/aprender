@@ -903,8 +903,8 @@ float rounding is not covered, except where an entry says that the values may be
   predictions move away from their labels; the Huber loss is smooth at ±δ; L1 is symmetric.
 - Code: the losses in `crates/aprender-core/src/nn/loss.rs` and `crates/aprender-core/src/loss/`.
 - Test: `falsify_lf_007_bce_pos_weight_pytorch_parity`.
-- Not proved: a negative `pos_weight`, which the code accepts and which can give a negative loss. The
-  stored L1 gradient and the agreement with PyTorch are tested.
+- Not proved: the stored L1 gradient, the agreement with PyTorch, and that `with_pos_weight` refuses a
+  weight that is negative or not finite; these are tested.
 
 **`ProvableContracts.Theorems.Clustering.LloydIteration`** (`contracts/kmeans-kernel-v1.yaml`)
 - Proved: each point gets a nearest centroid; the objective is non-negative and never grows from round

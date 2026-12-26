@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-19'
   author: PAIML Engineering
   description: Loss functions — differentiable objective functions for neural network training
@@ -98,8 +98,9 @@ proof_obligations:
     notes: >-
       All six losses of the contract, mean reduction, each on its domain, and BCEWithLogitsLoss for
       pos_weight >= 0. Assumes: BCE targets in [0, 1] and probabilities in (0, 1); delta > 0; beta >
-      0. The code does not check pos_weight, and a negative one can give a negative loss. NLLLoss is
-      covered after log_softmax, not for other input. Over the reals; float rounding not covered.
+      0. BCEWithLogitsLoss::with_pos_weight refuses a pos_weight that is negative or not finite.
+      NLLLoss is covered after log_softmax, not for other input. Over the reals; float rounding not
+      covered.
 - id: LF-EQ-002
   type: equivalence
   property: Zero loss at perfect prediction
@@ -252,6 +253,11 @@ falsification_tests:
   prediction: 'BCEWithLogitsLoss::with_pos_weight(3.0).forward([0.5,-1.2,2.0,0.1], soft=[0.7,0.2,0.9,0.4]) mean == torch 1.0379231 within 1e-5'
   test: cargo test -p aprender-core --lib falsify_lf_007_bce_pos_weight_pytorch_parity
   if_fails: pos_weight scales the whole loss instead of only the positive log-sigmoid term, diverging from PyTorch for soft targets
+- id: FALSIFY-LF-008
+  rule: A bad pos_weight is refused
+  prediction: with_pos_weight panics for -3, the largest negative f32, NaN and both infinities, and accepts 0 and every positive finite weight
+  test: cargo test -p aprender-core --lib falsify_lf_008_bad_pos_weight_is_refused
+  if_fails: A negative weight makes the loss of a missed positive negative, so training pushes the logit the wrong way
 kani_harnesses:
 - id: KANI-LF-001
   obligation: '1'
