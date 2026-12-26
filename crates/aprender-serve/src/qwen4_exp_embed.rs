@@ -27,7 +27,7 @@ pub enum GateAct {
 }
 
 /// N-gram hashed embedding hyperparameters (one PLE layer).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NgramConfig {
     /// Unigram vocabulary size (divisor bound of the multipliers).
     pub vocab_size: u64,

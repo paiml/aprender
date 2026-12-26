@@ -30,7 +30,7 @@ fn tokenizer_info(eos: Option<u32>) -> SafeTensorsTokenizerInfo {
             realizar::tokenizer::BPETokenizer::new(vocab.clone(), vec![], "<unk>")
                 .expect("tiny tokenizer"),
         ),
-        vocab,
+        vocab: vocab.into(),
         bos_token_id: None,
         eos_token_id: eos,
     }

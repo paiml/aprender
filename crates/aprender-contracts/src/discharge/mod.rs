@@ -5,15 +5,17 @@
 //!   `escape-allowlist.yaml` as `{file, decl, kind, reason, ticket, confirmed_by}`; `confirmed_by: pending` is
 //!   PENDING, and RED only under `--strict` — the scanner and its exemptions are never confirmed by the same run.
 //! - **Roots.** A theorem is contract-bound when a contract's `lean_theorem:` names it: an EXACT name
-//!   (`ProvableContracts.<…>.<decl>`) must name a declaration or it is MISSING-ROOT; a LABEL is matched the way
+//!   (`ProvableContracts.<…>.<decl>`) must name a declaration or it is MISSING-ROOT; so must the `lean.theorem:` of
+//!   an obligation that claims `status: proved` (the prefix may be left out). A LABEL is matched the way
 //!   ONT-4b2 matches it ([`crate::ontology::extract::lean`]), and an unresolved label is held by a non-increasing
 //!   ratchet keyed on the SET in `unresolved-labels.json`: only a label NOT in it fails (by name). The gate never
 //!   writes that file; `make label-ratchet` only shrinks it (PVL-001 infra#992; cop ruling on #4139).
 //! - **Axioms.lean**, generated: every bound theorem in the root's import cone gets a SUBSET pin over
-//!   `Lean.collectAxioms` (a proof needing fewer axioms stays green); `capstones:` in `formalization.yaml` get an
-//!   exact `#guard_msgs in #print axioms`. Bound theorems outside the cone are ORPHANED-ROOT: `lake env lean`
+//!   `Lean.CollectAxioms`, in one walk of the library shared by all of them (a proof needing fewer axioms stays
+//!   green); `capstones:` in `formalization.yaml` get an exact `#guard_msgs in #print axioms`. Bound theorems outside the cone are ORPHANED-ROOT: `lake env lean`
 //!   cannot see a module `lake build` never built (EV-5a's orphans; EV-5c drains them).
 
+pub mod cache;
 pub mod challenge;
 pub mod comparator;
 pub mod features;
@@ -302,6 +304,8 @@ pub struct Binding {
     pub missing: BTreeSet<(String, String)>,
     /// `(contract stem, label reference)` matching no theorem, file or domain.
     pub unresolved_labels: BTreeSet<(String, String)>,
+    /// The files that hold a `lean_theorem:` reference, whatever it names.
+    pub naming: BTreeSet<PathBuf>,
 }
 
 /// An exact-name reference: the fully qualified form, `ProvableContracts.<…>.<decl>`.
@@ -371,12 +375,43 @@ pub fn bind(tree: &Tree, contract_dir: &Path) -> Binding {
         .map(|(fqn, module)| (fqn.clone(), Root { fqn, module }))
         .collect();
     let mut b = Binding::default();
-    for (stem, _rel, doc) in crate::ontology::extract::pv_contract::documents(contract_dir) {
-        for r in references_of(&doc) {
+    let base = contract_dir.parent().unwrap_or(contract_dir);
+    for (stem, rel, doc) in crate::ontology::extract::pv_contract::documents(contract_dir) {
+        let references = references_of(&doc);
+        if !references.is_empty() {
+            // An absolute `rel` (a file outside `base`) replaces it.
+            b.naming.insert(base.join(rel));
+        }
+        for r in references {
+            bind_one(&mut b, &stem, &r, &theorems, &stmts, &accepted);
+        }
+        for r in proved_names(&doc, &theorems) {
             bind_one(&mut b, &stem, &r, &theorems, &stmts, &accepted);
         }
     }
     b
+}
+
+/// The theorem of every obligation that claims `lean.status: proved`, by its full name, so that a Challenge file
+/// pins the statement and a claim that names no theorem is a MISSING-ROOT.
+fn proved_names(doc: &serde_yaml::Value, theorems: &BTreeMap<String, Root>) -> BTreeSet<String> {
+    let obligations = doc.get("proof_obligations");
+    let obligations = obligations.and_then(serde_yaml::Value::as_sequence);
+    let lean = obligations
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.get("lean"));
+    lean.filter(|l| l.get("status").and_then(serde_yaml::Value::as_str) == Some("proved"))
+        .filter_map(|l| l.get("theorem").and_then(serde_yaml::Value::as_str))
+        .map(|t| {
+            let t = t.trim();
+            if theorems.contains_key(t) || t.starts_with("ProvableContracts.") {
+                t.to_string()
+            } else {
+                format!("ProvableContracts.{t}")
+            }
+        })
+        .collect()
 }
 
 fn bind_one(
@@ -482,8 +517,13 @@ pub fn render_labels(set: &BTreeSet<(String, String)>) -> String {
     )
 }
 
-/// A Lean name literal: `` `A.b ``, with `«»` around any component that is not a plain identifier.
+/// A Lean name literal: `` `A.b ``.
 fn name_lit(fqn: &str) -> String {
+    format!("`{}", ident(fqn))
+}
+
+/// A Lean identifier: `A.b`, with `«»` around any component that is not a plain identifier.
+fn ident(fqn: &str) -> String {
     let parts: Vec<String> = fqn
         .split('.')
         .map(|p| {
@@ -500,7 +540,7 @@ fn name_lit(fqn: &str) -> String {
             }
         })
         .collect();
-    format!("`{}", parts.join("."))
+    parts.join(".")
 }
 
 /// The pinned set: `status.axioms` plus every axiom `escape-allowlist.yaml` exempts (the allowlist IS the
@@ -535,26 +575,36 @@ pub fn render_axioms(
          -- so a proof that needs fewer stays green; `sorryAx`, or any axiom outside the set, fails elaboration.\n\
          -- {} pinned; {orphaned} bound outside the root's import cone (ORPHANED-ROOT, pinned once EV-5c imports them).\n\
          import {ROOT_MODULE}\n\n\
-         open Lean Elab Command in\n\
-         /-- `n` exists and every axiom it depends on is in `pinned`. -/\n\
-         def pvlAxiomsSubset (n : Name) (pinned : List Name) : CommandElabM Unit := do\n\
-         \x20 unless (← getEnv).contains n do\n\
-         \x20   throwError \"MISSING-ROOT {{n}}\"\n\
-         \x20 let axs ← collectAxioms n\n\
-         \x20 let extra := axs.toList.filter (fun a => !pinned.contains a)\n\
-         \x20 unless extra.isEmpty do\n\
-         \x20   throwError \"AXIOMS {{n}}: {{extra}} outside the pinned set\"\n\n\
          open Lean in\n\
          /-- formalization.yaml `status.axioms`, plus every axiom escape-allowlist.yaml exempts. -/\n\
-         def pvlPinned : List Name := [{}]\n\n",
+         def pvlPinned : List Name := [{}]\n\n\
+         open Lean Elab Command in\n\
+         /-- Each name exists and every axiom it depends on is in `pvlPinned`; each offender is an error on its own line.\n\
+         One walk of the library serves every theorem: `clean` holds what earlier theorems reached, and is skipped. A walk\n\
+         joins `clean` only when its theorem PASSED. Everything such a walk reached rests on pinned axioms only, so\n\
+         skipping it cannot hide an axiom; what a failing theorem reached is walked again for the next one. -/\n\
+         elab \"pvl_axioms_subset \" roots:ident* : command => do\n\
+         \x20 let env ← getEnv\n\
+         \x20 let mut clean : NameSet := {{}}\n\
+         \x20 for root in roots do\n\
+         \x20   let n := root.getId\n\
+         \x20   unless env.contains n do\n\
+         \x20     logErrorAt root m!\"MISSING-ROOT {{n}}\"\n\
+         \x20     continue\n\
+         \x20   let (_, s) := ((CollectAxioms.collect n).run env).run {{ visited := clean }}\n\
+         \x20   let extra := s.axioms.toList.filter (fun a => !pvlPinned.contains a)\n\
+         \x20   if extra.isEmpty then\n\
+         \x20     clean := s.visited\n\
+         \x20   else\n\
+         \x20     logErrorAt root m!\"AXIOMS {{n}}: {{extra}} outside the pinned set\"\n\n",
         in_cone.len(),
         pinned.iter().map(|a| name_lit(a)).collect::<Vec<_>>().join(", "),
     );
+    if !in_cone.is_empty() {
+        s.push_str("pvl_axioms_subset\n");
+    }
     for r in &in_cone {
-        s.push_str(&format!(
-            "run_cmd pvlAxiomsSubset {} pvlPinned\n",
-            name_lit(&r.fqn)
-        ));
+        s.push_str(&format!("  {}\n", ident(&r.fqn)));
     }
     for c in &form.capstones {
         s.push_str(&format!(
@@ -714,12 +764,21 @@ pub fn judge_labels(
 /// `pv discharge check` without the Lean elaboration (the caller runs `lake env lean Axioms.lean` unless
 /// `--no-lake`). Failures are judged before the vacuity decline: a failure never hides behind "not a verdict".
 pub fn check(lean_dir: &Path, contract_dir: &Path, opts: CheckOpts) -> Report {
+    check_naming(lean_dir, contract_dir, opts).0
+}
+
+/// [`check`], and the contracts that name a theorem ([`Binding::naming`]), which the verdict cache keys on.
+pub fn check_naming(
+    lean_dir: &Path,
+    contract_dir: &Path,
+    opts: CheckOpts,
+) -> (Report, BTreeSet<PathBuf>) {
     let mut r = Report::default();
     let g = match generate(lean_dir, contract_dir) {
         Ok(g) => g,
         Err(e) => {
             r.decline = Some(e);
-            return r;
+            return (r, BTreeSet::new());
         }
     };
     let fails = |r: &Report| r.lines.iter().filter(|l| l.starts_with("FAIL")).count();
@@ -750,7 +809,7 @@ pub fn check(lean_dir: &Path, contract_dir: &Path, opts: CheckOpts) -> Report {
             lean_dir.display()
         ));
     }
-    r
+    (r, g.binding.naming)
 }
 
 /// MISSING-ROOT: an exact-name reference naming no theorem (saying what it names instead, if anything), and a

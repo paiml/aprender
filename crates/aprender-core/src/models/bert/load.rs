@@ -787,4 +787,54 @@ mod tests {
         assert!(err.reason.contains("element count mismatch"), "{err:?}");
         assert!(err.tensor.contains("word_embeddings"), "{err:?}");
     }
+
+    /// FND-20261224-bert-new-random-init-then-overwrite: a model built with
+    /// `placeholder` and loaded is the model built with `new` and loaded, bit for bit,
+    /// with and without the pooler, encoder-only and as a cross-encoder.
+    #[test]
+    fn placeholder_then_load_equals_new_then_load() {
+        let config = tiny_config();
+        let ids = [1u32, 5, 9, 2, 7];
+        let tt = [0u32, 0, 0, 1, 1];
+        let bits = |t: &Tensor| t.data().iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+        for with_pooler in [false, true] {
+            let mut bytes = build_stub_bert_apr(&config, with_pooler, 2);
+            // The stub writes zeros into most projections; vary them so a weight left
+            // unloaded or loaded into the wrong place changes the output.
+            let reader = AprV2Reader::from_bytes(&bytes).expect("stub parses");
+            let mut w = AprV2Writer::new(AprV2Metadata::default());
+            for (k, name) in reader.tensor_names().iter().enumerate() {
+                let shape = reader.get_tensor(name).expect("listed").shape.clone();
+                let n: usize = shape.iter().product();
+                let data: Vec<f32> = (0..n)
+                    .map(|i| (((i * 13 + k * 5) % 23) as f32 - 11.0) / 50.0)
+                    .collect();
+                w.add_f32_tensor(*name, shape, &data);
+            }
+            bytes = w.write().expect("AprV2Writer must produce bytes");
+            let reader = AprV2Reader::from_bytes(&bytes).expect("varied stub parses");
+
+            let mut old = CrossEncoder::new(&config, 2, with_pooler);
+            old.load_from_reader(&reader, &config)
+                .expect("load into new");
+            let mut new = CrossEncoder::placeholder(&config, 2, with_pooler);
+            new.load_from_reader(&reader, &config)
+                .expect("load into placeholder");
+            assert_eq!(bits(&new.forward(&ids, &tt)), bits(&old.forward(&ids, &tt)));
+
+            let mut emb = BertEmbeddings::new(&config);
+            emb.load_from_reader(&reader, &config).expect("embeddings");
+            let hidden = emb.forward(&ids, &tt);
+            let mut old = BertEncoder::new(&config);
+            old.load_from_reader(&reader, &config)
+                .expect("load into new");
+            let mut new = BertEncoder::placeholder(&config);
+            new.load_from_reader(&reader, &config)
+                .expect("load into placeholder");
+            assert_eq!(
+                bits(&new.forward(&hidden, None)),
+                bits(&old.forward(&hidden, None))
+            );
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! Score fusion strategies for hybrid retrieval
 
+use crate::ranking::ScoreTable;
 use crate::ChunkId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -85,17 +86,17 @@ impl FusionStrategy {
         sparse: &[(ChunkId, f32)],
         k: f32,
     ) -> Vec<(ChunkId, f32)> {
-        let mut scores: HashMap<ChunkId, f32> = HashMap::new();
+        let mut scores = ScoreTable::default();
 
         for (rank, (id, _)) in dense.iter().enumerate() {
-            *scores.entry(*id).or_insert(0.0) += 1.0 / (k + rank as f32 + 1.0);
+            scores.add(*id, 1.0 / (k + rank as f32 + 1.0));
         }
 
         for (rank, (id, _)) in sparse.iter().enumerate() {
-            *scores.entry(*id).or_insert(0.0) += 1.0 / (k + rank as f32 + 1.0);
+            scores.add(*id, 1.0 / (k + rank as f32 + 1.0));
         }
 
-        Self::sort_by_score(scores)
+        scores.into_ranked()
     }
 
     /// Linear fusion with weighted scores
@@ -110,17 +111,17 @@ impl FusionStrategy {
         let dense_normalized = Self::min_max_normalize(dense);
         let sparse_normalized = Self::min_max_normalize(sparse);
 
-        let mut scores: HashMap<ChunkId, f32> = HashMap::new();
+        let mut scores = ScoreTable::default();
 
         for (id, score) in dense_normalized {
-            *scores.entry(id).or_insert(0.0) += dense_weight * score;
+            scores.add(id, dense_weight * score);
         }
 
         for (id, score) in sparse_normalized {
-            *scores.entry(id).or_insert(0.0) += sparse_weight * score;
+            scores.add(id, sparse_weight * score);
         }
 
-        Self::sort_by_score(scores)
+        scores.into_ranked()
     }
 
     /// Convex combination fusion
@@ -139,17 +140,17 @@ impl FusionStrategy {
         let dense_normalized = Self::z_score_normalize(dense);
         let sparse_normalized = Self::z_score_normalize(sparse);
 
-        let mut scores: HashMap<ChunkId, f32> = HashMap::new();
+        let mut scores = ScoreTable::default();
 
         for (id, score) in dense_normalized {
-            *scores.entry(id).or_insert(0.0) += score;
+            scores.add(id, score);
         }
 
         for (id, score) in sparse_normalized {
-            *scores.entry(id).or_insert(0.0) += score;
+            scores.add(id, score);
         }
 
-        Self::sort_by_score(scores)
+        scores.into_ranked()
     }
 
     /// Union fusion: combine all results, preferring higher-ranked source for ties
@@ -176,19 +177,22 @@ impl FusionStrategy {
         dense: &[(ChunkId, f32)],
         sparse: &[(ChunkId, f32)],
     ) -> Vec<(ChunkId, f32)> {
-        let dense_ids: HashMap<ChunkId, f32> = dense.iter().copied().collect();
+        let mut dense_ids: HashMap<ChunkId, f32> = dense.iter().copied().collect();
         let sparse_ids: HashMap<ChunkId, f32> = sparse.iter().copied().collect();
 
-        let mut scores: HashMap<ChunkId, f32> = HashMap::new();
+        let mut scores = ScoreTable::default();
 
-        for (id, dense_score) in &dense_ids {
-            if let Some(sparse_score) = sparse_ids.get(id) {
+        for (id, _) in dense {
+            // Taken out of the map, so that an id listed twice counts once
+            if let (Some(dense_score), Some(sparse_score)) =
+                (dense_ids.remove(id), sparse_ids.get(id))
+            {
                 // Average the scores
-                scores.insert(*id, (dense_score + sparse_score) / 2.0);
+                scores.add(*id, (dense_score + sparse_score) / 2.0);
             }
         }
 
-        Self::sort_by_score(scores)
+        scores.into_ranked()
     }
 
     /// Min-max normalization to [0, 1]
@@ -227,13 +231,6 @@ impl FusionStrategy {
         }
 
         results.iter().map(|(id, score)| (*id, (score - mean) / std_dev)).collect()
-    }
-
-    /// Sort results by score descending
-    fn sort_by_score(scores: HashMap<ChunkId, f32>) -> Vec<(ChunkId, f32)> {
-        let mut results: Vec<_> = scores.into_iter().collect();
-        results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        results
     }
 
     /// Fuse three result sets: dense, sparse, and multi-vector.
@@ -286,7 +283,7 @@ impl FusionStrategy {
         w_sparse: f32,
         w_multi: f32,
     ) -> Vec<(ChunkId, f32)> {
-        let mut scores: HashMap<ChunkId, f32> = HashMap::new();
+        let mut scores = ScoreTable::default();
 
         // Normalize and weight each source
         let dense_norm = Self::min_max_normalize(dense);
@@ -294,16 +291,16 @@ impl FusionStrategy {
         let multi_norm = Self::min_max_normalize(multivector);
 
         for (id, score) in dense_norm {
-            *scores.entry(id).or_insert(0.0) += w_dense * score;
+            scores.add(id, w_dense * score);
         }
         for (id, score) in sparse_norm {
-            *scores.entry(id).or_insert(0.0) += w_sparse * score;
+            scores.add(id, w_sparse * score);
         }
         for (id, score) in multi_norm {
-            *scores.entry(id).or_insert(0.0) += w_multi * score;
+            scores.add(id, w_multi * score);
         }
 
-        Self::sort_by_score(scores)
+        scores.into_ranked()
     }
 
     /// Create a three-way fusion strategy with the given weights.
@@ -322,6 +319,33 @@ mod tests {
 
     fn chunk_id(n: u128) -> ChunkId {
         ChunkId(uuid::Uuid::from_u128(n))
+    }
+
+    #[test]
+    fn equal_fused_scores_keep_the_input_order() {
+        let list = |from: u128, step: f32| -> Vec<(ChunkId, f32)> {
+            (0..40u8).map(|i| (chunk_id(from + u128::from(i)), 1.0 - step * f32::from(i))).collect()
+        };
+        // RRF: the chunk at a rank of the dense list ties with that of the sparse one
+        let (dense, sparse) = (list(100, 0.01), list(200, 0.01));
+        let fused = FusionStrategy::RRF { k: 60.0 }.fuse(&dense, &sparse);
+        let expected: Vec<ChunkId> =
+            dense.iter().zip(&sparse).flat_map(|(d, s)| [d.0, s.0]).collect();
+        assert_eq!(fused.iter().map(|r| r.0).collect::<Vec<_>>(), expected);
+
+        // Every score equal: dense first, then sparse
+        let (dense, sparse) = (list(100, 0.0), list(200, 0.0));
+        for strategy in [
+            FusionStrategy::Linear { dense_weight: 0.5 },
+            FusionStrategy::Convex { alpha: 0.5 },
+            FusionStrategy::DBSF,
+        ] {
+            let fused = strategy.fuse(&dense, &sparse);
+            let expected: Vec<ChunkId> = dense.iter().chain(&sparse).map(|r| r.0).collect();
+            assert_eq!(fused.iter().map(|r| r.0).collect::<Vec<_>>(), expected, "{strategy:?}");
+        }
+        let both = FusionStrategy::Intersection.fuse(&dense, &dense);
+        assert_eq!(both, dense);
     }
 
     // ============ FusionStrategy Default Tests ============

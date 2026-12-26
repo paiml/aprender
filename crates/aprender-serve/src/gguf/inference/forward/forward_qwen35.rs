@@ -259,32 +259,48 @@ pub fn delta_rule_recurrence_gqa(
     assert_eq!(output.len(), num_v_heads * head_v_dim);
 
     let scale = 1.0 / (head_k_dim as f32).sqrt();
+    let stride = head_v_dim * head_k_dim;
 
-    for h in 0..num_v_heads {
-        // ggml_repeat (tiled): value head h reads key/query head h % num_k_heads. The GGUF
-        // conversion already permuted the value heads into this order — see the doc comment.
-        let kh = h % num_k_heads;
-        let q_h = &q[kh * head_k_dim..(kh + 1) * head_k_dim];
-        let k_h = &k[kh * head_k_dim..(kh + 1) * head_k_dim];
-        let v_h = &v[h * head_v_dim..(h + 1) * head_v_dim];
-        let beta_val = beta[h];
-        let gate_val = gate[h];
-
-        let state_stride = head_v_dim * head_k_dim;
-        let state_offset = h * state_stride;
-        delta_rule_head(
-            q_h,
-            k_h,
-            v_h,
-            beta_val,
-            gate_val,
-            &mut state[state_offset..state_offset + state_stride],
-            &mut output[h * head_v_dim..(h + 1) * head_v_dim],
-            head_k_dim,
-            scale,
-        );
+    // A head writes only its own block of the state and of the output and reads no other head's,
+    // so the heads may run in any order (GDN-EQ-006 in contracts/gated-delta-net-v1.yaml).
+    // They all take the same time: one equal share for each thread.
+    use rayon::prelude::*;
+    let share = num_v_heads
+        .div_ceil(rayon::current_num_threads())
+        .max(MIN_STATE_PER_TASK.div_ceil(stride));
+    let run = |first: usize, state: &mut [f32], output: &mut [f32]| {
+        for (i, out_h) in output.chunks_exact_mut(head_v_dim).enumerate() {
+            let h = first + i;
+            // ggml_repeat (tiled): value head h reads key/query head h % num_k_heads. The GGUF
+            // conversion already permuted the value heads into this order — see the doc comment.
+            let kh = h % num_k_heads;
+            delta_rule_head(
+                &q[kh * head_k_dim..(kh + 1) * head_k_dim],
+                &k[kh * head_k_dim..(kh + 1) * head_k_dim],
+                &v[h * head_v_dim..(h + 1) * head_v_dim],
+                beta[h],
+                gate[h],
+                &mut state[i * stride..(i + 1) * stride],
+                out_h,
+                head_k_dim,
+                scale,
+            );
+        }
+    };
+    if share >= num_v_heads {
+        run(0, state, output);
+        return;
     }
+    state
+        .par_chunks_mut(share * stride)
+        .zip(output.par_chunks_mut(share * head_v_dim))
+        .enumerate()
+        .for_each(|(task, (state, output))| run(task * share, state, output));
 }
+
+/// State elements one thread takes at least in [`delta_rule_recurrence_gqa`]: two heads of the
+/// 128 x 128 state every Qwen3.5 size has. Less work than that does not repay waking a thread.
+const MIN_STATE_PER_TASK: usize = 2 * 128 * 128;
 
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "simd128")))]
 #[path = "gdn_wasm_simd.rs"]

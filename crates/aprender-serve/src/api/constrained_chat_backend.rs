@@ -236,7 +236,7 @@ fn constrained_prompt(
         ));
     }
     let ids = match route {
-        ConstrainedRoute::Qwen35(_) => mapped.model.encode(&text).unwrap_or_default(),
+        ConstrainedRoute::Qwen35(_) => mapped.encode(&text).unwrap_or_default(),
         _ => require_tokenizer(state)?.encode(&text),
     };
     if ids.is_empty() {

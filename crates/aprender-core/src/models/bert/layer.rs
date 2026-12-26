@@ -48,6 +48,22 @@ impl BertLayer {
         }
     }
 
+    /// Construct a layer whose linear projections hold no weights yet, for a loader
+    /// that sets all of them (`load_from_reader`). `new` would write zeros
+    /// only for them to be replaced. `forward` panics until the weights are set.
+    #[must_use]
+    pub fn placeholder(config: &BertConfig) -> Self {
+        let h = config.hidden_dim;
+        let intermediate = config.intermediate_dim;
+        Self {
+            attention: MultiHeadAttention::placeholder(h, config.num_heads),
+            attention_norm: LayerNorm::with_eps(&[h], config.layer_norm_eps),
+            intermediate: Linear::placeholder(h, intermediate),
+            output_dense: Linear::placeholder(intermediate, h),
+            output_norm: LayerNorm::with_eps(&[h], config.layer_norm_eps),
+        }
+    }
+
     /// Mutable access to the self-attention block (GH-326 weight loading).
     pub fn attention_mut(&mut self) -> &mut MultiHeadAttention {
         &mut self.attention

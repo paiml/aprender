@@ -87,6 +87,63 @@ fn repeat_interleave_heads(x: &[f32], head_dim: usize, ratio: usize) -> Vec<f32>
     out
 }
 
+/// The heads run on several threads. The reference is one head after the other, last head first,
+/// on the shape of the 35B (32 value heads over 16 key heads, 128 x 128 state) and on one with a
+/// head left over for every split; state and output must have the same bits.
+#[test]
+fn qwen35_value_heads_may_run_in_any_order() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("pool");
+    for (nk, nv, dk, dv) in [
+        (16usize, 32usize, 128usize, 128usize),
+        (13, 13, 96, 128),
+        (1, 3, 4, 6),
+    ] {
+        let mut rng = Lcg::new(nv as u64);
+        let (q, k, v) = (rng.vec(nk * dk), rng.vec(nk * dk), rng.vec(nv * dv));
+        let (beta, gate) = (rng.vec(nv), rng.vec(nv));
+        let mut want_state = rng.vec(nv * dv * dk);
+        let mut got_state = want_state.clone();
+        let (mut want, mut got) = (vec![0.0f32; nv * dv], vec![9.0f32; nv * dv]);
+        for _step in 0..2 {
+            for h in (0..nv).rev() {
+                let kh = h % nk * dk;
+                super::delta_rule_head(
+                    &q[kh..kh + dk],
+                    &k[kh..kh + dk],
+                    &v[h * dv..(h + 1) * dv],
+                    beta[h],
+                    gate[h],
+                    &mut want_state[h * dv * dk..(h + 1) * dv * dk],
+                    &mut want[h * dv..(h + 1) * dv],
+                    dk,
+                    1.0 / (dk as f32).sqrt(),
+                );
+            }
+            pool.install(|| {
+                delta_rule_recurrence_gqa(
+                    &q,
+                    &k,
+                    &v,
+                    &beta,
+                    &gate,
+                    &mut got_state,
+                    &mut got,
+                    nk,
+                    dk,
+                    nv,
+                    dv,
+                );
+            });
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&got), bits(&want), "output, {nv} heads");
+            assert_eq!(bits(&got_state), bits(&want_state), "state, {nv} heads");
+        }
+    }
+}
+
 /// GQA in the recurrence: with `num_k_heads = 2`, `num_v_heads = 4`, `D = 8`, the
 /// generalised recurrence must equal the `num_k_heads == num_v_heads` code path
 /// fed TILED q and k (`ggml_repeat`, `h % num_k_heads` — see the module header

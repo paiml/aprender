@@ -14,11 +14,11 @@
 
 use crate::error::CliError;
 use crate::output;
-use aprender::bundle::MappedFile;
+use aprender::bundle::FileBytes;
 use aprender::format::gguf::GgufReader;
 #[cfg(test)]
 use aprender::format::v2::TensorDType;
-use aprender::format::v2::{AprV2Reader, TensorIndexEntry};
+use aprender::format::v2::{AprV2ReaderRef, TensorIndexEntry};
 // issue #2231: `get_tensor_as_f32` is the re-attached `AprV2DequantExt` method.
 use aprender::format::AprV2DequantExt;
 use colored::Colorize;
@@ -138,33 +138,6 @@ pub(crate) fn detected_format_of(bytes: &[u8]) -> &'static str {
     detect_format(bytes).map_or("model", format_display_name)
 }
 
-/// The contents of a model file. Mapped where the file allows it, so looking at one
-/// tensor of a large model does not copy all of it; read to the heap otherwise (a pipe).
-enum FileBytes {
-    Mapped(MappedFile),
-    Heap(Vec<u8>),
-}
-
-impl FileBytes {
-    fn open(path: &Path) -> std::io::Result<Self> {
-        match MappedFile::open(path) {
-            Ok(map) => Ok(Self::Mapped(map)),
-            Err(_) => std::fs::read(path).map(Self::Heap),
-        }
-    }
-}
-
-impl std::ops::Deref for FileBytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        match self {
-            Self::Mapped(map) => map.as_slice(),
-            Self::Heap(bytes) => bytes,
-        }
-    }
-}
-
 // ============================================================================
 // Main entry point
 // ============================================================================
@@ -211,7 +184,7 @@ pub(crate) fn run(opts: &HexOptions) -> Result<(), CliError> {
 
     // Format-specific modes
     match format {
-        FileFormat::Apr => run_apr(opts),
+        FileFormat::Apr => run_apr(opts, &bytes),
         FileFormat::Gguf => run_gguf(opts, &bytes),
         FileFormat::SafeTensors => run_safetensors(opts, &bytes),
     }
@@ -221,11 +194,8 @@ pub(crate) fn run(opts: &HexOptions) -> Result<(), CliError> {
 // APR mode (v2 only — v1 removed)
 // ============================================================================
 
-fn run_apr(opts: &HexOptions) -> Result<(), CliError> {
-    let data = std::fs::read(&opts.file)
-        .map_err(|e| CliError::InvalidFormat(format!("Failed to read file: {e}")))?;
-
-    let reader = AprV2Reader::from_bytes(&data)
+fn run_apr(opts: &HexOptions, bytes: &[u8]) -> Result<(), CliError> {
+    let reader = AprV2ReaderRef::from_bytes(bytes)
         .map_err(|e| CliError::InvalidFormat(format!("Failed to read APR: {e}")))?;
 
     let tensor_names = reader.tensor_names();
@@ -279,7 +249,7 @@ fn run_apr(opts: &HexOptions) -> Result<(), CliError> {
 ///
 /// GH-654: Decode tensor bytes as f32 values (not just raw hex) when the tensor
 /// can be decoded to f32. Falls back to raw hex for non-decodable dtypes.
-fn print_apr_hex_dump(reader: &AprV2Reader, names: &[&str], limit: usize, show_stats: bool) {
+fn print_apr_hex_dump(reader: &AprV2ReaderRef<'_>, names: &[&str], limit: usize, show_stats: bool) {
     for name in names {
         if let Some(entry) = reader.get_tensor(name) {
             print_tensor_header_v2(entry);
@@ -319,7 +289,10 @@ fn print_empty_filter(json: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn print_apr_distributions_v2(reader: &AprV2Reader, filtered: &[&str]) -> Result<(), CliError> {
+fn print_apr_distributions_v2(
+    reader: &AprV2ReaderRef<'_>,
+    filtered: &[&str],
+) -> Result<(), CliError> {
     for name in filtered {
         if let Some(data) = reader.get_tensor_as_f32(name) {
             println!("{}: {}", "Distribution".bold(), name.cyan());

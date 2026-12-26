@@ -502,7 +502,14 @@ pub fn dequantize_q5_0(data: &[u8]) -> Result<Vec<f32>> {
 pub(crate) fn q5_0_block(block: &[u8; 22], out: &mut [f32; BLOCK_SIZE]) {
     let [d0, d1, h0, h1, h2, h3, nibbles @ ..] = block;
     let d = f16_to_f32(u16::from_le_bytes([*d0, *d1]));
-    let codes = q5_codes([*h0, *h1, *h2, *h3], nibbles);
+    let high = [*h0, *h1, *h2, *h3];
+    #[cfg(target_arch = "x86_64")]
+    if crate::isa::cpu_feature!("avx2") {
+        // SAFETY: AVX2 verified by runtime feature detection.
+        unsafe { q5_0_values_avx2(d, high, nibbles, out) };
+        return;
+    }
+    let codes = q5_codes(high, nibbles);
     for (o, q) in out.iter_mut().zip(codes) {
         *o = d * f32::from(i16::from(q) - 16);
     }
@@ -553,11 +560,114 @@ pub(crate) fn q5_1_block(block: &[u8; 24], out: &mut [f32; BLOCK_SIZE]) {
     let [d0, d1, m0, m1, h0, h1, h2, h3, nibbles @ ..] = block;
     let d = f16_to_f32(u16::from_le_bytes([*d0, *d1]));
     let min = f16_to_f32(u16::from_le_bytes([*m0, *m1]));
-    let codes = q5_codes([*h0, *h1, *h2, *h3], nibbles);
+    let high = [*h0, *h1, *h2, *h3];
+    #[cfg(target_arch = "x86_64")]
+    if crate::isa::cpu_feature!("avx2") {
+        // SAFETY: AVX2 verified by runtime feature detection.
+        unsafe { q5_1_values_avx2(d, min, high, nibbles, out) };
+        return;
+    }
+    let codes = q5_codes(high, nibbles);
     for (o, q) in out.iter_mut().zip(codes) {
         *o = d * f32::from(q) + min;
     }
 }
+
+/// [`q5_codes`] in one vector, one byte per code.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support.
+unsafe fn q5_codes_avx2(high: [u8; 4], nibbles: &[u8; 16]) -> std::arch::x86_64::__m256i {
+    use std::arch::x86_64::*;
+    let pairs = _mm_loadu_si128(nibbles.as_ptr().cast());
+    let four_bits = _mm_set1_epi8(0x0F);
+    let first = _mm_and_si128(pairs, four_bits);
+    let second = _mm_and_si128(_mm_srli_epi16::<4>(pairs), four_bits);
+    // Byte k holds `high[k / 8]`; keep its bit k % 8.
+    let high = _mm256_shuffle_epi8(
+        _mm256_set1_epi32(i32::from_le_bytes(high)),
+        _mm256_setr_epi64x(
+            0,
+            0x0101_0101_0101_0101,
+            0x0202_0202_0202_0202,
+            0x0303_0303_0303_0303,
+        ),
+    );
+    let bit = _mm256_set1_epi64x(i64::from_le_bytes([1, 2, 4, 8, 16, 32, 64, 128]));
+    let set = _mm256_cmpeq_epi8(_mm256_and_si256(high, bit), bit);
+    _mm256_or_si256(
+        _mm256_set_m128i(second, first),
+        _mm256_and_si256(set, _mm256_set1_epi8(0x10)),
+    )
+}
+
+/// The eight signed bytes of `q` from byte `8 * g` on, as f32.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support.
+unsafe fn eight_i8_to_f32_avx2(
+    q: std::arch::x86_64::__m256i,
+    g: usize,
+) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+    let half = if g < 2 {
+        _mm256_castsi256_si128(q)
+    } else {
+        _mm256_extracti128_si256::<1>(q)
+    };
+    let eight = if g % 2 == 0 {
+        half
+    } else {
+        _mm_srli_si128::<8>(half)
+    };
+    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(eight))
+}
+
+/// `d * (code - 16)` for each code: the values of the scalar loop in [`q5_0_block`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support.
+unsafe fn q5_0_values_avx2(d: f32, high: [u8; 4], nibbles: &[u8; 16], out: &mut [f32; BLOCK_SIZE]) {
+    use std::arch::x86_64::*;
+    let q = _mm256_sub_epi8(q5_codes_avx2(high, nibbles), _mm256_set1_epi8(16));
+    let d = _mm256_set1_ps(d);
+    for (g, eight) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let values = _mm256_mul_ps(d, eight_i8_to_f32_avx2(q, g));
+        _mm256_storeu_ps(eight.as_mut_ptr(), values);
+    }
+}
+
+/// `d * code + min` for each code, rounded twice like the scalar loop in [`q5_1_block`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support.
+unsafe fn q5_1_values_avx2(
+    d: f32,
+    min: f32,
+    high: [u8; 4],
+    nibbles: &[u8; 16],
+    out: &mut [f32; BLOCK_SIZE],
+) {
+    use std::arch::x86_64::*;
+    let q = q5_codes_avx2(high, nibbles);
+    let (d, min) = (_mm256_set1_ps(d), _mm256_set1_ps(min));
+    for (g, eight) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let values = _mm256_add_ps(_mm256_mul_ps(d, eight_i8_to_f32_avx2(q, g)), min);
+        _mm256_storeu_ps(eight.as_mut_ptr(), values);
+    }
+}
+
+#[cfg(test)]
+#[path = "dequant_q5_tests.rs"]
+mod q5_tests;
 
 /// Decode every whole `B`-byte block of `data`, `N` values each, in order.
 fn dequantize_blocks<const B: usize, const N: usize>(

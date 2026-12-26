@@ -18,11 +18,15 @@ pub use trueno_quant::F16_MIN_NORMAL;
 // Internal imports - use trueno_quant as the canonical implementation
 // Re-exported as pub(crate) so tests can access them
 // Note: Only import functions actually used in this module
-pub(crate) use trueno_quant::{dequantize_q4_k_to_f32, quantize_q4_k, quantize_q4_k_matrix};
+#[cfg(test)]
+pub(crate) use trueno_quant::dequantize_q4_k_to_f32;
+pub(crate) use trueno_quant::{quantize_q4_k, quantize_q4_k_matrix};
+
+use crate::format::gguf::dequant::dequantize_q4_k_matrix;
 
 use crate::format::gguf::{
-    load_gguf_raw, load_gguf_tokenizer_and_config, GgufModelConfig, GgufRawTensor, GgufReader,
-    GgufTokenizer, MappedGguf,
+    load_gguf_raw, load_gguf_tokenizer_and_config, GgufModelConfig, GgufReader, GgufTokenizer,
+    MappedGguf,
 };
 use crate::format::v2::{AprV2Metadata, AprV2Writer, QuantizationMetadata};
 use crate::format::Compression;
@@ -210,14 +214,7 @@ fn try_gguf_q4k_passthrough(
     eprintln!("[GH-181] Detected Q4K source, using raw byte pass-through");
 
     // Map tensor names to APR canonical format (GH-190 fix: bare names)
-    let mapped_tensors: BTreeMap<String, GgufRawTensor> = raw_result
-        .tensors
-        .into_iter()
-        .map(|(name, tensor)| {
-            let mapped_name = Architecture::Qwen2.map_name(&name);
-            (mapped_name, tensor)
-        })
-        .collect();
+    let mapped_tensors = map_tensor_names(raw_result.tensors, Architecture::Qwen2);
 
     let original_size: usize = mapped_tensors.values().map(|t| t.data.len()).sum();
     let original_count = mapped_tensors.len();
@@ -276,7 +273,7 @@ fn apply_gguf_name_mapping(
         "[PMAT-205] Mapping {} GGUF tensor names to APR canonical format...",
         tensors.len()
     );
-    let mapped = map_tensor_names(&tensors, Architecture::Qwen2);
+    let mapped = map_tensor_names(tensors, Architecture::Qwen2);
     for (i, name) in mapped.keys().take(5).enumerate() {
         eprintln!("[PMAT-205]   {}: {}", i, name);
     }

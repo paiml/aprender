@@ -147,8 +147,8 @@ impl DuplicationRule {
     /// # Returns
     /// MinHash signature with `num_permutations` values
     fn compute_minhash(&self, fragment: &CodeFragment) -> MinHashSignature {
-        // Tokenize: extract words and n-grams
-        let tokens = self.tokenize(&fragment.content);
+        // Tokenize: extract words and n-grams. A repeated token changes no minimum.
+        let tokens: HashSet<String> = self.tokenize(&fragment.content).into_iter().collect();
 
         // Compute MinHash using multiple hash functions
         let mut signature = vec![u64::MAX; self.num_permutations];
@@ -164,6 +164,24 @@ impl DuplicationRule {
         }
 
         MinHashSignature { values: signature }
+    }
+
+    /// Compute the signatures of all fragments, in their order, on all cores.
+    fn compute_signatures(&self, fragments: &[CodeFragment]) -> Vec<MinHashSignature> {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut signatures: Vec<MinHashSignature> = Vec::new();
+        signatures.resize_with(fragments.len(), || MinHashSignature { values: Vec::new() });
+        let chunk = fragments.len().div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            for (from, into) in fragments.chunks(chunk).zip(signatures.chunks_mut(chunk)) {
+                scope.spawn(move || {
+                    for (fragment, signature) in from.iter().zip(into) {
+                        *signature = self.compute_minhash(fragment);
+                    }
+                });
+            }
+        });
+        signatures
     }
 
     /// Tokenize code into n-grams for MinHash computation.
@@ -248,9 +266,7 @@ impl DuplicationRule {
             return Vec::new();
         }
 
-        // Compute signatures for all fragments
-        let signatures: Vec<MinHashSignature> =
-            fragments.iter().map(|f| self.compute_minhash(f)).collect();
+        let signatures = self.compute_signatures(fragments);
 
         // Use LSH to find candidate pairs
         let mut similar_pairs: Vec<(usize, usize, f64)> = Vec::new();
@@ -370,16 +386,21 @@ impl DuplicationRule {
         clusters
     }
 
+    /// Check if a path matches an exclude pattern. They all end in `/**`, so when a
+    /// directory matches, everything below it does.
+    fn is_excluded(&self, path: &Path) -> bool {
+        let path_str = path.to_string_lossy();
+        self.exclude_patterns.iter().any(|pattern| glob_match(pattern, &path_str))
+    }
+
     /// Check if a file matches include/exclude patterns
     fn should_include(&self, path: &Path) -> bool {
-        let path_str = path.to_string_lossy();
-
         // Check exclude patterns first
-        for pattern in &self.exclude_patterns {
-            if glob_match(pattern, &path_str) {
-                return false;
-            }
+        if self.is_excluded(path) {
+            return false;
         }
+
+        let path_str = path.to_string_lossy();
 
         // Check include patterns
         for pattern in &self.include_patterns {
@@ -509,7 +530,10 @@ impl StackComplianceRule for DuplicationRule {
         // Collect all source files
         let mut fragments = Vec::new();
 
-        for entry in walkdir::WalkDir::new(project_path).into_iter().filter_map(|e| e.ok()) {
+        let files = walkdir::WalkDir::new(project_path).into_iter();
+        // Do not read the directories whose files are all excluded, such as target/.
+        let files = files.filter_entry(|e| !(e.file_type().is_dir() && self.is_excluded(e.path())));
+        for entry in files.filter_map(|e| e.ok()) {
             let path = entry.path();
             if path.is_file() && self.should_include(path) {
                 match self.extract_fragments(path) {

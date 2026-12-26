@@ -255,18 +255,20 @@ fn gguf_shape_for_verbatim(
 /// back verbatim. `Ok(None)` when it does not, so the caller falls through.
 fn try_gguf_kv_verbatim_export(input: &Path, output: &Path) -> Result<Option<ExportReport>> {
     use crate::format::gguf::{export_tensors_to_gguf, GgufTensor};
-    use crate::format::v2::AprV2Reader;
+    use crate::format::v2::AprV2ReaderRef;
 
-    let data = fs::read(input).map_err(|e| AprenderError::FormatError {
+    // Every tensor kept below is a copy, so the output may be the input file.
+    let data = crate::bundle::FileBytes::open(input).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to read APR file: {e}"),
     })?;
-    let Ok(reader) = AprV2Reader::from_bytes(&data) else {
+    let Ok(reader) = AprV2ReaderRef::from_bytes(&data) else {
         return Ok(None);
     };
     let Some(metadata) = gguf_kv_from_custom(&reader.metadata().custom) else {
         return Ok(None);
     };
     let metadata = metadata?;
+    super::check_apr_tensor_sizes(&reader)?;
 
     let layout = crate::format::layout_contract::contract();
     let mut tensors = Vec::new();
@@ -276,6 +278,10 @@ fn try_gguf_kv_verbatim_export(input: &Path, output: &Path) -> Result<Option<Exp
             .ok_or_else(|| AprenderError::FormatError {
                 message: format!("Tensor '{name}' missing from index"),
             })?;
+        // A GGUF without an output matrix is tied: the reader takes the embedding.
+        if crate::format::dequant_ext::tied_placeholder_source(&reader, entry).is_some() {
+            continue;
+        }
         let bytes = reader
             .get_tensor_data(name)
             .ok_or_else(|| AprenderError::FormatError {
@@ -479,6 +485,9 @@ mod gguf_kv_passthrough_tests {
             got, want,
             "names, shapes, dtypes and bytes as in the source"
         );
+
+        try_gguf_kv_verbatim_export(&apr, &apr).expect("export over the mapped input");
+        assert_eq!(fs::read(&apr).expect("read"), fs::read(&out).expect("read"));
     }
 
     #[test]

@@ -13,6 +13,8 @@
 //! and is refused unless the caller passes `allow_lossy = true`.
 
 use std::fmt;
+use std::num::NonZeroUsize;
+use std::thread::available_parallelism;
 
 use crate::fasta::FastaRecord;
 use crate::{bed, bgzf, fasta, fasta_index, fastq, gff, gzi, kmer, sam, vcf};
@@ -177,11 +179,13 @@ fn inspect_gff3(input: &[u8]) -> Result<(usize, String), CliOpError> {
 }
 
 fn inspect_bgzf(input: &[u8]) -> Result<(usize, String), CliOpError> {
-    let (payload, blocks) =
-        bgzf::decompress_with_blocks(input).map_err(|e| unusable("BIO_ERR_BGZF", e))?;
+    let threads = available_parallelism().unwrap_or(NonZeroUsize::MIN);
+    let blocks =
+        bgzf::block_spans_threads(input, threads).map_err(|e| unusable("BIO_ERR_BGZF", e))?;
     // The trailing EOF block carries no payload; count data blocks only.
     let data_blocks = blocks.iter().filter(|b| b.uncompressed_len > 0).count();
-    Ok((data_blocks, format!("uncompressed_bytes={}", payload.len())))
+    let bytes: usize = blocks.iter().map(|b| b.uncompressed_len).sum();
+    Ok((data_blocks, format!("uncompressed_bytes={bytes}")))
 }
 
 /// Parse `input` as `format` and report how many records it holds.
@@ -551,6 +555,26 @@ mod tests {
         let s = inspect(BioFormat::Bgzf, &bytes).expect("valid bgzf");
         assert_eq!(s.record_count, 1);
         assert_eq!(s.detail, "uncompressed_bytes=8");
+    }
+
+    #[test]
+    fn inspect_bgzf_agrees_with_the_decompressed_file() {
+        let payload: Vec<u8> = (0..500_000u32)
+            .map(|i| (i.wrapping_mul(i) >> 9) as u8)
+            .collect();
+        let mut bytes = bgzf::compress_deflate(&payload);
+        let (_, blocks) = bgzf::decompress_with_blocks(&bytes).expect("valid bgzf");
+        let s = inspect(BioFormat::Bgzf, &bytes).expect("valid bgzf");
+        assert_eq!(s.record_count, blocks.len() - 1);
+        assert_eq!(s.detail, format!("uncompressed_bytes={}", payload.len()));
+
+        // The first of two bad blocks is named, by its offset
+        for block in [2, 5] {
+            bytes[blocks[block].coffset - 8] ^= 1;
+        }
+        let expected = bgzf::decompress(&bytes).expect_err("bad CRC").to_string();
+        let err = inspect(BioFormat::Bgzf, &bytes).expect_err("bad CRC");
+        assert_eq!((err.code, err.message), ("BIO_ERR_BGZF", expected));
     }
 
     #[test]

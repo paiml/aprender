@@ -2,6 +2,14 @@
 
 use crate::Tensor;
 
+/// Sum of the squares of a parameter's gradient, 0 without one. Reads the gradient in
+/// place: `Tensor::grad` would copy it.
+fn grad_norm_sq(param: &Tensor) -> f32 {
+    let cell = param.grad_cell();
+    let grad = cell.borrow();
+    grad.as_ref().map_or(0.0, |g| g.iter().map(|&x| x * x).sum())
+}
+
 /// Clip gradients by global norm
 ///
 /// Computes the global norm of all gradients and scales them down if the norm
@@ -25,11 +33,7 @@ pub fn clip_grad_norm(params: &mut [Tensor], max_norm: f32) -> f32 {
     let mut total_norm_sq = 0.0;
 
     for param in params.iter() {
-        if let Some(grad) = param.grad() {
-            // Compute squared norm of this gradient
-            let grad_norm_sq: f32 = grad.iter().map(|&g| g * g).sum();
-            total_norm_sq += grad_norm_sq;
-        }
+        total_norm_sq += grad_norm_sq(param);
     }
 
     let global_norm = total_norm_sq.sqrt();
@@ -38,12 +42,8 @@ pub fn clip_grad_norm(params: &mut [Tensor], max_norm: f32) -> f32 {
     if global_norm > max_norm {
         let clip_coef = max_norm / global_norm;
 
-        // Scale all gradients
-        for param in params.iter_mut() {
-            if let Some(grad) = param.grad() {
-                let clipped_grad = grad * clip_coef;
-                param.set_grad(clipped_grad);
-            }
+        for param in params.iter() {
+            param.scale_grad(clip_coef);
         }
     }
 
@@ -67,10 +67,7 @@ pub fn clip_grad_norm_refs(params: &mut [&mut Tensor], max_norm: f32) -> f32 {
     let mut total_norm_sq = 0.0;
 
     for param in params.iter() {
-        if let Some(grad) = param.grad() {
-            let grad_norm_sq: f32 = grad.iter().map(|&g| g * g).sum();
-            total_norm_sq += grad_norm_sq;
-        }
+        total_norm_sq += grad_norm_sq(param);
     }
 
     let global_norm = total_norm_sq.sqrt();
@@ -79,15 +76,99 @@ pub fn clip_grad_norm_refs(params: &mut [&mut Tensor], max_norm: f32) -> f32 {
     if global_norm > max_norm {
         let clip_coef = max_norm / global_norm;
 
-        for param in params.iter_mut() {
-            if let Some(grad) = param.grad() {
-                let clipped_grad = grad * clip_coef;
-                param.set_grad(clipped_grad);
-            }
+        for param in params.iter() {
+            param.scale_grad(clip_coef);
         }
     }
 
     global_norm
+}
+
+/// FND-20261224-gradient-clones-in-clip-adamw-accumulate: clipping reads and scales the
+/// gradients in place. Norm and gradients must keep the bits of the copying version,
+/// kept here verbatim, clipped or not.
+#[cfg(test)]
+mod tests_grad_in_place {
+    use super::*;
+
+    fn old_clip_grad_norm_refs(params: &mut [&mut Tensor], max_norm: f32) -> f32 {
+        let mut total_norm_sq = 0.0;
+        for param in params.iter() {
+            if let Some(grad) = param.grad() {
+                let grad_norm_sq: f32 = grad.iter().map(|&g| g * g).sum();
+                total_norm_sq += grad_norm_sq;
+            }
+        }
+        let global_norm = total_norm_sq.sqrt();
+        if global_norm > max_norm {
+            let clip_coef = max_norm / global_norm;
+            for param in params.iter_mut() {
+                if let Some(grad) = param.grad() {
+                    let clipped_grad = grad * clip_coef;
+                    param.set_grad(clipped_grad);
+                }
+            }
+        }
+        global_norm
+    }
+
+    fn params() -> Vec<Tensor> {
+        (0..6)
+            .map(|p| {
+                let n = 1 + p * 7;
+                let t = Tensor::from_vec(vec![0.0; n], true);
+                if p != 3 {
+                    let g: Vec<f32> = (0..n).map(|i| ((i * 5 + p) as f32 * 0.71).sin()).collect();
+                    t.set_grad(ndarray::Array1::from(g));
+                }
+                t
+            })
+            .collect()
+    }
+
+    fn grad_bits(params: &[Tensor]) -> Vec<Option<Vec<u32>>> {
+        params.iter().map(|t| t.grad().map(|g| g.iter().map(|x| x.to_bits()).collect())).collect()
+    }
+
+    #[test]
+    fn clipping_matches_the_copying_version_bit_for_bit() {
+        for max_norm in [0.01f32, 0.5, 1.7, 1e6] {
+            let mut new = params();
+            let mut old = params();
+            let mut new_refs: Vec<&mut Tensor> = new.iter_mut().collect();
+            let mut old_refs: Vec<&mut Tensor> = old.iter_mut().collect();
+            let a = clip_grad_norm_refs(&mut new_refs, max_norm);
+            let b = old_clip_grad_norm_refs(&mut old_refs, max_norm);
+            assert_eq!(a.to_bits(), b.to_bits(), "max_norm {max_norm}");
+            assert_eq!(grad_bits(&new), grad_bits(&old), "max_norm {max_norm}");
+
+            let mut owned = params();
+            let c = clip_grad_norm(&mut owned, max_norm);
+            assert_eq!(c.to_bits(), b.to_bits(), "max_norm {max_norm}");
+            assert_eq!(grad_bits(&owned), grad_bits(&old), "max_norm {max_norm}");
+        }
+    }
+
+    #[test]
+    fn accumulate_grad_matches_the_allocating_sum_bit_for_bit() {
+        let t = Tensor::from_vec(vec![0.0; 5], true);
+        let mut want = ndarray::Array1::from(vec![0.1f32, -2.0, 3.3, 1e-7, 7.0]);
+        t.accumulate_grad(want.clone());
+        for k in 0..4 {
+            let g = ndarray::Array1::from_iter((0..5).map(|i| ((i + k) as f32 * 0.9).cos()));
+            want = &want + &g;
+            t.accumulate_grad(g);
+        }
+        let got = t.grad().expect("accumulated");
+        let got_bits: Vec<u32> = got.iter().map(|x| x.to_bits()).collect();
+        let want_bits: Vec<u32> = want.iter().map(|x| x.to_bits()).collect();
+        assert_eq!(got_bits, want_bits);
+        // A one-element gradient broadcast onto a longer one keeps the old result.
+        let s = Tensor::from_vec(vec![0.0; 3], true);
+        s.accumulate_grad(ndarray::Array1::from(vec![1.0f32]));
+        s.accumulate_grad(ndarray::Array1::from(vec![1.0f32, 2.0, 3.0]));
+        assert_eq!(s.grad().expect("sum").to_vec(), vec![2.0f32, 3.0, 4.0]);
+    }
 }
 
 #[cfg(test)]

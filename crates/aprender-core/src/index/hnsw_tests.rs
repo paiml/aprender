@@ -289,3 +289,55 @@ fn test_search_single_item_k_greater_than_one() {
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].0, "only");
 }
+
+/// The distance as it was, with one pass for each of its three sums.
+fn distance_in_three_passes(a: &[f64], b: &[f64]) -> f64 {
+    let dot: f64 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+    let norm_a: f64 = a.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let norm_b: f64 = b.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm_a == 0.0 || norm_b == 0.0 {
+        return f64::INFINITY;
+    }
+    1.0 - (dot / (norm_a * norm_b)).clamp(-1.0, 1.0)
+}
+
+#[test]
+fn distance_in_one_pass_has_the_bits_of_three_passes() {
+    let odd = [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        0.0,
+        -0.0,
+        5e-324,
+        1e200,
+        -1e-200,
+    ];
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    for round in 0..4000 {
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let len = (next() % 40) as usize;
+        let mut vector = || -> Vec<f64> {
+            (0..len)
+                .map(|_| match (round % 3, next()) {
+                    (0, r) => (r >> 32) as f64 / 1.0e9 - 2.0,
+                    (1, r) => odd[r as usize % odd.len()],
+                    // Zeros of both signs and a rare number.
+                    (_, r) => [0.0, -0.0, 0.0, -0.0, 1.5][r as usize % 5],
+                })
+                .collect()
+        };
+        let (a, b) = (vector(), vector());
+        let want = distance_in_three_passes(&a, &b);
+        let got = HNSWIndex::distance(&Vector::from_slice(&a), &Vector::from_slice(&b));
+        assert!(
+            got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+            "{a:?} {b:?}: {got} instead of {want}"
+        );
+    }
+}

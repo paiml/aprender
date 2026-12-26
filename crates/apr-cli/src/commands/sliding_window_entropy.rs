@@ -337,7 +337,7 @@ pub(crate) fn parse_hex_offset(s: &str) -> Result<usize, String> {
 #[allow(clippy::unnecessary_wraps)]
 #[allow(clippy::disallowed_methods)]
 fn list_tensors_v2(
-    reader: &AprV2Reader,
+    reader: &AprV2ReaderRef<'_>,
     filtered: &[&str],
     json_output: bool,
 ) -> Result<(), CliError> {

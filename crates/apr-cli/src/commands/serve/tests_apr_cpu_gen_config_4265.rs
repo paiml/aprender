@@ -17,7 +17,7 @@ fn state_with(
         architecture: "test".to_string(),
         is_transformer: false,
         tokenizer,
-        embedded_tokenizer: embedded,
+        embedded_tokenizer: embedded.map(|bpe| Arc::new(EmbeddedTokenizer::new(bpe))),
         model_name: "apr".to_string(),
         demo_scripted_tokens: None,
         stop_tokens,
@@ -31,7 +31,7 @@ fn tokenizer_json(eos: u32) -> SafeTensorsTokenizerInfo {
             realizar::tokenizer::BPETokenizer::new(vec!["<unk>".to_string()], vec![], "<unk>")
                 .expect("tiny tokenizer"),
         ),
-        vocab: vec![],
+        vocab: Arc::from([]),
         bos_token_id: None,
         eos_token_id: Some(eos),
     }
@@ -138,8 +138,67 @@ fn stop_set_holds_sibling_tokenizer_json_turn_end_by_vocab_index() {
 fn a_request_reads_the_stop_set_derived_at_load() {
     let mut s = state_with(None, Some(2));
     if let Some(tok) = s.tokenizer.as_mut() {
-        tok.vocab = vec!["<|im_end|>".to_string()];
+        tok.vocab = Arc::from(["<|im_end|>".to_string()]);
         tok.eos_token_id = Some(7);
     }
     assert_eq!(apr_cpu_stop_tokens(&s), vec![2]);
+}
+
+/// Each request clones the state, once under the lock that all requests share. The clone
+/// must point at the same tables, not hold its own copy of every token and merge rule.
+#[test]
+fn a_cloned_state_shares_the_tokenizer_tables() {
+    let mut s = state_with(Some(embedded(Some(1), &[("<|im_end|>", 1)])), None);
+    let mut sibling = tokenizer_json(2);
+    sibling.vocab = Arc::from(["a".to_string(), "b".to_string()]);
+    s.tokenizer = Some(sibling);
+    let request = s.clone();
+
+    let tables = |s: &AprServerState| {
+        let embedded = s.embedded_tokenizer.as_ref().expect("embedded");
+        let sibling = s.tokenizer.as_ref().expect("sibling");
+        (
+            std::ptr::from_ref::<realizar::apr::BpeTokenizer>(embedded),
+            sibling.vocab.as_ptr(),
+            Arc::as_ptr(&sibling.tokenizer),
+        )
+    };
+    assert_eq!(tables(&s), tables(&request));
+}
+
+/// The logprobs endpoint reads the embedded vocabulary through a second tokenizer type. It
+/// is built once per model, whichever clone of the state asks first, and is the one a fresh
+/// build gives.
+#[test]
+fn falsify_ptc_003_the_logprobs_tokenizer_is_built_once_and_equals_a_fresh_one() {
+    let words = ["<unk>", "a", "\u{120}b", "\u{c3}\u{a9}"];
+    let ids: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
+    let mut bpe = embedded(None, &[]);
+    bpe.id_to_token.clone_from(&ids);
+    let s = state_with(Some(bpe), None);
+    let request = s.clone();
+
+    let of = |s: &AprServerState| {
+        let embedded = s.embedded_tokenizer.as_ref().expect("embedded");
+        embedded.logprobs_tokenizer().expect("builds")
+    };
+    assert!(Arc::ptr_eq(&of(&request), &of(&s)));
+
+    let fresh = realizar::tokenizer::BPETokenizer::new(ids, vec![], "<unk>").expect("builds");
+    for tokens in [&[0u32][..], &[1], &[2], &[3], &[1, 2, 3, 1]] {
+        assert_eq!(
+            of(&s).decode(tokens).expect("decodes"),
+            fresh.decode(tokens).expect("decodes")
+        );
+    }
+
+    // A vocabulary the type refuses stays refused, with the same words.
+    let empty = state_with(Some(embedded(None, &[])), None);
+    let refused = realizar::tokenizer::BPETokenizer::new(vec![], vec![], "<unk>");
+    let again = |s: &AprServerState| {
+        let embedded = s.embedded_tokenizer.as_ref().expect("embedded");
+        embedded.logprobs_tokenizer().err()
+    };
+    assert_eq!(again(&empty), refused.err().map(|e| e.to_string()));
+    assert_eq!(again(&empty.clone()), again(&empty));
 }

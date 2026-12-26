@@ -84,3 +84,7 @@ mod tests_incoming_csr;
 #[cfg(test)]
 #[path = "tests_louvain_reference.rs"]
 mod tests_louvain_reference;
+
+#[cfg(test)]
+#[path = "tests_clustering_reference.rs"]
+mod tests_clustering_reference;

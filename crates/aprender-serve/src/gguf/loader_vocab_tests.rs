@@ -133,6 +133,113 @@ mod tests {
         ids
     }
 
+    /// `GGUFModel::encode` as it was: every table built again for every text.
+    fn encode_from_scratch(model: &GGUFModel, text: &str) -> Option<Vec<u32>> {
+        use crate::gguf::{byte_level_bpe, spm_bpe};
+        let vocab = model.vocabulary()?;
+        if let Ok(bpe) = spm_bpe::SpmBpe::from_gguf(&model.metadata, &vocab) {
+            return Some(bpe.encode(text));
+        }
+        let gpt2 = is_byte_level(model);
+        if gpt2 {
+            if let Ok(bpe) = byte_level_bpe::ByteLevelBpe::from_gguf(&model.metadata, &vocab) {
+                return Some(bpe.encode(text));
+            }
+        }
+        let ids: std::collections::HashMap<&str, u32> = vocab
+            .iter()
+            .enumerate()
+            .map(|(id, token)| (token.as_str(), id as u32))
+            .collect();
+        let types = byte_level_bpe::token_types(&model.metadata);
+        let specials = byte_level_bpe::special_tokens(&vocab, &types);
+        let mut tokens = Vec::new();
+        for fragment in byte_level_bpe::partition_specials(text, &specials) {
+            match fragment {
+                byte_level_bpe::Fragment::Special(id) => tokens.push(id),
+                byte_level_bpe::Fragment::Raw(raw) => {
+                    let spaced = match gpt2 || raw.starts_with(' ') {
+                        true => raw.to_string(),
+                        false => format!(" {raw}"),
+                    };
+                    let spelled = match gpt2 {
+                        true => spaced.replace(' ', "Ġ").replace('\n', "Ċ"),
+                        false => spaced.replace(' ', "▁"),
+                    };
+                    greedy_longest_match(&spelled, &ids, &mut tokens);
+                },
+            }
+        }
+        Some(tokens)
+    }
+
+    /// The tables are kept with the model they came from: several models in use at once, each
+    /// asked many times, give what building the tables for every text gave.
+    #[test]
+    fn falsify_ptc_001_kept_tokenizer_tables_encode_as_tables_built_each_time() {
+        use crate::gguf::test_factory::GGUFBuilder;
+        let vocab = [
+            "<unk>", "</s>", "▁", "▁he", "l", "lo", "Ġ", "Ġhe", "h", "e", "o", "Ċ", "<0xC3>", "<0xA9>",
+            "<|im_end|>", "Ã", "©", "he", "lo", "hel",
+        ];
+        let merges = ["h e", "l o", "Ġ he"];
+        let builder = |tokenizer: &str| {
+            GGUFBuilder::new()
+                .architecture("qwen2")
+                .add_string("tokenizer.ggml.model", tokenizer)
+                .add_string_array("tokenizer.ggml.tokens", &vocab)
+        };
+        let types: Vec<i32> = (0..vocab.len())
+            .map(|id| if [1, 14].contains(&id) { 3 } else { 1 })
+            .collect();
+        let files = [
+            builder("llama").build(),
+            builder("llama")
+                .add_i32_array("tokenizer.ggml.token_type", &types)
+                .build(),
+            builder("gemma4")
+                .add_string_array("tokenizer.ggml.merges", &merges)
+                .build(),
+            // Refused by its reader: the greedy match.
+            builder("gemma4").build(),
+            builder("gpt2").build(),
+            builder("gpt2")
+                .add_string("tokenizer.ggml.pre", "qwen2")
+                .add_string_array("tokenizer.ggml.merges", &merges)
+                .build(),
+            GGUFBuilder::new().architecture("qwen2").build(),
+        ];
+        let dir = tempfile::tempdir().expect("tempdir");
+        let models: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(i, bytes)| {
+                let path = dir.path().join(format!("{i}.gguf"));
+                std::fs::write(&path, bytes).expect("write");
+                crate::gguf::MappedGGUFModel::from_path(&path).expect("map")
+            })
+            .collect();
+        let texts = [
+            "", " ", "hello", " hello\n", "hé</s>lo<|im_end|>", "xyz hello  hello", "中",
+        ];
+        let mut answers = Vec::new();
+        for _ in 0..3 {
+            for text in texts {
+                for mapped in &models {
+                    let want = encode_from_scratch(&mapped.model, text);
+                    assert_eq!(mapped.encode(text), want, "{text:?}");
+                    assert_eq!(mapped.model.encode(text), want, "{text:?}");
+                    answers.push(want);
+                }
+            }
+        }
+        assert!(answers.iter().any(Option::is_none));
+        // The models disagree, so one table for all of them would have failed. The greedy match
+        // takes `hel`, which no merge builds.
+        let hello = &answers[2 * models.len()..3 * models.len()];
+        assert!(hello[0] != hello[4] && hello[0] != hello[2] && hello[4] != hello[5]);
+    }
+
     #[test]
     fn greedy_longest_match_matches_its_definition_around_the_32_char_limit() {
         let mut vocab: Vec<String> = ["<unk>", "a", "b", "ab", "▁", "▁a", "中a", "<0xC3>"]

@@ -2460,6 +2460,11 @@ jobs:
         run: setsid --wait bash scripts/contracts_gate.sh --self-test
       - name: contracts gate — lint, fail-closed shapes, regenerate + git diff, README, provenance
         run: setsid --wait bash scripts/contracts_gate.sh
+      # A changed contract of inference, compute or training has no open proof obligation: each is proved in
+      # Lean, or exempt with a written reason and a Rust test. The base is the pinned origin/main (#4861). It
+      # reads the committed discharge-summary.json and starts no Lean.
+      - name: "proof gate: a changed contract has no open proof obligation (pv discharge gate)"
+        run: setsid --wait bash -c '. scripts/pv_bin.sh && "$PV" discharge gate contracts --base origin/main'
       # README-001: README.md is rendered from docs/readme/. This blocks a stale render, an unlocked or
       # banned prose block and a shape violation. No network; the apr it runs is built from this tree.
       - name: "README is rendered, locked and compliant (apr readme comply)"

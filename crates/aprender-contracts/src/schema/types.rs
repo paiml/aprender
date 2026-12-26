@@ -944,6 +944,13 @@ pub struct LeanProof {
     /// Free-form notes (e.g., "Proof over reals; f32 gap addressed separately").
     #[serde(default)]
     pub notes: Option<String>,
+    /// `status: not-applicable` only: why Lean cannot prove this. Without it and `test` the obligation stays open
+    /// (`pv discharge gate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `status: not-applicable` only: `crates/<crate>/src/<file>.rs::<fn>`, the Rust test that checks it instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
 }
 
 /// Status of a Lean 4 proof.

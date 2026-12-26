@@ -66,7 +66,7 @@ fn missing_num_heads_err() -> AprenderError {
 /// the model/projection width (`q_dim`/`kv_dim`), which together with an
 /// EXPLICIT `head_dim` yields an exact, sound head count.
 fn projection_dim_from_shapes(
-    reader: &crate::format::v2::AprV2Reader,
+    reader: &crate::format::v2::AprV2ReaderRef<'_>,
     name_patterns: &[&str],
 ) -> Option<usize> {
     for name in reader.tensor_names() {
@@ -103,7 +103,7 @@ fn projection_dim_from_shapes(
 /// Only fills fields that are currently `None`; explicit metadata always wins.
 /// LAYOUT-001: APR tensor shapes are row-major.
 fn infer_missing_gguf_dims_from_shapes(
-    reader: &crate::format::v2::AprV2Reader,
+    reader: &crate::format::v2::AprV2ReaderRef<'_>,
     apr_metadata: &mut crate::format::v2::AprV2Metadata,
 ) {
     // Head counts: ONLY from an explicit head_dim. No shape guessing.
@@ -162,7 +162,7 @@ fn infer_missing_gguf_dims_from_shapes(
 /// `head_dim` is absent — the caller then hard-fails via `missing_num_heads_err`
 /// rather than guessing.
 fn fill_head_counts_from_explicit_head_dim(
-    reader: &crate::format::v2::AprV2Reader,
+    reader: &crate::format::v2::AprV2ReaderRef<'_>,
     apr_metadata: &mut crate::format::v2::AprV2Metadata,
 ) {
     if apr_metadata.num_heads.is_some() && apr_metadata.num_kv_heads.is_some() {
@@ -546,7 +546,7 @@ fn export_mlx(
 /// PMAT-252: Raw block passthrough for APR→GGUF export.
 ///
 fn skip_tied_zero_byte_placeholder(
-    reader: &crate::format::v2::AprV2Reader,
+    reader: &crate::format::v2::AprV2ReaderRef<'_>,
     name: &str,
     size: u64,
     shape: &[usize],
@@ -581,18 +581,20 @@ fn skip_tied_zero_byte_placeholder(
 /// 3. File-level metadata (APR header → GGUF KV pairs)
 fn export_apr_to_gguf_raw(input: &Path, output: &Path) -> Result<ExportReport> {
     use crate::format::gguf::{export_tensors_to_gguf, GgmlType, GgufTensor};
-    use crate::format::v2::{AprV2Reader, TensorDType};
+    use crate::format::v2::{AprV2ReaderRef, TensorDType};
     use std::fs::File;
     use std::io::BufWriter;
 
-    let data = fs::read(input).map_err(|e| AprenderError::FormatError {
+    // Every tensor kept below is a copy, so the output may be the input file.
+    let data = crate::bundle::FileBytes::open(input).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to read APR file: {e}"),
     })?;
     let original_size = data.len();
 
-    let reader = AprV2Reader::from_bytes(&data).map_err(|e| AprenderError::FormatError {
+    let reader = AprV2ReaderRef::from_bytes(&data).map_err(|e| AprenderError::FormatError {
         message: format!("Failed to parse APR file: {e:?}"),
     })?;
+    super::check_apr_tensor_sizes(&reader)?;
 
     let mut apr_metadata = reader.metadata().clone();
 
