@@ -16,6 +16,7 @@ use std::time::Instant;
 
 /// Evaluate all architectural invariants.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = super::helpers::enter_scan_cache();
     vec![
         check_declarative_yaml(project_path),
         check_zero_scripting(project_path),
@@ -174,15 +175,7 @@ fn find_glob_violations(
 /// Check if Rust tests exist in the project
 fn has_rust_tests(project_path: &Path) -> bool {
     project_path.join("tests").exists()
-        || glob::glob(&format!("{}/src/**/*.rs", project_path.display()))
-            .ok()
-            .map(|entries| {
-                entries.flatten().any(|p| {
-                    std::fs::read_to_string(&p)
-                        .is_ok_and(|c| c.contains("#[test]") || c.contains("#[cfg(test)]"))
-                })
-            })
-            .unwrap_or(false)
+        || super::helpers::source_contains_pattern(project_path, &["#[test]", "#[cfg(test)]"])
 }
 
 /// AI-03: Pure Rust Testing (No Jest/Pytest)

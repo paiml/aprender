@@ -85,6 +85,23 @@ impl Model {
         self.lm_head.forward(&hidden)
     }
 
+    /// Logits of the last position: the last row of [`Model::forward`], bit for bit,
+    /// without projecting the positions before it.
+    ///
+    /// The finite check that debug builds make in `lm_head` covers this row only, because
+    /// the other rows are not computed.
+    ///
+    /// # Errors
+    ///
+    /// Returns error if input is invalid
+    fn last_logits(&self, token_ids: &[usize]) -> Result<Tensor<f32>> {
+        let hidden = self.forward_hidden(token_ids)?;
+        let hidden_dim = self.config.hidden_dim;
+        let last_row = hidden.data()[hidden.size() - hidden_dim..].to_vec();
+        self.lm_head
+            .forward(&Tensor::from_vec(vec![hidden_dim], last_row)?)
+    }
+
     /// Get model configuration
     #[must_use]
     pub fn config(&self) -> &ModelConfig {
@@ -165,16 +182,8 @@ impl Model {
             if config.cancel.is_cancelled() {
                 break;
             }
-            // Forward pass
-            let logits = self.forward(&tokens)?;
-
-            // Get logits for last position
-            let seq_len = tokens.len();
-            let vocab_size = self.config.vocab_size;
-            let last_logits_start = (seq_len - 1) * vocab_size;
-            let last_logits = &logits.data()[last_logits_start..last_logits_start + vocab_size];
-
-            let last_logits_tensor = Tensor::from_vec(vec![vocab_size], last_logits.to_vec())?;
+            // Forward pass, projected to the vocabulary for the last position only
+            let last_logits = self.last_logits(&tokens)?;
 
             // Simple LCG for random number generation
             rng_state = rng_state
@@ -185,7 +194,7 @@ impl Model {
             let rng_value = crate::generate::lcg_state_to_unit_f32(rng_state);
 
             // Sample next token
-            let next_token = sample_token(&last_logits_tensor, config, rng_value)?;
+            let next_token = sample_token(&last_logits, config, rng_value)?;
 
             // Check for EOS
             if let Some(eos_id) = config.eos_token_id {

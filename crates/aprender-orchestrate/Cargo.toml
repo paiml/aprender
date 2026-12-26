@@ -59,6 +59,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = tr
 # File system and paths (native-only)
 walkdir = { version = "2.5", optional = true }
 glob = { version = "0.3", optional = true }
+# Substring search over whole source trees (falsification checks, native-only)
+memchr = { version = "2", optional = true }
 
 # Process execution (native-only)
 which = { version = "6.0", optional = true }
@@ -178,12 +180,10 @@ tokio-stream = { version = "0.1", optional = true }
 jugar-probar = { workspace = true, features = ["browser"], optional = true }
 base64 = { version = "0.23", optional = true }
 
-# MCP protocol: client (consume external tools) + server (expose agent tools).
-# pmcp 2.3 = PAIML's Rust MCP SDK (github.com/paiml/rust-mcp-sdk) — actively maintained,
-# covers both client + server roles. pforge-runtime was previously listed here but
-# dropped: (1) nothing imports it, (2) it still pins pmcp 1.x, forcing a dual-version
-# build. Framework-style MCP helpers can live behind a separate feature if wanted later.
-pmcp = { version = "2.27.2", optional = true }
+# MCP protocol: client (consume external tools) + server (expose agent tools). The JSON-RPC loop is
+# hand-written on serde_json and tokio, so no SDK is linked. pmcp was declared here and never
+# imported; it cost every `apr` build 23 s of compile time. Add it back with the first line of code
+# that uses it. aprender-mcp keeps its own optional pmcp behind `pmcp-dispatcher`.
 
 # Provable design-by-contract (compile-time contract binding)
 provable-contracts = { workspace = true, optional = true }
@@ -209,6 +209,7 @@ native = [
     "tracing-subscriber",
     "walkdir",
     "glob",
+    "memchr",
     "which",
     "dirs",
     "cargo_metadata",
@@ -299,7 +300,10 @@ agents-rag = ["agents", "rag"]
 # Agent with headless browser (jugar-probar)
 agents-browser = ["agents", "jugar-probar", "base64"]
 # MCP integration: client (consume external tools) + server (expose agent tools)
-agents-mcp = ["agents", "pmcp"]
+# pmcp used to switch on serde_json/preserve_order here; JSON output keeps its key order without it.
+agents-mcp = ["agents", "serde_json/preserve_order"]
+# The SDK dependency is gone (see the dependency section); the feature name stays for its users.
+pmcp = ["serde_json/preserve_order"]
 # Provable design-by-contract (compile-time contract binding)
 agents-contracts = ["agents", "provable-contracts", "provable-contracts-macros"]
 # WASM visualization for agent dashboards in wos
@@ -318,8 +322,7 @@ sovereign-stack = [
 ]
 
 [build-dependencies]
-provable-contracts = { workspace = true }  # #4369: build_helper::env_key, the one CONTRACT_* key builder
-aprender-build-sha = { workspace = true }  # #4219: APR_GIT_SHA for --version
+aprender-build-sha = { workspace = true }  # #4219: APR_GIT_SHA for --version; #4369: env_key, the one CONTRACT_* key builder
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { workspace = true }
 
@@ -335,6 +338,7 @@ filetime = "0.2"
 trueno-cuda-edge = { path = "../aprender-cuda-edge", package = "aprender-cuda-edge" }
 jugar-probar = { path = "../aprender-test-lib", package = "aprender-test-lib", features = ["browser"] }  # PMAT-955: path-only dev-dep
 tokio-tungstenite = "0.24"
+tokio = { version = "1.48", features = ["test-util"] }  # paused clock: the retry tests wait out their backoff in virtual time
 
 [[bench]]
 name = "backend_selection"

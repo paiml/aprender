@@ -233,12 +233,8 @@ fn contains_placeholder(v: &serde_yaml::Value) -> bool {
 /// Detect the declared [`EntityStyle`] from `metadata.kind`, if present and recognized.
 #[must_use]
 pub fn detect_entity_style(yaml: &str) -> Option<EntityStyle> {
-    style_of(&serde_yaml::from_str(yaml).ok()?)
-}
-
-/// [`detect_entity_style`] of an already parsed document.
-pub(crate) fn style_of(doc: &serde_yaml::Value) -> Option<EntityStyle> {
-    let serde_yaml::Value::Mapping(map) = doc else {
+    let Ok(serde_yaml::Value::Mapping(map)) = serde_yaml::from_str::<serde_yaml::Value>(yaml)
+    else {
         return None;
     };
     let kind = map
@@ -251,16 +247,8 @@ pub(crate) fn style_of(doc: &serde_yaml::Value) -> Option<EntityStyle> {
 /// Validate a YAML string against its declared [`EntityStyle`].
 #[must_use]
 pub fn validate_entity_yaml(style: EntityStyle, yaml: &str) -> EntityStyleValidation {
-    // `Null` is no mapping either, which is all that is said about a text that does not parse.
-    validate_entity(style, &serde_yaml::from_str(yaml).unwrap_or_default())
-}
-
-/// [`validate_entity_yaml`] of an already parsed document.
-pub(crate) fn validate_entity(
-    style: EntityStyle,
-    doc: &serde_yaml::Value,
-) -> EntityStyleValidation {
-    let serde_yaml::Value::Mapping(map) = doc else {
+    let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(yaml);
+    let Ok(serde_yaml::Value::Mapping(map)) = parsed else {
         return EntityStyleValidation {
             style,
             passed: false,

@@ -43,10 +43,6 @@ impl AprTransformer {
         } else {
             // Subsequent tokens: use full attention with cache + current K/V
             let mut attn_out = vec![0.0f32; hidden_dim];
-            let scale = 1.0 / (head_dim as f32).sqrt();
-
-            // seq_len includes cached positions plus current position
-            let seq_len = cache_len + 1;
 
             // One query head: it reads the cache and writes only its own output.
             let attend_head = |(h, attn_out_head): (usize, &mut [f32])| {
@@ -54,49 +50,22 @@ impl AprTransformer {
                 let q_start = h * head_dim;
                 let q_slice = &q[q_start..q_start + head_dim];
 
-                // Compute attention scores with SIMD dot product
-                let mut scores = Vec::with_capacity(seq_len);
+                let exp_scores = Self::cached_attention_weights(
+                    q_slice,
+                    &k_cache[kv_head * head_dim..],
+                    &k[kv_head * head_dim..(kv_head + 1) * head_dim],
+                    kv_size,
+                    cache_len,
+                    position,
+                );
 
-                // Scores for cached positions
-                for pos in 0..cache_len {
-                    let k_start = pos * kv_size + kv_head * head_dim;
-                    let k_slice = &k_cache[k_start..k_start + head_dim];
-                    let dot = simd_dot_f32(q_slice, k_slice);
-                    scores.push(dot * scale);
-                }
-
-                // Score for current position (using current K)
-                let k_start = kv_head * head_dim;
-                let k_slice = &k[k_start..k_start + head_dim];
-                let dot = simd_dot_f32(q_slice, k_slice);
-                scores.push(dot * scale);
-
-                // Causal mask: only attend to positions <= current
-                for pos in (position + 1)..seq_len {
-                    scores[pos] = f32::NEG_INFINITY;
-                }
-
-                // Softmax
-                let max_score = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let mut exp_scores: Vec<f32> =
-                    scores.iter().map(|s| (s - max_score).exp()).collect();
-                let sum: f32 = exp_scores.iter().sum();
-                if sum > 0.0 {
-                    let inv_sum = 1.0 / sum;
-                    for s in &mut exp_scores {
-                        *s *= inv_sum;
-                    }
-                }
-
-                // Weighted sum of V
-                // From cached positions
-                for pos in 0..cache_len {
-                    let v_start = pos * kv_size + kv_head * head_dim;
-                    let v_slice = &v_cache[v_start..v_start + head_dim];
-                    simd_add_weighted(attn_out_head, v_slice, exp_scores[pos]);
-                }
-
-                // From current position (using current V)
+                // Weighted sum of V: the cached positions in order, then the current one
+                simd_add_weighted_rows(
+                    attn_out_head,
+                    &exp_scores[..cache_len],
+                    &v_cache[kv_head * head_dim..],
+                    kv_size,
+                );
                 let v_start = kv_head * head_dim;
                 let v_slice = &v[v_start..v_start + head_dim];
                 simd_add_weighted(attn_out_head, v_slice, exp_scores[cache_len]);
@@ -116,5 +85,34 @@ impl AprTransformer {
 
             attn_out
         }
+    }
+
+    /// Softmax weights of one query head over the cached positions, then the current one.
+    ///
+    /// `k_cache` starts at this head's first cached key; the next position is `kv_size`
+    /// values further on. `k` is this head's key of the current position.
+    fn cached_attention_weights(
+        q: &[f32],
+        k_cache: &[f32],
+        k: &[f32],
+        kv_size: usize,
+        cache_len: usize,
+        position: usize,
+    ) -> Vec<f32> {
+        let scale = 1.0 / (q.len() as f32).sqrt();
+        let seq_len = cache_len + 1;
+
+        let mut scores = vec![0.0f32; seq_len];
+        simd_dot_rows(q, k_cache, kv_size, &mut scores[..cache_len]);
+        scores[cache_len] = simd_dot_f32(q, k);
+        trueno::scalar_kernels::scale_in_place(&mut scores, scale);
+
+        // Causal mask: only attend to positions <= current
+        for pos in (position + 1)..seq_len {
+            scores[pos] = f32::NEG_INFINITY;
+        }
+
+        trueno::scalar_kernels::softmax_in_place(&mut scores);
+        scores
     }
 }

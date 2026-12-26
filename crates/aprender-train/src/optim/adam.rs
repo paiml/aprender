@@ -1,5 +1,6 @@
 //! Adam optimizer
 
+use super::small_tensor::SmallAdamStep;
 use super::Optimizer;
 use crate::Tensor;
 use ndarray::Array1;
@@ -33,6 +34,51 @@ impl Adam {
             self.v = params.iter().map(|_| None).collect();
         }
     }
+
+    /// Update parameter `i` in place. Without a gradient it stays as it is.
+    fn update_param(&mut self, i: usize, param: &mut Tensor, lr_t: f32) {
+        let grad_cell = param.grad_cell();
+        let grad = grad_cell.borrow();
+        let Some(grad) = grad.as_ref() else { return };
+
+        // SIMD pays off from 16 elements up when buffers are contiguous
+        if grad.len() >= 16 {
+            if self.m[i].is_none() {
+                self.m[i] = Some(Array1::zeros(grad.len()));
+                self.v[i] = Some(Array1::zeros(grad.len()));
+            }
+            let m = self.m[i].as_mut().expect("momentum buffer initialized above");
+            let v = self.v[i].as_mut().expect("velocity buffer initialized above");
+            if let (Some(g), Some(m_s), Some(v_s), Some(p)) = (
+                grad.as_slice(),
+                m.as_slice_mut(),
+                v.as_slice_mut(),
+                param.data_mut().as_slice_mut(),
+            ) {
+                super::simd::simd_adam_update(
+                    g,
+                    m_s,
+                    v_s,
+                    p,
+                    self.beta1,
+                    self.beta2,
+                    lr_t,
+                    self.epsilon,
+                );
+                return;
+            }
+        }
+
+        // θ_t = θ_{t-1} - lr_t * m_t / (√v_t + ε)
+        let step = SmallAdamStep {
+            beta1: self.beta1,
+            beta2: self.beta2,
+            lr_t,
+            epsilon: self.epsilon,
+            param_factor: 1.0,
+        };
+        step.apply(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
+    }
 }
 
 impl Optimizer for Adam {
@@ -46,61 +92,7 @@ impl Optimizer for Adam {
                 / (1.0 - self.beta1.powi(self.t as i32)));
 
         for (i, param) in params.iter_mut().enumerate() {
-            if let Some(grad) = param.grad() {
-                // Use SIMD for large tensors (>= 16 elements for meaningful speedup)
-                if grad.len() >= 16 {
-                    // Initialize moments if needed
-                    if self.m[i].is_none() {
-                        self.m[i] = Some(Array1::zeros(grad.len()));
-                        self.v[i] = Some(Array1::zeros(grad.len()));
-                    }
-
-                    let m = self.m[i].as_mut().expect("momentum buffer initialized above");
-                    let v = self.v[i].as_mut().expect("velocity buffer initialized above");
-
-                    // Get mutable slices (arrays are always contiguous)
-                    let grad_slice = grad.as_slice().expect("grad array is contiguous");
-                    let m_slice = m.as_slice_mut().expect("momentum array is contiguous");
-                    let v_slice = v.as_slice_mut().expect("velocity array is contiguous");
-                    let param_slice =
-                        param.data_mut().as_slice_mut().expect("param array is contiguous");
-
-                    // Use SIMD-accelerated update
-                    super::simd::simd_adam_update(
-                        grad_slice,
-                        m_slice,
-                        v_slice,
-                        param_slice,
-                        self.beta1,
-                        self.beta2,
-                        lr_t,
-                        self.epsilon,
-                    );
-                } else {
-                    // Fallback to scalar implementation for small tensors
-                    // m_t = β1 * m_{t-1} + (1 - β1) * g
-                    let m_t = if let Some(m) = &self.m[i] {
-                        m * self.beta1 + &grad * (1.0 - self.beta1)
-                    } else {
-                        &grad * (1.0 - self.beta1)
-                    };
-
-                    // v_t = β2 * v_{t-1} + (1 - β2) * g²
-                    let grad_sq = &grad * &grad;
-                    let v_t = if let Some(v) = &self.v[i] {
-                        v * self.beta2 + &grad_sq * (1.0 - self.beta2)
-                    } else {
-                        &grad_sq * (1.0 - self.beta2)
-                    };
-
-                    // θ_t = θ_{t-1} - lr_t * m_t / (√v_t + ε)
-                    let update = &m_t / &(v_t.mapv(f32::sqrt) + self.epsilon) * lr_t;
-                    *param.data_mut() = param.data() - &update;
-
-                    self.m[i] = Some(m_t);
-                    self.v[i] = Some(v_t);
-                }
-            }
+            self.update_param(i, param, lr_t);
         }
     }
 

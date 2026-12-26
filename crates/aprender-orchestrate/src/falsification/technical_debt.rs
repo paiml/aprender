@@ -13,7 +13,9 @@
 use std::path::Path;
 use std::time::Instant;
 
-use super::helpers::{apply_check_outcome, CheckOutcome};
+use super::helpers::{
+    apply_check_outcome, count_matches, files_contain_pattern, has, has_any, scan_src, CheckOutcome,
+};
 use super::types::{CheckItem, CheckStatus, Evidence, EvidenceType, Severity};
 
 /// Scan `src/**/*.rs` files, calling `detect` on each file's content to
@@ -23,14 +25,8 @@ where
     F: Fn(&str, &mut Vec<&'static str>),
 {
     let mut indicators = Vec::new();
-    let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) else {
-        return indicators;
-    };
-    for entry in entries.flatten() {
-        let Ok(content) = std::fs::read_to_string(&entry) else {
-            continue;
-        };
-        detect(&content, &mut indicators);
+    for content in scan_src(project_path).iter().filter_map(|file| file.text()) {
+        detect(content, &mut indicators);
     }
     indicators.sort_unstable();
     indicators.dedup();
@@ -57,6 +53,7 @@ fn file_contains_all(path: &Path, pattern_groups: &[&[&str]]) -> bool {
 
 /// Evaluate all ML technical debt checks for a project.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = super::helpers::enter_scan_cache();
     vec![
         check_entanglement_detection(project_path),
         check_correction_cascade_prevention(project_path),
@@ -74,19 +71,16 @@ pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
 /// Classify isolation patterns in a single file's content.
 fn classify_isolation_patterns(content: &str) -> Vec<&'static str> {
     let mut patterns = Vec::new();
-    if content.contains("#[cfg(feature =")
-        || content.contains("feature_enabled!")
-        || content.contains("Feature::")
-    {
+    if has_any(content, &["#[cfg(feature =", "feature_enabled!", "Feature::"]) {
         patterns.push("feature_flags");
     }
-    if content.contains("impl<T>") && content.contains("T:") {
+    if has(content, "impl<T>") && has(content, "T:") {
         patterns.push("generic_abstractions");
     }
-    if content.contains("trait ") && content.contains("impl ") {
+    if has(content, "trait ") && has(content, "impl ") {
         patterns.push("trait_abstractions");
     }
-    if content.contains("pub(crate)") || content.contains("pub(super)") {
+    if has_any(content, &["pub(crate)", "pub(super)"]) {
         patterns.push("visibility_control");
     }
     patterns
@@ -149,13 +143,13 @@ pub fn check_entanglement_detection(project_path: &Path) -> CheckItem {
 /// Scan source files for correction cascade patterns.
 fn scan_cascade_indicators(project_path: &Path) -> Vec<&'static str> {
     scan_src_files(project_path, |content, indicators| {
-        if content.contains("post_process") && content.contains("model") {
+        if has(content, "post_process") && has(content, "model") {
             indicators.push("post_processing");
         }
-        if content.contains("correction") || content.contains("fix_output") {
+        if has_any(content, &["correction", "fix_output"]) {
             indicators.push("correction_code");
         }
-        if content.contains("ensemble") {
+        if has(content, "ensemble") {
             indicators.push("ensemble (intentional)");
         }
     })
@@ -237,15 +231,11 @@ pub fn check_undeclared_consumer_detection(project_path: &Path) -> CheckItem {
     let mut pub_items = 0;
     let mut pub_crate_items = 0;
 
-    if let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) {
-        for entry in entries.flatten() {
-            if let Ok(content) = std::fs::read_to_string(&entry) {
-                pub_items += content.matches("pub fn ").count();
-                pub_items += content.matches("pub struct ").count();
-                pub_items += content.matches("pub enum ").count();
-                pub_crate_items += content.matches("pub(crate)").count();
-            }
-        }
+    for content in scan_src(project_path).iter().filter_map(|file| file.text()) {
+        pub_items += count_matches(content, "pub fn ");
+        pub_items += count_matches(content, "pub struct ");
+        pub_items += count_matches(content, "pub enum ");
+        pub_crate_items += count_matches(content, "pub(crate)");
     }
 
     // Check for re-exports in lib.rs
@@ -333,16 +323,16 @@ pub fn check_data_dependency_freshness(project_path: &Path) -> CheckItem {
 /// Scan source files for standardization patterns
 fn scan_standardization_indicators(project_path: &Path) -> Vec<&'static str> {
     scan_src_files(project_path, |content, indicators| {
-        if content.contains("trait Pipeline") || content.contains("impl Pipeline") {
+        if has_any(content, &["trait Pipeline", "impl Pipeline"]) {
             indicators.push("pipeline_trait");
         }
-        if content.contains("Stage") || content.contains("Step") {
+        if has_any(content, &["Stage", "Step"]) {
             indicators.push("stage_abstraction");
         }
-        if content.contains("Builder") {
+        if has(content, "Builder") {
             indicators.push("builder_pattern");
         }
-        if content.contains("impl From<") || content.contains("impl Into<") {
+        if has_any(content, &["impl From<", "impl Into<"]) {
             indicators.push("type_conversions");
         }
     })
@@ -427,20 +417,9 @@ pub fn check_configuration_debt(project_path: &Path) -> CheckItem {
     }
 
     // Check for typed config structs
-    let has_config_struct = glob::glob(&format!("{}/src/**/*.rs", project_path.display()))
-        .ok()
-        .map(|entries| {
-            entries.flatten().any(|p| {
-                std::fs::read_to_string(&p)
-                    .ok()
-                    .map(|c| {
-                        (c.contains("struct") && c.to_lowercase().contains("config"))
-                            || c.contains("Deserialize")
-                    })
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
+    let has_config_struct = scan_src(project_path).iter().any(|file| {
+        (file.contains("struct") && file.contains_ci("config")) || file.contains("Deserialize")
+    });
 
     // Check for environment variable documentation
     let has_env_docs = path_exists_any(project_path, &[".env.example", ".env.template"]);
@@ -584,20 +563,8 @@ pub fn check_abstraction_boundaries(project_path: &Path) -> CheckItem {
         .collect();
 
     // Check for trait-based boundaries
-    let has_trait_boundaries = glob::glob(&format!("{}/src/**/*.rs", project_path.display()))
-        .ok()
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|p| {
-                    std::fs::read_to_string(p)
-                        .ok()
-                        .map(|c| c.contains("pub trait "))
-                        .unwrap_or(false)
-                })
-                .count()
-        })
-        .unwrap_or(0);
+    let has_trait_boundaries =
+        scan_src(project_path).iter().filter(|file| file.contains("pub trait ")).count();
 
     item = item.with_evidence(Evidence {
         evidence_type: EvidenceType::StaticAnalysis,
@@ -650,17 +617,8 @@ pub fn check_feedback_loop_detection(project_path: &Path) -> CheckItem {
     );
 
     // Check for feedback loop documentation
-    let has_feedback_docs = glob::glob(&format!("{}/docs/**/*.md", project_path.display()))
-        .ok()
-        .map(|entries| {
-            entries.flatten().any(|p| {
-                std::fs::read_to_string(&p)
-                    .ok()
-                    .map(|c| c.contains("feedback") || c.contains("loop"))
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
+    let has_feedback_docs =
+        files_contain_pattern(project_path, &["docs/**/*.md"], &["feedback", "loop"]);
 
     // Check Cargo.toml for ML training vs inference separation
     let cargo_toml = project_path.join("Cargo.toml");

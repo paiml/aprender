@@ -94,76 +94,50 @@ pub fn compute_cache_key(input: &CacheKeyInput<'_>) -> String {
     format!("{:x}", h.finalize())
 }
 
-/// The key inputs that every contract of a run shares. Hashed once, then [`RunKey::of`] adds one contract's.
-pub(crate) struct RunKey<'a> {
-    rule_config: &'a str,
-    /// What a contract's `artifact:` path is relative to.
-    artifact_base: &'a Path,
+/// The key inputs every contract of one run shares: the binding file and the ontology files, read and hashed once.
+#[derive(Debug, Clone)]
+pub struct KeyContext<'a> {
+    contract_dir: &'a Path,
     binding_sha256: String,
     ontology_sha256: String,
 }
 
-impl<'a> RunKey<'a> {
-    pub(crate) fn new(
-        rule_config: &'a str,
-        contract_dir: &'a Path,
-        binding_path: Option<&Path>,
-    ) -> Self {
-        let binding_sha256 = binding_path.map_or_else(
-            || "none".into(),
-            |p| {
-                std::fs::read(p).map_or_else(
-                    |_| format!("missing:{}", p.display()),
-                    |bytes| sha256_hex(&bytes),
-                )
-            },
-        );
-        let mut ontology = Sha256::new();
+impl<'a> KeyContext<'a> {
+    /// Hash the binding file and `contract_dir`'s ontology files as they are now.
+    #[must_use]
+    #[rustfmt::skip]
+    pub fn new(contract_dir: &'a Path, binding_path: Option<&Path>) -> Self {
+        let binding_sha256 = match binding_path { None => "none".into(), Some(p) => std::fs::read(p).map(|b| sha256_hex(&b)).unwrap_or_else(|_| format!("missing:{}", p.display())) };
+        let mut ont_hasher = Sha256::new();
         for name in ["ontology.yaml", "ontology.ofn", "tbox-report.json"] {
-            if let Ok(bytes) = std::fs::read(contract_dir.join(name)) {
-                for field in [name.as_bytes(), &bytes] {
-                    ontology.update((field.len() as u64).to_le_bytes());
-                    ontology.update(field);
-                }
-            }
+            if let Ok(b) = std::fs::read(contract_dir.join(name)) { ont_hasher.update((name.len() as u64).to_le_bytes()); ont_hasher.update(name.as_bytes()); ont_hasher.update((b.len() as u64).to_le_bytes()); ont_hasher.update(&b); }
         }
-        Self {
-            rule_config,
-            artifact_base: contract_dir.parent().unwrap_or(contract_dir),
-            binding_sha256,
-            ontology_sha256: format!("{:x}", ontology.finalize()),
-        }
+        let ontology_sha256 = format!("{:x}", ont_hasher.finalize());
+        Self { contract_dir, binding_sha256, ontology_sha256 }
     }
 
-    /// The key of one contract. Its `artifact:` file is hashed here, every time.
-    pub(crate) fn of(&self, contract: &crate::corpus::Text) -> String {
-        let artifact_sha256 = contract
-            .value()
-            .and_then(|v| Some(self.artifact_base.join(v.get("artifact")?.as_str()?)))
-            .and_then(|path| std::fs::read(path).ok())
-            .map(|bytes| sha256_hex(&bytes))
-            .unwrap_or_default();
-        compute_cache_key(&CacheKeyInput {
-            pv_build_id: PV_BUILD_ID,
-            yaml_sha256: &sha256_hex(contract.yaml().as_bytes()),
-            artifact_sha256: &artifact_sha256,
-            rule_config: self.rule_config,
-            binding_sha256: &self.binding_sha256,
-            ontology_sha256: &self.ontology_sha256,
-        })
+    /// The full provenance key of one contract: `yaml_content` is its text and `doc` that text parsed (`None` when
+    /// it does not parse), which names the optional artifact to hash.
+    #[must_use]
+    #[rustfmt::skip]
+    pub fn key(&self, yaml_content: &str, doc: Option<&serde_yaml::Value>, rule_config: &str) -> String {
+        let yaml_sha = sha256_hex(yaml_content.as_bytes());
+        let base = self.contract_dir.parent().unwrap_or(self.contract_dir);
+        let artifact_sha = doc
+            .and_then(|v| v.get("artifact").and_then(serde_yaml::Value::as_str))
+            .and_then(|rel| std::fs::read(base.join(rel)).ok())
+            .map(|b| sha256_hex(&b)).unwrap_or_default();
+        compute_cache_key(&CacheKeyInput { pv_build_id: PV_BUILD_ID, yaml_sha256: &yaml_sha, artifact_sha256: &artifact_sha, rule_config, binding_sha256: &self.binding_sha256, ontology_sha256: &self.ontology_sha256 })
     }
 }
 
-/// Compute a full provenance cache key hashing YAML, optional artifact, binding, and ontology files.
+/// Compute a full provenance cache key hashing YAML, optional artifact, binding, and ontology files. A caller with
+/// many contracts builds one [`KeyContext`] instead.
 #[must_use]
-pub fn contract_cache_key(
-    yaml_content: &str,
-    rule_config: &str,
-    contract_dir: &Path,
-    binding_path: Option<&Path>,
-) -> String {
-    RunKey::new(rule_config, contract_dir, binding_path)
-        .of(&crate::corpus::text(yaml_content.to_string()))
+#[rustfmt::skip]
+pub fn contract_cache_key(yaml_content: &str, rule_config: &str, contract_dir: &Path, binding_path: Option<&Path>) -> String {
+    let doc = serde_yaml::from_str::<serde_yaml::Value>(yaml_content).ok();
+    KeyContext::new(contract_dir, binding_path).key(yaml_content, doc.as_ref(), rule_config)
 }
 
 /// Hash all `.rs` source files under an optional `crate_dir` for Gate 7 cache soundness.

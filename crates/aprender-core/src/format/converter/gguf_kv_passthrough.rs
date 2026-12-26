@@ -268,7 +268,7 @@ fn try_gguf_kv_verbatim_export(input: &Path, output: &Path) -> Result<Option<Exp
         return Ok(None);
     };
     let metadata = metadata?;
-    super::check_apr_tensor_sizes(reader.tensor_index())?;
+    super::check_apr_tensor_sizes(&reader)?;
 
     let layout = crate::format::layout_contract::contract();
     let mut tensors = Vec::new();
@@ -278,6 +278,10 @@ fn try_gguf_kv_verbatim_export(input: &Path, output: &Path) -> Result<Option<Exp
             .ok_or_else(|| AprenderError::FormatError {
                 message: format!("Tensor '{name}' missing from index"),
             })?;
+        // A GGUF without an output matrix is tied: the reader takes the embedding.
+        if crate::format::dequant_ext::tied_placeholder_source(&reader, entry).is_some() {
+            continue;
+        }
         let bytes = reader
             .get_tensor_data(name)
             .ok_or_else(|| AprenderError::FormatError {

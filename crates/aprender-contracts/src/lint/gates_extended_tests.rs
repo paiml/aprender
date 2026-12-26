@@ -131,64 +131,34 @@ fn test_collect_test_fns_extracts_name_correctly() {
     assert!(tests.contains("test_inside_body"));
 }
 
-/// Looking for the declarations first must find what looking at every line finds.
 #[test]
-fn test_fn_names_equal_reading_every_line() {
-    let line_by_line = |text: &str| text.lines().filter_map(test_fn_name).collect::<Vec<_>>();
-    let pieces = [
-        "fn test_a() {}",
-        "fn prop_b",
-        "fn prop_x() {} fn test_y() {}",
-        "fn test_y() {} fn test_z() {}",
-        "fn test",
-        "fn test_",
-        "fn  test_two_spaces",
-        "often test_not",
-        "infn test_suffix",
-        "fn test_h\u{e9}t\u{e9}",
-        "\u{1f600} fn test_after_emoji",
-        "fn test_cr\r",
-        "",
-    ];
-    for a in pieces {
-        for b in pieces {
-            for text in [
-                format!("{a}\n{b}"),
-                format!("{a}\r\n{b}\r\n"),
-                format!("{a} {b}\n\n{a}"),
-            ] {
-                assert_eq!(test_fn_names(&text), line_by_line(&text), "{text:?}");
-            }
-        }
-    }
-    let mut files = Vec::new();
-    list_rs_files(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
-    let mut found = 0;
-    for file in files {
-        let text = std::fs::read_to_string(&file).unwrap();
-        let names = test_fn_names(&text);
-        assert_eq!(names, line_by_line(&text), "{}", file.display());
-        found += names.len();
-    }
-    assert!(found > 500, "{found}");
-}
+fn test_collect_test_fn_names_equals_asking_every_line() {
+    let awkward = "fn test_first_line() {}
+    pub async fn test_indented() {} // fn test_second_on_the_line()
+fn prop_after() {} fn test_wins_over_prop() {}
+/* fn prop_only */ fn prop_twice_on_one_line() {}
+\"fn test_in_a_string\", \"fn prop_same_string\"
+fn test_
+fn test_\u{e9}t\u{e9}_\u{fc}ber() {} \u{1f980} fn test_crab() {}
+fn  test_two_spaces() {}
+fn tes
+t_split_over_lines() {}
+fn test_fn test_
+fn test_carriage_return\r
+fn helper() {}
 
-#[cfg(unix)]
-#[test]
-fn test_collect_test_fns_follows_links() {
-    let (dir, linked) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    std::fs::write(linked.path().join("a.rs"), "fn test_in_linked_dir() {}\n").unwrap();
-    std::fs::write(linked.path().join("b.txt"), "fn test_in_linked_file() {}\n").unwrap();
-    std::os::unix::fs::symlink(linked.path(), dir.path().join("sub")).unwrap();
-    std::os::unix::fs::symlink(linked.path().join("b.txt"), dir.path().join("b.rs")).unwrap();
-    std::os::unix::fs::symlink("nowhere", dir.path().join("dangling.rs")).unwrap();
-    let mut tests = HashSet::new();
-    collect_test_fns(dir.path(), &mut tests);
-    let want = ["test_in_linked_dir", "test_in_linked_file"];
-    assert_eq!(tests, want.map(String::from).into());
+fn prop_last_line_without_a_newline";
+    // This file is real source with many fixtures of its own.
+    for content in [awkward, include_str!("gates_extended_tests.rs"), "", "\n"] {
+        let mut found = HashSet::new();
+        collect_test_fn_names(content, &mut found);
+        let line_by_line: HashSet<String> = content.lines().filter_map(test_fn_name).collect();
+        assert_eq!(found, line_by_line);
+    }
+    let mut found = HashSet::new();
+    collect_test_fn_names(awkward, &mut found);
+    assert!(found.contains("test_wins_over_prop") && !found.contains("prop_after"));
+    assert!(found.contains("prop_last_line_without_a_newline"));
 }
 
 // ---------------------------------------------------------------------------

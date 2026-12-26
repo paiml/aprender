@@ -30,9 +30,8 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use provable_contracts::lint::{collect_yaml_files, read_contracts};
+use provable_contracts::lint::collect_yaml_files;
 use provable_contracts::ontology::arming::{ArmedGatesShrank, ArmedShapesShrank};
 use provable_contracts::ontology::verdict::Reason;
 use provable_contracts::schema::{parse_contract, Contract};
@@ -346,10 +345,9 @@ pub fn walk_contracts(
 ) {
     let mut files = Vec::new();
     collect_yaml_files(dir, &mut files);
-    let parsed = read_contracts(&files);
-    for (path, contract) in files.into_iter().zip(parsed) {
-        match contract {
-            Ok(c) => out.push((stem_of(&path), Arc::unwrap_or_clone(c))),
+    for path in files {
+        match parse_contract(&path) {
+            Ok(c) => out.push((stem_of(&path), c)),
             Err(e) => errors.push((path, e.to_string())),
         }
     }

@@ -19,8 +19,7 @@ pub mod evidence_gate;
 pub mod finding;
 mod gates;
 pub mod ggplot2_core_gate;
-pub(crate) use gates::read_values;
-pub use gates::{collect_yaml_files, read_contracts, UNWALKED_DIRS};
+pub use gates::{collect_yaml_files, UNWALKED_DIRS};
 pub mod bindings_gate;
 mod gates_extended;
 pub mod misleading_contract_gate;
@@ -45,16 +44,15 @@ pub mod valid_under_gate;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::ontology::extract::code::CodeWalk;
-
 use self::finding::LintFinding;
 use self::gates::{
-    load_binding, load_contracts, load_contracts_and_paths, run_audit_gate, run_score_gate,
-    run_validate_gate,
+    load_binding, load_contracts, load_corpus, run_audit_gate, run_score_gate, run_validate_gate,
+    Corpus, Spent,
 };
 use self::gates_extended::{
     check_stale_suppressions, run_enforce_gate, run_enforcement_level_gate,
@@ -62,6 +60,7 @@ use self::gates_extended::{
 };
 use self::rules::RuleSeverity;
 use crate::ontology::arming::{meet_armed, ArmedGates};
+use crate::ontology::run_memo;
 use crate::ontology::verdict::Verdict;
 
 /// Result of a single gate execution.
@@ -661,24 +660,17 @@ fn push_gate<F>(
     all_findings.append(&mut findings);
 }
 
-/// Per-contract timing: measure how long each contract's findings take to process,
-/// sorted by duration descending.
+/// Per-contract timing: how long validate, audit and score took on each contract, sorted by duration descending.
+/// The gates measure it as they run (a scoped run that stops after validate reports validate's time).
 fn per_contract_timings(
     contracts: &[(String, crate::schema::Contract)],
-    binding: Option<&crate::binding::BindingRegistry>,
+    spent: &Spent,
 ) -> Vec<(String, u64)> {
-    let mut contract_timings: Vec<(String, u64)> = Vec::with_capacity(contracts.len());
-    for (stem, contract) in contracts {
-        let ct_start = Instant::now();
-        // Validate
-        let _ = crate::schema::validate_contract(contract);
-        // Audit
-        let _ = crate::audit::audit_contract(contract);
-        // Score
-        let _ = crate::scoring::score_contract(contract, binding, stem);
-        let ct_ms = u64::try_from(ct_start.elapsed().as_micros() / 1000).unwrap_or(0);
-        contract_timings.push((format!("{stem}.yaml"), ct_ms));
-    }
+    let mut contract_timings: Vec<(String, u64)> = contracts
+        .iter()
+        .zip(spent.millis())
+        .map(|((stem, _), ms)| (format!("{stem}.yaml"), ms))
+        .collect();
     // Sort by duration descending
     contract_timings.sort_by_key(|b| std::cmp::Reverse(b.1));
     contract_timings
@@ -700,25 +692,29 @@ fn store_findings_in_cache(
     let crate_src_sha = cache::hash_crate_sources(*crate_dir);
     #[rustfmt::skip]
     let rule_cfg = format!("{overrides:?}|s={strict}|ms={}|sf={severity_filter:?}|sup={suppressed_findings:?}/{suppressed_rules:?}/{suppressed_files:?}|cd={crate_dir:?}:{crate_src_sha}|ml={min_level:?}|stb={strict_test_binding}/{strict_test_binding_only}", min_score.to_bits());
-    let run_key = cache::RunKey::new(&rule_cfg, contract_dir, *binding_path);
-    let mut findings_of: HashMap<&str, Vec<LintFinding>> = HashMap::new();
+    let shared = cache::KeyContext::new(contract_dir, *binding_path);
+    let mut by_stem: HashMap<&str, Vec<&LintFinding>> = HashMap::new();
     for f in all_findings {
         if let Some(stem) = f.contract_stem.as_deref() {
-            findings_of.entry(stem).or_default().push(f.clone());
+            by_stem.entry(stem).or_default().push(f);
         }
     }
     for ((stem, _), yaml_path) in contracts.iter().zip(paths) {
         stats.total += 1;
         let yaml_content = std::fs::read_to_string(yaml_path).unwrap_or_default();
-        let hash = run_key.of(&crate::corpus::text(yaml_content));
+        let doc = run_memo::document(yaml_path);
+        let hash = shared.key(&yaml_content, doc.as_deref(), &rule_cfg);
         if cache::cache_get(root, &hash).is_some() {
             stats.hits += 1;
         } else {
             stats.misses += 1;
-            let contract_findings = findings_of
+            let contract_findings: Vec<LintFinding> = by_stem
                 .get(stem.as_str())
-                .map_or(&[][..], Vec::as_slice);
-            let _ = cache::cache_put(root, &hash, contract_findings);
+                .into_iter()
+                .flatten()
+                .map(|f| (*f).clone())
+                .collect();
+            let _ = cache::cache_put(root, &hash, &contract_findings);
         }
     }
 }
@@ -730,6 +726,7 @@ fn run_gates_2_to_9(
     contracts: &[(String, crate::schema::Contract)],
     binding: Option<&crate::binding::BindingRegistry>,
     validation_passed: bool,
+    spent: &mut Spent,
     gates: &mut Vec<GateResult>,
     all_findings: &mut Vec<LintFinding>,
 ) {
@@ -737,7 +734,7 @@ fn run_gates_2_to_9(
     push_gate(
         gates,
         all_findings,
-        || run_audit_gate(contracts),
+        || run_audit_gate(contracts, spent),
         "audit",
         validation_passed,
     );
@@ -746,7 +743,7 @@ fn run_gates_2_to_9(
     push_gate(
         gates,
         all_findings,
-        || run_score_gate(contracts, binding, config.min_score),
+        || run_score_gate(contracts, binding, config.min_score, spent),
         "score",
         validation_passed,
     );
@@ -828,57 +825,87 @@ fn run_gates_2_to_9(
     );
 }
 
-/// One gate of a full run, ready to be run on any thread.
-type GateRun<'a> = Box<dyn Fn() -> (GateResult, Vec<LintFinding>) + Sync + 'a>;
-
 /// Gates 10-22: the ONT-* ontology gates. Same R-8 shape throughout — each is computed on every run and armed
 /// per repo, never skipped by `validation_passed` the way gates 2-9 are.
 fn run_ontology_gates_10_to_22(
     contract_dir: &Path,
     validation_passed: bool,
-) -> Vec<(GateResult, Vec<LintFinding>)> {
-    // Both of these follow every binding to its item; one walk answers for both.
-    let code = CodeWalk::new(contract_dir);
-    let ratchet =
-        |name: &str, run: RatchetRun| ratchet_result(validation_passed, name, || run(contract_dir));
+    gates: &mut Vec<GateResult>,
+    all_findings: &mut Vec<LintFinding>,
+) {
+    // Gate 10: sigma (ONT-2b). R-8: a new gate is COMPUTED everywhere and armed per repo — so it runs here as
+    // well as under `--gate sigma`, or `armed_gates` could name a gate no run ever computes.
+    let (sigma_gate_result, mut sigma_findings) = sigma_result(contract_dir, validation_passed);
+    gates.push(sigma_gate_result);
+    all_findings.append(&mut sigma_findings);
 
-    // R-8: a new gate is COMPUTED everywhere and armed per repo — so each of these runs here as well as under
-    // `--gate <name>`, or `armed_gates` could name a gate no run ever computes.
-    let mut runs: Vec<GateRun<'_>> = vec![
-        // Gate 10: sigma (ONT-2b).
-        Box::new(|| sigma_result(contract_dir, validation_passed)),
-        // Gate 11: relations (ONT-4).
-        Box::new(|| relations_result(contract_dir, validation_passed)),
-        // Gate 12: shapes (ONT-4b).
-        Box::new(|| shapes_result(&code, validation_passed)),
-        // Gate 13: valid-under (ONT-7).
-        Box::new(|| valid_under_result(contract_dir, validation_passed)),
-    ];
-    // Gates 14, 15, 16: theorem-pairing, depends-on-present (PVL-001 EV-11), proved-is-derived (EV-8a).
+    // Gate 11: relations (ONT-4). Same R-8 shape as sigma: computed in every run, armed per repo.
+    let (relations_gate_result, mut relations_findings) =
+        relations_result(contract_dir, validation_passed);
+    gates.push(relations_gate_result);
+    all_findings.append(&mut relations_findings);
+
+    // Gate 12: shapes (ONT-4b). Same R-8 shape: computed in every run, armed per repo.
+    let (shapes_gate_result, mut shapes_findings) = shapes_result(contract_dir, validation_passed);
+    gates.push(shapes_gate_result);
+    all_findings.append(&mut shapes_findings);
+
+    // Gate 13: valid-under (ONT-7). Same R-8 shape: computed in every run, armed per repo.
+    let (valid_under_gate_result, mut valid_under_findings) =
+        valid_under_result(contract_dir, validation_passed);
+    gates.push(valid_under_gate_result);
+    all_findings.append(&mut valid_under_findings);
+
+    // Gates 14, 15, 16: theorem-pairing, depends-on-present (PVL-001 EV-11), proved-is-derived (EV-8a). Same R-8
+    // shape: computed in every run, armed per repo.
     for (name, run) in RATCHET_GATES {
-        runs.push(Box::new(move || ratchet(name, run)));
+        let (result, mut findings) = ratchet_result(contract_dir, validation_passed, name, run);
+        gates.push(result);
+        all_findings.append(&mut findings);
     }
-    let after_the_ratchets: [GateRun<'_>; 6] = [
-        // Gate 17: challenge-fresh (PVL-001 EV-7a): computed wherever a Lean theorem base exists, armed only
-        // through `make ont-ratchet`.
-        Box::new(|| (challenge_result(contract_dir), Vec::new())),
-        // Gate 18 (numbered by agreement: ONT-7 13, EV-11 14-16, EV-7a 17): ont-consistency (ONT-5).
-        Box::new(|| consistency_result(contract_dir, validation_passed)),
-        // Gate 19: refines (ONT-4e, R-20).
-        Box::new(|| refines_result(contract_dir, validation_passed)),
-        // Gate 20: bindings (ONT-3a).
-        Box::new(|| {
-            ratchet_result(validation_passed, bindings_gate::GATE, || {
-                bindings_gate::run_bindings_gate_on(&code)
-            })
-        }),
-        // Gate 21: refinement (ONT-3b).
-        Box::new(|| ratchet(refinement_gate::GATE, refinement_gate::run_refinement_gate)),
-        // Gate 22: evidence (ONT-8).
-        Box::new(|| evidence_result(contract_dir, validation_passed)),
-    ];
-    runs.extend(after_the_ratchets);
-    crate::par::run_all(&runs)
+
+    // Gate 17: challenge-fresh (PVL-001 EV-7a). Same R-8 shape: computed wherever a Lean theorem base exists,
+    // armed per repo (only through `make ont-ratchet`).
+    gates.push(challenge_result(contract_dir));
+
+    // Gate 18 (numbered by agreement: ONT-7 13, EV-11 14-16, EV-7a 17): ont-consistency (ONT-5). Same R-8 shape:
+    // computed in every run, armed per repo.
+    let (consistency_gate_result, mut consistency_findings) =
+        consistency_result(contract_dir, validation_passed);
+    gates.push(consistency_gate_result);
+    all_findings.append(&mut consistency_findings);
+
+    // Gate 19: refines (ONT-4e, R-20). Same R-8 shape: computed in every run, armed per repo.
+    let (refines_gate_result, mut refines_findings) =
+        refines_result(contract_dir, validation_passed);
+    gates.push(refines_gate_result);
+    all_findings.append(&mut refines_findings);
+
+    // Gate 20: bindings (ONT-3a). Same R-8 shape: computed in every run, armed per repo.
+    let (bindings_gate_result, mut bindings_findings) = ratchet_result(
+        contract_dir,
+        validation_passed,
+        bindings_gate::GATE,
+        bindings_gate::run_bindings_gate,
+    );
+    gates.push(bindings_gate_result);
+    all_findings.append(&mut bindings_findings);
+
+    // Gate 21: refinement (ONT-3b). Same R-8 shape.
+    let (refinement_gate_result, mut refinement_findings) = ratchet_result(
+        contract_dir,
+        validation_passed,
+        refinement_gate::GATE,
+        refinement_gate::run_refinement_gate,
+    );
+    gates.push(refinement_gate_result);
+    all_findings.append(&mut refinement_findings);
+
+    // Gate 22: evidence (ONT-8). Same R-8 shape: computed in every run, armed per repo.
+    let (evidence_gate_result, mut evidence_findings) =
+        evidence_result(contract_dir, validation_passed);
+    gates.push(evidence_gate_result);
+    all_findings.append(&mut evidence_findings);
 }
 
 /// Gate 9 (again, by original numbering): strict test-binding (Issue #1510), opt-in via `--strict-test-binding`.
@@ -915,7 +942,7 @@ fn finalize_findings(
     config: &LintConfig,
     contracts: &[(String, crate::schema::Contract)],
     paths: &[PathBuf],
-    binding: Option<&crate::binding::BindingRegistry>,
+    spent: &Spent,
     validation_passed: bool,
     cache_root: Option<&std::path::Path>,
     stats: &mut cache::CacheStats,
@@ -924,9 +951,9 @@ fn finalize_findings(
 ) -> Vec<(String, u64)> {
     all_findings.append(&mut validate_findings);
 
-    // Per-contract timing: measure how long each contract's findings take to process
+    // Per-contract timing: what gates 1-3 spent on each contract
     let contract_timings = if validation_passed {
-        per_contract_timings(contracts, binding)
+        per_contract_timings(contracts, spent)
     } else {
         Vec::new()
     };
@@ -960,10 +987,11 @@ fn finalize_findings(
 #[rustfmt::skip]
 pub(crate) const LEGACY_KERNEL_PATHS: &str = "alibi-slopes-v1.yaml,apr-code-eval-metric-v1.yaml,apr-code-eval-sandbox-v1.yaml,apr-code-eval-task-v1.yaml,apr-code-eval-verdict-v1.yaml,apr-code-no-arg-startup-v1.yaml,apr-code-toolcall-retention-v1.yaml,apr-eval-humaneval-harness-invariant-v1.yaml,apr-format-extraction-v1.yaml,apr-format-leaf-sovereignty-v1.yaml,apr-global-verbosity-wiring-v1.yaml,apr-lint-producers-v1.yaml,apr-mcp-stdio-drain-v1.yaml,apr-ship-007-gpu-stage-bisection-v1.yaml,apr-wgpu-adapter-enumeration-excludes-gles-v1.yaml,bpe-training-perf-v1.yaml,crux-B-05-v1.yaml,crux-B-19-v1.yaml,crux-B-20-v1.yaml,crux-C-04-v1.yaml,crux-C-22-v1.yaml,crux-C-23-v1.yaml,crux-D-11-v1.yaml,crux-E-02-v1.yaml,crux-E-07-v1.yaml,crux-F-06-v1.yaml,crux-F-07-v1.yaml,crux-F-09-v1.yaml,crux-F-11-v1.yaml,crux-F-13-v1.yaml,crux-F-14-v1.yaml,crux-F-15-v1.yaml,crux-F-17-v1.yaml,crux-F-18-v1.yaml,crux-F-19-v1.yaml,crux-G-05-v1.yaml,crux-H-13-v1.yaml,crux-I-04-v1.yaml,crux-I-06-v1.yaml,crux-K-07-v1.yaml,crux-K-08-v1.yaml,crux-L-02-v1.yaml,crux-magnitude-measurement-v1.yaml,cuda-oxide-rope-parity-v1.yaml,decide-apr-v1.yaml,document-integrity-v1.yaml,laya-finetune-gate-v1.yaml,laya-parity-v1.yaml,ont-self-v1.yaml,ont-verdict-lattice-v1.yaml,pr-review-skill-v2.yaml,qwen3-moe-forward-gpu-v1.yaml,setfit-apr-v1.yaml";
 
-fn check_contract_artifact(path: &Path, doc: &serde_yaml::Value, out: &mut Vec<LintFinding>) {
-    if let Err(msg) =
-        crate::artifact_binding::verify_artifact_of(path.parent().unwrap_or(Path::new(".")), doc)
-    {
+fn check_contract_artifact(path: &Path, raw: &str, out: &mut Vec<LintFinding>) {
+    if let Err(msg) = crate::artifact_binding::verify_contract_artifact(
+        path.parent().unwrap_or(Path::new(".")),
+        raw,
+    ) {
         out.push(LintFinding::new(
             "PV-ENT-002",
             RuleSeverity::Error,
@@ -973,10 +1001,29 @@ fn check_contract_artifact(path: &Path, doc: &serde_yaml::Value, out: &mut Vec<L
     }
 }
 
+/// Does the contract declare `artifact` or `artifact_sha256`? Without either there is nothing to verify on disk.
+fn names_artifact(doc: &serde_yaml::Value) -> bool {
+    matches!(doc, serde_yaml::Value::Mapping(m)
+        if m.contains_key("artifact") || m.contains_key("artifact_sha256"))
+}
+
+/// [`crate::entity_style::detect_entity_style`] over a document that is already parsed.
+fn declared_style(doc: &serde_yaml::Value) -> Option<crate::entity_style::EntityStyle> {
+    let serde_yaml::Value::Mapping(map) = doc else {
+        return None;
+    };
+    let kind = map.get("metadata")?.get("kind")?.as_str()?;
+    crate::entity_style::EntityStyle::parse(&kind.trim().to_ascii_lowercase())
+}
+
 #[rustfmt::skip]
 fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<LintFinding>) {
     let mut paths = Vec::new();
     if dir.is_file() { paths.push(dir.to_path_buf()); } else { collect_yaml_files(dir, &mut paths); }
+    // Only a file that names an artifact or a style can have such a finding; the run's own parse says which.
+    let docs = run_memo::documents(&paths);
+    let declares = |doc: &serde_yaml::Value| names_artifact(doc) || declared_style(doc).is_some();
+    let paths: Vec<_> = paths.into_iter().zip(docs).filter(|(_, doc)| doc.as_deref().is_some_and(declares)).map(|(path, _)| path).collect();
     let before = out.len();
     out.extend(crate::par::map(&paths, |path| entity_style_findings(path)).into_iter().flatten());
     if out.len() > before { gate.passed = false; }
@@ -986,10 +1033,9 @@ fn lint_entity_style_contracts(dir: &Path, gate: &mut GateResult, out: &mut Vec<
 #[rustfmt::skip]
 fn entity_style_findings(path: &Path) -> Vec<LintFinding> {
     let mut out = Vec::new();
-    // A file that does not parse binds no artifact and declares no style.
-    let Some(doc) = crate::corpus::read(path).ok().and_then(|t| t.value()) else { return out };
-    check_contract_artifact(path, &doc, &mut out);
-    let Some(st) = crate::entity_style::style_of(&doc) else { return out };
+    let Ok(raw) = std::fs::read_to_string(path) else { return out };
+    check_contract_artifact(path, &raw, &mut out);
+    let Some(st) = crate::entity_style::detect_entity_style(&raw) else { return out };
     let is_symlink = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
     let path_c = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let pdir = path_c.parent().unwrap_or(&path_c);
@@ -1002,7 +1048,7 @@ fn entity_style_findings(path: &Path) -> Vec<LintFinding> {
     };
     let is_legacy = !is_symlink && at_root && contracts_root.is_some_and(|cr| path_c.strip_prefix(cr).ok().is_some_and(|r| LEGACY_KERNEL_PATHS.split(',').any(|p| p == r.to_string_lossy().replace('\\', "/"))));
     if st == crate::entity_style::EntityStyle::Kernel && is_legacy { return out; }
-    let vr = crate::entity_style::validate_entity(st, &doc);
+    let vr = crate::entity_style::validate_entity_yaml(st, &raw);
     let f = path.display().to_string();
     for msg in vr.errors.into_iter().chain(vr.missing_sections.into_iter().map(|s| format!("missing required section `{s}`"))) {
         out.push(LintFinding::new("PV-ENT-002", RuleSeverity::Error, msg, f.clone()));
@@ -1010,10 +1056,11 @@ fn entity_style_findings(path: &Path) -> Vec<LintFinding> {
     out
 }
 
-/// Run all lint gates across a contract directory.
+/// Run all lint gates across a contract directory. The gates share one parse of the corpus and one resolution of
+/// its bindings; both are freed on return.
 pub fn run_lint(config: &LintConfig) -> LintReport {
     let overall_start = Instant::now();
-    let _share = crate::corpus::share();
+    let _memo = run_memo::scope();
     let mut gates = Vec::with_capacity(3);
     let mut all_findings = Vec::new();
     let mut stats = cache::CacheStats::default();
@@ -1025,11 +1072,19 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         Some(cache::cache_dir(config.contract_dir))
     };
 
-    let (contracts, paths, parse_errors) = load_contracts_and_paths(config.contract_dir);
+    let Corpus {
+        contracts,
+        paths,
+        parse_errors,
+    } = load_corpus(config.contract_dir);
+    let contracts = Rc::new(contracts);
+    run_memo::share_contracts(paths.clone(), &contracts);
     let binding = load_binding(config.binding_path);
+    let mut spent = Spent::over(contracts.len());
 
     // Gate 1: validate
-    let (mut validate_result, mut validate_findings) = run_validate_gate(&contracts, &parse_errors);
+    let (mut validate_result, mut validate_findings) =
+        run_validate_gate(&contracts, &parse_errors, &mut spent);
     lint_entity_style_contracts(
         config.contract_dir,
         &mut validate_result,
@@ -1044,15 +1099,16 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
             &contracts,
             binding.as_ref(),
             validation_passed,
+            &mut spent,
             &mut gates,
             &mut all_findings,
         );
-        for (result, mut findings) in
-            run_ontology_gates_10_to_22(config.contract_dir, validation_passed)
-        {
-            gates.push(result);
-            all_findings.append(&mut findings);
-        }
+        run_ontology_gates_10_to_22(
+            config.contract_dir,
+            validation_passed,
+            &mut gates,
+            &mut all_findings,
+        );
     }
     run_strict_test_binding_gate_if_enabled(
         config,
@@ -1066,7 +1122,7 @@ pub fn run_lint(config: &LintConfig) -> LintReport {
         config,
         &contracts,
         &paths,
-        binding.as_ref(),
+        &spent,
         validation_passed,
         cache_root.as_deref(),
         &mut stats,
@@ -1151,7 +1207,7 @@ pub fn run_named_gate_with(
     name: &str,
     shapes_opts: &shapes_gate::ShapesOptions,
 ) -> NamedGateOutcome {
-    let _share = crate::corpus::share();
+    let _memo = run_memo::scope();
     match name {
         "evidence" => NamedGateOutcome::Evidence(evidence_gate::run_evidence_gate(contract_dir)),
         "relations" => {
@@ -1192,7 +1248,8 @@ pub fn run_named_gate_with(
         }
         "validate" => {
             let (contracts, parse_errors) = load_contracts(contract_dir);
-            let (result, findings) = run_validate_gate(&contracts, &parse_errors);
+            let mut spent = Spent::over(contracts.len());
+            let (result, findings) = run_validate_gate(&contracts, &parse_errors, &mut spent);
             NamedGateOutcome::Ran {
                 result: Box::new(result),
                 findings,
@@ -1261,14 +1318,15 @@ const RATCHET_GATES: [(&str, RatchetRun); 5] = [
 /// An EV-11 ratchet as `run_lint` reports it. Its decline becomes a SKIPPED gate here, as sigma's non-verdict
 /// answers do — under `--gate <name>` it is an exit of its own (2).
 fn ratchet_result(
+    contract_dir: &Path,
     validation_passed: bool,
     name: &str,
-    run: impl FnOnce() -> ratchet_gates::RatchetOutcome,
+    run: RatchetRun,
 ) -> (GateResult, Vec<LintFinding>) {
     if !validation_passed {
         return (skipped_gate(name, "validation failed"), Vec::new());
     }
-    match run() {
+    match run(contract_dir) {
         ratchet_gates::RatchetOutcome::Ran { result, findings } => (*result, findings),
         ratchet_gates::RatchetOutcome::Declined(why) => (skipped_gate(name, &why), Vec::new()),
     }
@@ -1385,11 +1443,11 @@ fn relations_result(
 
 /// The `shapes` gate as `run_lint` reports it. Its four non-verdict answers become SKIPPED gates here (under
 /// `--gate shapes` they are exits of their own); an `Unknown{Warn}` run is reported as the gate returned it.
-fn shapes_result(code: &CodeWalk<'_>, validation_passed: bool) -> (GateResult, Vec<LintFinding>) {
+fn shapes_result(contract_dir: &Path, validation_passed: bool) -> (GateResult, Vec<LintFinding>) {
     if !validation_passed {
         return (skipped_gate("shapes", "validation failed"), Vec::new());
     }
-    match shapes_gate::run_shapes_gate_on(code, &shapes_gate::ShapesOptions::default()) {
+    match shapes_gate::run_shapes_gate(contract_dir) {
         shapes_gate::ShapesOutcome::Ran { result, findings } => (*result, findings),
         shapes_gate::ShapesOutcome::Unsupported(e) => (skipped_gate("shapes", &format!("{e}")), Vec::new()),
         shapes_gate::ShapesOutcome::ExtractFailed(e) => (skipped_gate("shapes", &format!("{e}")), Vec::new()),

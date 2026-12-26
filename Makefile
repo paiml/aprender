@@ -1090,6 +1090,7 @@ falsification-tests: ## Run all 137 falsification tests (F001-F105, M001-M020, O
 	@for m in falsification_brick_tests falsification_budget_tests falsification_correctness_tests falsification_cuda_tests falsification_measurement_tests falsification_performance_tests falsification_2x_ollama_tests falsification_real_profiling; do \
 		PROPTEST_CASES=100 QUICKCHECK_TESTS=100 cargo test -p aprender-core --release --test it -- "$$m::" --test-threads=2 || exit 1; \
 	done
+	@cargo test -p apr-cli --release --test cli_commands -- cbtop_measurement:: --test-threads=2
 	@echo "✅ All falsification tests passed (137 tests)"
 
 falsification-quick: ## Run falsification tests in debug mode (faster compile)
@@ -1097,6 +1098,7 @@ falsification-quick: ## Run falsification tests in debug mode (faster compile)
 	@for m in falsification_brick_tests falsification_budget_tests falsification_correctness_tests falsification_cuda_tests falsification_measurement_tests falsification_performance_tests falsification_2x_ollama_tests falsification_real_profiling; do \
 		PROPTEST_CASES=25 QUICKCHECK_TESTS=25 cargo test -p aprender-core --test it -- "$$m::" --test-threads=2 || exit 1; \
 	done
+	@cargo test -p apr-cli --test cli_commands -- cbtop_measurement:: --test-threads=2
 	@echo "✅ Falsification tests passed (137 tests)"
 
 showcase-pmat: ## Run PMAT quality gates for showcase (spec section 7.0.2)

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::ontology::rdf::Graph;
 use crate::ontology::receipts;
+use crate::ontology::run_memo;
 
 pub mod apr_model;
 pub mod axioms;
@@ -167,15 +168,8 @@ pub fn all_with(
     contract_dir: &Path,
     release: Option<&release_inputs::Subject>,
 ) -> Result<Extraction, ExtractFailure> {
-    all_on(&code::CodeWalk::new(contract_dir), release)
-}
-
-/// [`all_with`] over `code`'s contracts, whose bindings another reader may already have followed.
-pub(crate) fn all_on(
-    code: &code::CodeWalk<'_>,
-    release: Option<&release_inputs::Subject>,
-) -> Result<Extraction, ExtractFailure> {
-    let contract_dir = code.contract_dir();
+    // Some extractors resolve the bindings or walk the corpus for themselves; they share what this run has read.
+    let _memo = run_memo::scope();
     let docs = pv_contract::documents(contract_dir);
     let mut out = Extraction {
         graph: pv_contract::extract_docs(&docs),
@@ -201,7 +195,7 @@ pub(crate) fn all_on(
     out.apr_model = apr_model::extract_docs(&docs, contract_dir, &mut out.graph);
     out.receipts = receipts::read_all(root).map_err(ExtractFailure::Receipt)?;
     out.resolve = receipts::resolve(&mut out.graph, &out.gguf.rungs, &out.receipts);
-    out.code = code.extract(&mut out.graph);
+    out.code = code::extract(contract_dir, &mut out.graph);
     out.kernel = kernel::extract(&repo_root(contract_dir), &mut out.graph)
         .map_err(ExtractFailure::Kernel)?;
     out.lean = lean::extract_docs(&docs, contract_dir, &mut out.graph);

@@ -98,7 +98,7 @@ export CARGO_TARGET_DIR="$HOME/wt/map8-lens-target"
 export RUSTFLAGS="--cfg getrandom_backend=\"custom\" --remap-path-prefix=$TREE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
 env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS -u CARGO_PROFILE_RELEASE_LTO \
     nice -n 10 cargo build --target wasm32-unknown-unknown --release \
-    -p aprender-viz --features geo,wasm,bundle --lib
+    -p aprender-viz --features geo,wasm,bundle --example trueno_viz_web
 want="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
 wbg=""
 for c in "$HOME"/.cache/.wasm-pack/wasm-bindgen-*/wasm-bindgen; do
@@ -107,7 +107,7 @@ done
 [ -n "$wbg" ] || { echo "WBG-FAIL: no wasm-bindgen $want in the wasm-pack cache" >&2; exit 1; }
 PKG="$HOME/wt/map8-lens-pkg"
 mkdir -p "$PKG"
-nice -n 10 "$wbg" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/trueno_viz.wasm" \
+nice -n 10 "$wbg" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/examples/trueno_viz_web.wasm" \
     --target web --out-dir "$PKG" --out-name map2_lens
 echo "REMOTE built sha=$SHA wasm_bindgen=$want wasm_bytes=$(wc -c < "$PKG/map2_lens_bg.wasm")"
 REMOTE_EOF

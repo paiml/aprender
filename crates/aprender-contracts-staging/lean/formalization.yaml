@@ -31,6 +31,12 @@ scope: >-
 # over ℝ and were written by hand, not extracted from the f32 Rust, so only the proptests tie the two together.
 # `pv lint contracts/ --gate refinement` resolves every model_of through the workspace's syn walk.
 models:
+  - module: ProvableContracts/Theorems/Inference/ChatHistory.lean
+    model_of: apr_cli::commands::chat::chat_qwen4::Memory::sent
+    relation:
+      kind: test_witnessed
+      test: crates/apr-cli/src/commands/chat/chat_qwen4_tests.rs::falsify_chat_history_8079_a_turn_sends_the_messages_of_the_lean_table
+      evidence: FALSIFY-CHAT-HISTORY-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 9 answers and the 9 conversations of the tables in the Lean file
   - module: ProvableContracts/Theorems/Inference/DecodeLoop.lean
     model_of: apr_cli::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops
     relation:
@@ -49,6 +55,30 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/chat_template_official_tests.rs::falsify_qwen4_prompt_8079_every_message_is_in_the_prompt
       evidence: FALSIFY-QWEN4-PROMPT-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 9 rows of the table in the Lean file, and every conversation of up to two messages from fifteen, and 400 longer ones, against the prompt of the model
+  - module: ProvableContracts/Theorems/Inference/RequestFields.lean
+    model_of: apr_cli::commands::serve::handlers::qwen4_obeys
+    relation:
+      kind: test_witnessed
+      test: crates/apr-cli/src/commands/qwen4_serve_tests.rs::falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model
+      evidence: FALSIFY-QWEN4-FIELDS-8079 (contracts/apr-serve-openai-compat-v1.yaml), the 34 rows of the table in the Lean file, the names in the source of the function, and a name that is not in it; for the token limit and the roles FALSIFY-QWEN4-LIMIT-8079, 14 and 6 rows
+  - module: ProvableContracts/Theorems/Inference/RunOptions.lean
+    model_of: apr_cli::commands::qwen4_run::refuse_unbuilt_options
+    relation:
+      kind: test_witnessed
+      test: crates/apr-cli/src/commands/qwen4_run_tests.rs::falsify_qwen4_options_8079_the_rows_of_the_lean_table
+      evidence: FALSIFY-QWEN4-OPTIONS-8079 (contracts/apr-run-sampling-plumbing-v1.yaml), the 26 rows of the table in the Lean file, with the name of the option that is refused
+  - module: ProvableContracts/Theorems/Sampling/SeededDraw.lean
+    model_of: realizar::sampling::draw
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/sampling_seeded_draw_tests.rs::falsify_sa_012_draw_gives_the_rows_of_the_lean_table
+      evidence: FALSIFY-SA-012 (contracts/sampling-algorithms-v1.yaml), the 23 rows of the table in the Lean file at three temperatures, and 1900 choices of logits, temperature, top-k and top-p, at both ends and in the middle of the part of each kept token
+  - module: ProvableContracts/Theorems/Sampling/TopKSelect.lean
+    model_of: realizar::sampling::sort_best_first
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/sampling_seeded_draw_tests.rs::falsify_sa_014_the_selection_gives_the_rows_of_the_lean_table
+      evidence: FALSIFY-SA-014 (contracts/sampling-algorithms-v1.yaml), the 8 rows of the table in the Lean file, and 600 lists of up to 500 logits against the full sort
   - module: ProvableContracts/Theorems/Softmax/PartitionOfUnity.lean
     model_of: aprender::nn::functional::softmax
     relation:
@@ -128,8 +158,8 @@ models:
     model_of: realizar::sampling::draw
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-SA-012 (contracts/sampling-algorithms-v1.yaml), draws with and without the NaN logits agree
-      test: crates/aprender-serve/src/sampling.rs::falsify_sa_012_draws_as_if_the_nan_tokens_were_not_there
+      evidence: FALSIFY-SA-015 (contracts/sampling-algorithms-v1.yaml), draws with and without the NaN logits agree
+      test: crates/aprender-serve/src/sampling.rs::falsify_sa_015_draws_as_if_the_nan_tokens_were_not_there
   - module: ProvableContracts/Theorems/Serving/StreamDecode.lean
     model_of: realizar::gguf::stream_decode::StreamDecoder::push
     relation:
@@ -170,8 +200,8 @@ models:
     model_of: realizar::gguf::ops::argmax
     relation:
       kind: test_witnessed
-      evidence: FALSIFY-SA-013 (contracts/sampling-algorithms-v1.yaml), the search in blocks gives the token of the plain loop
-      test: crates/aprender-serve/src/gguf/ops_argmax_tests.rs::falsify_sa_013_blocks_find_the_token_of_the_plain_loop
+      evidence: FALSIFY-SA-016 (contracts/sampling-algorithms-v1.yaml), the search in blocks gives the token of the plain loop
+      test: crates/aprender-serve/src/gguf/ops_argmax_tests.rs::falsify_sa_016_blocks_find_the_token_of_the_plain_loop
   - module: ProvableContracts/Theorems/Tokenizer/MergeIds.lean
     model_of: entrenar::tokenizer::bpe::train_fast
     relation:
@@ -238,5 +268,205 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/gguf/keys.rs::test_cuda_layer_weight_cache_key_injectivity
       evidence: FALSIFY-CPU-GPU-017 (contracts/apr-cpu-vs-gpu-output-parity-v1.yaml), verifies exact key format, injectivity across layers/roles/ptrs, and lm_head disjointness
+# BEGIN perf-refinement
+  - module: ProvableContracts/Theorems/Refinement/VecMat.lean
+    model_of: trueno::scalar_kernels::vecmat_accumulate
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the kernel with the column loop bit for bit on mixed magnitudes"
+      test: crates/aprender-compute/src/scalar_kernels.rs::vecmat_accumulate_equals_the_column_at_a_time_sum
+  - module: ProvableContracts/Theorems/Refinement/DotRows.lean
+    model_of: trueno::scalar_kernels::dot_rows
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-compute/src/scalar_kernels.rs::dot_rows_equals_the_per_row_rule
+  - module: ProvableContracts/Theorems/Refinement/AddWeightedRows.lean
+    model_of: trueno::scalar_kernels::add_weighted_rows
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-compute/src/scalar_kernels.rs::add_weighted_rows_equals_the_per_row_rule
+  - module: ProvableContracts/Theorems/Refinement/MatvecChunks.lean
+    model_of: realizar::apr_transformer::helpers::f32_matvec_parallel
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/apr_transformer/helpers_simd_dot.rs::test_f32_matmul_equals_simd_dot_f32_per_output
+  - module: ProvableContracts/Theorems/Refinement/CachedAttention.lean
+    model_of: realizar::apr_transformer::AprTransformer::compute_attention_with_cache
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/apr_transformer/tests/cached_attention_heads.rs::parallel_heads_equal_one_head_after_the_other
+  - module: ProvableContracts/Theorems/Refinement/BlockedMatmul.lean
+    model_of: trueno::scalar_kernels::blocked_matmul
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-compute/src/scalar_kernels.rs::blocked_matmul_equals_naive_matmul
+  - module: ProvableContracts/Theorems/Refinement/AttentionScores.lean
+    model_of: realizar::layers::attention::Attention
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/layers/attention_attention.rs::test_attention_forward_equals_the_element_by_element_rule
+  - module: ProvableContracts/Theorems/Refinement/LinearForward.lean
+    model_of: realizar::layers::Linear
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/layers/tests/layer_norm.rs::test_linear_forward_equals_the_output_by_output_sum
+  - module: ProvableContracts/Theorems/Refinement/FusedLayerNormRow.lean
+    model_of: realizar::layers::FusedLayerNormLinear
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/layers/tests/layer_norm.rs::test_fused_layer_norm_linear_equals_the_output_by_output_sum
+  - module: ProvableContracts/Theorems/Refinement/LastLogits.lean
+    model_of: realizar::layers::model::Model
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/layers/model_cache.rs::test_last_logits_are_the_last_row_of_forward
+  - module: ProvableContracts/Theorems/Refinement/CpuVectorMatmul.lean
+    model_of: realizar::cpu_matvec::cpu_vector_matmul
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-serve/src/cpu_matvec.rs::cpu_vector_matmul_equals_the_output_by_output_sum
+  - module: ProvableContracts/Theorems/Refinement/SmallAdam.lean
+    model_of: entrenar::optim::small_tensor::SmallAdamStep::apply
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/optim/small_tensor.rs::in_place_step_matches_array_expressions_bit_for_bit
+  - module: ProvableContracts/Theorems/Refinement/SmallSgd.lean
+    model_of: entrenar::optim::sgd::SGD::momentum_step_small
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/optim/sgd.rs::test_sgd_small_tensor_matches_array_expressions
+  - module: ProvableContracts/Theorems/Refinement/GridAxes.lean
+    model_of: entrenar::optim::hpo::grid::GridAxes::configuration
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/optim/hpo/grid.rs::test_grid_search_order_matches_recursive_product
+  - module: ProvableContracts/Theorems/Refinement/GeneratorLastLayer.lean
+    model_of: entrenar::generative::code_gan::generator::Generator::forward_logits
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/generative/code_gan/generator.rs::test_generator_last_layer_by_index_matches_weight_compare
+  - module: ProvableContracts/Theorems/Refinement/KdLossAndGrad.lean
+    model_of: entrenar_distill::kd_step::kd_loss_and_grad
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train-distill/src/kd_step.rs::kd_loss_and_grad_equals_separate_calls_bit_for_bit
+  - module: ProvableContracts/Theorems/Refinement/StudentStep.lean
+    model_of: entrenar_distill::student_provider::FixtureStudent
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train-distill/src/student_provider.rs::fixture_student_per_position_step_equals_default_step
+  - module: ProvableContracts/Theorems/Refinement/DoubleQuantScales.lean
+    model_of: entrenar::lora::qlora::QLoRALayer
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/lora/qlora.rs::test_ent_lora_008_double_quant_equals_quantizing_the_weights_again
+  - module: ProvableContracts/Theorems/Refinement/ZeroStartInit.lean
+    model_of: entrenar::train::pretrain_real::trainer_from_init_tensors
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-train/src/train/pretrain_real.rs::init_from_zero_start_equals_init_from_random_start
+  - module: ProvableContracts/Theorems/Refinement/ZeroedLinear.lean
+    model_of: aprender::nn::linear::Linear
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-core/src/nn/linear_tests.rs::test_loaded_layer_does_not_depend_on_its_start
+  - module: ProvableContracts/Theorems/Refinement/F32Bytes.lean
+    model_of: apr_format::le_bytes::f32s_to_le_bytes
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/apr-format/src/le_bytes.rs::test_bulk_conversions_equal_per_byte_iteration
+  - module: ProvableContracts/Theorems/Refinement/TiedEmbeddingF32.lean
+    model_of: aprender::format::converter::write::resolve_f32_tied_embeddings
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-core/src/format/converter/write_tests_tied_embeddings.rs::test_tied_f32_resolution_equals_cloning_rule
+  - module: ProvableContracts/Theorems/Refinement/TiedRawF16.lean
+    model_of: aprender::format::converter::write::raw_f16_view
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-core/src/format/converter/write_tests_tied_embeddings.rs::test_raw_f16_view_equals_cloning_rule
+  - module: ProvableContracts/Theorems/Refinement/TiedEmbeddingGguf.lean
+    model_of: aprender::format::converter::write::resolve_tied_embeddings
+    relation:
+      kind: test_witnessed
+      evidence: "the test compares the Rust with a written-out copy of the replaced rule"
+      test: crates/aprender-core/src/format/converter/write_tests_tied_embeddings.rs::test_resolve_tied_raw_equals_cloning_rule
+# END perf-refinement
+  - module: ProvableContracts/Theorems/Embedding/TiedZeroByte.lean
+    model_of: aprender::format::dequant_ext::resolve_tied_embed_name
+    relation:
+      kind: test_witnessed
+      evidence: "unit and export tests verify 0-byte tied output layers resolve to canonical embeddings and refuse untied, non-output, non-2D, mismatched, or empty layers"
+      test: crates/aprender-core/src/format/converter/tests/convert_tied_lmhead.rs::test_tied_placeholder_readers_and_all_export_formats
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.
+  - module: ProvableContracts/Theorems/Classification/SvcRbfSmoRefactor.lean
+    model_of: aprender::classification::svc_rbf::SVCRbf::fit
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/classification/tests_svc_smo_reference.rs::fit_matches_the_repeating_solver
+      evidence: FALSIFY-SVC-RBF-009 (contracts/svc-rbf-v1.yaml), verifies bit-for-bit parity of split SVCRbf::fit helpers against the reference SMO solver across 384 fits
+  - module: ProvableContracts/Theorems/Inference/Wasm32InferenceParity.lean
+    model_of: entrenar_common::wasm_budget::validate_wasm_runtime_budget
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-common/src/wasm_budget_tests.rs::p10_weights_kv_reserve_over_limit_refused
+      evidence: FALSIFY-UMA-WASM-003 (contracts/wasm-and-jetson-uma-budget-v1.yaml), verifies weights+KV+reserve limit with exact deficit (paired with p10_8gib_caller_limit_refused for the 4 GiB ceiling, FALSIFY-UMA-WASM-004 for forced-WebGPU refusal & binding splits, and contract_gate::test_dequant_verdict_refuses_over_80_percent)
+  - module: ProvableContracts/Theorems/Inference/AprQ4kLmHeadPolicy.lean
+    model_of: realizar::gpu::adapters::apr_q4k_lmhead::validate_apr_q4k_lm_head
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gpu/adapters/apr_q4k_lmhead_tests.rs::untied_f32_lm_head_refused_in_apr_q4k
+      evidence: FALSIFY-APR-Q4K-UNQUANT-LMHEAD-002 (contracts/apr-load-fail-closed-config-v1.yaml), verifies the untied F32 lm_head refusal branch of validate_apr_q4k_lm_head (companion 8-test module apr_q4k_lmhead_tests in FALSIFY-APR-Q4K-UNQUANT-LMHEAD-001 covers all 6 branches)
+  - module: ProvableContracts/Theorems/Inference/TiedLmHeadZeroLogits.lean
+    model_of: realizar::apr::AprV2Model::get_tensor_f32
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/apr_transformer/tests/vocab_lmhead_parity.rs::apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head
+      evidence: FALSIFY-APR-TIED-ZERO-LOGITS-001 (contracts/apr-load-fail-closed-config-v1.yaml), verifies 0-byte tied lm_head resolution in AprV2Model::get_tensor_f32 (paired with apr-cli check.rs::test_logits_are_all_zero_guard for logits_are_all_zero)
+  - module: ProvableContracts/Theorems/Clustering/KMeansAssignEquiv.lean
+    model_of: aprender::cluster::kmeans::KMeans
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/cluster/tests_kmeans_reference.rs::both_assignment_loops_match_the_reference
+      evidence: FALSIFY-KM-007 (contracts/kmeans-kernel-v1.yaml), verifies exact parity of feature-major and row-major loops across 396 shapes (paired with parallel_assignment_matches_the_reference for parallel chunking)
+  - module: ProvableContracts/Theorems/Mining/AprioriSingleItemSkip.lean
+    model_of: aprender::mining::Apriori::fit
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/mining/tests_apriori_reference.rs::refit_with_one_or_no_frequent_item_drops_old_results
+      evidence: FALSIFY-PAGE-LIB-MINING-004 (contracts/apr-page-lib-mining-v1.yaml), verifies single-item fast-path parity, stale state clearing on refit, and sorted binary search
+  - module: ProvableContracts/Theorems/Quantization/GgufKQuantSize.lean
+    model_of: aprender::format::tensors::ggml_dtype_element_size
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/format/tensors_tests_stats.rs::test_kquant_element_size_exact_block_ratio_pmat869
+      evidence: FT-KQUANT-001..003 (contracts/gguf-kquant-element-size-v1.yaml), verifies exact K-quant super-block byte ratios block_bytes/256 and 256-element Q2_K = 84B reporting
+  - module: ProvableContracts/Theorems/Quantization/QuantizeRoundtrip.lean
+    model_of: trueno::brick::quant_ops::nf4::quantize_nf4
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-compute/src/brick/quant_ops/nf4.rs::test_nf4_roundtrip_exhaustive
+      evidence: FALSIFY-QROUND-004 (contracts/trueno/quantize-dequant-roundtrip-v1.yaml), exhaustive 16-code NF4 codebook bijectivity matching exact 2^-28 IEEE-754 f32 LUT and BST thresholds

@@ -78,8 +78,9 @@ console_error_panic_hook = { version = "0.1", optional = true }
 # Numeric
 num-traits = "0.2"
 
-# Type-safe physical units (Poka-Yoke)
-uom = { version = "0.36", features = ["serde"] }
+# Type-safe physical units (Poka-Yoke). Only uom::si::f64 is used, so the default f32 copy of every
+# quantity is not built.
+uom = { version = "0.36", default-features = false, features = ["autoconvert", "f64", "si", "std", "serde"] }
 
 # TOML parsing (for stack discovery)
 toml = "0.8"
@@ -97,8 +98,7 @@ aprender-simbake = { workspace = true, optional = true }
 # Code gated behind #[cfg(feature = "z3-proofs")]
 
 [build-dependencies]
-provable-contracts = { workspace = true }  # #4369: build_helper::env_key, the one CONTRACT_* key builder
-aprender-build-sha = { workspace = true }  # #4219: APR_GIT_SHA for --version
+aprender-build-sha = { workspace = true }  # #4219: APR_GIT_SHA for --version; #4369: env_key, the one CONTRACT_* key builder
 serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { workspace = true }  # #5208: build.rs reads contract YAML through saphyr, not unsafe-libyaml
 
@@ -135,7 +135,11 @@ schema-validation = []
 [lib]
 name = "simular"
 path = "src/lib.rs"
-crate-type = ["cdylib", "rlib"]
+# rlib only. A cdylib here would stop Cargo from pipelining this crate: it could not start until
+# every dependency had finished codegen, everything above it would wait too, and sccache would
+# never cache it. A wasm build asks for the cdylib by name:
+#   cargo rustc -p aprender-simulate --lib --crate-type cdylib --target wasm32-unknown-unknown --release --features wasm --no-default-features
+crate-type = ["rlib"]
 
 [[bin]]
 # #4430: every shipped [[bin]] is aprender-* (was `simular`)

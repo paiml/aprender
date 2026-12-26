@@ -5,16 +5,18 @@ use std::path::Path;
 
 use provable_contracts_macros::requires;
 
-use crate::lint::read_contracts;
-use crate::schema::Contract;
+use crate::schema::{parse_contract, Contract};
 use crate::scoring;
 
 use super::persist::{self, PersistedIndex};
 use super::types::ContractEntry;
 
+mod pagerank;
+
 /// In-memory contract index with inverted indexes for fast lookup.
 #[derive(Debug)]
 pub struct ContractIndex {
+    /// Read-only after construction: the name, term and score indexes are built from these entries once.
     pub entries: Vec<ContractEntry>,
     name_index: HashMap<String, usize>,
     equation_index: HashMap<String, Vec<usize>>,
@@ -27,6 +29,29 @@ pub struct ContractIndex {
     avg_dl: f64,
     /// Document frequency per term.
     df: HashMap<String, usize>,
+    /// Term counts per entry, parallel to `entries`, so a search does not tokenize the corpus again.
+    doc_terms: Vec<DocTerms>,
+}
+
+/// What BM25 reads from one document.
+#[derive(Debug)]
+struct DocTerms {
+    /// How often each term occurs.
+    counts: HashMap<String, usize>,
+    /// Number of terms, repeats included.
+    len: usize,
+}
+
+impl DocTerms {
+    fn of(text: &str) -> Self {
+        let terms = tokenize(text);
+        let len = terms.len();
+        let mut counts = HashMap::new();
+        for term in terms {
+            *counts.entry(term).or_insert(0) += 1;
+        }
+        Self { counts, len }
+    }
 }
 
 impl ContractIndex {
@@ -75,8 +100,8 @@ impl ContractIndex {
 
         let mut entries = Vec::new();
         let mut score_cache = HashMap::new();
-        for (path, parsed) in yaml_paths.iter().zip(read_contracts(&yaml_paths)) {
-            let Ok(contract) = parsed else {
+        for path in &yaml_paths {
+            let Ok(contract) = parse_contract(path) else {
                 continue;
             };
             let stem = path
@@ -103,6 +128,7 @@ impl ContractIndex {
         let mut equation_index: HashMap<String, Vec<usize>> = HashMap::new();
         let mut obligation_index: HashMap<String, Vec<usize>> = HashMap::new();
         let mut df: HashMap<String, usize> = HashMap::new();
+        let mut doc_terms = Vec::with_capacity(entries.len());
         let mut total_len = 0usize;
 
         for (i, entry) in entries.iter().enumerate() {
@@ -114,14 +140,16 @@ impl ContractIndex {
                 obligation_index.entry(ot.clone()).or_default().push(i);
             }
 
-            let terms = tokenize(&entry.corpus_text);
-            total_len += terms.len();
-            let mut seen = std::collections::HashSet::new();
-            for t in &terms {
-                if seen.insert(t.clone()) {
-                    *df.entry(t.clone()).or_default() += 1;
+            let terms = DocTerms::of(&entry.corpus_text);
+            total_len += terms.len;
+            for term in terms.counts.keys() {
+                if let Some(documents) = df.get_mut(term) {
+                    *documents += 1;
+                } else {
+                    df.insert(term.clone(), 1);
                 }
             }
+            doc_terms.push(terms);
         }
 
         let avg_dl = if entries.is_empty() {
@@ -139,6 +167,7 @@ impl ContractIndex {
             pagerank_cache: HashMap::new(),
             avg_dl,
             df,
+            doc_terms,
         }
     }
 
@@ -173,7 +202,8 @@ impl ContractIndex {
             .unwrap_or_default()
     }
 
-    /// BM25 search across all entries. Returns (index, score) pairs sorted descending.
+    /// BM25 search across all entries, over the text they had when the index was built. Returns (index, score)
+    /// pairs sorted descending.
     #[allow(clippy::cast_precision_loss)]
     pub fn bm25_search(&self, query: &str) -> Vec<(usize, f64)> {
         let query_terms = tokenize(query);
@@ -186,20 +216,17 @@ impl ContractIndex {
         let b = 0.75;
 
         let mut scores: Vec<(usize, f64)> = self
-            .entries
+            .doc_terms
             .iter()
             .enumerate()
-            .map(|(i, entry)| {
-                let doc_terms = tokenize(&entry.corpus_text);
-                let dl = doc_terms.len() as f64;
-
-                let tf_map = term_frequencies(&doc_terms);
+            .map(|(i, doc)| {
+                let dl = doc.len as f64;
                 let score: f64 = query_terms
                     .iter()
                     .map(|qt| {
                         let doc_freq = self.df.get(qt).copied().unwrap_or(0) as f64;
                         let idf = ((n - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
-                        let tf = tf_map.get(qt).copied().unwrap_or(0) as f64;
+                        let tf = doc.counts.get(qt).copied().unwrap_or(0) as f64;
                         idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / self.avg_dl))
                     })
                     .sum();
@@ -255,43 +282,9 @@ impl ContractIndex {
     ///
     /// Returns a map from stem to pagerank score. Higher scores indicate
     /// more "important" contracts (more depended-upon by others).
-    #[allow(clippy::cast_precision_loss)]
     #[requires(iterations > 0 && damping > 0.0 && damping < 1.0)]
     pub fn pagerank(&self, iterations: usize, damping: f64) -> HashMap<String, f64> {
-        let n = self.entries.len();
-        if n == 0 {
-            return HashMap::new();
-        }
-        let n_f = n as f64;
-        let mut scores: Vec<f64> = vec![1.0 / n_f; n];
-
-        for _ in 0..iterations {
-            let mut new_scores = vec![(1.0 - damping) / n_f; n];
-            for (i, entry) in self.entries.iter().enumerate() {
-                let out_degree = entry.depends_on.len();
-                if out_degree == 0 {
-                    // Distribute rank equally to all (dangling node)
-                    let share = damping * scores[i] / n_f;
-                    for s in &mut new_scores {
-                        *s += share;
-                    }
-                } else {
-                    let share = damping * scores[i] / out_degree as f64;
-                    for dep in &entry.depends_on {
-                        if let Some(&j) = self.name_index.get(dep) {
-                            new_scores[j] += share;
-                        }
-                    }
-                }
-            }
-            scores = new_scores;
-        }
-
-        self.entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.stem.clone(), scores[i]))
-            .collect()
+        pagerank::pagerank(&self.entries, &self.name_index, iterations, damping)
     }
 }
 
@@ -350,14 +343,6 @@ fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn term_frequencies(terms: &[String]) -> HashMap<&String, usize> {
-    let mut tf = HashMap::new();
-    for t in terms {
-        *tf.entry(t).or_insert(0) += 1;
-    }
-    tf
-}
-
 fn collect_yaml_files(dir: &Path) -> Result<Vec<std::path::PathBuf>, Box<dyn std::error::Error>> {
     let mut result = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -391,6 +376,85 @@ mod tests {
         assert!(!tokens.iter().any(|t| t == "a"));
         assert!(tokens.contains(&"is".to_string()));
         assert!(tokens.contains(&"ok".to_string()));
+    }
+
+    /// The search as it was first written: tokenize every document again on each query.
+    #[allow(clippy::cast_precision_loss)]
+    fn bm25_from_text(index: &ContractIndex, query: &str) -> Vec<(usize, f64)> {
+        let docs: Vec<Vec<String>> = index
+            .entries
+            .iter()
+            .map(|e| tokenize(&e.corpus_text))
+            .collect();
+        let n = docs.len() as f64;
+        let avg_dl = docs.iter().map(Vec::len).sum::<usize>() as f64 / n;
+        let (k1, b) = (1.2, 0.75);
+        let mut scores: Vec<(usize, f64)> = Vec::new();
+        for (i, doc) in docs.iter().enumerate() {
+            let dl = doc.len() as f64;
+            let score: f64 = tokenize(query)
+                .iter()
+                .map(|qt| {
+                    let doc_freq = docs.iter().filter(|d| d.contains(qt)).count() as f64;
+                    let idf = ((n - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
+                    let tf = doc.iter().filter(|t| *t == qt).count() as f64;
+                    idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avg_dl))
+                })
+                .sum();
+            if score > 0.0 {
+                scores.push((i, score));
+            }
+        }
+        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scores
+    }
+
+    #[test]
+    fn bm25_reads_the_same_scores_from_stored_counts_as_from_the_text() {
+        let texts = [
+            "softmax kernel softmax numerical stability",
+            "Softmax-kernel_v1 of a kernel",
+            "",
+            "rms norm kernel, rms norm KERNEL kernel",
+            "nothing in common",
+        ];
+        let entries = texts
+            .iter()
+            .enumerate()
+            .map(|(i, text)| ContractEntry {
+                stem: format!("doc-{i}"),
+                path: format!("doc-{i}.yaml"),
+                description: String::new(),
+                equations: Vec::new(),
+                obligation_types: Vec::new(),
+                properties: Vec::new(),
+                references: Vec::new(),
+                depends_on: Vec::new(),
+                is_registry: false,
+                kind: crate::schema::ContractKind::default(),
+                obligation_count: 0,
+                falsification_count: 0,
+                kani_count: 0,
+                corpus_text: (*text).to_string(),
+            })
+            .collect();
+        let index = ContractIndex::from_entries(entries);
+        for (query, hits) in [
+            ("softmax kernel", 3),
+            ("kernel kernel", 3),
+            ("norm common", 2),
+            ("absent", 0),
+            ("", 0),
+        ] {
+            let stored = index.bm25_search(query);
+            assert_eq!(stored.len(), hits, "{query:?}: {stored:?}");
+            let from_text = bm25_from_text(&index, query);
+            assert_eq!(stored.len(), from_text.len(), "{query:?}");
+            for (new, old) in stored.iter().zip(&from_text) {
+                assert_eq!(new.0, old.0, "{query:?}: rank order");
+                assert_eq!(new.1.to_bits(), old.1.to_bits(), "{query:?}: score");
+            }
+        }
     }
 
     #[test]

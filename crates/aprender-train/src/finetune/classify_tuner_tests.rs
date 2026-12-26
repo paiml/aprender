@@ -74,17 +74,20 @@ fn test_grid_searcher() {
         ParameterDomain::Categorical { choices: vec!["relu".to_string(), "gelu".to_string()] },
     );
 
+    let all = crate::optim::GridSearch::new(space.clone(), 3).configurations();
     let mut searcher = GridSearcher::new(space, 3);
 
     // 3 lr * 2 act = 6 configs
-    let mut count = 0;
-    while searcher.suggest().is_ok() {
-        count += 1;
-        if count > 10 {
-            break; // safety
-        }
+    assert_eq!(all.len(), 6);
+    let mut suggested = Vec::new();
+    while let Ok(trial) = searcher.suggest() {
+        assert_eq!(trial.id, suggested.len());
+        assert!(all.contains(&trial.config), "{:?} is not a grid point", trial.config);
+        assert!(!suggested.contains(&trial.config), "{:?} came twice", trial.config);
+        suggested.push(trial.config);
     }
-    assert_eq!(count, 6);
+    assert_eq!(suggested.len(), 6);
+    assert!(searcher.suggest().is_err());
 }
 
 #[test]

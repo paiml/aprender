@@ -28,6 +28,7 @@
 //! holds the pairs, the digest that names a witness, the witness's shape and [`check`], which re-derives the
 //! verdict from the witness in O(n) and refuses any step it cannot verify.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -195,9 +196,10 @@ pub struct LiskovCorpus {
     pub counts: (usize, usize, usize),
 }
 
-/// Read the pairs of `edges`' `refines` role from `docs` (stem → `(file, document)`).
+/// Read the pairs of `edges`' `refines` role from `docs` (stem → `(file, document)`); a document may be owned or
+/// shared.
 #[must_use]
-pub fn liskov_corpus<D: std::borrow::Borrow<serde_yaml::Value>>(
+pub fn liskov_corpus<D: Borrow<serde_yaml::Value>>(
     docs: &BTreeMap<String, (PathBuf, D)>,
     edges: &BTreeSet<TypedEdge>,
 ) -> LiskovCorpus {

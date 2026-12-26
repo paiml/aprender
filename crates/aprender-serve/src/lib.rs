@@ -202,6 +202,8 @@ pub mod constrain;
 /// All weights are dequantized to F32 for WASM compatibility.
 pub mod contract_gate;
 pub mod convert;
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+mod cpu_matvec;
 /// CUDA PTX generation for NVIDIA GPUs
 ///
 /// Provides native CUDA kernel generation and execution via trueno-gpu.
@@ -223,6 +225,7 @@ pub mod cuda;
 /// user output, and off the decode hot path.
 pub mod dev_trace;
 pub mod error;
+pub(crate) mod exe_digest;
 /// Model explainability (SHAP, Attention)
 ///
 /// Per spec §13: Model explainability for APR classical ML models.

@@ -14,7 +14,6 @@ pub mod build_helper;
 pub mod bundle_hygiene;
 pub mod codegen;
 pub mod coq_gen;
-pub mod corpus;
 pub mod coverage;
 pub mod diff;
 pub mod discharge;

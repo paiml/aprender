@@ -50,6 +50,9 @@ use std::time::Instant;
 
 // No fallback imports — inference feature is required for chat
 
+#[cfg(feature = "inference")]
+mod chat_qwen4;
+
 /// Chat configuration options
 pub(crate) struct ChatConfig {
     /// Sampling temperature (0 = greedy)
@@ -145,6 +148,7 @@ pub(crate) fn run(
     inspect: bool,
     force_cpu: bool,
     accel_forced: bool,
+    backend: Option<&str>,
     trace: bool,
     trace_steps: Option<&[String]>,
     trace_verbose: bool,
@@ -174,6 +178,35 @@ pub(crate) fn run(
     // downstream — the banner, the session, the tokenizer, the generator — is handed this
     // one answer, so the banner can no longer name a format the loader did not use.
     let format = resolve_chat_format(path)?;
+
+    // #8079: a Qwen4 GGUF has a session of its own. What that has not built is refused by
+    // name, never warned about and dropped.
+    #[cfg(feature = "inference")]
+    if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
+        // The options with no field in `ChatConfig`; `chat_qwen4` decides on every field.
+        let wgpu = crate::commands::qwen4_run::wgpu_asked(accel_forced, backend);
+        chat_qwen4::refuse_unbuilt_flags(&[
+            (wgpu, "--backend wgpu"),
+            (trace_steps.is_some(), "--trace-steps"),
+            (trace_verbose, "--trace-verbose"),
+            (!matches!(trace_level, "basic" | "none"), "--trace-level"),
+            (profile, "--profile"),
+        ])?;
+        let config = ChatConfig {
+            temperature,
+            top_p,
+            max_tokens,
+            system: system.map(String::from),
+            inspect,
+            force_cpu,
+            accel_forced,
+            json,
+            trace,
+            trace_output,
+            thinking,
+        };
+        return chat_qwen4::run(path, format, &config);
+    }
 
     // GH-520: Warn on unimplemented trace/profile flags for chat mode
     if trace_steps.is_some() {
@@ -208,7 +241,7 @@ pub(crate) fn run(
     }
 
     // trace_steps, trace_verbose, trace_level reserved for future use
-    let _ = (trace_steps, trace_verbose, trace_level, profile);
+    let _ = (trace_steps, trace_verbose, trace_level, profile, backend);
 
     let config = ChatConfig {
         temperature,

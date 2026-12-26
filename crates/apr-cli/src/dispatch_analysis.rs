@@ -1792,6 +1792,7 @@ fn dispatch_extended_command(cli: &Cli) -> Result<(), CliError> {
                 *inspect,
                 effective_no_gpu,
                 run_accelerator_forced(*gpu, *no_gpu, backend.as_deref()),
+                backend.as_deref(),
                 *trace,
                 trace_steps
                     .as_deref()

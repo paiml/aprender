@@ -147,15 +147,82 @@ pub trait AprV2DequantExt {
     fn get_tensor_as_f32(&self, name: &str) -> Option<Vec<f32>>;
 }
 
+pub(crate) const TIED_EMBED_CANDIDATES: &[&str] = &[
+    "model.embed_tokens.weight",
+    "embed_tokens.weight",
+    "token_embd.weight",
+    "tok_embeddings.weight",
+    "transformer.wte.weight",
+    "wte.weight",
+    "embeddings.word_embeddings.weight",
+];
+
+/// The stored embedding that `entry`, a tied output matrix written with 0 bytes, stands for.
+///
+/// `None` when `entry` has bytes of its own, or has none and no embedding to take them from.
+pub(crate) fn tied_placeholder_source<'r>(
+    reader: &'r AprV2ReaderRef<'_>,
+    entry: &TensorIndexEntry,
+) -> Option<&'r TensorIndexEntry> {
+    if entry.size > 0 || entry.element_count() == 0 {
+        return None;
+    }
+    let embed = resolve_tied_embed_name(reader.metadata(), &entry.name, &entry.shape, |c| {
+        reader.get_tensor(c).map(|e| (e.size, e.shape.as_slice()))
+    })?;
+    reader.get_tensor(embed)
+}
+
+pub(crate) fn resolve_tied_embed_name<'a>(
+    meta: &apr_format::v2::AprV2Metadata,
+    name: &str,
+    shape: &[usize],
+    find: impl Fn(&str) -> Option<(u64, &'a [usize])>,
+) -> Option<&'static str> {
+    let is_tied_flag = meta
+        .custom
+        .get("tied_embeddings")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    if !is_tied_flag || !matches!(name, "lm_head.weight" | "output.weight") || shape.len() != 2 {
+        return None;
+    }
+    if meta.vocab_size.is_some_and(|v| shape[0] != v)
+        || meta.hidden_size.is_some_and(|h| shape[1] != h)
+    {
+        return None;
+    }
+    TIED_EMBED_CANDIDATES
+        .iter()
+        .copied()
+        .find(|&cand| find(cand).is_some_and(|(sz, s)| sz > 0 && s == shape))
+}
+
 impl AprV2DequantExt for AprV2Reader {
     fn get_tensor_as_f32(&self, name: &str) -> Option<Vec<f32>> {
-        decode_tensor_bytes(self.get_tensor(name)?, self.get_tensor_data(name)?)
+        let entry = self.get_tensor(name)?;
+        let data = self.get_tensor_data(name)?;
+        if data.is_empty() && entry.element_count() > 0 {
+            let embed = resolve_tied_embed_name(self.metadata(), name, &entry.shape, |c| {
+                self.get_tensor(c).map(|e| (e.size, e.shape.as_slice()))
+            })?;
+            return self.get_tensor_as_f32(embed);
+        }
+        decode_tensor_bytes(entry, data)
     }
 }
 
 impl AprV2DequantExt for AprV2ReaderRef<'_> {
     fn get_tensor_as_f32(&self, name: &str) -> Option<Vec<f32>> {
-        decode_tensor_bytes(self.get_tensor(name)?, self.get_tensor_data(name)?)
+        let entry = self.get_tensor(name)?;
+        let data = self.get_tensor_data(name)?;
+        if data.is_empty() && entry.element_count() > 0 {
+            let embed = resolve_tied_embed_name(self.metadata(), name, &entry.shape, |c| {
+                self.get_tensor(c).map(|e| (e.size, e.shape.as_slice()))
+            })?;
+            return self.get_tensor_as_f32(embed);
+        }
+        decode_tensor_bytes(entry, data)
     }
 }
 

@@ -330,8 +330,8 @@ mod finding_3_q4k_plan_is_shape_aware {
         );
         assert_eq!(
             est_a,
-            256 * 512 * 4,
-            "an ineligible tensor is written verbatim as F32"
+            256 * 512 + 4,
+            "an embedding tensor is packed as AprQ8 (4-byte scale + N bytes)"
         );
         assert_eq!(
             est_b,
@@ -944,8 +944,8 @@ mod tie_payload_len_8542 {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("short.apr");
         let res = crate::format::converter::write::write_apr_file(
-            f32_map.clone(),
-            raw.clone(),
+            &f32_map,
+            &raw,
             &out,
             &ImportOptions {
                 architecture: Architecture::Qwen2,

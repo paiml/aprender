@@ -39,8 +39,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::ontology::run_memo;
 use crate::ontology::sigma::{Sigma, SigmaError};
-use crate::schema::{Contract, ContractKind};
+use crate::schema::ContractKind;
 
 use super::finding::LintFinding;
 use super::rules::RuleSeverity;
@@ -98,11 +99,13 @@ pub fn run_valid_under_gate(contract_dir: &Path) -> ValidUnderOutcome {
     super::collect_yaml_files(contract_dir, &mut files);
     files.sort();
     files.retain(|file| *file != sigma_path);
-    let contracts = super::read_contracts(&files);
-    let docs = super::read_values(&files);
-    for ((file, doc), contract) in files.iter().zip(docs).zip(contracts) {
-        if let (Some(doc), Ok(contract)) = (doc, contract) {
-            c.observe(&sigma, file, &doc, &contract);
+    let kernels = run_memo::each_contract(&files, |contract| {
+        contract.kind() == ContractKind::Kernel && !contract.is_registry()
+    });
+    let docs = run_memo::documents(&files);
+    for ((file, doc), is_kernel) in files.iter().zip(docs).zip(kernels) {
+        if let (Some(doc), Some(is_kernel)) = (doc, is_kernel) {
+            c.observe(&sigma, file, &doc, is_kernel);
         }
     }
     // Zero is a decline only when NOTHING was measured: a malformed `valid_under` on a non-kernel contract is
@@ -173,15 +176,8 @@ struct Census {
 impl Census {
     /// Count one file. The kind is read through the one parser `pv validate` uses; a file that is not YAML, or
     /// not a contract, is the `validate` gate's business and never gets here.
-    fn observe(
-        &mut self,
-        sigma: &Sigma,
-        file: &Path,
-        doc: &serde_yaml::Value,
-        contract: &Contract,
-    ) {
+    fn observe(&mut self, sigma: &Sigma, file: &Path, doc: &serde_yaml::Value, is_kernel: bool) {
         self.checked += 1;
-        let is_kernel = contract.kind() == ContractKind::Kernel && !contract.is_registry();
         self.kernels += usize::from(is_kernel);
         let Some(v) = doc.get("metadata").and_then(|m| m.get("valid_under")) else {
             self.kernels_without += usize::from(is_kernel);

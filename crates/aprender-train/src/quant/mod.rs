@@ -26,6 +26,7 @@ pub use benchmarks::{
 pub use calibration::{
     calibrate_min_max, calibrate_percentile, CalibrationMethod, CalibrationResult, Calibrator,
 };
+pub(crate) use double_quant::double_quantize_scales;
 pub use double_quant::{
     dequantize_4bit_double, quantize_4bit_double, DoubleQuantized4Bit, DOUBLE_QUANT_BLOCK_SIZE,
 };

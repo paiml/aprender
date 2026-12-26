@@ -198,17 +198,62 @@ fn write_apr_from_source(
     write_q4k_apr_file(writer, output)
 }
 
+fn is_embed_table_name(name: &str) -> bool {
+    name.contains("embed_tokens.weight")
+        || name == "token_embd.weight"
+        || name == "wte.weight"
+        || name.ends_with(".wte.weight")
+        || name.contains("tok_embeddings.weight")
+}
+
+fn should_quantize_embedding_q8(name: &str, shape: &[usize], data_len: usize) -> bool {
+    shape.len() == 2 && data_len > 0 && is_embed_table_name(name)
+}
+
+fn is_tied_lm_head(
+    name: &str,
+    data: &[f32],
+    shape: &[usize],
+    embed: Option<&(Vec<f32>, Vec<usize>)>,
+) -> bool {
+    (name == "lm_head.weight" || name == "output.weight")
+        && embed.is_some_and(|(e_data, e_shape)| {
+            shape == e_shape && (data.is_empty() || data == e_data)
+        })
+}
+
 fn write_q4k_tensors_with_metadata(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
     output: &Path,
-    metadata: AprV2Metadata,
+    mut metadata: AprV2Metadata,
 ) -> Result<()> {
     require_stated_num_heads(tensors, metadata.num_heads)?;
+    let embed = tensors
+        .iter()
+        .find(|(k, _)| is_embed_table_name(k))
+        .map(|(_, v)| v);
+    if tensors
+        .iter()
+        .any(|(name, (data, shape))| is_tied_lm_head(name, data, shape, embed))
+    {
+        metadata
+            .custom
+            .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
+    }
     let mut writer = AprV2Writer::new(metadata);
     for (name, (data, shape)) in tensors {
         if should_quantize_tensor(name, shape, data.len()) {
             let q4k_bytes = quantize_q4_k_matrix_parallel(data, shape);
             writer.add_q4k_raw_tensor(name, shape.clone(), q4k_bytes);
+        } else if is_tied_lm_head(name, data, shape, embed) {
+            writer.add_tensor(
+                name,
+                crate::format::v2::TensorDType::F32,
+                shape.clone(),
+                Vec::new(),
+            );
+        } else if should_quantize_embedding_q8(name, shape, data.len()) {
+            writer.add_q8_tensor(name, shape.clone(), data);
         } else {
             writer.add_f32_tensor(name, shape.clone(), data);
         }
@@ -345,7 +390,7 @@ fn save_model_tensors_q4k(
 
 // Write functions extracted to write.rs (PMAT-197)
 mod write;
-pub(crate) use write::{tie_f32_lm_head, write_apr_file, write_apr_file_raw};
+pub(crate) use write::{resolve_f32_tied_embeddings, write_apr_file, write_apr_file_raw};
 
 // Import pipeline extracted to import.rs (PMAT-197)
 mod import;

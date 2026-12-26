@@ -24,7 +24,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::binding::ImplStatus;
-use crate::ontology::extract::code::{positive_control, CodeWalk};
+use crate::ontology::extract::code::{positive_control, resolution};
 use crate::ontology::verdict::Verdict;
 
 use super::finding::LintFinding;
@@ -275,12 +275,6 @@ fn finish(start: Instant, mut c: BindingsCounters, findings: Vec<LintFinding>) -
 /// Run the gate over `contract_dir`.
 #[must_use]
 pub fn run_bindings_gate(contract_dir: &Path) -> RatchetOutcome {
-    run_bindings_gate_on(&CodeWalk::new(contract_dir))
-}
-
-/// [`run_bindings_gate`] over `code`'s contracts, whose bindings another gate may already have followed.
-pub(crate) fn run_bindings_gate_on(code: &CodeWalk<'_>) -> RatchetOutcome {
-    let contract_dir = code.contract_dir();
     let start = Instant::now();
     if !positive_control() {
         return RatchetOutcome::Declined(
@@ -288,7 +282,7 @@ pub(crate) fn run_bindings_gate_on(code: &CodeWalk<'_>) -> RatchetOutcome {
                 .into(),
         );
     }
-    let r = code.resolution();
+    let r = resolution(contract_dir);
     if !r.at_workspace_root {
         return RatchetOutcome::Declined(format!(
             "not at a workspace root: `{}` has no [workspace] Cargo.toml beside it, so no binding can be resolved",

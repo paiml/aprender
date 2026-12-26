@@ -5,11 +5,8 @@
 //! - **Searchers**: `TpeSearcher`, `GridSearcher`, `RandomSearcher`
 //! - **Schedulers**: `AshaScheduler`, `MedianScheduler`, `NoScheduler`
 
-use std::collections::HashMap;
-
-use crate::optim::{
-    GridSearch, HyperparameterSpace, ParameterValue, TPEOptimizer, Trial, TrialStatus,
-};
+use crate::optim::hpo::GridAxes;
+use crate::optim::{GridSearch, HyperparameterSpace, TPEOptimizer, Trial, TrialStatus};
 
 // ═══════════════════════════════════════════════════════════════════════
 // Traits
@@ -76,8 +73,11 @@ impl TuneSearcher for TpeSearcher {
 }
 
 /// Grid-based searcher (exhaustive).
+///
+/// Builds each configuration when it is asked for. The default classification
+/// space has about 175,000 of them, and a run tries only `budget`.
 pub struct GridSearcher {
-    configs: Vec<HashMap<String, ParameterValue>>,
+    axes: GridAxes,
     trials: Vec<Trial>,
     next_idx: usize,
 }
@@ -85,20 +85,18 @@ pub struct GridSearcher {
 impl GridSearcher {
     /// Create a grid searcher with the given search space.
     pub fn new(space: HyperparameterSpace, n_points: usize) -> Self {
-        let grid = GridSearch::new(space, n_points);
-        let configs = grid.configurations();
-        Self { configs, trials: Vec::new(), next_idx: 0 }
+        let axes = GridSearch::new(space, n_points).axes();
+        Self { axes, trials: Vec::new(), next_idx: 0 }
     }
 }
 
 impl TuneSearcher for GridSearcher {
     fn suggest(&mut self) -> crate::Result<Trial> {
-        if self.next_idx >= self.configs.len() {
+        let Some(config) = self.axes.configuration(self.next_idx) else {
             return Err(crate::Error::ConfigError(
                 "Grid search exhausted all configurations".to_string(),
             ));
-        }
-        let config = self.configs[self.next_idx].clone();
+        };
         let trial = Trial::new(self.next_idx, config);
         self.next_idx += 1;
         Ok(trial)

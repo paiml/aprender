@@ -892,6 +892,11 @@ path = "src/lib.rs"
 # -- the one place we deliberately disable them -- is unaffected.
 [profile.dev]
 debug = "line-tables-only"
+# The packages below that raise opt-level get thin-local LTO by default: rustc runs it across the
+# codegen units of any crate it optimises. For aprender-compute and its lib tests that was 127 of
+# 350 CPU-seconds, and the tests ran no faster for it (27 s against 25-27 s CPU). Crates at
+# opt-level 0 never had it, and release sets its own `lto`.
+lto = "off"
 
 [profile.dev.package."*"]
 debug = 0
@@ -986,6 +991,42 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.serde_norway]
+opt-level = 3
+
+# ----------------------------------------------------------------------------
+# Hashing, key derivation, signatures and substring search in debug tests
+# ----------------------------------------------------------------------------
+# Each of these crates holds a non-generic inner loop, so a package override reaches it. At
+# opt-level 0 they were about 850 of the 7272 slot-seconds in PR run 51592421864:
+#   sha2              every /health, bench-receipt and provenance test hashes its own
+#                     test binary (hundreds of MB), one process per test
+#   argon2, blake2    each encryption test derives a 64 MiB key
+#   curve25519-dalek  the signature bit-flip tests verify hundreds of Ed25519 signatures
+#   memchr            the falsification checks search every source file for every pattern
+#   rand_chacha,      the seeded RNG under every proptest case and Monte Carlo path
+#   ppv-lite86
+# No parameter, input or assertion changes: only opt-level is set, so debug-assertions and
+# overflow-checks keep their dev values. All of them are in the facade's normal dependency
+# graph, so `cargo install` prints no unmatched-profile warning (#2571).
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.memchr]
+opt-level = 3
+
+[profile.dev.package.rand_chacha]
+opt-level = 3
+
+[profile.dev.package.ppv-lite86]
 opt-level = 3
 
 # Explicit panic = "unwind" preserves catch_unwind safety across serve, mcp, and qualify.

@@ -317,10 +317,20 @@ pub fn model_sha256(bytes: &[u8]) -> String {
 /// loop, #4263) skipped F2 on a receipt an older build wrote. The executable's own bytes are
 /// the identity: every rebuild changes them, including a dirty one with no new commit, which a
 /// git sha would not see. The version stays in front so the log line still reads as a version.
+///
+/// The executable is hashed in chunks, so the call does not hold all of it in memory.
 #[must_use]
 pub fn apr_version() -> String {
-    let exe = std::env::current_exe().and_then(std::fs::read).ok();
-    build_identity(env!("CARGO_PKG_VERSION"), exe.as_deref())
+    let version = env!("CARGO_PKG_VERSION");
+    match crate::exe_digest::hash_current_exe() {
+        Some(sha256) => known_build(version, &sha256),
+        None => build_identity(version, None),
+    }
+}
+
+/// The key of a build whose executable has this sha256 (lower-case hex).
+fn known_build(version: &str, exe_sha256: &str) -> String {
+    format!("{version} exe:{}", &exe_sha256[..16])
 }
 
 /// Pure half of [`apr_version`]. An executable that cannot be read gets a key no receipt can
@@ -328,7 +338,7 @@ pub fn apr_version() -> String {
 #[must_use]
 pub fn build_identity(version: &str, exe: Option<&[u8]>) -> String {
     match exe {
-        Some(bytes) => format!("{version} exe:{}", &model_sha256(bytes)[..16]),
+        Some(bytes) => known_build(version, &model_sha256(bytes)),
         None => {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

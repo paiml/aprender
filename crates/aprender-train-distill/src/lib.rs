@@ -27,7 +27,7 @@ pub mod weights;
 
 pub use batch_source::{BatchSource, SyntheticBatchSource};
 pub use config::DistillConfig;
-pub use kd_step::{kd_logit_gradient, kd_loss, kd_step};
+pub use kd_step::{kd_logit_gradient, kd_loss, kd_loss_and_grad, kd_step};
 pub use pipeline::{Pipeline, PipelineResult};
 pub use student_provider::{FixtureStudent, StudentLogitsProvider};
 pub use teacher_provider::{FixtureTeacher, TeacherLogitsProvider};

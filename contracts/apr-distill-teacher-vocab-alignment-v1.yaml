@@ -21,7 +21,7 @@ metadata:
   - 'PMAT-701 cuda-q4k-frozen-teacher-v1.yaml — prerequisite (memory fixes)'
   - 'Hinton et al. 2015 §2 — KD loss derivation; assumes same support'
   - 'Qwen2.5 model card — vocab=152064 for 7B Coder, vocab=151936 for 0.5B/1.5B Coder'
-  - 'crates/aprender-train-distill/src/kd_step.rs:103-107 (assert_eq! that the alignment must satisfy)'
+  - 'crates/aprender-train-distill/src/kd_step.rs:171-175 (assert_eq! that the alignment must satisfy)'
   - 'crates/apr-cli/src/commands/distill_q4k_teacher.rs (fix site)'
 
 name: apr-distill-teacher-vocab-alignment
@@ -79,7 +79,7 @@ equations:
     domain: student_vocab in Z+
     codomain: a constructed TeacherLogitsProvider with effective vocab matching student
     invariants:
-    - 'The student vocab passed in MUST match the actual student logit output (verified by kd_step.rs:218 check)'
+    - 'The student vocab passed in MUST match the actual student logit output (verified by kd_step.rs:296 check)'
     - 'When teacher native_vocab > student_vocab, truncation is automatic; no operator action needed'
     - 'When teacher native_vocab == student_vocab, truncation is a no-op'
     - 'When teacher native_vocab < student_vocab, construction fails (student cannot have MORE vocab than teacher in this design)'
@@ -99,7 +99,7 @@ proof_obligations:
   property: kd_step.rs assert_eq! always passes for vocab-aligned teacher+student
   formal: |
     For every (teacher = RealizarQ4KTeacher with target N, student emitting N logits):
-    kd_step.rs:103-107 assert_eq!(student_logits.len(), teacher_logits.len()) holds.
+    kd_step.rs:171-175 assert_eq!(student_logits.len(), teacher_logits.len()) holds.
 - id: ADTVA-BND-003
   type: bound
   property: truncation never increases memory or compute beyond native
@@ -121,7 +121,7 @@ falsification_tests:
   prediction: |
     `apr distill <paiml/qwen2.5-coder-7b-apache-q4k-v1.apr> --student <0.5B.apr>
     --epochs 1 --backend cuda` completes the first KD step without an assert
-    in kd_step.rs:103-107 firing. Pre-fix the same dispatch hangs or asserts
+    in kd_step.rs:171-175 firing. Pre-fix the same dispatch hangs or asserts
     on dimension mismatch (teacher returns 152064 logits, student returns 151936).
   if_fails: |
     The CLI dispatch didn't pass the student vocab to RealizarQ4KTeacher.

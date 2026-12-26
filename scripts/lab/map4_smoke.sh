@@ -147,7 +147,7 @@ export CARGO_TARGET_DIR="$ROOT/target"
 export RUSTFLAGS="--cfg getrandom_backend=\"custom\" --remap-path-prefix=$REPO=/src --remap-path-prefix=$HOME/.cargo=/cargo"
 env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS -u CARGO_PROFILE_RELEASE_LTO \
     nice -n 10 "$CARGO" build --target wasm32-unknown-unknown --release \
-    -p aprender-viz --features bundle,wasm --lib
+    -p aprender-viz --features bundle,wasm --example trueno_viz_web
 # The wasm-bindgen CLI must match the Cargo.lock crate version exactly. It is taken from the
 # wasm-pack cache on this host; nothing is installed.
 want="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
@@ -160,7 +160,7 @@ case "$ROOT/$OUT" in
     "$HOME"/map4-7512/pkg-*) rm -rf "${ROOT:?}/${OUT:?}" ;;
     *) echo "refusing to clear '$ROOT/$OUT'" >&2; exit 1 ;;
 esac
-nice -n 10 "$wbg" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/trueno_viz.wasm" \
+nice -n 10 "$wbg" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/examples/trueno_viz_web.wasm" \
     --target web --out-dir "$ROOT/$OUT" --out-name map4_smoke
 git reset -q --hard FETCH_HEAD
 echo "REMOTE built=$OUT mode=$MODE wasm_bindgen=$want restored_tree_dirty=$(git status --porcelain | wc -l)"

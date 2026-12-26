@@ -36,7 +36,6 @@ use std::time::Instant;
 
 use crate::ontology::arming::ArmedShapes;
 use crate::ontology::capability_cells;
-use crate::ontology::extract::code::CodeWalk;
 use crate::ontology::extract::release_inputs::Subject;
 use crate::ontology::extract::{
     self, apr_model, binary, cli_surface, code, csv, example, ggplot2_core, gguf, json, kernel,
@@ -45,6 +44,7 @@ use crate::ontology::extract::{
 use crate::ontology::measured_sets;
 use crate::ontology::rdf::{iri, Graph, Term, RDF_TYPE};
 use crate::ontology::receipts;
+use crate::ontology::run_memo;
 use crate::ontology::shapes::{self, NodeShape, Report, Severity, ShapeError};
 use crate::ontology::verdict::Reason;
 use crate::ontology::w3c;
@@ -281,27 +281,22 @@ pub fn run_shapes_gate(contract_dir: &Path) -> ShapesOutcome {
 /// [`run_shapes_gate`] with `--shape` / `--release-*` (aprender#3715).
 #[must_use]
 pub fn run_shapes_gate_with(contract_dir: &Path, opts: &ShapesOptions) -> ShapesOutcome {
-    run_shapes_gate_on(&CodeWalk::new(contract_dir), opts)
-}
-
-/// [`run_shapes_gate_with`] over `code`'s contracts, whose bindings another gate may already have followed.
-#[must_use]
-pub(crate) fn run_shapes_gate_on(code: &CodeWalk<'_>, opts: &ShapesOptions) -> ShapesOutcome {
-    match run_or_answer(code, opts) {
+    // The shape scan and the extractors read the same documents.
+    let _memo = run_memo::scope();
+    match run_or_answer(contract_dir, opts) {
         Ok(ran) | Err(ran) => ran,
     }
 }
 
 /// The gate's body: `Err` is an early answer (a refusal or a decline), `Ok` the outcome it ran to.
 fn run_or_answer(
-    code: &CodeWalk<'_>,
+    contract_dir: &Path,
     opts: &ShapesOptions,
 ) -> Result<ShapesOutcome, ShapesOutcome> {
     let start = Instant::now();
-    let contract_dir = code.contract_dir();
     let (shapes, arming, checked) = prepare(contract_dir, opts)?;
 
-    let extraction = extract_gradeable(code, opts, shapes.len())?;
+    let extraction = extract_gradeable(contract_dir, opts, shapes.len())?;
     // ONT-4c5: the validator's half runs on the gate's own copy — `pv extract` keeps writing what was found
     let mut owned = extraction.graph.clone();
     if let Some(data) = &opts.data {
@@ -454,12 +449,12 @@ fn run_or_answer(
 /// documents, the ladder receipts joined to the rungs — the same graph `pv extract` writes — plus, when a release
 /// subject is given, the release evidence (#3715).
 fn extract_gradeable(
-    code: &CodeWalk<'_>,
+    contract_dir: &Path,
     opts: &ShapesOptions,
     shapes_n: usize,
 ) -> Result<extract::Extraction, ShapesOutcome> {
-    let extraction =
-        extract::all_on(code, opts.release.as_ref()).map_err(ShapesOutcome::ExtractFailed)?;
+    let extraction = extract::all_with(contract_dir, opts.release.as_ref())
+        .map_err(ShapesOutcome::ExtractFailed)?;
     // PMAT-3577: the count is pinned before anything is graded. A miss here is not a corpus verdict.
     if let Some(refusal) = parity_refusal(&extraction.parity, shapes_n) {
         return Err(refusal);

@@ -92,6 +92,59 @@ equations:
     formula: 'scaled(l, 2^-e) in each row of the table'
     domain: 11 rows in TinyTemperature.lean, over the rationals; the Rust test reads them too
     lean_theorem: ProvableContracts.TinyTemperature.cases_hold
+  top_k_select:
+    formula: 'sort(select_k(L)) = take(k, stable_sort(L))'
+    domain: 'L the logits with their indices, in index order, no NaN: with one everything is sorted'
+    lean_theorem: ProvableContracts.Sampling.TopKSelect.select_is_sort_and_cut
+  top_k_select_cases:
+    formula: 'take(k, stable_sort(L)) in each row of the table'
+    domain: 8 rows in TopKSelect.lean, whole numbers with ties at the edge; the Rust test reads them too
+    lean_theorem: ProvableContracts.Sampling.TopKSelect.cases_hold
+  seeded_draw:
+    formula: 'draw(l, T, k, p, r) = x_i <=> q_1 + ... + q_(i-1) < r <= q_1 + ... + q_i'
+    domain: >-
+      T > 0, 0 < r <= 1, x_1..x_n the tokens kept by top-k and then top-p in the order of their
+      logits, q the softmax of their logits at T
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.drawn_iff_in_its_part
+  seeded_draw_kept:
+    formula: 'draw(l, T, k, p, r) in {x_1, ..., x_n}'
+    domain: 'any k and p, r <= 1, at least one logit'
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.draw_is_kept
+  seeded_draw_share:
+    formula: 'measure {r in (0, 1] | draw(l, T, k, p, r) = x_i} = exp(l_i / T) / sum_j exp(l_j / T)'
+    domain: 'as seeded_draw, j over the kept tokens'
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.share_is_softmax
+  seeded_draw_past_the_end:
+    formula: 'r > 1: draw(l, T, k, p, r) = x_n'
+    domain: >-
+      at least one logit; in the program r < 1, and the rounded sum can end below it
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.past_the_end_the_last
+  seeded_draw_top_k:
+    formula: 'x = take(k, sorted(l)), and all of sorted(l) at k = 0'
+    domain: 'p <= 0 or p >= 1: top-p is off'
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.top_k_alone
+  seeded_draw_top_p:
+    formula: 'x = take(c, topk), q the softmax of topk: q_1 + ... + q_c >= p, and < p for every j < c'
+    domain: '0 < p < 1, topk the tokens top-k keeps'
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.top_p_keeps_the_shortest_part
+  seeded_draw_of_weights:
+    formula: 'draw(l, T, k, p, r) is a function of the weights w_i = exp(l_i / T)'
+    domain: 'any l, T, k, p, r over the reals: this ties the table to the draw'
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.draw_sees_the_weights
+  seeded_draw_cases:
+    formula: 'the token drawn in each row of the table: k, p, r, the weights'
+    domain: >-
+      23 rows in SeededDraw.lean over the rationals; the Rust test reads them too and takes
+      T * ln(w) as the logits, so all but the exponential is covered
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.draw_cases_hold
+  greedy_pick_cases:
+    formula: 'greedy_argmax(l) in each row of the table'
+    domain: 8 rows in SeededDraw.lean, whole numbers; the Rust test reads them too
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.pick_cases_hold
+  greedy_pick:
+    formula: 'g = greedy_argmax(l): l_j <= l_g for every j, and l_j < l_g for every j < g'
+    domain: 'l in R^V, V >= 1: a NaN or infinite logit is outside the proof'
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.the_first_largest_is_picked
 proof_obligations:
 - id: SA-EQ-001
   type: equivalence
@@ -198,6 +251,19 @@ proof_obligations:
       total order, only one sorted list exists, and selecting the best K and sorting them
       gives its first K entries. nan_as_equal_is_no_order shows the old comparison was no
       order. The softmax and the draw are not modelled.
+- id: SA-INV-012
+  type: invariant
+  property: A token is drawn with its probability among the tokens top-k and top-p keep
+  formal: 'measure {r ∈ (0, 1] | draw(l, T, k, p, r) = x_i} = q_i'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.share_is_probability
+    module: ProvableContracts.Theorems.Sampling.SeededDraw
+    status: proved
+    notes: >-
+      Checked by Lean on 2026-12-25, over the real numbers. NOT covered by the proof: the roundings
+      in 32-bit floats, that the random numbers are evenly spread, logits that are not finite, and
+      that the code follows the model; the last is tested (FALSIFY-SA-012, FALSIFY-SA-013).
 falsification_tests:
 - id: FALSIFY-SA-001
   rule: Greedy = argmax
@@ -271,17 +337,38 @@ falsification_tests:
   test: cargo test -p aprender-serve --lib falsify_sa_011
   if_fails: The shift is made where it is not needed and changes the last bits
 - id: FALSIFY-SA-012
+  rule: A token is drawn exactly when r lies in its own part of the line
+  prediction: For 1900 choices of logits, temperature, top-k and top-p, at both ends and in the
+    middle of the part of each kept token, the shared draw returns the token of the Lean model. The
+    23 rows of drawCases, read from the Lean file, give its tokens at three temperatures
+  test: cargo test -p aprender-serve --lib falsify_sa_012
+  if_fails: The draw no longer follows the probabilities of the kept tokens, or the filters keep
+    other tokens than the model
+- id: FALSIFY-SA-013
+  rule: The greedy pick is a largest logit and the first of them
+  prediction: Holds for every list of up to six logits out of four values, and for the 8 rows of
+    greedyCases, read from the Lean file
+  test: cargo test -p apr-cli --lib falsify_sa_013
+  if_fails: Temperature 0 answers with another token than the likeliest, or a tie is decided otherwise
+- id: FALSIFY-SA-014
+  rule: Selecting the best k gives the tokens of the full sort, in the same order
+  prediction: For 600 lists of up to 500 logits, most with ties at the edge, and nine values of top_k,
+    the list the draw uses is bit for bit the one of sorting everything and cutting. The 8 rows of the
+    table in the Lean file give its tokens
+  test: cargo test -p aprender-serve --lib -- falsify_sa_014 selecting_the_top_k_equals_sorting_everything
+  if_fails: The faster selection draws from other tokens, or takes another of two equal logits
+- id: FALSIFY-SA-015
   rule: A NaN logit is never drawn and changes no other token's place
   prediction: For lists of 1 to 3000 logits with 1, 10 or 50 percent NaN and many equal
     values, draw gives the token it gives without the NaN entries, and never panics
-  test: cargo test -p aprender-serve --lib falsify_sa_012_draws_as_if_the_nan_tokens_were_not_there
+  test: cargo test -p aprender-serve --lib falsify_sa_015_draws_as_if_the_nan_tokens_were_not_there
   if_fails: The sort compares a NaN as equal to everything - it panics on long lists or
     puts a NaN token first
-- id: FALSIFY-SA-013
+- id: FALSIFY-SA-016
   rule: The search in blocks gives the token of the plain loop
   prediction: Lists of 0 to 3000 logits with equal maxima, NaN, infinities and zeros of
     both signs give the index that the loop over all logits gives
-  test: cargo test -p aprender-serve --lib falsify_sa_013_blocks_find_the_token_of_the_plain_loop
+  test: cargo test -p aprender-serve --lib falsify_sa_016_blocks_find_the_token_of_the_plain_loop
   if_fails: A later maximum wins a tie, a NaN is taken, or the last block is skipped
 kani_harnesses:
 - id: KANI-SA-001

@@ -60,7 +60,7 @@ bindings:
   module_path: aprender::nn::transformer
   function: forward
   status: implemented
-  notes: '#4369: #[contract] site at crates/aprender-core/src/nn/transformer/mod.rs:409 had no binding row; row added when the binding moved in-tree'
+  notes: '#4369: #[contract] site at crates/aprender-core/src/nn/transformer/mod.rs:430 had no binding row; row added when the binding moved in-tree'
 - contract: kmeans-kernel-v1.yaml
   equation: assignment
   module_path: aprender::cluster::kmeans_impl

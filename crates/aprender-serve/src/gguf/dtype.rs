@@ -301,6 +301,26 @@ impl OwnedQuantizedModel {
         self.first_gpu_unsupported_quant().is_some()
     }
 
+    /// Dequantize a tied APR-native 8-bit (`APR_TYPE_Q8`, type 129) LM head into
+    /// `GGUF_TYPE_F32` once when loading the model for GPU execution, since CUDA
+    /// has no `APR_TYPE_Q8` GEMV kernel.
+    pub fn materialize_aprq8_lm_head_for_gpu(&mut self) {
+        if self.lm_head_weight.qtype != crate::gguf::types::APR_TYPE_Q8 {
+            return;
+        }
+        let n = self
+            .lm_head_weight
+            .out_dim
+            .saturating_mul(self.lm_head_weight.in_dim);
+        let f32s = crate::apr::dequant::dequantize_apr_q8(&self.lm_head_weight.data, n);
+        let mut bytes = Vec::with_capacity(f32s.len() * 4);
+        for v in f32s {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        self.lm_head_weight.data = bytes;
+        self.lm_head_weight.qtype = crate::gguf::types::GGUF_TYPE_F32;
+    }
+
     /// #3685: the first GGML quant type, among the tensors the GPU-resident forward reads,
     /// that has no verified GPU GEMV kernel, or `None` when every one is GPU-eligible.
     ///

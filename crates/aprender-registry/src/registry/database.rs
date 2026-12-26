@@ -6,8 +6,94 @@ use crate::experiment::{ExperimentRun, RunId};
 use crate::model::{Model, ModelId, ModelStage, ModelVersion};
 use crate::recipe::{RecipeReference, RecipeVersion, TrainingRecipe};
 use crate::storage::ContentAddress;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::path::Path;
+
+/// The registry schema. Every statement is `IF NOT EXISTS`, so it also completes a partial schema.
+const SCHEMA_DDL: &str = r"
+-- Models
+CREATE TABLE IF NOT EXISTS models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    content_size INTEGER NOT NULL,
+    card_json TEXT NOT NULL,
+    stage TEXT DEFAULT 'development',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(name, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_models_name ON models(name);
+CREATE INDEX IF NOT EXISTS idx_models_stage ON models(stage);
+
+-- Datasets
+CREATE TABLE IF NOT EXISTS datasets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    content_size INTEGER NOT NULL,
+    datasheet_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(name, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_datasets_name ON datasets(name);
+
+-- Recipes
+CREATE TABLE IF NOT EXISTS recipes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    recipe_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(name, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_recipes_name ON recipes(name);
+
+-- Experiment Runs
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    recipe_name TEXT,
+    recipe_version TEXT,
+    hyperparameters_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    run_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_recipe ON runs(recipe_name, recipe_version);
+CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
+
+-- Lineage edges
+CREATE TABLE IF NOT EXISTS lineage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    edge_type TEXT NOT NULL,
+    metadata_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_lineage_from ON lineage(from_id);
+CREATE INDEX IF NOT EXISTS idx_lineage_to ON lineage(to_id);
+";
+
+/// How many tables and indexes [`SCHEMA_DDL`] creates. A test derives the same number from the DDL.
+const SCHEMA_OBJECTS: i64 = 13;
+
+/// Counts the objects of [`SCHEMA_DDL`] that exist. The type is part of the match, so a view or an
+/// index that took a table's name still reaches the DDL and gets SQLite's own answer.
+const SCHEMA_PRESENT: &str = r"
+SELECT COUNT(*) FROM sqlite_master
+WHERE (type = 'table' AND name IN ('models', 'datasets', 'recipes', 'runs', 'lineage'))
+   OR (type = 'index' AND name IN (
+        'idx_models_name', 'idx_models_stage', 'idx_datasets_name', 'idx_recipes_name',
+        'idx_runs_recipe', 'idx_runs_status', 'idx_lineage_from', 'idx_lineage_to'))
+";
 
 /// `SQLite` database for registry metadata.
 pub struct RegistryDb {
@@ -57,81 +143,27 @@ impl RegistryDb {
     }
 
     /// Initialize the database schema.
+    ///
+    /// A registry that already has every object is left alone: opening it only reads, so it takes no
+    /// write lock and works on a read-only file. Otherwise the whole DDL runs in ONE transaction. As
+    /// 13 auto-commit statements it cost 13 journal cycles (52 `fdatasync` calls, about 4 s on a slow
+    /// disk), and a crash part way through left a half-made schema on disk.
     fn init_schema(&self) -> Result<()> {
-        self.conn.execute_batch(
-            r"
-            -- Models
-            CREATE TABLE IF NOT EXISTS models (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                version TEXT NOT NULL,
-                content_hash TEXT NOT NULL,
-                content_size INTEGER NOT NULL,
-                card_json TEXT NOT NULL,
-                stage TEXT DEFAULT 'development',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE(name, version)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_models_name ON models(name);
-            CREATE INDEX IF NOT EXISTS idx_models_stage ON models(stage);
-
-            -- Datasets
-            CREATE TABLE IF NOT EXISTS datasets (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                version TEXT NOT NULL,
-                content_hash TEXT NOT NULL,
-                content_size INTEGER NOT NULL,
-                datasheet_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE(name, version)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_datasets_name ON datasets(name);
-
-            -- Recipes
-            CREATE TABLE IF NOT EXISTS recipes (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                version TEXT NOT NULL,
-                recipe_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE(name, version)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_recipes_name ON recipes(name);
-
-            -- Experiment Runs
-            CREATE TABLE IF NOT EXISTS runs (
-                id TEXT PRIMARY KEY,
-                recipe_name TEXT,
-                recipe_version TEXT,
-                hyperparameters_json TEXT NOT NULL,
-                status TEXT NOT NULL,
-                started_at TEXT NOT NULL,
-                finished_at TEXT,
-                run_json TEXT NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_runs_recipe ON runs(recipe_name, recipe_version);
-            CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
-
-            -- Lineage edges
-            CREATE TABLE IF NOT EXISTS lineage (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                from_id TEXT NOT NULL,
-                to_id TEXT NOT NULL,
-                edge_type TEXT NOT NULL,
-                metadata_json TEXT
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_lineage_from ON lineage(from_id);
-            CREATE INDEX IF NOT EXISTS idx_lineage_to ON lineage(to_id);
-            ",
-        )?;
+        if self.schema_is_complete()? {
+            return Ok(());
+        }
+        // IMMEDIATE: a second process opening the same new file waits on the busy timeout for the
+        // first one, then finds every object there and changes nothing.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA_DDL)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Whether every table and index of [`SCHEMA_DDL`] exists, each with the expected type.
+    fn schema_is_complete(&self) -> Result<bool> {
+        let present: i64 = self.conn.query_row(SCHEMA_PRESENT, [], |row| row.get(0))?;
+        Ok(present == SCHEMA_OBJECTS)
     }
 
     // ==================== Models ====================
@@ -643,6 +675,67 @@ mod tests {
     #[test]
     fn test_db_open() {
         let (_dir, _db) = setup();
+    }
+
+    /// `(type, name, table, sql)` of every object in `conn`, SQLite's internal ones included.
+    fn schema_of(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
+        let mut stmt = conn
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+            .expect("prepare");
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .expect("query");
+        rows.map(|r| r.expect("row")).collect()
+    }
+
+    fn in_memory() -> RegistryDb {
+        RegistryDb { conn: Connection::open_in_memory().expect("in-memory database") }
+    }
+
+    /// One transaction creates the schema the 13 auto-commit statements created.
+    #[test]
+    fn schema_in_one_transaction_equals_the_auto_commit_schema() {
+        let old = Connection::open_in_memory().expect("in-memory database");
+        old.execute_batch(SCHEMA_DDL).expect("auto-commit DDL");
+        let new = in_memory();
+        new.init_schema().expect("init_schema");
+        assert!(new.conn.is_autocommit(), "the transaction was committed");
+        assert_eq!(schema_of(&new.conn), schema_of(&old));
+    }
+
+    /// The completeness check names every object the DDL creates. A table added to the DDL alone
+    /// would otherwise never reach a registry that already exists.
+    #[test]
+    fn schema_present_counts_every_object_the_ddl_creates() {
+        let db = in_memory();
+        assert!(!db.schema_is_complete().expect("empty database"));
+        db.init_schema().expect("init_schema");
+        let created = schema_of(&db.conn)
+            .iter()
+            .filter(|(_, name, _, _)| !name.starts_with("sqlite_"))
+            .count();
+        assert_eq!(i64::try_from(created).expect("fits"), SCHEMA_OBJECTS);
+        assert!(db.schema_is_complete().expect("complete database"));
+    }
+
+    /// Opening a complete registry takes no write lock: it succeeds while another connection holds it.
+    #[test]
+    fn reopening_a_complete_registry_needs_no_write_lock() {
+        let (dir, db) = setup();
+        db.conn.execute_batch("BEGIN IMMEDIATE").expect("hold the write lock");
+        let again = RegistryDb::open(dir.path().join("test.db")).expect("open under a write lock");
+        assert_eq!(again.count_models().expect("readable"), 0);
+    }
+
+    /// A registry that lacks one object is completed on open, as before.
+    #[test]
+    fn a_missing_index_is_recreated_on_open() {
+        let (dir, db) = setup();
+        let whole = schema_of(&db.conn);
+        db.conn.execute_batch("DROP INDEX idx_runs_status").expect("drop an index");
+        assert!(!db.schema_is_complete().expect("partial database"));
+        let again = RegistryDb::open(dir.path().join("test.db")).expect("reopen");
+        assert_eq!(schema_of(&again.conn), whole);
     }
 
     #[test]

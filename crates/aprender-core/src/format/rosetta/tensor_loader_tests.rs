@@ -1,7 +1,7 @@
 use super::*;
 use crate::format::gguf::{export_tensors_to_gguf, GgmlType, GgufReader, GgufTensor};
 use crate::format::rosetta::RosettaStone;
-use crate::format::v2::{AprV2Metadata, AprV2Reader, AprV2Writer};
+use crate::format::v2::{AprV2Metadata, AprV2Reader, AprV2Writer, TensorDType};
 use crate::format::AprV2DequantExt;
 use crate::serialization::safetensors::save_safetensors;
 use std::collections::BTreeMap;
@@ -145,4 +145,39 @@ fn tensor_loader_retries_the_open_after_a_failure() {
     write_gguf(&path);
     assert_eq!(loader.load_f32("b.f32").expect("load").len(), 18);
     assert!(loader.opened.is_some(), "the open file must be kept");
+}
+
+/// An output matrix written with 0 bytes reads as the embedding when the file says it is
+/// tied, and is an error when it does not. `validate` judges the file the same way.
+#[test]
+fn tied_output_matrix_without_bytes_reads_as_the_embedding() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("tied.apr");
+    for tied in [true, false] {
+        let mut metadata = AprV2Metadata::default();
+        metadata
+            .custom
+            .insert("tied_embeddings".to_string(), serde_json::Value::Bool(tied));
+        let mut w = AprV2Writer::new(metadata);
+        w.add_q8_tensor("model.embed_tokens.weight", vec![8, 4], &values(32));
+        w.add_tensor("lm_head.weight", TensorDType::F32, vec![8, 4], Vec::new());
+        std::fs::write(&path, w.write().expect("serialize")).expect("write apr");
+
+        let mut loader = TensorLoader::new(&path);
+        let head = loader.load_f32("lm_head.weight");
+        assert_eq!(
+            text(loader.load_f32("lm_head.weight")),
+            text(load_reopening(&path, "lm_head.weight"))
+        );
+        assert_eq!(head.is_ok(), tied);
+        if let Ok(head) = head {
+            assert_eq!(head.len(), 32);
+            assert_eq!(head, loader.load_f32("model.embed_tokens.weight").unwrap());
+        }
+
+        let report = RosettaStone::new().validate(&path).expect("validate");
+        let valid = |name: &str| report.tensors.iter().any(|t| t.name == name && t.is_valid);
+        assert!(valid("model.embed_tokens.weight"));
+        assert_eq!(valid("lm_head.weight"), tied);
+    }
 }

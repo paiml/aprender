@@ -14,6 +14,7 @@
 use rand::rngs::SmallRng;
 use rand::{RngCore, SeedableRng};
 use rayon::prelude::*;
+use std::cell::Cell;
 
 /// Default initializer range matching HuggingFace LLaMA config.
 pub const INITIALIZER_RANGE: f32 = 0.02;
@@ -25,6 +26,32 @@ const INIT_CHUNK_LEN: usize = 1_048_576;
 
 /// Golden-ratio stride for per-chunk seed derivation.
 const CHUNK_SEED_STRIDE: u64 = 0x9e37_79b9_7f4a_7c15;
+
+thread_local! {
+    /// True while `with_zero_init` runs on this thread.
+    static ZERO_INIT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `f` with `rand_normal_seeded` returning zeros on the calling thread.
+///
+/// For a model whose weights are never read: every parameter is about to be
+/// overwritten from a checkpoint, or only names and lengths are looked at. A
+/// 0.5B model draws about 500M normals otherwise. Zeros come from the
+/// allocator, so pages nobody reads are never even mapped.
+///
+/// Seeds are derived per tensor and no generator state is shared, so skipping
+/// the draws here does not change any model built afterwards.
+pub(crate) fn with_zero_init<R>(f: impl FnOnce() -> R) -> R {
+    /// Puts the previous value back on return and on unwind.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ZERO_INIT.set(self.0);
+        }
+    }
+    let _restore = Restore(ZERO_INIT.replace(true));
+    f()
+}
 
 /// Fill `chunk` with `N(0, INITIALIZER_RANGE^2)` samples using Box-Muller pairs.
 fn fill_normal_chunk(chunk: &mut [f32], chunk_seed: u64) {
@@ -59,7 +86,13 @@ fn fill_normal_chunk(chunk: &mut [f32], chunk_seed: u64) {
 /// - `Var[result[i]] ≈ INITIALIZER_RANGE^2`
 /// - Same `(base_seed, name)` → identical output
 /// - Different `(base_seed, name)` → different output
+///
+/// Returns zeros inside `with_zero_init`. The flag is read here, on the
+/// calling thread, before any work goes to rayon.
 pub fn rand_normal_seeded(n: usize, base_seed: u64, name: &str) -> Vec<f32> {
+    if ZERO_INIT.get() {
+        return vec![0.0; n];
+    }
     let seed = base_seed.wrapping_add(hash_name(name));
     if n <= INIT_CHUNK_LEN {
         let mut rng = SmallRng::seed_from_u64(seed);
@@ -197,6 +230,32 @@ mod tests {
             &multi[..16],
             &multi[INIT_CHUNK_LEN..INIT_CHUNK_LEN + 16],
             "adjacent chunks must use distinct derived seeds"
+        );
+    }
+
+    #[test]
+    fn test_with_zero_init_is_scoped_to_the_closure() {
+        let before = rand_normal_seeded(100, 42, "scoped");
+        let (small, large) = with_zero_init(|| {
+            (
+                rand_normal_seeded(100, 42, "scoped"),
+                rand_normal_seeded(INIT_CHUNK_LEN + 1, 42, "scoped"),
+            )
+        });
+        assert_eq!(small, vec![0.0; 100]);
+        assert_eq!(large.len(), INIT_CHUNK_LEN + 1);
+        assert!(large.iter().all(|&v| v == 0.0));
+        assert_eq!(rand_normal_seeded(100, 42, "scoped"), before, "random init must come back");
+    }
+
+    #[test]
+    fn test_with_zero_init_ends_on_panic() {
+        let result =
+            std::panic::catch_unwind(|| with_zero_init::<()>(|| panic!("inside the guard")));
+        assert!(result.is_err());
+        assert!(
+            rand_normal_seeded(100, 42, "unwind").iter().any(|&v| v != 0.0),
+            "a panic inside the guard must not leave this thread on zero init"
         );
     }
 }
