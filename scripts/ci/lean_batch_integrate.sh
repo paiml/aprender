@@ -196,6 +196,9 @@ run_self_test() {
   orig_sha="$(git -C "$wt" rev-parse HEAD)"
 
   assert_fail "requires a value" bash "$0" --worktree
+  printf 'good-b\n' > "$_SELF_TEST_TMP/m.txt"
+  assert_fail "not a git worktree" bash "$0" --worktree "$wt/.git" --manifest "$_SELF_TEST_TMP/m.txt" --skip-pv
+  assert_fail "git repository root" bash "$0" --worktree "$wt/contracts" --manifest "$_SELF_TEST_TMP/m.txt" --skip-pv
   printf '# only\n' > "$_SELF_TEST_TMP/e.txt"; assert_fail "0 branches" bash "$0" --worktree "$wt" --manifest "$_SELF_TEST_TMP/e.txt" --skip-pv
   printf 'bad-rs\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "modifies Rust file" bash "$0" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --skip-pv
   printf 'bad-glue\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "sorry/admit/sorryAx" bash "$0" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --skip-pv
@@ -218,7 +221,7 @@ run_self_test() {
   [ ! -x "$wt/contracts/run.sh" ] || die "self-test: mode downgrade dropped"
   [ -x "$wt/contracts/merge.yaml" ] || die "self-test: 3-way merge clobbered HEAD +x mode"
   git -C "$wt" log -2 --format=%B | grep -qF 'Signed-off-by: demo <demo@example.com>' || die "self-test: trailer dropped"
-  printf 'lean_batch_integrate: self-test ok (20 checks passed)\n'
+  printf 'lean_batch_integrate: self-test ok (22 checks passed)\n'
 }
 
 WORKTREE="." MANIFEST="" MAX_NON_LEAN=180 PV_BIN="${LEAN_DISCHARGE_PV:-pv}" DRY_RUN=0 SKIP_PV=0 SELF_TEST=0
@@ -237,8 +240,10 @@ done
 if [ "$SELF_TEST" -eq 1 ]; then run_self_test; exit 0; fi
 case "$MAX_NON_LEAN" in ''|*[!0-9]*) die "--max-non-lean-lines must be a non-negative integer: $MAX_NON_LEAN" ;; esac
 [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || die "--manifest file is required"
-git -C "$WORKTREE" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git worktree: $WORKTREE"
-[ -z "$(git -C "$WORKTREE" status --porcelain)" ] || die "worktree is dirty: $WORKTREE"
+[ "$(git -C "$WORKTREE" rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ] || die "not a git worktree: $WORKTREE"
+[ -z "$(git -C "$WORKTREE" rev-parse --show-prefix 2>/dev/null)" ] || die "--worktree must be a git repository root: $WORKTREE"
+WT_STATUS="$(git -C "$WORKTREE" status --porcelain)" || die "git status failed in: $WORKTREE"
+[ -z "$WT_STATUS" ] || die "worktree is dirty: $WORKTREE"
 mapfile -t BRANCHES < <(sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' "$MANIFEST" | awk 'NF > 0')
 [ "${#BRANCHES[@]}" -gt 0 ] || die "manifest contains 0 branches (anti-vacuity)"
 SEEN_FILES="$(mktemp)"; _CLEANUP_FILES+=("$SEEN_FILES")
