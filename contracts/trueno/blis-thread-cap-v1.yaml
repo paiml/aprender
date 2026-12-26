@@ -82,7 +82,7 @@ equations:
     - "0 < p <= 1, n >= 1"
     postconditions:
     - result >= 1.0
-    lean_theorem: Theorems.AmdahlSpeedup
+    lean_theorem: ProvableContracts.Theorems.Compute.BlisThreadCap.btc_amdahl_speedup_bounds
   working_set:
     formula: "ws = 3 × M × K × 4 bytes (A + B + C)"
     domain: Matrix dimensions M, K
@@ -91,7 +91,7 @@ equations:
     - "f32 GEMM, row-major layout"
     postconditions:
     - result > 0
-    lean_theorem: Theorems.WorkingSet
+    lean_theorem: ProvableContracts.Theorems.Compute.BlisThreadCap.btc_working_set_pos
   thread_cap_policy:
     formula: |
       cap(flops) = match flops {
@@ -103,7 +103,7 @@ equations:
     - "flops > 0"
     postconditions:
     - result >= 1
-    lean_theorem: Theorems.ThreadCapPolicy
+    lean_theorem: ProvableContracts.Theorems.Compute.BlisThreadCap.btc_thread_cap_within_cores
 
 proof_obligations:
 - id: BTC-INV-001
@@ -112,16 +112,16 @@ proof_obligations:
   formal: '1 <= cap <= phys_cores'
   applies_to: thread_cap_policy
   lean:
-    theorem: Theorems.ThreadCapPolicy
-    status: sorry
+    theorem: ProvableContracts.Theorems.Compute.BlisThreadCap.btc_thread_cap_within_cores
+    status: proved
 - id: BTC-BND-002
   type: bound
   property: Amdahl speedup bounded by n
   formal: 'speedup(p, n) <= n'
   applies_to: amdahl_speedup
   lean:
-    theorem: Theorems.AmdahlSpeedup
-    status: sorry
+    theorem: ProvableContracts.Theorems.Compute.BlisThreadCap.btc_amdahl_speedup_bounds
+    status: proved
 - id: BTC-INV-003
   type: invariant
   property: Every row is computed by exactly one thread
