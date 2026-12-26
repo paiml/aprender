@@ -104,7 +104,7 @@ proof_obligations:
     status: not-applicable
     reason: >-
       The promise is about NaN and infinity, which the real numbers of Lean do not have.
-    test: crates/aprender-train/src/finetune/classification_tests.rs::falsify_closs_002_non_finite_logits_are_not_hidden
+    test: crates/aprender-train/src/classification_loss_tests.rs::falsify_closs_002_non_finite_logits_are_not_hidden
 - id: CLOSS-BND-006
   type: bound
   property: "in f32 the BCE loss is finite for all finite logits, and the cross-entropy exactly when the gap of CLOSS-BND-001 fits into f32"
@@ -115,7 +115,7 @@ proof_obligations:
     reason: >-
       The promise is about the largest number of f32 and about rounding, which the Lean model over
       the reals does not have.
-    test: crates/aprender-train/src/finetune/classification_tests.rs::falsify_closs_001_finite_logits_give_a_finite_loss
+    test: crates/aprender-train/src/classification_loss_tests.rs::falsify_closs_001_finite_logits_give_a_finite_loss
 - id: CLOSS-INV-007
   type: invariant
   property: "a loss that is not finite stops the training after the epoch, and the state file of the monitor says Failed and can be read"
@@ -126,7 +126,7 @@ proof_obligations:
     reason: >-
       The promise is about a file, and about NaN in it, which JSON writes as null; the Lean model
       has neither.
-    test: crates/aprender-train/src/finetune/classify_trainer_tests.rs::falsify_closs_005_nan_loss_stops_training_and_reaches_the_monitor
+    test: crates/aprender-train/src/classification_loss_tests.rs::falsify_closs_005_nan_loss_stops_training_and_reaches_the_monitor
 - id: CLOSS-INV-008
   type: invariant
   property: "on the leaderboard of the tuner the trials with finite losses come first, the lowest validation loss at the top, and a trial that failed or diverged stands after all of them"

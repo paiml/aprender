@@ -124,6 +124,7 @@ import ProvableContracts.Theorems.Serving.PerModelTokenizer
 import ProvableContracts.Theorems.Serving.PrefillLastLogits
 import ProvableContracts.Theorems.Serving.StopWindow
 import ProvableContracts.Theorems.Serving.StreamDecode
+import ProvableContracts.Theorems.Sampling.RepeatWindow
 import ProvableContracts.Theorems.Sampling.TopKSelect
 import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
 import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
@@ -223,6 +224,7 @@ import ProvableContracts.Theorems.Metrics.RankingScores
 import ProvableContracts.Theorems.Training.PreferenceLoss
 import ProvableContracts.Theorems.Training.SoftTargetKl
 import ProvableContracts.Theorems.Training.PerPositionStep
+import ProvableContracts.Theorems.Training.SgdMomentum
 import ProvableContracts.Theorems.Training.PeftLayoutMerge
 import ProvableContracts.Theorems.Training.UniformBiasInit
 import ProvableContracts.Theorems.BatchNorm.RunningBuffers

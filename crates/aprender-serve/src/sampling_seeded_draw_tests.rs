@@ -186,3 +186,22 @@ fn falsify_sa_017_a_draw_from_a_long_row_lands_where_r_says() {
         );
     }
 }
+
+/// FALSIFY-SA-018: with top-k and top-p off the draw is that of the temperature alone.
+#[test]
+fn falsify_sa_018_neutral_settings_change_no_draw() {
+    let logits: Vec<f32> = (0..300).map(|i| ((i * 7919) % 300) as f32 * 0.02).collect();
+    let n = logits.len();
+    for temperature in [0.3_f32, 1.0, 2.5] {
+        for step in 0..100 {
+            let r = step as f32 / 100.0;
+            let alone = draw(&logits, temperature, 0, 1.0, r);
+            for top_k in [0, n, n + 1, usize::MAX] {
+                for top_p in [0.0_f32, -1.0, 1.0, 1.5] {
+                    let got = draw(&logits, temperature, top_k, top_p, r);
+                    assert_eq!(got, alone, "FALSIFIED SA-018: k {top_k}, p {top_p}, r {r}");
+                }
+            }
+        }
+    }
+}

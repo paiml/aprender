@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.1
+  version: 1.1.0
   created: '2026-06-22'
   author: PAIML Engineering
   registry: true
@@ -29,7 +29,7 @@ metadata:
   - 'crates/aprender-train/src/optim/simd/axpy.rs — simd_axpy fused y += a*x'
 
 name: sgd-momentum-lrsched
-version: 1.0.1
+version: 1.1.0
 scope: crates/aprender-train/src/optim/sgd.rs — SGD momentum velocity buffer + lr application
 
 description: |
@@ -51,7 +51,7 @@ equations:
     preconditions:
     - grad.iter().all(|v| v.is_finite())
     - grad.len() > 0
-    lean_theorem: Theorems.Sgd_Momentum_Buffer_Update
+    lean_theorem: ProvableContracts.Training.SgdMomentum.each_step_takes_its_own_rate
   parameter_update_fresh_lr:
     formula: theta_c <- theta_c - lr * b_c
     domain: lr in R_>0 read at update time; b_c in R; theta_c in R
@@ -64,7 +64,7 @@ equations:
     preconditions:
     - grad.iter().all(|v| v.is_finite())
     - grad.len() > 0
-    lean_theorem: Theorems.Sgd_Parameter_Update_Fresh_Lr
+    lean_theorem: ProvableContracts.Training.SgdMomentum.each_step_takes_its_own_rate
 
 proof_obligations:
 - id: SML-EQ-001
@@ -76,6 +76,13 @@ proof_obligations:
     PyTorch closed form b=mu*b+g, theta-=lr*b), NOT the lr-baked -0.200.
   tolerance: 1.0e-06
   applies_to: all
+  lean_theorem: ProvableContracts.Training.SgdMomentum.each_step_takes_its_own_rate
+  lean:
+    theorem: ProvableContracts.Training.SgdMomentum.each_step_takes_its_own_rate
+    module: ProvableContracts.Theorems.Training.SgdMomentum
+    status: proved
+    notes: >-
+      The closed form for every run, with the -0.119 as a case. Over the real numbers; the f32 tests are FALSIFY-SGD-LRSCHED-001 and 003.
 - id: SML-EQ-002
   type: equivalence
   property: Scalar and SIMD paths agree under an LR schedule
@@ -85,6 +92,13 @@ proof_obligations:
     lr-scheduled witness above.
   tolerance: 1.0e-06
   applies_to: all
+  lean_theorem: ProvableContracts.Training.SgdMomentum.simd_run_eq_run
+  lean:
+    theorem: ProvableContracts.Training.SgdMomentum.simd_run_eq_run
+    module: ProvableContracts.Theorems.Training.SgdMomentum
+    status: proved
+    notes: >-
+      For every run, not the witness alone. Over the real numbers; the f32 tests are FALSIFY-SGD-LRSCHED-002 and 003.
 - id: SML-INV-003
   type: invariant
   property: Constant-lr behavior is preserved (no regression)
@@ -94,6 +108,13 @@ proof_obligations:
     behavior ONLY when lr changes mid-training.
   tolerance: 1.0e-06
   applies_to: all
+  lean_theorem: ProvableContracts.Training.SgdMomentum.constant_rate_is_unchanged
+  lean:
+    theorem: ProvableContracts.Training.SgdMomentum.constant_rate_is_unchanged
+    module: ProvableContracts.Theorems.Training.SgdMomentum
+    status: proved
+    notes: >-
+      For every run at one rate, with the -0.29 as a case, and the -0.2 of the old rule after a change. Over the real numbers; the f32 tests are FALSIFY-SGD-LRSCHED-001.
 
 falsification_tests:
 - id: FALSIFY-SGD-LRSCHED-001

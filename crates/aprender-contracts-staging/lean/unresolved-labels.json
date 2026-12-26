@@ -3530,22 +3530,6 @@
       "label": "Theorems.Lint_Shell"
     },
     {
-      "contract": "sampling-algorithms-v1",
-      "label": "Theorems.Greedy"
-    },
-    {
-      "contract": "sampling-algorithms-v1",
-      "label": "Theorems.Temperature"
-    },
-    {
-      "contract": "sampling-algorithms-v1",
-      "label": "Theorems.Top_K"
-    },
-    {
-      "contract": "sampling-algorithms-v1",
-      "label": "Theorems.Top_P"
-    },
-    {
       "contract": "sandbox-isolation-v1",
       "label": "Theorems.Filesystem_Isolation"
     },
@@ -3624,14 +3608,6 @@
     {
       "contract": "session-v1",
       "label": "Theorems.Manifest_Serde"
-    },
-    {
-      "contract": "sgd-momentum-lrsched-v1",
-      "label": "Theorems.Sgd_Momentum_Buffer_Update"
-    },
-    {
-      "contract": "sgd-momentum-lrsched-v1",
-      "label": "Theorems.Sgd_Parameter_Update_Fresh_Lr"
     },
     {
       "contract": "shannon-entropy-v1",

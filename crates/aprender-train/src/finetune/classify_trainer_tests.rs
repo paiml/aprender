@@ -5703,40 +5703,6 @@ fn train_with_monitor_writer_completes_the_state_file_5686() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// FALSIFY-CLOSS-005 (contracts/classification-loss-v1.yaml): a model that gives NaN stops the training
-/// after the epoch, the weights stay, and the state file says Failed and can still be read.
-#[test]
-fn falsify_closs_005_nan_loss_stops_training_and_reaches_the_monitor() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let config = TrainingConfig {
-        epochs: 3,
-        checkpoint_dir: dir.path().join("ckpt"),
-        ..TrainingConfig::default()
-    };
-    let mut trainer =
-        ClassifyTrainer::new(tiny_pipeline(2), make_corpus(20, 2), config).expect("valid");
-    trainer.pipeline.classifier.bias.data_mut().fill(f32::NAN);
-    trainer.set_monitor_writer(crate::monitor::tui::TrainingStateWriter::new(
-        dir.path(),
-        "exp-closs",
-        "tiny",
-    ));
-    let before = trainer.pipeline.classifier.weight.data().to_vec();
-    let result = trainer.train();
-
-    assert_eq!(result.epoch_metrics.len(), 1, "FALSIFIED CLOSS-005: training went on");
-    assert!(result.stopped_early);
-    assert!(result.epoch_metrics[0].train_loss.is_nan());
-    assert!(result.epoch_metrics[0].val_loss.is_nan());
-    assert_eq!(before, trainer.pipeline.classifier.weight.data().to_vec());
-    let snapshot = crate::monitor::tui::TrainingState::new(dir.path())
-        .read()
-        .expect("FALSIFIED CLOSS-005: the state file cannot be read")
-        .expect("state file");
-    assert!(matches!(snapshot.status, crate::monitor::tui::TrainingStatus::Failed(_)));
-    assert!(snapshot.loss.is_nan());
-}
-
 /// The coordinator stops at the first epoch whose loss is not finite, as `train` does.
 #[test]
 fn coordinator_stops_on_a_non_finite_validation_loss() {

@@ -640,6 +640,46 @@
     {
       "what": "paged-kv-cache-v1.yaml#PKV-INV-006",
       "reason": "It asked for tables of fixed shape for graph capture. The tables are growing vectors, and there is no graph capture."
+    },
+    {
+      "what": "aprender/qwen2-weight-loading-v1.yaml#QWL-INV-001",
+      "reason": "The file was a second copy of ../qwen2-weight-loading-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/qwen2-weight-loading-v1.yaml#QWL-INV-002",
+      "reason": "The file was a second copy of ../qwen2-weight-loading-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/qwen2-weight-loading-v1.yaml#QWL-INV-003",
+      "reason": "The file was a second copy of ../qwen2-weight-loading-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/qwen2-weight-loading-v1.yaml#QWL-INV-004",
+      "reason": "The file was a second copy of ../qwen2-weight-loading-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-001",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-002",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-003",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-004",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-005",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-006",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
     }
   ]
 }

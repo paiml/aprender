@@ -73,6 +73,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/sampling_seeded_draw_tests.rs::falsify_sa_012_draw_gives_the_rows_of_the_lean_table
       evidence: FALSIFY-SA-012 (contracts/sampling-algorithms-v1.yaml), the 23 rows of the table in the Lean file at three temperatures, and 1900 choices of logits, temperature, top-k and top-p, at both ends and in the middle of the part of each kept token
+  - module: ProvableContracts/Theorems/Sampling/RepeatWindow.lean
+    model_of: realizar::gguf::OwnedQuantizedModel::apply_repeat_penalty
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/inference/generation_argmax_basic.rs::falsify_sa_019_the_window_is_lowered_once
+      evidence: FALSIFY-SA-019 (contracts/sampling-algorithms-v1.yaml), 2000 texts, windows and penalties against the formula of the Lean file, bit for bit (the companion falsify_sa_018_neutral_settings_change_no_draw checks the draw with the filters off)
   - module: ProvableContracts/Theorems/Sampling/TopKSelect.lean
     model_of: realizar::sampling::sort_best_first
     relation:
@@ -674,6 +680,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-train-distill/src/kd_step.rs::falsify_kd_008_soft_term_is_forward_kl_above_the_floor
       evidence: F-KD-FORWARD-KL-008 (contracts/kd-loss-forward-kl-v1.yaml), the soft term against the divergence worked out in f64, above and below the floor (the companion falsify_kd_009_gradient_is_the_slope_of_the_exact_loss checks the gradient)
+  - module: ProvableContracts/Theorems/Training/SgdMomentum.lean
+    model_of: entrenar::optim::SGD::step
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/optim/sgd.rs::falsify_sgd_momentum_lrsched_scalar
+      evidence: FALSIFY-SGD-LRSCHED-001 (contracts/sgd-momentum-lrsched-v1.yaml), the -0.119 of the Lean file (the companions falsify_sgd_momentum_lrsched_simd and falsify_sgd_step_refs_is_step check the SIMD path and step_refs)
   - module: ProvableContracts/Theorems/Training/PerPositionStep.lean
     model_of: entrenar_distill::kd_step::kd_step_per_position
     relation:

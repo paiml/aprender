@@ -290,6 +290,15 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Not proved: the rounding of 32-bit sums, how evenly the random numbers are spread, and logits that
   are not finite.
 
+**`ProvableContracts.Theorems.Sampling.RepeatWindow`**
+- Proved: the repeat penalty lowers each token of its window once and touches no other; a penalty of 1 or
+  an empty window changes nothing. A repeated token falls behind a token outside the window that the
+  penalty takes it below. With both in the window it can stay ahead: the contract had promised otherwise.
+  With top-k and top-p off every token is kept, and at temperature 1 the softmax is that of the logits.
+- Code: `OwnedQuantizedModel::apply_repeat_penalty`, and `draw` in `crates/aprender-serve/src/sampling.rs`.
+- Tests: `falsify_sa_019_the_window_is_lowered_once` and `falsify_sa_018_neutral_settings_change_no_draw`.
+- Not proved: rounding, and logits that are not finite.
+
 **`ProvableContracts.Theorems.Sampling.TopKSelect`**
 - Proved: finding the best `k` tokens first and sorting only those gives the same tokens in the same
   order as sorting all of them and cutting. Equal logits at the edge stay in the order of the tokens.
@@ -1177,6 +1186,15 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_kd_008_soft_term_is_forward_kl_above_the_floor`.
 - Not proved: float rounding. A student that gives a token less than 1e-9 has a logged loss below the
   divergence that it is trained on.
+
+**`ProvableContracts.Theorems.Training.SgdMomentum`** (`contracts/sgd-momentum-lrsched-v1.yaml`)
+- Proved: each step takes its own learning rate times the sum of the gradients so far, an older one weighted
+  by a higher power of the momentum. The scalar and the SIMD step agree over every run. While the rate does
+  not change, the old rule with the rate in the buffer gives the same weights.
+- Code: `SGD` in `crates/aprender-train/src/optim/sgd.rs`.
+- Tests: `falsify_sgd_momentum_lrsched_scalar`, `falsify_sgd_momentum_lrsched_simd` and
+  `falsify_sgd_step_refs_is_step`.
+- Not proved: rounding.
 
 **`ProvableContracts.Theorems.Training.PerPositionStep`** (`contracts/distill-per-position-kd-v1.yaml`)
 - Proved: a row trains on exactly the smallest of the numbers of teacher positions, student positions and
