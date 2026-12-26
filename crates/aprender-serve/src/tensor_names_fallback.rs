@@ -1,9 +1,8 @@
 // Architecture-specific tensor name resolution.
 //
-// AUTO-GENERATED from tensor-names-v1.yaml by build.rs — DO NOT EDIT.
-// See: provable-contracts/contracts/tensor-names-v1.yaml
-//
-// GH-311: Compile-time provable tensor name resolution.
+// Written by hand. contracts/tensor-names-v1.yaml states the same keys, roles and names, and the
+// lib test `falsify_tname_001_yaml_and_rust_state_the_same_names` fails if the two differ: change
+// both. build.rs copies this file unchanged to OUT_DIR, where tensor_names.rs includes it (GH-311).
 
 /// Global tensor roles (one per model, not per layer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

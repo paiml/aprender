@@ -632,3 +632,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/quantize/tests/interleaved_q4k.rs::falsify_qism_003_zero_scale_leaves_the_minimum_part
       evidence: FT-Q4KISM-003 (contracts/q4k-interleaved-scale-min-v1.yaml), the worked example and random super-blocks with d = 0 (falsify_qism_005_dot_is_within_its_rounding_bound compares both loops with dequantize_q4_k in the same file)
+  - module: ProvableContracts/Theorems/Tensor/TensorNameSearch.lean
+    model_of: realizar::tensor_names::resolve_global
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/tensor_names_contract_tests.rs::falsify_tname_008_names_are_tried_in_order
+      evidence: FALSIFY-TNAME-008 (contracts/tensor-names-v1.yaml), every architecture and role with every subset of the possible names present (falsify_tname_001_yaml_and_rust_state_the_same_names compares the tables with the contract in the same file)

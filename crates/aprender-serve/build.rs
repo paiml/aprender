@@ -820,16 +820,15 @@ fn generate_arch_constraints(contract: &ArchConstraintsContract) -> String {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GH-311: Tensor names YAML → Rust codegen
+// GH-311: Tensor names
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// GH-311: Write `tensor_names_generated.rs` (fallback for now, YAML codegen planned).
+/// GH-311: Copy `src/tensor_names_fallback.rs` to `tensor_names_generated.rs`. It is written by hand; a
+/// lib test compares it with the YAML.
 fn generate_tensor_names_file() {
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
     let out_path = Path::new(&out_dir).join("tensor_names_generated.rs");
 
-    // For now, always use the fallback file.
-    // YAML-to-codegen pipeline from tensor-names-v1.yaml is planned (GH-311).
     // #4380: in-tree since APR-MONO; this watched the pre-monorepo sibling path.
     let yaml_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/tensor-names-v1.yaml");

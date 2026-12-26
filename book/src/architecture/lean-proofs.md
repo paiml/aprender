@@ -1078,6 +1078,18 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: the float rounding, which `falsify_qism_005_dot_is_within_its_rounding_bound` checks against a
   bound for the scalar and the AVX2 loop.
 
+**`ProvableContracts.Theorems.Tensor.TensorNameSearch`** (`contracts/tensor-names-v1.yaml`)
+- Proved for every table of names: a tensor is looked up under the names of the architecture, then the
+  fallbacks, then the names without `model.`, and the first one there wins. If there is none, the error
+  lists all of them.
+- Proved: an architecture that is no key counts as `llama`, also if it differs from a key only in upper and
+  lower case.
+- Code: `resolve_global`, `resolve_layer` and `resolve_fused` in `crates/aprender-serve/src/tensor_names.rs`,
+  `normalize_architecture` in `crates/aprender-serve/src/tensor_names_fallback.rs`.
+- Test: `falsify_tname_008_names_are_tried_in_order`.
+- Not proved: that the Rust tables are those of the contract, which
+  `falsify_tname_001_yaml_and_rust_state_the_same_names` compares, and that real models use these names.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
