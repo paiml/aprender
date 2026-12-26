@@ -119,18 +119,26 @@ scan_crate() {
 
 scan() {
     local cargo="${CARGO:-cargo}" meta crates name dir list
+    local -a names=()
     CRATES=0 FILES=0 FINDINGS=0
     meta=$("$cargo" metadata --no-deps --format-version 1) || nm "cargo metadata failed"
     crates=$(printf '%s' "$meta" | jq -r '.packages[] | select(.publish != []) | .name + "\t" + (.manifest_path | rtrimstr("/Cargo.toml"))') \
         || nm "cargo metadata could not be read"
+    while IFS=$'\t' read -r name dir; do
+        [ -n "$name" ] || continue
+        one_component "$name" || nm "crate name '$name' is not one path component"
+        names+=("$name")
+    done <<< "$crates"
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/crate-contents.XXXXXX") || nm "mktemp failed"
     trap 'rm -rf "${tmp:?}"' EXIT
     # The listings are independent and each one loads the whole workspace, so make them side by side. Every status is
     # kept in a file: a listing with no status, or a status other than 0, is NOT MEASURED, as when they ran in turn.
-    printf '%s\n' "$crates" | cut -f1 | sed '/^$/d' \
-        | CARGO_LIST="$cargo" LIST_DIR="$tmp" xargs -P "$(nproc 2>/dev/null || echo 4)" -I{} bash -c \
-            'rc=0; "$CARGO_LIST" package -p "$1" --list > "$LIST_DIR/$1.list" || rc=$?; echo "$rc" > "$LIST_DIR/$1.rc"' _ {} \
-        || nm "the package listings did not run"
+    if [ "${#names[@]}" -gt 0 ]; then
+        printf '%s\n' "${names[@]}" \
+            | CARGO_LIST="$cargo" LIST_DIR="$tmp" xargs -P "$(nproc 2>/dev/null || echo 4)" -I{} bash -c \
+                'rc=0; "$CARGO_LIST" package -p "$1" --list > "$LIST_DIR/$1.list" || rc=$?; echo "$rc" > "$LIST_DIR/$1.rc"' _ {} \
+            || nm "the package listings did not run"
+    fi
     while IFS=$'\t' read -r name dir; do
         [ -n "$name" ] || continue
         one_component "$name" || nm "crate name '$name' is not one path component"
@@ -221,6 +229,7 @@ plant() {
         generated-files) printf 'Cargo.toml.orig\n.cargo_vcs_info.json\nCargo.lock\n' >> "$st/good.list" ;;
         package-fails) echo 101 > "$st/good.rc" ;;
         metadata-fails) : > "$st/meta.fail" ;;
+        bad-crate-name) printf '%s\t%s\t%s\n' "../escape" "true" "$st/ws/good/Cargo.toml" >> "$st/crates.tsv" ;;
         *) echo "unknown case $c" >&2; return 1 ;;
     esac
     meta "$st"
@@ -254,6 +263,7 @@ CASES=(
     "generated-files 0 crates=1 files=4 findings=0"
     "package-fails 2 NOT MEASURED: cargo package -p good --list failed"
     "metadata-fails 2 NOT MEASURED: cargo metadata failed"
+    "bad-crate-name 2 NOT MEASURED: crate name '../escape' is not one path component"
 )
 
 # selftest [SCRIPT] -> runs every case against SCRIPT (this file by default); rc 1 on any wrong case
@@ -265,14 +275,17 @@ selftest() {
         one_component "$name" || { echo "FAIL $name: a case name is one path component"; fail=1; continue; }
         st="$root/$name"
         no_climb "$st" || { echo "FAIL $name: stub dir '$st' has a '..' in it"; fail=1; continue; }
-        mkdir -p "$st"; : > "$st/crates.tsv"
+        mkdir -p "$st/tmp"; : > "$st/crates.tsv"
         stub_cargo "$st"
         plant "$name" "$st" || { fail=1; continue; }
         rc=0
-        out=$(cd "$st/ws" && CARGO="$st/cargo" bash "$script" 2>&1) || rc=$?
+        out=$(cd "$st/ws" && TMPDIR="$st/tmp" CARGO="$st/cargo" bash "$script" 2>&1) || rc=$?
         n=$((n + 1))
         if [ "$rc" != "$want" ] || [[ "$out" != *"$pat"* ]] || [[ "$out" == *"MIIEvQIBADANBgkq"* ]]; then
             echo "FAIL $name: rc=$rc (want $want), output lacks '$pat' or prints the secret:"; printf '%s\n' "$out" | sed 's/^/    /'
+            fail=1
+        elif [ "$name" = "bad-crate-name" ] && { [ -e "$st/tmp/escape.list" ] || [ -e "$st/tmp/escape.rc" ]; }; then
+            echo "FAIL $name: leaked files outside temp dir before one_component check: $(ls -A "$st/tmp")"
             fail=1
         else
             echo "ok   $name"
@@ -300,6 +313,7 @@ MUTANTS=(
     "M12 slack-dropped@@\"slack-token \${B}xox@@\"slack-token \${B}NEVERxox"
     "M13 boundary-dropped@@B='(^|[^A-Za-z0-9_])'@@B=''"
     "M14 generated-not-skipped@@Cargo.toml.orig | .cargo_vcs_info.json) continue ;;@@Cargo.toml.orig) continue ;;"
+    "M16 bad-crate-name-passes@@one_component \"\$name\" || nm \"crate name@@true || nm \"crate name"
 )
 
 mutants() {
