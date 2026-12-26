@@ -524,3 +524,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-contracts/src/kernels/transpose.rs::falsify_tp_004_avx2_scalar_parity
       evidence: FALSIFY-TP-004 (contracts/transpose-kernel-v1.yaml), verifies that the AVX2 and the scalar transpose of a 2048 x 128 matrix are equal value by value (the tiled variant in aprender-compute has its own test, test_avx2_scalar_parity in crates/aprender-compute/src/blis/transpose.rs)
+  - module: ProvableContracts/Theorems/Clustering/LloydIteration.lean
+    model_of: provable_contracts::kernels::kmeans::kmeans_update_scalar
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/kernels/kmeans.rs::falsify_km_002_objective_never_grows_with_an_empty_cluster
+      evidence: FALSIFY-KM-002 (contracts/kmeans-kernel-v1.yaml), 100 rounds of kmeans_assign_scalar and kmeans_update_scalar on 20 random sets with an empty cluster (KMeans of aprender-core has its own tests, both_assignment_loops_match_the_reference and parallel_assignment_matches_the_reference in crates/aprender-core/src/cluster/tests_kmeans_reference.rs)
