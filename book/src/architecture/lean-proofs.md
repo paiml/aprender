@@ -325,6 +325,12 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `crates/aprender-serve/src/quantize/fp8_block128.rs`. Test: none is tied to this proof yet.
 - Not proved: the rounding of 32-bit floats, and sizes too large for the integer type.
 
+**`ProvableContracts.Theorems.FP8.Interchange`**
+- Proved: on a uniform grid with positive step size, rounding moves an in-range value by at most half a grid step; clamping keeps magnitudes within the format maxima (`448` for E4M3 and `57344` for E5M2); zero rounds and encodes to zero; positive and negative values that do not flush to zero keep their sign; and grid rounding preserves order.
+- Code: `e4m3_round_to_nearest` and `e4m3_positive_finites` in `crates/apr-cli/src/commands/fp8_classifier.rs`.
+- Test: `crates/apr-cli/src/commands/fp8_classifier.rs::roundtrip_preserves_sign` (with zero-roundtrip, clamping, and exact-grid companions in the same file).
+- Not proved: variable power-of-two spacing across IEEE-754 normal exponent bins (the proof uses a single uniform grid step), subnormal-to-normal transitions, NaN or E5M2 infinity encoding, and E5M2 Rust runtime paths.
+
 **`ProvableContracts.Theorems.Quantization.ClampThenRound`**
 - Proved: the K-quant encoders may limit a value to the range of levels first and round it after.
   Taking any nearest whole number of the size and stepping up when it lies one half below is what
@@ -371,6 +377,12 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Not proved: quantization error on inputs outside `NF4_LUT`, NaN/Inf inputs, or AVX2 SIMD parity.
 
 ## Kernels
+
+**`ProvableContracts.Theorems.Compute.SwigluKernel`**
+- Proved: over exact real arithmetic, the matrix-projected gated linear unit maps a zero input with zero biases to zero while its sigmoid gate is zero at zero and strictly increasing on positive inputs; single-pass fused gate-and-up evaluation equals the two-pass unfused composition; and eight-lane chunked reduction with scalar tail matches scalar reduction exactly.
+- Code: `swiglu` in `crates/aprender-core/src/nn/functional.rs` and `swiglu_scalar` / `swiglu_avx2` in `crates/aprender-contracts/src/kernels/swiglu.rs`.
+- Test: `crates/aprender-core/src/nn/functional_tests_swiglu_contract.rs::falsify_sg_001_zero_x_preservation`.
+- Not proved: IEEE-754 `f32` rounding and ULP tolerances of fused or AVX2 paths, `exp` approximation inside the sigmoid gate, or hardware SIMD/PTX instruction lowering.
 
 **`ProvableContracts.Theorems.Compute.FftF32`**
 - Proved: over exact complex numbers, octant indices stay within zero through seven and the eight-point impulse transform hits the exact axes and diagonals; four-point and one-point transforms satisfy exact closed forms and invert cleanly; plan and buffer validation reject zero, non-power-of-two, and mismatched lengths without writing outputs; real inputs satisfy Hermitian conjugate symmetry at every size and two-point complex-to-real keeps the real part; the two-dimensional separable transform matches its two-by-two closed form and the three-dimensional separable transform inverts at two-by-two-by-two alongside dimension and batch-zero guards; and the Bluestein chirp-z reformulation equals the defining discrete Fourier transform at every positive size.
@@ -993,6 +1005,12 @@ float rounding is not covered, except where an entry says that the values may be
   `TRAITS`.
 - Not proved: that the table is the one of upstream ggml, read at the pinned commit. Three more tests
   compare it with the extracted file, and that file with the pin.
+
+**`ProvableContracts.Theorems.Training.CrossEntropyKernel`** (`contracts/cross-entropy-kernel-v1.yaml`)
+- Proved: over exact real arithmetic, shifting logits by any constant leaves log-softmax unchanged; cross-entropy on bounded logits over a probability simplex is non-negative and bounded; for lengths divisible by eight, eight-lane chunked reduction equals scalar reduction and per-class rounding errors propagate bounded by target sum times error; exact derivatives for mean, sum, and unreduced modes match the scaled softmax-minus-target gradient; and label smoothing on the unit interval yields a non-negative target distribution summing to one whose gradient equals softmax minus the smoothed target.
+- Code: `CrossEntropyLoss::forward` in `crates/aprender-core/src/nn/loss.rs` and `cross_entropy_scalar` in `crates/aprender-contracts/src/kernels/cross_entropy.rs`.
+- Test: `crates/aprender-core/src/nn/loss_tests_ce_contract.rs::falsify_ce_reduction_001_sum_grad_not_divided_by_batch`.
+- Not proved: scalar-tail lengths not divisible by eight for the chunked SIMD reduction, IEEE-754 `f32` overflow/underflow handling, non-finite inputs, or GPU kernel launch schedules.
 
 **`ProvableContracts.Theorems.Training.LoraMergeSeveral`** (`contracts/lora-merge-multiple-v1.yaml`)
 - Proved: merging several LoRA adapters adds, to every weight, the scaled matrix product `B A` of each;

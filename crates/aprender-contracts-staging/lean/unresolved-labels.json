@@ -1438,14 +1438,6 @@
       "label": "Theorems.Rayon_Overhead"
     },
     {
-      "contract": "cross-entropy-kernel-v1",
-      "label": "Theorems.Cross_Entropy"
-    },
-    {
-      "contract": "cross-entropy-kernel-v1",
-      "label": "Theorems.Log_Softmax"
-    },
-    {
       "contract": "cuda-classify-training-v1",
       "label": "Theorems.Device_Dispatch"
     },
