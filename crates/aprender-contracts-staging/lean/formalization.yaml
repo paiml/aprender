@@ -530,3 +530,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/api/tests/stream_tool_calls_4918.rs::t3_any_split_emits_the_calls_of_the_captured_text
       evidence: FALSIFY-SSTC-003 (contracts/serve-stream-tool-calls-v1.yaml), proptest verifying split independence and non-streaming parity for streamed tool calls
+  - module: ProvableContracts/Theorems/Compute/FftF32.lean
+    model_of: trueno_fft::FftPlan::forward
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-fft/src/tests.rs::falsify_fft_f32_size_4_exact_forward_and_inverse
+      evidence: FALSIFY-FFTF32-002 (contracts/fft-f32-v1.yaml), verifies exact 4-point forward/inverse DFT and size-1 identity (companion twiddle, plan-error, r2c/c2r, 2D/3D/batched, and Bluestein tests live in crates/aprender-fft/src/tests.rs)
