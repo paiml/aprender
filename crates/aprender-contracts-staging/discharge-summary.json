@@ -1,5 +1,5 @@
 {
-  "tree_sha": "0284dd2120b01cceeb9822e32a4505c67ebd3f50",
+  "tree_sha": "43c5948ae7f3b4051583fe038a94552386363db7",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "276/276",
+  "challenges_closed": "284/284",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "ce5c9028dae2ea1d142814cb5f2aa39243d1b81a8d7bb6257682d41b3b44ffe7",
+      "blake3": "5cc1f7041a432574830ecaf86bf62042ebc1f824fde4f614a33ec876ba5a309b",
       "theorems": []
     },
     {
@@ -492,6 +492,20 @@
       "theorems": [
         "ProvableContracts.Embedding.gather_length",
         "ProvableContracts.Embedding.gather_length_seq"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Embedding/TiedZeroByte.lean",
+      "blake3": "c2176f6f173b6e0eb92302b5a3c6369e4b92049bf113f5633f145a9366640323",
+      "theorems": [
+        "ProvableContracts.Embedding.zero_byte_tied_output_reads_embedding",
+        "ProvableContracts.Embedding.zero_byte_untied_refused",
+        "ProvableContracts.Embedding.zero_byte_non_output_refused",
+        "ProvableContracts.Embedding.zero_byte_non_2d_refused",
+        "ProvableContracts.Embedding.zero_byte_vocab_mismatch_refused",
+        "ProvableContracts.Embedding.zero_byte_hidden_mismatch_refused",
+        "ProvableContracts.Embedding.zero_byte_embed_shape_mismatch_refused",
+        "ProvableContracts.Embedding.zero_byte_empty_embed_refused"
       ]
     },
     {
