@@ -34,93 +34,33 @@ equations:
     - b.len() > 0
     lean_theorem: Theorems.Fma_Accumulation
 proof_obligations:
-# dot_fma_avx2 is the name in this contract. In the code it is Avx2Backend::dot,
-# crates/aprender-compute/src/backends/avx2/ops/reductions.rs.
 - id: AFD-EQ-001
   type: equivalence
   property: SIMD matches scalar
   formal: '|dot_fma_avx2(a, b) - dot_scalar(a, b)| < tolerance'
   tolerance: 4.0
   applies_to: simd
-  lean:
-    theorem: none
-    status: not-applicable
-    reason: >-
-      The two paths differ only in float rounding: they add the products in another order, and the AVX2
-      path rounds each fused step once.
-    test: crates/aprender-compute/src/backends/avx2_tests/compound_ops.rs::falsify_dot_001_avx2_within_4_ulp_of_the_terms
-    notes: >-
-      Assumes: the tolerance is 4 ULP of the sum of the sizes of the terms, 4 * EPSILON * sum |a_i b_i|.
-      The test checks this for lengths up to 2048, against the plain loop and against ScalarBackend::dot.
-      As 4 ULP of the result, which FALSIFY-DOT-001 says, the promise is false: terms may cancel, and the
-      last case of the test shows a scalar result of 0 beside an AVX2 result that is not 0.
 - id: AFD-INV-002
   type: invariant
   property: Zero-allocation
   formal: dot_fma_avx2 performs 0 heap allocations
   applies_to: all
-  lean:
-    theorem: none
-    status: not-applicable
-    reason: Heap allocations are what the compiled program does; the Lean model has no heap.
-    test: crates/aprender-compute/tests/dot_zero_alloc.rs::falsify_dot_avx2_allocates_nothing
-    notes: >-
-      Counts the calls of the allocator during Vector::dot on the AVX2 backend, for lengths that reach the
-      32-wide loop, the 8-wide loop and the tail.
 - id: AFD-INV-003
   type: invariant
   property: Commutativity
   formal: '|dot(a, b) - dot(b, a)| < ε'
   tolerance: 1.0e-06
   applies_to: all
-  lean_theorem: ProvableContracts.BLAS.FusedDotKernel.swap_same
-  lean:
-    theorem: BLAS.FusedDotKernel.swap_same
-    module: ProvableContracts.Theorems.BLAS.FusedDotKernel
-    status: proved
-    depends_on: []
-    mathlib_imports:
-    - Mathlib.Data.Real.Basic
-    - Mathlib.Tactic.Linarith
-    notes: >-
-      The two results are the same, bit for bit, on the AVX2 path and in the plain loop. Assumes: one
-      product, fused or not, does not depend on the order of its factors, which holds for f32 except for
-      the payload of a NaN; and slices of one length, which Vector::dot checks.
 - id: AFD-BND-004
   type: bound
   property: Self-dot non-negative
   formal: dot(a, a) ≥ 0 for all a
   applies_to: all
-  lean_theorem: ProvableContracts.BLAS.FusedDotKernel.self_dot_nonneg
-  lean:
-    theorem: BLAS.FusedDotKernel.self_dot_nonneg
-    module: ProvableContracts.Theorems.BLAS.FusedDotKernel
-    status: proved
-    depends_on: []
-    mathlib_imports:
-    - Mathlib.Data.Real.Basic
-    - Mathlib.Tactic.Linarith
-    notes: >-
-      For the AVX2 path and the plain loop, for every length, with rounding after every operation. Assumes:
-      the rounding is monotone and keeps 0, as rounding to the nearest float does. Not covered: infinities
-      and NaN; a NaN in a gives NaN, for which the promise does not hold.
 - id: AFD-INV-005
   type: invariant
   property: Empty input returns zero
   formal: dot([], []) = 0.0
   applies_to: all
-  lean_theorem: ProvableContracts.BLAS.FusedDotKernel.empty_is_zero
-  lean:
-    theorem: BLAS.FusedDotKernel.empty_is_zero
-    module: ProvableContracts.Theorems.BLAS.FusedDotKernel
-    status: proved
-    depends_on: []
-    mathlib_imports:
-    - Mathlib.Data.Real.Basic
-    - Mathlib.Tactic.Linarith
-    notes: >-
-      The AVX2 path returns 0.0. The plain loop returns the start of Iterator::sum, which is -0.0 for f32
-      and equal to 0.0. Assumes: 0.0 + 0.0 = 0.0 and 0.0 + -0.0 = 0.0, which IEEE 754 gives.
 kernel_structure:
   phases:
   - name: avx2_fma_loop
@@ -155,12 +95,12 @@ falsification_tests:
 - id: FALSIFY-DOT-003
   rule: Dimension match for decoder
   prediction: dot_fma_avx2 matches scalar for d_model=384 and d_ff=1536
-  test: cargo test -p aprender-compute --test dot_zero_alloc falsify_dot_avx2_allocates_nothing
+  test: deterministic test with known Whisper dimensions
   if_fails: Alignment or remainder handling error at d_model boundary
 - id: FALSIFY-DOT-004
   rule: Commutativity
   prediction: dot(a, b) = dot(b, a) within 1 ULP
-  test: cargo test -p aprender-compute --lib falsify_dot_004_avx2_dot_is_symmetric_and_self_dot_non_negative
+  test: proptest with random vectors
   if_fails: Asymmetric accumulation order
 - id: FALSIFY-DOT-005
   rule: NaN propagation

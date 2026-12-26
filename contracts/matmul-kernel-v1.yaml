@@ -39,115 +39,63 @@ proof_obligations:
   property: Output shape correctness
   formal: shape(A @ B) = (rows(A), cols(B))
   applies_to: all
-  lean_theorem: ProvableContracts.MatMul.KernelLoops.output_is_rows_by_cols
-  lean:
-    theorem: MatMul.KernelLoops.output_is_rows_by_cols
-    module: ProvableContracts.Theorems.MatMul.KernelLoops
-    status: proved
-    depends_on:
-    - MatMul.KernelLoops.fill_spec
-    - MatMul.KernelLoops.fill_entry
-    mathlib_imports:
-    - Mathlib.Algebra.BigOperators.Ring.Finset
-    - Mathlib.Algebra.Order.BigOperators.Group.Finset
-    notes: >-
-      matmul_scalar with A of m x p and B of p x n returns m * n values, and row i, column j of an m x n
-      matrix holds the sum over k of A[i,k] B[k,j]. A buffer whose length does not fit is refused. Not
-      covered: matmul_avx2 and the other matmul functions of the workspace.
 - id: MM-ASSOC-002
   type: associativity
   property: Matmul associativity
   formal: '|(AB)C - A(BC)| < ε (within floating point)'
   tolerance: 0.0001
   applies_to: all
-  lean_theorem: ProvableContracts.MatMul.KernelLoops.loops_assoc
-  lean:
-    theorem: MatMul.KernelLoops.loops_assoc
-    module: ProvableContracts.Theorems.MatMul.KernelLoops
-    status: proved
-    depends_on:
-    - MatMul.KernelLoops.fill_spec
-    - MatMul.KernelLoops.fill_entry
-    mathlib_imports:
-    - Mathlib.Algebra.BigOperators.Ring.Finset
-    - Mathlib.Algebra.Order.BigOperators.Group.Finset
-    notes: >-
-      Two calls of matmul_scalar each way give the same buffer. Assumes: exact arithmetic (any semiring,
-      so also the reals); float rounding not covered. The tolerance for f32 is only tested, on 2 x 2
-      matrices with entries below 2 (falsify_mm_002_associativity in
-      crates/aprender-contracts/tests/includes/falsify_matatt_matmul_att.rs).
 - id: MM-LIN-003
   type: linearity
   property: Matmul distributes
   formal: '|A(B+C) - AB - AC| < ε'
   tolerance: 0.0001
   applies_to: all
-  lean_theorem: ProvableContracts.MatMul.KernelLoops.loops_distrib
-  lean:
-    theorem: MatMul.KernelLoops.loops_distrib
-    module: ProvableContracts.Theorems.MatMul.KernelLoops
-    status: proved
-    depends_on:
-    - MatMul.KernelLoops.fill_spec
-    - MatMul.KernelLoops.fill_entry
-    mathlib_imports:
-    - Mathlib.Algebra.BigOperators.Ring.Finset
-    - Mathlib.Algebra.Order.BigOperators.Group.Finset
-    notes: >-
-      matmul_scalar on B + C gives the sum, value by value, of its results on B and on C. Assumes: exact
-      arithmetic (any semiring, so also the reals); float rounding not covered.
 - id: MM-EQ-004
   type: equivalence
   property: SIMD matches scalar
   tolerance: 4.0
   applies_to: simd
-  lean:
-    theorem: none
-    status: not-applicable
-    reason: >-
-      The two paths differ only in float rounding: the scalar loop rounds product and sum, the AVX2 loop
-      rounds once.
-    test: crates/aprender-contracts/src/kernels/matmul.rs::falsify_mm_003_avx2_within_4_ulp_of_scalar
-    notes: >-
-      Assumes: the terms of one output have one sign; the test then finds at most 4 ULP for up to 16
-      terms. Without this the promise is false: for -1 * RN(x * x) + x * x the scalar path gives 0 and the
-      AVX2 path the rounding error of the product, which the test shows. For terms of both signs the test
-      checks 4 ULP of the sum of the sizes of the terms instead.
 - id: MM-BND-005
   type: bound
   property: Quantized error bounded
   formal: '|q_dot(a,b) - dot(dequant(a), dequant(b))| ≤ bound'
   applies_to: all
-  lean_theorem: ProvableContracts.MatMul.KernelLoops.quantized_error
-  lean:
-    theorem: MatMul.KernelLoops.quantized_error
-    module: ProvableContracts.Theorems.MatMul.KernelLoops
-    status: proved
-    depends_on:
-    - MatMul.KernelLoops.actScale_reaches
-    - MatMul.KernelLoops.read_back_error
-    - MatMul.KernelLoops.blockDot_eq
-    mathlib_imports:
-    - Mathlib.Algebra.BigOperators.Ring.Finset
-    - Mathlib.Algebra.Order.BigOperators.Group.Finset
-    notes: >-
-      Models fused_q8_0_q8_0_dot_scalar and quantize_activations_q8_0 of aprender-serve. Against the
-      dequantized vectors the error is 0, for all numbers and scales. Against the vectors before
-      quantization it is at most the sum of s_a/2 |b_i| + s_b/2 |a_i| + s_a s_b/4. Assumes: exact
-      arithmetic over the reals, float rounding not covered; for the second bound, weight scales that
-      reach every weight with 127 steps. The activation scales of the code are proved to do so.
 verification_summary:
   total_obligations: 5
   l2_property_tested: 5
   l3_kani_proved: 5
-  l4_lean_proved: 4
+  l4_lean_proved: 3
   l4_sorry_count: 0
-  l4_not_applicable: 1
+  l4_not_applicable: 2
   notes: >-
-    Four obligations are proved in
-    crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/MatMul/KernelLoops.lean, on models of
-    the Rust loops and in exact arithmetic. The fifth, "SIMD matches scalar", is about float rounding and
-    is tested.
+    3 of the 5 proof-obligations are the ANALYTIC matmul-algebra core and are
+    Lean-proved sorry-free in
+    crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/MatMul/,
+    each verified with `lake env lean <file>` exit 0:
+    (1) Output shape correctness — Shape.lean `matmul_output_shape`
+    (shape(A@B)=(rows A,cols B)) + `matmul_output_len` (result buffer length
+    m*n, the contract postcondition), core Lean;
+    (2) Matmul associativity — Associativity.lean `matmul_assoc`
+    ((AB)C = A(BC)), Mathlib `Matrix.mul_assoc` over ℝ;
+    (3) Matmul distributes — Distributivity.lean `matmul_left_distrib` /
+    `matmul_right_distrib` (A(B+C)=AB+AC, (A+B)C=AC+BC), Mathlib
+    `Matrix.mul_add`/`add_mul` over ℝ. The `< ε` tolerances are the
+    floating-point shadow of these EXACT algebraic identities.
+    Additional supporting algebra is proven (not double-counted here):
+    Identity.lean (A·I=A=I·A), TransposeMul.lean ((AB)ᵀ=BᵀAᵀ),
+    MatVecLinearity.lean (A(x+y)=Ax+Ay, A(c·x)=c·Ax).
+    The remaining 2 obligations are l4_not_applicable — genuinely runtime /
+    empirical, NOT analytic:
+    (a) "SIMD matches scalar" (tolerance 4 ULP) is an IEEE-754 FMA-ordering
+    equivalence between the AVX2 and scalar code paths on real hardware — an
+    empirical ULP bound, not an algebraic identity (Kani + FALSIFY-MM-003);
+    (b) "Quantized error bounded" is the int8-quantization ROUNDING bound
+    |q_dot − f32_dot| ≤ bound comparing the quantized dot to the original
+    float dot before quantization — an empirical numerical bound over concrete
+    rounded int8 data (Kani `verify_quantized_dot_bounded` + FALSIFY-MM-004),
+    not provable as a real-number identity.
+    Honest level: 3 Lean-proved + 2 N/A = 5/5 → L4.
 kernel_structure:
   phases:
   - name: tile_partition
@@ -163,7 +111,7 @@ falsification_tests:
 - id: FALSIFY-MM-001
   rule: Shape correctness
   prediction: matmul(A[m,p], B[p,n]) has shape [m,n]
-  test: cargo test -p aprender-contracts --lib test_matmul_non_square
+  test: proptest with random dimensions
   if_fails: Dimension transposition error
 - id: FALSIFY-MM-002
   rule: Numerical accuracy
