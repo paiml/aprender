@@ -61,6 +61,10 @@ validate_branch() {
     ins="${rec%%$'\t'*}"; rest="${rec#*$'\t'}"; del="${rest%%$'\t'*}"; path="${rest#*$'\t'}"
     [ -n "$path" ] || continue
     case "$path" in *$'\n'*) die "newline in path not supported: $branch" ;; esac
+    case "/$path/" in
+      //*) die "absolute path not allowed: $path ($branch)" ;;
+      */../*) die "path traversal not allowed: $path ($branch)" ;;
+    esac
     case "$path" in *.rs) die "branch $branch modifies Rust file: $path" ;; esac
     is_shared_generated "$path" && continue
     app=$((app + 1))
@@ -91,6 +95,10 @@ apply_branch() {
   while IFS= read -r -d '' path; do
     [ -n "$path" ] || continue
     case "$path" in *$'\n'*) die "newline in path not supported: $branch" ;; esac
+    case "/$path/" in
+      //*) die "absolute path not allowed: $path ($branch)" ;;
+      */../*) die "path traversal not allowed: $path ($branch)" ;;
+    esac
     is_shared_generated "$path" && continue
     hh=0; ph=0; bh=0
     if h_type="$(git -C "$wt" cat-file -t "HEAD:${path}" 2>/dev/null)"; then
@@ -112,8 +120,11 @@ apply_branch() {
       elif [ "$hh" -eq 0 ] && [ "$ph" -eq 1 ]; then die "modify/delete conflict on $path ($branch)"
       elif [ "$hh" -eq 1 ] && [ "$ph" -eq 1 ] && ! git -C "$wt" diff --quiet "$parent" HEAD -- ":(literal)$path"; then
         b_f="$(mktemp)"; o_f="$(mktemp)"; m_f="$(mktemp)"; _CLEANUP_FILES+=("$b_f" "$o_f" "$m_f")
+        # $wt canonicalized via realpath -m; $path validated no leading '/' or '..'
+        # bashrs disable-next-line=SEC010
         git -C "$wt" show "${parent}:${path}" > "$b_f"; git -C "$wt" show "${branch}:${path}" > "$o_f"; cp -- "$wt/$path" "$m_f"
         git merge-file -q "$m_f" "$b_f" "$o_f" || die "3-way merge conflict on $path ($branch)"
+        # bashrs disable-next-line=SEC010
         mv -f -- "$m_f" "$wt/$path"
       else git -C "$wt" show "${branch}:${path}" > "$wt/$path"; fi
       b_mode="$(git -C "$wt" ls-tree "$branch" -- ":(literal)$path" | awk '{print $1}')"
@@ -131,6 +142,8 @@ apply_branch() {
       if [ "$hh" -eq 1 ] && [ "$ph" -eq 1 ] && ! git -C "$wt" diff --quiet "$parent" HEAD -- ":(literal)$path"; then
         die "delete/modify conflict on $path ($branch)"
       fi
+      # git rm uses :(literal)$path; $wt canonicalized, $path validated no '/' or '..'
+      # bashrs disable-next-line=SEC010
       git -C "$wt" rm -q --ignore-unmatch -- ":(literal)$path"
     fi
   done < <(git -C "$wt" diff --no-renames --name-only -z "$parent" "$branch")
@@ -240,6 +253,8 @@ done
 if [ "$SELF_TEST" -eq 1 ]; then run_self_test; exit 0; fi
 case "$MAX_NON_LEAN" in ''|*[!0-9]*) die "--max-non-lean-lines must be a non-negative integer: $MAX_NON_LEAN" ;; esac
 [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || die "--manifest file is required"
+WORKTREE="$(realpath -m "$WORKTREE")"
+[ -n "$WORKTREE" ] && [[ "$WORKTREE" != *..* ]] || die "invalid worktree path: $WORKTREE"
 [ "$(git -C "$WORKTREE" rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ] || die "not a git worktree: $WORKTREE"
 [ -z "$(git -C "$WORKTREE" rev-parse --show-prefix 2>/dev/null)" ] || die "--worktree must be a git repository root: $WORKTREE"
 WT_STATUS="$(git -C "$WORKTREE" status --porcelain)" || die "git status failed in: $WORKTREE"
@@ -253,6 +268,8 @@ _ROLLBACK_WT="$WORKTREE"; _ROLLBACK_ORIG="$(git -C "$WORKTREE" rev-parse HEAD)"
 for b in "${BRANCHES[@]}"; do apply_branch "$WORKTREE" "$b"; done
 sync_root_imports "$WORKTREE"
 if [ "$SKIP_PV" -eq 0 ]; then
+  # WORKTREE canonicalized via realpath -m and checked for no '..'
+  # bashrs disable-next-line=SEC010
   (cd "$WORKTREE" && "$PV_BIN" challenge gen contracts crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gen-axioms crates/aprender-contracts-staging/lean && "$PV_BIN" discharge gate contracts --lower && "$PV_BIN" extract && "$PV_BIN" discharge check --no-lake crates/aprender-contracts-staging/lean && "$PV_BIN" lint contracts/ --severity error)
 fi
 _ROLLBACK_WT=""; _ROLLBACK_ORIG=""
