@@ -141,6 +141,7 @@ scan() {
     fi
     while IFS=$'\t' read -r name dir; do
         [ -n "$name" ] || continue
+        one_component "$name" || nm "crate name '$name' is not one path component"
         list="$tmp/$name.list"
         [ "$(cat "$tmp/$name.rc" 2>/dev/null)" = 0 ] || nm "cargo package -p $name --list failed"
         scan_crate "$name" "$dir" "$list"
