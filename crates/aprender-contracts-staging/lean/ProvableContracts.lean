@@ -197,3 +197,4 @@ import ProvableContracts.Theorems.RMSNorm.QkHeadNorm
 import ProvableContracts.Theorems.Training.DropoutLayer
 import ProvableContracts.Theorems.Training.LossFunctions
 import ProvableContracts.Theorems.Transpose.BlockedKernel
+import ProvableContracts.Theorems.Inference.ServeStreamToolCalls
