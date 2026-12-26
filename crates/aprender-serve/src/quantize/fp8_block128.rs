@@ -44,31 +44,80 @@ pub fn decode_e4m3fn(b: u8) -> f32 {
     }
 }
 
-/// Quantize a `[rows, cols]` F32 matrix into `[rb, cb]` E4M3FN blocks; fails closed on non-finite.
-pub fn quantize_blocks(src: &[f32], d: [usize; 2], b: [usize; 2]) -> Result<Fp8Blocks, String> {
+fn validate_block_scales(amax: &[f32], expected: usize) -> Result<Vec<f32>, String> {
+    if amax.len() != expected {
+        return Err(format!("fp8_block128: bad amax len={}", amax.len()));
+    }
+    amax.iter()
+        .enumerate()
+        .map(|(bi, &a)| {
+            if !(a.is_finite() && a >= 0.0) {
+                return Err(format!("fp8_block128: invalid amax at {bi}"));
+            }
+            if a == 0.0 {
+                return Ok(0.0);
+            }
+            let scale = a / FP8_E4M3_MAX;
+            if !scale.is_normal() {
+                return Err(format!(
+                    "fp8_block128: amax yields non-normal scale at {bi}"
+                ));
+            }
+            Ok(scale)
+        })
+        .collect()
+}
+
+/// Quantize a `[rows, cols]` F32 matrix into `[rb, cb]` E4M3FN blocks using precomputed block
+/// absmax values (e.g. from GPU group-absmax). Fails closed on non-finite, negative, or
+/// under-reported block absmax values, and on a positive block absmax whose scale
+/// `amax / 448` is zero or subnormal (`!scale.is_normal()`, preventing both zero-encoding
+/// underflow and subnormal-scale precision loss / saturation clipping near `1e-42`).
+/// An `amax` of exactly `0.0` keeps scale `0.0` and zero bytes.
+pub fn quantize_with_absmax(
+    src: &[f32],
+    amax: &[f32],
+    d: [usize; 2],
+    b: [usize; 2],
+) -> Result<Fp8Blocks, String> {
     let ([rows, cols], [rb, cb]) = (d, b);
-    if src.len() != rows * cols || rb == 0 || cb == 0 {
+    if rows.checked_mul(cols) != Some(src.len()) || rb == 0 || cb == 0 {
         return Err(format!("fp8_block128: bad shape len={}", src.len()));
     }
     let (nr, nc) = (rows.div_ceil(rb), cols.div_ceil(cb));
-    let (mut q, mut sc) = (vec![0u8; rows * cols], vec![0.0f32; nr * nc]);
+    let sc = validate_block_scales(amax, nr * nc)?;
+    let mut q = vec![0u8; rows * cols];
+    for (i, &x) in src.iter().enumerate() {
+        let bi = ((i / cols) / rb) * nc + (i % cols) / cb;
+        if !x.is_finite() || x.abs() > amax[bi] {
+            return Err(format!("fp8_block128: invalid input at {i}"));
+        }
+        q[i] = if sc[bi] > 0.0 {
+            encode_e4m3fn(x / sc[bi])
+        } else {
+            0
+        };
+    }
+    Ok((q, sc))
+}
+
+/// Quantize a `[rows, cols]` F32 matrix into `[rb, cb]` E4M3FN blocks; fails closed on
+/// non-finite inputs or a positive block absmax whose `amax / 448` scale is not normal.
+pub fn quantize_blocks(src: &[f32], d: [usize; 2], b: [usize; 2]) -> Result<Fp8Blocks, String> {
+    let ([rows, cols], [rb, cb]) = (d, b);
+    if rows.checked_mul(cols) != Some(src.len()) || rb == 0 || cb == 0 {
+        return Err(format!("fp8_block128: bad shape len={}", src.len()));
+    }
+    let (nr, nc) = (rows.div_ceil(rb), cols.div_ceil(cb));
+    let mut amax = vec![0.0f32; nr * nc];
     for (i, &x) in src.iter().enumerate() {
         if !x.is_finite() {
             return Err(format!("fp8_block128: non-finite input at {i}"));
         }
         let bi = ((i / cols) / rb) * nc + (i % cols) / cb;
-        sc[bi] = sc[bi].max(x.abs());
+        amax[bi] = amax[bi].max(x.abs());
     }
-    for s in &mut sc {
-        *s /= FP8_E4M3_MAX;
-    }
-    for (i, &x) in src.iter().enumerate() {
-        let s = sc[((i / cols) / rb) * nc + (i % cols) / cb];
-        if s > 0.0 {
-            q[i] = encode_e4m3fn(x / s);
-        }
-    }
-    Ok((q, sc))
+    quantize_with_absmax(src, &amax, d, b)
 }
 
 /// Reference K-block-scaled FP8 GEMM for `1x128` activations and `128x128` weights.

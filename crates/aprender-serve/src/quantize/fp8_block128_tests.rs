@@ -280,3 +280,102 @@ fn fp8_block128_opt_in_flag_defaults_off_and_requires_exact_one() {
         assert!(!fp8_block128_enabled());
     }
 }
+
+#[test]
+fn quantize_with_absmax_pins_hand_computed_scales_bytes_and_exact_boundary() {
+    let (rows, cols) = (2, 261); // 3 K-blocks per row: 128 + 128 + 5 tail
+    let mut src = vec![0.0f32; rows * cols];
+    // Row 0, block 0: amax = 896.0 -> scale = 2.0
+    src[0] = -896.0;
+    src[1] = 2.0;
+    src[3] = 5.0 / 512.0; // divided by 2.0 -> 2.5/512 ties-to-even -> 0x02
+                          // Row 0, block 1: amax = 448.0 -> scale = 1.0
+    src[128] = 448.0;
+    src[129] = -1.0;
+    // Row 0, block 2 (tail): amax = 224.0 -> scale = 0.5
+    src[256] = 224.0;
+    src[260] = -0.5;
+    // Row 1, block 0 & block 2: all zeros -> amax = 0.0 -> scale = 0.0
+    // Row 1, block 1: amax = 112.0 -> scale = 0.25
+    src[cols + 128] = -112.0;
+    src[cols + 129] = 0.5; // divided by 0.25 -> 2.0 -> 0x40
+
+    let amax = [896.0, 448.0, 224.0, 0.0, 112.0, 0.0];
+    let (got_q, got_sc) =
+        quantize_with_absmax(&src, &amax, [rows, cols], [1, FP8_BLOCK_SIZE]).unwrap();
+    assert_eq!(got_sc, vec![2.0, 1.0, 0.5, 0.0, 0.25, 0.0]);
+    let mut expected_q = vec![0x00u8; rows * cols];
+    expected_q[0] = 0xFE; // -448.0
+    expected_q[1] = 0x38; // +1.0
+    expected_q[3] = 0x02; // +2/512 subnormal (ties-to-even)
+    expected_q[128] = 0x7E; // +448.0
+    expected_q[129] = 0xB8; // -1.0
+    expected_q[256] = 0x7E; // +448.0
+    expected_q[260] = 0xB8; // -1.0
+    expected_q[cols + 128] = 0xFE; // -448.0
+    expected_q[cols + 129] = 0x40; // +2.0
+    assert_eq!(got_q, expected_q);
+
+    // Exact boundary: |x| == amax[bi] succeeds and encodes to ±448.0 (0xFE / 0x7E).
+    let (bq, bsc) = quantize_with_absmax(&[-4.0, 4.0], &[4.0], [1, 2], [1, 2]).unwrap();
+    assert_eq!(bq, vec![0xFE, 0x7E]);
+    assert!((bsc[0] - 4.0 / FP8_E4M3_MAX).abs() < 1e-6);
+}
+
+#[test]
+fn quantize_with_absmax_rejects_bad_amax_non_finite_and_under_reported_amax() {
+    // Bad shapes & amax length mismatches
+    assert!(quantize_with_absmax(&[1.0; 3], &[1.0], [2, 2], [1, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 4], &[1.0, 1.0], [2, 2], [0, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 4], &[1.0, 1.0], [2, 2], [1, 0]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 4], &[1.0], [2, 2], [1, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 4], &[1.0, 1.0, 1.0], [2, 2], [1, 2]).is_err());
+    // Invalid amax values: NaN, ±Inf, negative
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1e-6, -1.0] {
+        assert!(quantize_with_absmax(&[0.0; 2], &[bad], [1, 2], [1, 2]).is_err());
+    }
+    // Non-finite src rejected even with finite amax
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(quantize_with_absmax(&[0.0, bad], &[10.0], [1, 2], [1, 2]).is_err());
+    }
+    // Under-reported amax rejected fail-closed (including zero amax with non-zero element)
+    assert!(quantize_with_absmax(&[0.0, 1e-6], &[0.0], [1, 2], [1, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0, -4.001], &[4.0], [1, 2], [1, 2]).is_err());
+}
+
+#[test]
+fn underflowing_scale_with_nonzero_element_fails_closed() {
+    // 1e-44 / 448 underflows to 0.0 in f32; the nonzero element must not encode to 0x00.
+    assert!(quantize_with_absmax(&[1e-44], &[1e-44], [1, 1], [1, 1]).is_err());
+    assert!(quantize_blocks(&[1e-44], [1, 1], [1, 1]).is_err());
+}
+
+#[test]
+fn non_normal_scale_boundary_is_exact_at_min_positive() {
+    // 224 * 2^-149 / 448 underflows to 0.0 -> Err.
+    let tie = f32::from_bits(224);
+    assert!(quantize_with_absmax(&[tie], &[tie], [1, 1], [1, 1]).is_err());
+    // 225 * 2^-149 / 448 yields subnormal scale from_bits(1) -> Err.
+    let sub_lo = f32::from_bits(225);
+    assert!(quantize_with_absmax(&[sub_lo], &[sub_lo], [1, 1], [1, 1]).is_err());
+    // 671 * 2^-149 / 448 also rounds to subnormal scale from_bits(1) (previously ~33% low) -> Err.
+    let sub_clip = f32::from_bits(671);
+    assert!(quantize_with_absmax(&[sub_clip], &[sub_clip], [1, 1], [1, 1]).is_err());
+    // Exact smallest amax whose scale is normal: f32::MIN_POSITIVE * 448.0.
+    let min_normal_amax = f32::MIN_POSITIVE * FP8_E4M3_MAX;
+    let one_ulp_below = f32::from_bits(min_normal_amax.to_bits() - 1);
+    assert!(quantize_with_absmax(&[one_ulp_below], &[one_ulp_below], [1, 1], [1, 1]).is_err());
+    let (q, sc) =
+        quantize_with_absmax(&[min_normal_amax], &[min_normal_amax], [1, 1], [1, 1]).unwrap();
+    assert_eq!(sc, vec![f32::MIN_POSITIVE]);
+    assert_eq!(q, vec![0x7E]);
+}
+
+#[test]
+fn negative_zero_amax_canonicalizes_and_overflow_shape_fails_closed() {
+    let (q, sc) = quantize_with_absmax(&[-0.0], &[-0.0], [1, 1], [1, 1]).unwrap();
+    assert_eq!(q, vec![0]);
+    assert_eq!(sc[0].to_bits(), 0, "scale must be canonical +0.0, not -0.0");
+    assert!(quantize_with_absmax(&[], &[], [usize::MAX, 2], [1, 1]).is_err());
+    assert!(quantize_blocks(&[], [usize::MAX, 2], [1, 1]).is_err());
+}
