@@ -12,6 +12,8 @@ mod scheduler;
 mod sgd;
 mod simd;
 mod small_tensor;
+#[cfg(test)]
+mod step_refs_tests;
 
 pub use adam::Adam;
 pub use adamw::AdamW;

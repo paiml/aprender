@@ -453,6 +453,8 @@ mod tests_adamw_contract;
 mod tests_large_tensors;
 #[path = "tests_overflow.rs"]
 mod tests_overflow;
+#[path = "tests_rmsprop_overflow.rs"]
+mod tests_rmsprop_overflow;
 #[path = "tests_state_resize.rs"]
 mod tests_state_resize;
 

@@ -39,7 +39,7 @@
 use crate::autograd::{get_grad, Tensor, TensorId};
 use finite_step::beta_power;
 
-mod finite_step;
+pub(crate) mod finite_step;
 
 /// Common trait for all optimizers.
 pub trait Optimizer {

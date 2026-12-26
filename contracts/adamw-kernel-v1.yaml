@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.2
+  version: 1.0.3
   created: '2026-02-18'
   author: PAIML Engineering
   description: AdamW kernel — Adam optimizer with decoupled weight decay
@@ -353,6 +353,21 @@ falsification_tests:
   prediction: 'entrenar Adam with a step count of 2^31, 2^32 or u64::MAX takes the bit-identical step of t = 10^6'
   test: cargo test -p aprender-train --lib falsify_aw_022_adam_step_count_above_i32_max
   if_fails: t as i32 wraps to a negative exponent and the weights become NaN
+- id: FALSIFY-AW-023
+  rule: step_refs of the training Adam is step
+  prediction: 'entrenar Adam on tensors of 1, 9, 16, 40 and 1003 weights, 60 steps with some gradients missing and a learning rate that changes: step, step_refs and the two in turn give bit-identical weights after every step'
+  test: cargo test -p aprender-train --lib falsify_aw_023_adam_step_refs_is_step
+  if_fails: step_refs runs another rule (it was the plain SGD default of the trait) or keeps its own state
+- id: FALSIFY-AW-024
+  rule: optim::Adam survives a huge gradient
+  prediction: 'aprender optim::Adam on 5 and 40 weights: after g = 1e20, -1e21, 1e30 or f32::MAX at t = 1 and five ordinary steps, weights, m and v are finite and v >= 0; the first step and, for 1e20, every step is within 1e-5 of the f64 step; later steps still move the weight'
+  test: cargo test -p aprender-core --lib falsify_aw_024_huge_gradient_then_ordinary_steps
+  if_fails: g * g overflows f32, v becomes infinite and the weight never moves again
+- id: FALSIFY-AW-025
+  rule: optim::Adam keeps the old bits
+  prediction: 'on random data, an element where no value of the old loop overflowed gets the same bits; any other element gets finite values'
+  test: cargo test -p aprender-core --lib falsify_aw_025_ordinary_steps_keep_the_old_bits
+  if_fails: the overflow check changed an ordinary step, or let an overflow through
 kani_harnesses:
 - id: KANI-AW-001
   obligation: AW-INV-007
@@ -439,5 +454,5 @@ qa_gate:
   - moment_positivity
   - update_finiteness
   - simd_equivalence
-  pass_criteria: All 22 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 25 falsification tests pass + Kani harnesses verify
   falsification: Move weight decay inside gradient (L2 instead of decoupled)

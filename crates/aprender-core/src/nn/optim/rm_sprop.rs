@@ -223,27 +223,42 @@ impl RMSprop {
         let v = &mut self.v[idx];
         let buffer = &mut self.buffer[idx];
 
-        for i in 0..param_data.len() {
-            let mut g = grad_data[i];
-
+        let (alpha, lr, eps) = (self.alpha, self.lr, self.eps);
+        let (weight_decay, momentum) = (self.weight_decay, self.momentum);
+        let step = move |g: f32, buffer: f32, v: f32, p: f32| {
             // Weight decay
-            if self.weight_decay != 0.0 {
-                g += self.weight_decay * param_data[i];
-            }
-
-            // Update running average of squared gradients
-            v[i] = self.alpha * v[i] + (1.0 - self.alpha) * g * g;
-
-            // Compute update
-            let update = g / (v[i].sqrt() + self.eps);
-
-            if self.momentum > 0.0 {
-                buffer[i] = self.momentum * buffer[i] + update;
-                param_data[i] -= self.lr * buffer[i];
+            let g = if weight_decay != 0.0 {
+                g + weight_decay * p
             } else {
-                param_data[i] -= self.lr * update;
+                g
+            };
+            // Update running average of squared gradients
+            let v = alpha * v + (1.0 - alpha) * g * g;
+            // Compute update
+            let update = g / (v.sqrt() + eps);
+            if momentum > 0.0 {
+                let buffer = momentum * buffer + update;
+                [buffer, v, p - lr * buffer, v]
+            } else {
+                [buffer, v, p - lr * update, v]
             }
-        }
+        };
+        let [a, lr64, eps64, wd, mu] = [alpha, lr, eps, weight_decay, momentum].map(f64::from);
+        let wide = move |g: f64, buffer: f64, v: f64, p: f64| {
+            let g = g + wd * p;
+            let v = a * v + (1.0 - a) * g * g;
+            let update = g / (v.sqrt() + eps64);
+            if mu > 0.0 {
+                let buffer = mu * buffer + update;
+                [buffer, v, p - lr64 * buffer]
+            } else {
+                [buffer, v, p - lr64 * update]
+            }
+        };
+        // The old loop ran over the parameter and indexed the other buffers with it.
+        let n = param_data.len();
+        let (grad_data, buffer, v) = (&grad_data[..n], &mut buffer[..n], &mut v[..n]);
+        finite_step::update(grad_data, buffer, v, param_data, step, wide);
     }
 
     pub fn step_with_params(&mut self, params: &mut [&mut Tensor]) {

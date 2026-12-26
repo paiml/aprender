@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-22'
   author: PAIML Engineering
   registry: true
@@ -29,7 +29,7 @@ metadata:
   - 'crates/aprender-train/src/optim/simd/axpy.rs — simd_axpy fused y += a*x'
 
 name: sgd-momentum-lrsched
-version: 1.0.0
+version: 1.0.1
 scope: crates/aprender-train/src/optim/sgd.rs — SGD momentum velocity buffer + lr application
 
 description: |
@@ -120,6 +120,17 @@ falsification_tests:
     -lr*grad (baking lr). Change it to b += grad then theta += -lr*b.
   test: cargo test -p aprender-train --lib falsify_sgd_momentum_lrsched_simd
   evidence: cargo test -p aprender-train --lib falsify_sgd_momentum_lrsched_simd
+- id: FALSIFY-SGD-LRSCHED-003
+  rule: step_refs is step
+  prediction: |
+    With momentum 0.9 and with none, on tensors of 1, 9, 16, 40 and 1003 weights, over 60
+    steps with some gradients missing and a learning rate that changes: step, step_refs and
+    the two in turn give bit-identical weights after every step.
+  if_fails: |
+    SGD::step_refs does not share the velocity buffers and the update of SGD::step. It was
+    the trait's default, plain SGD, so the momentum was silently dropped.
+  test: cargo test -p aprender-train --lib falsify_sgd_step_refs_is_step
+  evidence: cargo test -p aprender-train --lib falsify_sgd_step_refs_is_step
 
 qa_gate:
   id: F-SGD-MOMENTUM-LRSCHED-001

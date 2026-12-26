@@ -12,24 +12,11 @@ pub trait Optimizer {
     /// Tensors under 16 elements used to broadcast a length-1 gradient or parameter instead.
     fn step(&mut self, params: &mut [Tensor]);
 
-    /// Perform optimization step on referenced parameters
+    /// The same step as [`Optimizer::step`], for parameters that are borrowed from a model
     ///
-    /// This is useful when parameters are borrowed from a model
-    fn step_refs(&mut self, params: &mut [&mut Tensor]) {
-        // Default implementation delegates to step via collecting
-        // Subclasses can override for efficiency
-        for param in params.iter_mut() {
-            if let Some(grad) = param.grad() {
-                // Apply simple SGD update as fallback
-                let lr = self.lr();
-                let grad_data = grad.to_vec();
-                let data = param.data_mut();
-                for (d, g) in data.iter_mut().zip(grad_data.iter()) {
-                    *d -= lr * g;
-                }
-            }
-        }
-    }
+    /// There is no default: a rule of the trait's own would silently replace the
+    /// optimizer's (it was plain SGD, also for `Adam` and for `SGD` with momentum).
+    fn step_refs(&mut self, params: &mut [&mut Tensor]);
 
     /// Zero out all gradients
     fn zero_grad(&mut self, params: &mut [Tensor]) {
@@ -70,6 +57,10 @@ mod tests {
 
     impl Optimizer for TestOptimizer {
         fn step(&mut self, params: &mut [Tensor]) {
+            self.step_refs(&mut params.iter_mut().collect::<Vec<_>>());
+        }
+
+        fn step_refs(&mut self, params: &mut [&mut Tensor]) {
             for param in params {
                 if let Some(grad) = param.grad() {
                     let grad_data = grad.to_vec();
