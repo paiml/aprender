@@ -68,5 +68,6 @@ printf 'bad-dash\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "modifies Rust file" 
 printf 'bad-del\n' > "$_SELF_TEST_TMP/m.txt"; assert_fail "exceeds non-Lean cap" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/m.txt" --max-non-lean-lines 5 --dry-run
 printf 'good-b\n' > "$_SELF_TEST_TMP/g.txt"
 assert_fail "pass --dry-run" bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/g.txt"
-bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/g.txt" --dry-run | grep -qF 'dry-run ok (1 branches validated)' || die "self-test: dry-run happy path failed"
+dry_out="$(bash -- "$TARGET_BIN" --worktree "$wt" --manifest "$_SELF_TEST_TMP/g.txt" --dry-run)"
+grep -qF 'dry-run ok (1 branches validated)' <<< "$dry_out" || die "self-test: dry-run happy path failed"
 printf 'lean_batch_integrate: self-test ok (18 validation checks passed)\n'
