@@ -287,7 +287,7 @@ impl AprReader {
 
     /// Resolve a 0-byte tied output layer (`lm_head.weight` / `output.weight`) to
     /// its canonical non-empty embedding tensor when `tied_embeddings = true`.
-    fn resolve_tied_embed_name(&self, name: &str, shape: &[usize]) -> Option<&'static str> {
+    pub fn resolve_tied_embed_name(&self, name: &str, shape: &[usize]) -> Option<&'static str> {
         let is_tied = self
             .get_metadata("tied_embeddings")
             .and_then(JsonValue::as_bool)
