@@ -24,6 +24,37 @@ PROG=smoke_cuda_asset
 
 bad() { echo "::error::$*"; exit 1; }
 
+# glibc_exceeds_max FLOOR MAX_MAJ MAX_MIN -> rc 0 when FLOOR > MAX_MAJ.MAX_MIN (or malformed), 1 when <=
+glibc_exceeds_max() {
+    local ver maj min rest raw part
+    case "$1" in
+        GLIBC_[0-9]*) ver="${1#GLIBC_}" ;;
+        *) return 0 ;;
+    esac
+    case "$ver" in
+        "" | .* | *. | *..* | *[!0-9.]*) return 0 ;;
+    esac
+    IFS='.' read -r maj min rest <<< "$ver"
+    case "$maj" in "" | *[!0-9]*) return 0 ;; esac
+    case "$min" in "" | *[!0-9]*) return 0 ;; esac
+    maj="${maj#"${maj%%[!0]*}"}"; maj="${maj:-0}"
+    min="${min#"${min%%[!0]*}"}"; min="${min:-0}"
+    if [ -n "${maj:18}" ] || [ -n "${min:18}" ]; then return 0; fi
+    if [ "$maj" -gt "$2" ]; then return 0; fi
+    if [ "$maj" -lt "$2" ]; then return 1; fi
+    if [ "$min" -gt "$3" ]; then return 0; fi
+    if [ "$min" -lt "$3" ]; then return 1; fi
+    while [ -n "$rest" ]; do
+        raw="${rest%%.*}"
+        case "$raw" in "" | *[!0-9]*) return 0 ;; esac
+        part="${raw#"${raw%%[!0]*}"}"; part="${part:-0}"
+        if [ "$part" != "0" ]; then return 0; fi
+        if [ "$raw" = "$rest" ]; then break; fi
+        rest="${rest#*.}"
+    done
+    return 1
+}
+
 smoke() {
     local TAG=$1 T=$2 HOST=$3 D API rel f aid v COMMIT floor uuid BIN apr
     D="$RUNNER_TEMP/apr-cuda-smoke"; rm -rf "${D:?}"; mkdir -p "$D"; cd "$D"
@@ -55,7 +86,9 @@ smoke() {
     [ "$(grep -ac 'libcuda.so' "$BIN" || true)" -ge 1 ] || bad "downloaded asset is not a CUDA build"
     floor=$(objdump -T "$BIN" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1) || bad "objdump reads no GLIBC version from the asset"
     echo "highest GLIBC symbol version required: $floor"
-    case "$floor" in GLIBC_2.3[2-9]*|GLIBC_2.[4-9]*) bad "asset requires $floor — built outside the bullseye container (floor must be <= GLIBC_2.31)" ;; esac
+    if glibc_exceeds_max "$floor" 2 31; then
+        bad "asset requires $floor — built outside the bullseye container (floor must be <= GLIBC_2.31)"
+    fi
     nvidia-smi -L || bad "nvidia-smi does not run on $HOST"
     "$BIN" gpu --json | tee gpu.json || bad "apr gpu --json failed on $HOST"
     grep -q '"gpu_present": true' gpu.json || bad "apr gpu --json does not see the device on $HOST"
@@ -86,7 +119,7 @@ case "$url" in
     *) echo "curl stub: unexpected $url" >&2; exit 22 ;;
 esac
 EOF
-    printf '#!/usr/bin/env bash\nif [ "$BREAK" = nofloor ]; then exit 1; fi\necho "0 DF *UND* 0 (GLIBC_2.17) x"\nif [ -n "$FLOOR" ]; then echo "0 DF *UND* 0 ($FLOOR) y"; fi\n' > "$t/bin/objdump"
+    printf '#!/usr/bin/env bash\nif [ "$BREAK" = nofloor ]; then exit 1; fi\necho "0 DF *UND* 0 (GLIBC_2.2.5) x"\nif [ -n "$FLOOR" ]; then echo "0 DF *UND* 0 ($FLOOR) y"; fi\n' > "$t/bin/objdump"
     printf '#!/usr/bin/env bash\ncase "$1" in -L) echo "GPU 0: stub"; if [ "$BREAK" = smi ]; then exit 9; fi ;; *) if [ -n "$UUID" ]; then echo "$UUID"; fi; if [ "$BREAK" = uuid ]; then exit 9; fi ;; esac\n' > "$t/bin/nvidia-smi"
     # The image CI runs this in has jq and no python3. The release runners have python3, so there and
     # on a workstation the real one answers; here jq gives the same three reads.
@@ -141,6 +174,18 @@ EOF
     row "another commit" 1 "does not belong to" COMMIT_SHA=0badc0de1ffffffffffffffffffffffffffffff0
     row "a CPU build wearing the cuda name" 1 "not a CUDA build" LOADER=none
     row "a glibc floor above 2.31" 1 "built outside the bullseye container" FLOOR=GLIBC_2.34
+    row "a glibc floor of 2.4 is valid (<= 2.31)" 0 "smoke ok on gx10" FLOOR=GLIBC_2.4
+    row "a glibc floor of 2.9 is valid (<= 2.31)" 0 "smoke ok on gx10" FLOOR=GLIBC_2.9
+    row "a glibc floor of 2.31.1 is above 2.31" 1 "built outside the bullseye container" FLOOR=GLIBC_2.31.1
+    row "a glibc floor of 2.32 is above 2.31" 1 "built outside the bullseye container" FLOOR=GLIBC_2.32
+    row "a glibc floor of 2.100 is above 2.31" 1 "built outside the bullseye container" FLOOR=GLIBC_2.100
+    row "a glibc floor of 3.0 is above 2.31" 1 "built outside the bullseye container" FLOOR=GLIBC_3.0
+    row "a glibc floor of 2.31.00 terminates and is valid (<= 2.31)" 0 "smoke ok on gx10" FLOOR=GLIBC_2.31.00
+    row "a glibc floor of 2.31.0.00 terminates and is valid (<= 2.31)" 0 "smoke ok on gx10" FLOOR=GLIBC_2.31.0.00
+    row "a malformed trailing-dot glibc floor (2.31.) is refused" 1 "built outside the bullseye container" FLOOR=GLIBC_2.31.
+    row "a malformed double-dot glibc floor (2.30..) is refused" 1 "built outside the bullseye container" FLOOR=GLIBC_2.30..
+    row "an overflowing minor glibc floor (>=2^63) is refused" 1 "built outside the bullseye container" FLOOR=GLIBC_2.99999999999999999999
+    row "an overflowing patch glibc floor (>=2^63) is refused" 1 "built outside the bullseye container" FLOOR=GLIBC_2.31.99999999999999999999
     row "apr sees no GPU" 1 "does not see the device" 'GPU={"gpu_present": false}'
     row "apr names another device" 1 "a different device" UUID=GPU-zz
     row "nvidia-smi names no device (an empty pattern matches all)" 1 "names no device" UUID=
