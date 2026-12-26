@@ -1332,6 +1332,24 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-core/src/bayesian/logistic_tests.rs::test_pmat864_map_targets_declared_precision_not_n_lambda`.
 - Not proved: IEEE-754 `f32` rounding, gradient-ascent step-size convergence rate, or Cholesky inversion conditioning of the Laplace Hessian.
 
+**`ProvableContracts.Theorems.Training.NormBackwardGradflow`** (`contracts/norm-backward-gradflow-v1.yaml`)
+- Proved: over exact real arithmetic, the analytic backward formulas for `LayerNorm`, `RMSNorm` (without mean subtraction), `BatchNorm1d` (train mode over batch statistics), and `GroupNorm` match the exact `HasDerivAt` derivatives with respect to `gamma`, `beta`, and input `x`; scaling a nonzero derivative by a non-unit factor strictly separates it, and a concrete non-constant BatchNorm loss witness gives a nonzero `gamma` gradient.
+- Code: `LayerNormBackward`, `RmsNormBackward`, `BatchNorm1dBackward`, and `GroupNormBackward` in `crates/aprender-core/src/autograd/grad_fn.rs`, wired from `crates/aprender-core/src/nn/normalization/`.
+- Test: `crates/aprender-core/src/nn/normalization/tests_norm_backward_gradflow.rs::layernorm_backward_flows_grad_to_gamma_and_beta`.
+- Not proved: autograd tape wiring at runtime, IEEE-754 `f32` rounding, or finite-difference step-size truncation error.
+
+**`ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow`** (`contracts/pool-flatten-embedding-backward-gradflow-v1.yaml`)
+- Proved: over exact real arithmetic, `Flatten` forward/backward are inverse row-major reshapes (`finProdFinEquiv`) and exact VJP adjoints; `MaxPool1d` and `MaxPool2d` backward scatter-add rules match the exact central finite-difference VJP of windowed `sup'` max-pooling at every strict per-window maximizer; `AvgPool2d`, `GlobalAvgPool2d`, and `Embedding` satisfy exact VJP adjoint identities with their forward operators; `Embedding` leaves unreferenced rows zero and accumulates repeated token indices additively (strictly distinct from overwrite when the first upstream gradient is nonzero); and central finite differences on `embeddingFwd` recover the exact `embeddingBwd` VJP.
+- Code: `FlattenBackward`, `MaxPool1dBackward`, `MaxPool2dBackward`, `AvgPool2dBackward`, `GlobalAvgPool2dBackward`, and `EmbeddingBackward` in `crates/aprender-core/src/autograd/grad_fn.rs`.
+- Test: `crates/aprender-core/src/nn/conv/tests_pool_flatten_backward_gradflow.rs::flatten_backward_flows_grad_to_input`.
+- Not proved: runtime autograd tape graph recording, IEEE-754 `f32` rounding, out-of-bounds token index skipping (`row >= vocab_size`), or MaxPool tie-breaking order when window maxima are equal.
+
+**`ProvableContracts.Theorems.Inference.ShardedGgufMerge`** (`contracts/sharded-gguf-merge-v1.yaml`)
+- Proved: merging shards with fewer than two parts or duplicate tensor names returns an error; a valid merge unions all tensors in order with 32-byte aligned, monotonic non-overlapping offsets, preserves non-whitelisted `<arch>.*` metadata while stripping `split.*` and `general.alignment`, satisfies all loader invariants, and under the one-part-at-a-time streaming fold `runStream` keeps peak resident tensor payload at `maxPartBytes`, never exceeding total shard size.
+- Code: `merge_gguf_shards` in `crates/aprender-core/src/format/gguf/merge.rs`.
+- Test: `crates/aprender-core/src/format/gguf/merge.rs::merge_two_part_roundtrip`.
+- Not proved: filesystem I/O, OS allocator or header-buffer heap overhead outside tensor payloads, or GGUF binary header wire parsing (checked by `merged_sharded_gguf_loads_in_realizar` in `crates/apr-cli/src/commands/pull.rs`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

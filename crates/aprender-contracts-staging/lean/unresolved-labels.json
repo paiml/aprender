@@ -3550,14 +3550,6 @@
       "label": "Theorems.Uniform_Entropy"
     },
     {
-      "contract": "sharded-gguf-merge-v1",
-      "label": "Theorems.Bounded_Memory"
-    },
-    {
-      "contract": "sharded-gguf-merge-v1",
-      "label": "Theorems.Lossless_Merge"
-    },
-    {
       "contract": "sharded-gguf-pull-v1",
       "label": "Theorems.No_Index_Download"
     },
