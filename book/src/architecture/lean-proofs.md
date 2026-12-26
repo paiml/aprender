@@ -1229,11 +1229,11 @@ float rounding is not covered, except where an entry says that the values may be
 
 **`ProvableContracts.Theorems.Attention.SlidingWindowMasks`** (`contracts/sliding-window-attention-v1.yaml`)
 - Proved: which keys a query sees in the causal and the symmetric mode, and how many: up to `W` and up to
-  `2 (W / 2) + 1`; the effective context; the sparsity of wide windows; the reach of `L` causal layers;
+  `2 (W / 2) + 1`; the same with more queries than keys; the effective context; the sparsity of wide windows; the reach of `L` causal layers;
   over the reals, that the weights of a query sum to 1.
 - Code: `crates/aprender-serve/src/layers/sliding_window.rs`.
 - Test: `falsify_swa_001_who_sees_whom`.
-- Not proved: rounding, and causal attention with more queries than keys.
+- Not proved: rounding. `falsify_swa_009_weights_of_long_windows_sum_to_one` checks the sums in f32 to 2^-22.
 
 **`ProvableContracts.Theorems.Serving.KvCacheBytes`** (`contracts/kv-cache-sizing-v1.yaml`)
 - Proved: the bytes of a KV cache per position and layer, and that a longer sequence takes more, up to

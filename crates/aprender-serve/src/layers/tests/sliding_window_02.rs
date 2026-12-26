@@ -161,10 +161,10 @@ fn falsify_swa_005_receptive_field_of_layers() {
     }
 }
 
-/// FALSIFY-SWA-006: the weights of a query over a window of `m` keys add up, in f64, to 1 within
-/// (m + 2) * 2^-24.
+/// FALSIFY-SWA-006: the weights of a query add up, in f64, to 1 within 2^-22, however long the window.
 #[test]
 fn falsify_swa_006_window_weights_sum_to_one() {
+    let bound = f64::from(2.0f32.powi(-22));
     let n = 64;
     let mut state = 3u64;
     for spread in [0.0f32, 1.0, 20.0, 300.0] {
@@ -179,16 +179,75 @@ fn falsify_swa_006_window_weights_sum_to_one() {
             let swa = SlidingWindowAttention::new(n, window).expect("test");
             for causal in [true, false] {
                 for (i, row) in window_weights(&swa, &scores, causal).chunks(n).enumerate() {
-                    let keys = if causal {
-                        window.min(i + 1)
-                    } else {
-                        let half = window / 2;
-                        (i + half).min(n - 1) - i.saturating_sub(half) + 1
-                    };
                     let sum: f64 = row.iter().map(|&w| f64::from(w)).sum();
-                    let bound = (keys + 2) as f64 / f64::from(1 << 24);
                     assert!((sum - 1.0).abs() <= bound, "window {window}, query {i}: {sum}");
                 }
+            }
+        }
+    }
+}
+
+/// FALSIFY-SWA-009: as FALSIFY-SWA-006, for windows of thousands of keys: one key with the score 6 before
+/// many with 0, which an f32 running sum adds up wrongly.
+#[test]
+fn falsify_swa_009_weights_of_long_windows_sum_to_one() {
+    let bound = f64::from(2.0f32.powi(-22));
+    // Causal, 512 positions.
+    let n = 512;
+    let mut scores = vec![0.0; n * n];
+    let peak = 6.0 * (n as f32).sqrt();
+    scores.iter_mut().step_by(n).for_each(|x| *x = peak);
+    let scores = Tensor::from_vec(vec![n, n], scores).expect("test");
+    let swa = SlidingWindowAttention::new(n, n).expect("test");
+    let mut worst = 0.0f64;
+    for row in window_weights(&swa, &scores, true).chunks(n) {
+        worst = worst.max((row.iter().map(|&w| f64::from(w)).sum::<f64>() - 1.0).abs());
+    }
+    assert!(worst <= bound, "causal: {worst}");
+
+    // Symmetric, one query and 4096 keys. Every call reads the weights of `dim` keys.
+    let (dim, keys) = (64, 4096);
+    let swa = SlidingWindowAttention::new(dim, 2 * keys).expect("test");
+    let mut query = vec![0.0; dim];
+    query[0] = 1.0;
+    let query = Tensor::from_vec(vec![1, dim], query).expect("test");
+    let mut key = vec![0.0; keys * dim];
+    key[0] = 48.0;
+    let key = Tensor::from_vec(vec![keys, dim], key).expect("test");
+    let mut sum = 0.0f64;
+    for block in 0..keys / dim {
+        let mut value = vec![0.0; keys * dim];
+        for d in 0..dim {
+            value[(block * dim + d) * dim + d] = 1.0;
+        }
+        let value = Tensor::from_vec(vec![keys, dim], value).expect("test");
+        let weights = swa.forward_with_mask(&query, &key, &value, false).expect("test");
+        sum += weights.data().iter().map(|&w| f64::from(w)).sum::<f64>();
+    }
+    assert!((sum - 1.0).abs() <= bound, "symmetric: {sum}");
+}
+
+/// FALSIFY-SWA-010: with more queries than keys a causal query still sees only the keys at the positions
+/// `[i - W + 1, i]`. Past the last key fewer are left, then none, and the output is 0.
+#[test]
+fn falsify_swa_010_causal_queries_past_the_last_key() {
+    for keys in 1..=5usize {
+        for window in 1..=7usize {
+            let swa = SlidingWindowAttention::new(keys, window).expect("test");
+            let queries = 14;
+            let q = Tensor::from_vec(vec![queries, keys], vec![0.0; queries * keys]).expect("test");
+            let k = Tensor::from_vec(vec![keys, keys], vec![0.0; keys * keys]).expect("test");
+            let mut unit = vec![0.0; keys * keys];
+            unit.iter_mut().step_by(keys + 1).for_each(|x| *x = 1.0);
+            let v = Tensor::from_vec(vec![keys, keys], unit).expect("test");
+            let output = swa.forward(&q, &k, &v).expect("test");
+            for (i, row) in output.data().chunks(keys).enumerate() {
+                for (j, &weight) in row.iter().enumerate() {
+                    let want = j <= i && i - j < window;
+                    assert_eq!(weight > 0.0, want, "{keys} keys, window {window}: {i} {j}");
+                }
+                let seen = row.iter().filter(|&&w| w > 0.0).count();
+                assert_eq!(seen, swa.effective_context(i, keys));
             }
         }
     }

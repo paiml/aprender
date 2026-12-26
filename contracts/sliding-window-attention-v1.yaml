@@ -1,10 +1,19 @@
 metadata:
-  version: 1.0.1
+  version: 1.0.2
   created: '2026-02-18'
   author: PAIML Engineering
   description: |
     Sliding window attention: bounded context for long sequences, as in SlidingWindowAttention of
-    crates/aprender-serve/src/layers/sliding_window.rs. Queries and keys are the same seq_len positions.
+    crates/aprender-serve/src/layers/sliding_window.rs. Queries and keys are the same seq_len positions, except in
+    SWA-INV-009, where there can be more queries.
+
+    Changed in 1.0.2. SWA-BND-008 had the bound (m + 2) * 2^-24 for windows of at most 64 keys. The code
+    adds the exponentials up in f64 now, and the bound is 2^-22 for every window. With the f32 sum before,
+    4096 keys with one score of 6 and the rest 0 were off by 3.5e-5.
+    SWA-INV-009 is new. A causal query past the last key saw the last W keys, however far back they lay:
+    with 1 key and W = 1, query 1 saw key 0. It now sees the keys at positions i - W + 1 to i only, as the
+    code promises and as the symmetric mode does. effective_context counts the same way, so SWA-MON-004
+    is about positions below seq_len.
 
     Changed in 1.0.1. Every obligation is now proved for the Rust code, so these were corrected:
     SWA-BND-003 said at most W keys per query. The symmetric mask |i - j| <= W/2 has up to W + 1 for an
@@ -116,16 +125,15 @@ proof_obligations:
       For queries below seq_len.
 - id: SWA-MON-004
   type: monotonicity
-  property: 'Effective context non-decreasing'
+  property: 'the effective context never falls: i <= j < seq_len => ctx(i) <= ctx(j)'
   applies_to: all
-  formal: i < j → ctx(i) <= ctx(j)
   lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.context_grows_with_position
   lean:
     theorem: Attention.SlidingWindowMasks.context_grows_with_position
     module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
     status: proved
     notes: >-
-      ctx is effective_context, which is also cut at seq_len. Proved too: it is the number of keys that a causal query sees.
+      ctx is effective_context. Proved too: it is min(i + 1, W) for i < seq_len, and at every position the number of keys that a causal query sees. Past the last key it falls to 0.
 - id: SWA-INV-005
   type: invariant
   property: 'causal: W >= seq_len => sparsity = (seq_len - 1) / (2 * seq_len); symmetric: sparsity = 0 if and only if W/2 >= seq_len - 1'
@@ -161,14 +169,25 @@ proof_obligations:
       Over the reals; float rounding is not covered. SWA-BND-008 has the bound for f32.
 - id: SWA-BND-008
   type: bound
-  property: 'in f32 the weights of a query with m <= 64 keys in its window add up, in f64, to 1 within (m + 2) * 2^-24'
+  property: 'in f32 the weights of a query add up, in f64, to 1 within 2^-22, for windows of up to 4096 keys'
   applies_to: all
   lean:
     theorem: none
     status: not-applicable
     reason: >-
       The rounding of f32 exp, sums and products is not in the Lean model.
-    test: crates/aprender-serve/src/layers/tests/sliding_window_02.rs::falsify_swa_006_window_weights_sum_to_one
+    test: crates/aprender-serve/src/layers/tests/sliding_window_02.rs::falsify_swa_009_weights_of_long_windows_sum_to_one
+- id: SWA-INV-009
+  type: invariant
+  property: 'with more queries than keys the masks stay the same: a causal query i sees key j exactly for j <= i and i - j < W, a symmetric one for |i - j| <= W/2; a causal query at W - 1 or more past the last key sees none'
+  applies_to: all
+  lean_theorem: ProvableContracts.Attention.SlidingWindowMasks.queries_past_the_last_key
+  lean:
+    theorem: Attention.SlidingWindowMasks.queries_past_the_last_key
+    module: ProvableContracts.Theorems.Attention.SlidingWindowMasks
+    status: proved
+    notes: >-
+      For any number of keys and any query. The code gives zeros for a query that sees no key; falsify_swa_010 checks that.
 falsification_tests:
 - id: FALSIFY-SWA-001
   rule: 'The masks'
@@ -197,7 +216,7 @@ falsification_tests:
   if_fails: 'Receptive field accumulation error'
 - id: FALSIFY-SWA-006
   rule: 'Attention normalization'
-  prediction: 'the weights of each query sum to 1 within (m + 2) * 2^-24, for scores spread over up to 300'
+  prediction: 'the weights of each query sum to 1 within 2^-22, for 64 positions and scores spread over up to 300'
   test: cargo test -p aprender-serve --lib falsify_swa_006_window_weights_sum_to_one
   if_fails: 'Masked softmax not properly normalized'
 - id: FALSIFY-SWA-007
@@ -210,6 +229,16 @@ falsification_tests:
   prediction: 'W = 2, three positions: query 1 sees all 3'
   test: cargo test -p aprender-serve --lib falsify_swa_001_who_sees_whom
   if_fails: 'The symmetric window changed'
+- id: FALSIFY-SWA-009
+  rule: 'Long windows'
+  prediction: 'the weights sum to 1 within 2^-22 for 512 causal positions and for a symmetric window of 4096 keys, with one high score first'
+  test: cargo test -p aprender-serve --lib falsify_swa_009_weights_of_long_windows_sum_to_one
+  if_fails: 'The exponentials are added up in f32 again'
+- id: FALSIFY-SWA-010
+  rule: 'More queries than keys'
+  prediction: 'for 1 to 5 keys, 14 queries and windows of 1 to 7 the keys with a positive weight are those of the causal mask, and effective_context counts them'
+  test: cargo test -p aprender-serve --lib falsify_swa_010_causal_queries_past_the_last_key
+  if_fails: 'The window is counted from the last key and not from the query'
 kani_harnesses:
 - id: KANI-SWA-001
   obligation: SWA-INV-001
@@ -259,6 +288,11 @@ kani_harnesses:
   property: Attention weight normalization within window
   bound: 8
   strategy: exhaustive
+- id: KANI-SLIDIN-010
+  obligation: SWA-INV-009
+  property: Masks with more queries than keys
+  bound: 8
+  strategy: exhaustive
 qa_gate:
   id: F-SWA-001
   name: Sliding Window Attention Contract
@@ -269,5 +303,5 @@ qa_gate:
   - effective_context
   - attention_sparsity
   - multi_layer_receptive_field
-  pass_criteria: All 8 falsification tests pass
+  pass_criteria: All 10 falsification tests pass
   falsification: Set W=0 to break diagonal attendance invariant

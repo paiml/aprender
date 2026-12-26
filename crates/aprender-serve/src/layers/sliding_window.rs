@@ -90,7 +90,8 @@ impl SlidingWindowAttention {
     ///
     /// # Returns
     ///
-    /// Output tensor `[seq_len, head_dim]`
+    /// Output tensor `[seq_len, head_dim]`. With more queries than keys, a query whose window has no
+    /// key left gives zeros.
     ///
     /// # Errors
     ///
@@ -146,8 +147,10 @@ impl SlidingWindowAttention {
         for i in 0..q_seq_len {
             // Compute window boundaries [window_start, window_end)
             // For causal attention: can only attend to positions <= i
+            // The start is counted from the query, not from the last key: with more queries than
+            // keys the window can lie wholly past the last key, and is then empty.
             let window_end = (i + 1).min(k_seq_len);
-            let window_start = window_end.saturating_sub(self.window_size);
+            let window_start = (i + 1).saturating_sub(self.window_size).min(window_end);
             let window_len = window_end - window_start;
 
             if window_len == 0 {
@@ -168,15 +171,15 @@ impl SlidingWindowAttention {
 
             // Apply softmax over window scores
             let max_score = scores.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-            let mut exp_sum = 0.0;
+            let mut exp_sum = 0.0f64;
             for score in &mut scores {
                 let exp_val = (*score - max_score).exp();
                 *score = exp_val;
-                exp_sum += exp_val;
+                exp_sum += f64::from(exp_val);
             }
-            let inv_sum = 1.0 / exp_sum;
+            let exp_sum = exp_sum as f32;
             for score in &mut scores {
-                *score *= inv_sum;
+                *score /= exp_sum;
             }
 
             // Compute weighted sum of values
@@ -289,15 +292,15 @@ impl SlidingWindowAttention {
 
             // Apply softmax over window scores
             let max_score = scores.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-            let mut exp_sum = 0.0;
+            let mut exp_sum = 0.0f64;
             for score in &mut scores {
                 let exp_val = (*score - max_score).exp();
                 *score = exp_val;
-                exp_sum += exp_val;
+                exp_sum += f64::from(exp_val);
             }
-            let inv_sum = 1.0 / exp_sum;
+            let exp_sum = exp_sum as f32;
             for score in &mut scores {
-                *score *= inv_sum;
+                *score /= exp_sum;
             }
 
             // Compute weighted sum of values
@@ -333,12 +336,13 @@ impl SlidingWindowAttention {
 
     /// Compute the effective context at a given position
     ///
-    /// Returns the number of tokens this position can attend to
+    /// Returns the number of tokens this position can attend to, of the `seq_len` there are.
+    /// A position past the last token has only those left that its window still covers.
     #[must_use]
     pub fn effective_context(&self, position: usize, seq_len: usize) -> usize {
         contract_pre_effective_context!();
         let window_end = (position + 1).min(seq_len);
-        let window_start = window_end.saturating_sub(self.window_size);
+        let window_start = (position + 1).saturating_sub(self.window_size).min(window_end);
         let result = window_end - window_start;
         contract_post_effective_context!(&result);
         result

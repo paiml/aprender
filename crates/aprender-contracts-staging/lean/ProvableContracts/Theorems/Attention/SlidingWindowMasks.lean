@@ -5,9 +5,9 @@ import Mathlib.Order.Interval.Finset.Nat
 /-!
 # Which keys a query sees in sliding window attention
 
-Models `SlidingWindowAttention` of `crates/aprender-serve/src/layers/sliding_window.rs` for a sequence
-of `n` queries and keys: `causalWindow` holds the bounds in `forward`, `symmetricWindow` those in
-`forward_with_mask` with `causal = false`. A query sees the keys from the first bound up to, but
+Models `SlidingWindowAttention` of `crates/aprender-serve/src/layers/sliding_window.rs` for `n` keys:
+`causalWindow` holds the bounds in `forward` for query `i`, `symmetricWindow` those in
+`forward_with_mask` with `causal = false`. There can be more queries than keys, so `i` can be `n` or more. A query sees the keys from the first bound up to, but
 without, the second. `new` refuses window size 0. `a - b` on naturals is `saturating_sub`.
 -/
 
@@ -16,7 +16,7 @@ namespace ProvableContracts.Attention.SlidingWindowMasks
 open Finset
 
 /-- `(window_start, window_end)` in `forward` -/
-def causalWindow (n W i : ℕ) : ℕ × ℕ := (min (i + 1) n - W, min (i + 1) n)
+def causalWindow (n W i : ℕ) : ℕ × ℕ := (min (i + 1 - W) (min (i + 1) n), min (i + 1) n)
 
 /-- `(window_start, window_end)` in `forward_with_mask` for `causal = false` -/
 def symmetricWindow (n W i : ℕ) : ℕ × ℕ := (min (i - W / 2) (min (i + W / 2 + 1) n), min (i + W / 2 + 1) n)
@@ -30,7 +30,8 @@ instance (w : ℕ × ℕ) (j : ℕ) : Decidable (Sees w j) := instDecidableAnd
 def seen (n : ℕ) (w : ℕ × ℕ) : ℕ := ((range n).filter (Sees w)).card
 
 /-- `effective_context` -/
-def effectiveContext (W position n : ℕ) : ℕ := min (position + 1) n - (min (position + 1) n - W)
+def effectiveContext (W position n : ℕ) : ℕ :=
+  min (position + 1) n - min (position + 1 - W) (min (position + 1) n)
 
 /-- `1 - (sum of the mask) / n ^ 2` -/
 def sparsity (n : ℕ) (window : ℕ → ℕ × ℕ) : ℚ :=
@@ -61,6 +62,21 @@ theorem causal_never_looks_ahead (n W i j : ℕ) (h : i < j) : ¬Sees (causalWin
   simp only [Sees, causalWindow]; omega
 
 -- Status: proved
+/-- **Queries past the last key.** Any query sees a key by the same rule as the others, in both modes: it is
+the position that counts, not the number of keys left. A causal query `W - 1` or more past the last key
+sees none, and the code gives zeros. -/
+theorem queries_past_the_last_key (n W i : ℕ) :
+    (∀ j, j < n → (Sees (causalWindow n W i) j ↔ j ≤ i ∧ i - j < W)) ∧
+      (∀ j, j < n → (Sees (symmetricWindow n W i) j ↔ i - j ≤ W / 2 ∧ j - i ≤ W / 2)) ∧
+      seen n (causalWindow n W i) ≤ W ∧
+      (n ≤ i → seen n (causalWindow n W i) = n - (i + 1 - W)) ∧
+      (n + W ≤ i + 1 → ∀ j, ¬Sees (causalWindow n W i) j) := by
+  rw [seen_eq n _ (min_le_right _ _)]
+  simp only [Sees, causalWindow, symmetricWindow]
+  generalize W / 2 = h
+  refine ⟨fun j hj => ?_, fun j hj => ?_, ?_, fun hi => ?_, fun hi j => ?_⟩ <;> omega
+
+-- Status: proved
 /-- **How many keys a query sees.** A causal query sees `min (i + 1) W`, so at most `W`. A symmetric one
 sees at most `2 (W / 2) + 1`: at most `W` for an odd window, and up to `W + 1` for an even one. Query 1 of
 3 with a window of 2 sees 3 keys. -/
@@ -72,13 +88,13 @@ theorem keys_seen_by_a_query (n W i : ℕ) (hi : i < n) :
   refine ⟨?_, ?_, ?_, ?_, by decide⟩ <;> simp only [causalWindow, symmetricWindow] <;> omega
 
 -- Status: proved
-/-- **The context grows with the position** and is `min (min (i + 1) n) W`, the number of keys that a
-causal query sees. -/
+/-- **The context grows with the position** up to the last key, and is `min (i + 1) W` there. At every
+position, also past the last key, it is the number of keys that a causal query sees. -/
 theorem context_grows_with_position (n W : ℕ) :
-    Monotone (fun i => effectiveContext W i n) ∧
-      (∀ i, effectiveContext W i n = min (min (i + 1) n) W) ∧
+    (∀ i j, i ≤ j → j < n → effectiveContext W i n ≤ effectiveContext W j n) ∧
+      (∀ i, i < n → effectiveContext W i n = min (i + 1) W) ∧
       ∀ i, effectiveContext W i n = seen n (causalWindow n W i) := by
-  refine ⟨fun i j h => ?_, fun i => ?_, fun i => ?_⟩
+  refine ⟨fun i j h hj => ?_, fun i hi => ?_, fun i => ?_⟩
   · simp only [effectiveContext]; omega
   · simp only [effectiveContext]; omega
   · rw [seen_eq n _ (min_le_right _ _)]; rfl
