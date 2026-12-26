@@ -1,5 +1,5 @@
 {
-  "tree_sha": "378c8589d4dc3cb18cd136c723cf4e16e6060218",
+  "tree_sha": "39ffe4e68e5e5cc02abaae310a4c5e5812cc600e",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "565/565",
+  "challenges_closed": "579/579",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "2ce0fd988d12d31ac2d65e425b5950cdd992b8470255253e62823e764322e6b7",
+      "blake3": "f42cd916a524dac323694e470801ad0034c6b15468ea2e79668e28c2d188f3cd",
       "theorems": []
     },
     {
@@ -435,6 +435,15 @@
         "ProvableContracts.Theorems.Compute.FftF32.fft_f32_r2c_hermitian_and_c2r_real_part",
         "ProvableContracts.Theorems.Compute.FftF32.fft_f32_nd_separable_and_batched",
         "ProvableContracts.Theorems.Compute.FftF32.fft_f32_bluestein_eq_dft"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Compute/PtxCodegenSafety.lean",
+      "blake3": "8c7b5cddec8a14c0ef79c55d2bf769d6bdf1984854a510ec692d1fb3e84da30e",
+      "theorems": [
+        "ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_target_directive_present",
+        "ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_register_budget_valid",
+        "ProvableContracts.Theorems.Compute.PtxCodegenSafety.ptx_instruction_validity"
       ]
     },
     {
@@ -920,6 +929,20 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Inference/RopeExtrapolation.lean",
+      "blake3": "6c91647b4905167595f1f6add108607d9dcf42bd90efb632f3b0203a6f10f68c",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_base_freq_pos_and_decreasing",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_ntk_identity_at_orig_len",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_ntk_base_grows_with_len",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_linear_interp_preserves_ratios",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_yarn_ramp_bounded",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_yarn_ramp_monotone",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_rotation_orthogonal",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_rotation_pos_zero_id"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Inference/RunOptions.lean",
       "blake3": "0e38c59a7b198fe1b069b8b434c78988b75fad2d8f052769414440144fbbd4b5",
       "theorems": [
@@ -1178,6 +1201,15 @@
         "ProvableContracts.Theorems.Quantization.GgufKQuantSize.kquant_block_bytes_exact",
         "ProvableContracts.Theorems.Quantization.GgufKQuantSize.q4k_q5k_exact_dyadic",
         "ProvableContracts.Theorems.Quantization.GgufKQuantSize.tensor_bytes_exact_multiple"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Quantization/NeonDequant.lean",
+      "blake3": "b8b640a64c0c89af9bca3e597028919d0e00ddca3240f72457b7b7e67f834123",
+      "theorems": [
+        "ProvableContracts.Theorems.Quantization.NeonDequant.neon_q4k_dequant",
+        "ProvableContracts.Theorems.Quantization.NeonDequant.neon_q6k_dequant",
+        "ProvableContracts.Theorems.Quantization.NeonDequant.neon_scalar_equivalence"
       ]
     },
     {
