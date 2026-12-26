@@ -94,12 +94,25 @@ proof_obligations:
       TRAITS[i].blck_size  ≡ fixture.types[i].blck_size ∧
       TRAITS[i].type_size  ≡ fixture.types[i].type_size ∧
       (TRAITS[i].family ≡ Removed) ↔ (fixture.types[i].status ≠ "live")
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise compares a Rust table with a file extracted from upstream ggml. Lean would only
+      see copies of the two.
+    test: crates/aprender-quant/src/ggml_type_tests.rs::falsify_ggmlt_001_every_row_is_the_upstream_row
 - id: GGMLT-INV-002
   type: invariant
   property: the fixture was extracted at the pin of record
   formal: |
     fixture.pin_build_commit ≡ llama_pin.build_commit ∧
     prefix(fixture.resolved_sha, llama_pin.build_commit)
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise compares two files of the repository.
+    test: crates/aprender-quant/src/ggml_type_tests.rs::falsify_ggmlt_002_fixture_was_extracted_at_the_pin
 - id: GGMLT-INV-003
   type: invariant
   property: a removed id is distinguishable from an id that never existed
@@ -107,6 +120,15 @@ proof_obligations:
     ∀ r ∈ REMOVED_IDS:
       from_id(r) ≡ None ∧ try_from_id(r) ≡ Err(Removed{id: r, name: TRAITS[r].name})
     ∀ u ≥ 43: try_from_id(u) ≡ Err(Unknown{id: u})
+  lean_theorem: ProvableContracts.Quantization.GgmlTypeIds.removed_id_is_told_from_unknown
+  lean:
+    theorem: Quantization.GgmlTypeIds.removed_id_is_told_from_unknown
+    module: ProvableContracts.Theorems.Quantization.GgmlTypeIds
+    status: proved
+    notes: >-
+      For every id, also beyond u32. A type is modelled by its id, which is its value in Rust. The
+      test falsify_ggmlt_003_ids_names_and_sizes compares the table of the model with TRAITS row by
+      row.
 - id: GGMLT-EQ-004
   type: equivalence
   property: the 16 strings and 15 sizes the replaced enums carried are unchanged
@@ -116,12 +138,27 @@ proof_obligations:
       from_str_lossy(name) ≡ from_str_lossy(lower(name)) ≡ Some(from_id(id))
     ∀ (id, blck, bytes) ∈ COMPUTE_15:
       block_size(from_id(id)) ≡ blck ∧ block_bytes(from_id(id)) ≡ bytes
+  lean_theorem: ProvableContracts.Quantization.GgmlTypeIds.old_names_and_sizes_unchanged
+  lean:
+    theorem: Quantization.GgmlTypeIds.old_names_and_sizes_unchanged
+    module: ProvableContracts.Theorems.Quantization.GgmlTypeIds
+    status: proved
+    notes: >-
+      For the table of the model, which the test falsify_ggmlt_003_ids_names_and_sizes compares with
+      TRAITS row by row. Computed by the Lean kernel.
 - id: GGMLT-INV-005
   type: invariant
   property: aprender's family column agrees with upstream's is_quantized flag
   formal: |
     ∀ i ∈ 0..43:
       (TRAITS[i].family ∉ {Float, Int, Removed}) ↔ fixture.types[i].is_quantized
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise compares a Rust table with a flag in a file extracted from upstream ggml. Lean
+      would only see copies of the two.
+    test: crates/aprender-quant/src/ggml_type_tests.rs::falsify_ggmlt_005_family_agrees_with_is_quantized
 
 falsification_tests:
 - id: FT-GGMLT-001
@@ -180,6 +217,16 @@ falsification_tests:
   evidence: |
     Measured 2026-09-20 by mutation M3 (TRAITS[4].family Removed -> Affine),
     which this test catches independently of the row-for-row comparison.
+
+- id: FT-GGMLT-006
+  rule: a removed id is told from an unknown one, and names and sizes are those of the replaced enums
+  prediction: |
+    from_id gives nothing for exactly the eight removed ids below 43; try_from_id
+    names each of them, and reports ids from 43 on as unknown. Every live name
+    parses back in capital and in small letters. The table of the Lean model is
+    TRAITS.
+  test: cargo test -p aprender-quant --lib falsify_ggmlt_003_ids_names_and_sizes
+  if_fails: 'an id, a name or a size changed, or the Lean model is out of date.'
 
 kani_harnesses:
 - id: KANI-GGMLT-001
