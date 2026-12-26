@@ -476,6 +476,53 @@ mod tests {
         }
     }
 
+    /// FALSIFY-QKN-005: at the widths of a Q or K head the SIMD path is within 8 ULP of the scalar
+    /// one. The two sum the squares in a different order, so they are not bit-identical. On a CPU
+    /// without AVX2 and FMA `rms_norm` is the scalar path and this holds trivially.
+    #[test]
+    fn test_rmsnorm_simd_within_8_ulp_of_scalar_at_head_widths() {
+        // Monotonic integer image of f32, so a difference counts the floats in between.
+        fn ordered(x: f32) -> i64 {
+            let bits = i64::from(x.to_bits() & 0x7fff_ffff);
+            if x.is_sign_negative() {
+                -bits
+            } else {
+                bits
+            }
+        }
+
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut uniform = |lo: f32, hi: f32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            lo + (hi - lo) * ((state >> 40) as f32 / (1u64 << 24) as f32)
+        };
+
+        for n in [32, 40, 64, 80, 96, 100, 128] {
+            for case in 0..500 {
+                let magnitude = [0.01, 1.0, 50.0][case % 3];
+                let input: Vec<f32> = (0..n).map(|_| uniform(-magnitude, magnitude)).collect();
+                let gamma: Vec<f32> = (0..n).map(|_| uniform(0.1, 3.0)).collect();
+                let mut scalar = vec![0.0f32; n];
+                let mut simd = vec![0.0f32; n];
+
+                rms_norm_scalar(&input, &gamma, 1e-6, &mut scalar);
+                rms_norm(&input, &gamma, 1e-6, &mut simd).unwrap();
+
+                for i in 0..n {
+                    let ulp = (ordered(scalar[i]) - ordered(simd[i])).abs();
+                    assert!(
+                        ulp <= 8,
+                        "FALSIFIED QKN-005: n={n} case={case} [{i}]: scalar={} simd={} ({ulp} ULP)",
+                        scalar[i],
+                        simd[i]
+                    );
+                }
+            }
+        }
+    }
+
     /// FALSIFY-RN-004: Zero vector
     #[test]
     fn test_rmsnorm_zero_input() {

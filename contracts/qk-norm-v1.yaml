@@ -29,33 +29,113 @@ proof_obligations:
   formal: RMS(RMSNorm(x, 1)) ≈ 1.0
   tolerance: 0.1
   applies_to: all
+  lean_theorem: ProvableContracts.RMSNorm.QkHeadNorm.normed_rms_near_one
+  lean:
+    theorem: RMSNorm.QkHeadNorm.normed_rms_near_one
+    module: ProvableContracts.Theorems.RMSNorm.QkHeadNorm
+    status: proved
+    depends_on:
+    - RMSNorm.QkHeadNorm.mean_sq_normed
+    mathlib_imports:
+    - Mathlib.Data.Real.Sqrt
+    - Mathlib.Algebra.Order.BigOperators.Group.Finset
+    - Mathlib.Algebra.BigOperators.Field
+    notes: >-
+      Assumes: ε > 0 and mean(x²) >= 5 ε. The output has mean square m / (m + ε) for m = mean(x²), so for
+      a head that is small against √ε the property is false; at x = 0 the RMS is 0. Then the RMS is within
+      0.1 of 1 and never above 1. Over the reals; float rounding not covered.
 - id: QKN-BND-002
   type: bound
   property: Output amplitude bounded
   formal: '|output_i| <= |weight_i| * sqrt(d_k / ε)'
   applies_to: all
+  lean_theorem: ProvableContracts.RMSNorm.QkHeadNorm.normed_amplitude_le
+  lean:
+    theorem: RMSNorm.QkHeadNorm.normed_amplitude_le
+    module: ProvableContracts.Theorems.RMSNorm.QkHeadNorm
+    status: proved
+    depends_on:
+    - RMSNorm.QkHeadNorm.ratio_le_sqrt_dim
+    mathlib_imports:
+    - Mathlib.Data.Real.Sqrt
+    - Mathlib.Algebra.Order.BigOperators.Group.Finset
+    notes: >-
+      Assumes: 0 < ε <= 1; for ε > 1 a head with one large value exceeds √(d_k / ε). The second part gives
+      the sharper bound |weight_i| √d_k. Over the reals; float rounding not covered.
 - id: QKN-INV-003
   type: invariant
   property: Idempotent with unit weight
   formal: RMSNorm(RMSNorm(x, 1), 1) ≈ RMSNorm(x, 1)
   tolerance: 0.001
   applies_to: all
+  lean_theorem: ProvableContracts.RMSNorm.QkHeadNorm.second_norm_close
+  lean:
+    theorem: RMSNorm.QkHeadNorm.second_norm_close
+    module: ProvableContracts.Theorems.RMSNorm.QkHeadNorm
+    status: proved
+    depends_on:
+    - RMSNorm.QkHeadNorm.mean_sq_normed
+    - RMSNorm.QkHeadNorm.ratio_le_sqrt_dim
+    mathlib_imports:
+    - Mathlib.Data.Real.Sqrt
+    - Mathlib.Algebra.Order.BigOperators.Group.Finset
+    notes: >-
+      For any tolerance τ <= 1. Assumes: ε > 0, ε <= τ and ε <= τ mean(x²); for the tolerance 0.001 this
+      is ε <= 0.001 and mean(x²) >= 1000 ε. The tolerance is relative to each output value; the second
+      part bounds the absolute change by τ √d_k. For a head that is small against √ε the property is
+      false, because the first pass leaves an RMS well below 1. Over the reals; float rounding not
+      covered.
 - id: QKN-INV-004
   type: invariant
   property: Zero-input stability
   formal: RMSNorm(0, w) = 0
   applies_to: all
+  lean_theorem: ProvableContracts.RMSNorm.QkHeadNorm.zero_head_stays_zero
+  lean:
+    theorem: RMSNorm.QkHeadNorm.zero_head_stays_zero
+    module: ProvableContracts.Theorems.RMSNorm.QkHeadNorm
+    status: proved
+    depends_on:
+    - RMSNorm.rms_pos
+    mathlib_imports:
+    - Mathlib.Data.Real.Sqrt
+    - Mathlib.Algebra.Order.BigOperators.Group.Finset
+    notes: >-
+      Assumes: ε > 0. The denominator is positive, so no division by zero is hidden, and every output is 0
+      for all weights. Over the reals; float rounding not covered.
 - id: QKN-EQ-005
   type: equivalence
   property: SIMD matches scalar within ULP
   tolerance: 8.0
   applies_to: simd
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about the last bits of f32 values: the AVX2 path sums the squares in another order
+      and with fused multiply-add. Over the reals the two paths compute the same number. The test compares
+      both on 500 random heads for each of 7 widths from 32 to 128.
+    test: crates/aprender-compute/src/blis/norms.rs::test_rmsnorm_simd_within_8_ulp_of_scalar_at_head_widths
 - id: QKN-INV-006
   type: invariant
   property: Per-head independence
   formal: RMSNorm([h1;h2;...]) = [RMSNorm(h1); RMSNorm(h2); ...]
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.RMSNorm.QkHeadNorm.heads_normed_separately
+  lean:
+    theorem: RMSNorm.QkHeadNorm.heads_normed_separately
+    module: ProvableContracts.Theorems.RMSNorm.QkHeadNorm
+    status: proved
+    depends_on:
+    - RMSNorm.QkHeadNorm.perHeadLoop_behind
+    - RMSNorm.QkHeadNorm.normHeadInPlace_eq_rmsnorm
+    mathlib_imports:
+    - Mathlib.Algebra.BigOperators.Fin
+    notes: >-
+      Models the in-place loop of apply_per_head_rms_norm: for any number of heads of any width >= 1, head
+      h ends as RMSNorm of head h of the input, and nothing behind the last head changes. The GPU kernel
+      is not modelled. Over the reals; float rounding not covered.
 falsification_tests:
 - id: FALSIFY-QKN-001
   rule: Unit RMS
