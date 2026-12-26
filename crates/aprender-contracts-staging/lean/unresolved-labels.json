@@ -22,34 +22,6 @@
       "label": "Theorems.Uncertainty_Score"
     },
     {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Agent_State_Machine"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Context_Compaction"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Crash_Recovery"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Hook_Ordering"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Loop_Termination"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Parallel_Tool_Safety"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Sandbox_Enforcement"
-    },
-    {
       "contract": "agent-orchestration-v1",
       "label": "Theorems.Daemon_Lifecycle"
     },
@@ -900,18 +872,6 @@
     {
       "contract": "batchnorm-running-stats-v1",
       "label": "Theorems.Running_Var_Ema"
-    },
-    {
-      "contract": "bayesian-logistic-map-v1",
-      "label": "Theorems.HessianSamePosterior"
-    },
-    {
-      "contract": "bayesian-logistic-map-v1",
-      "label": "Theorems.LogPostGradient"
-    },
-    {
-      "contract": "bayesian-logistic-map-v1",
-      "label": "Theorems.MapPrecision"
     },
     {
       "contract": "bayesian-v1",
@@ -2168,30 +2128,6 @@
     {
       "contract": "http-client-v1",
       "label": "Theorems.UrlValidation"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Conv1D_Causal"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Head_Grouping"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Hybrid_Dispatch"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Linear_Associativity"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Linear_No_Softmax"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Linear_Shapes"
     },
     {
       "contract": "ica-v1",
@@ -3872,10 +3808,6 @@
     {
       "contract": "tensor-shape-flow-v1",
       "label": "Theorems.Qkv_Projection"
-    },
-    {
-      "contract": "tensor-shape-flow-v1",
-      "label": "Theorems.Residual"
     },
     {
       "contract": "tensor-shape-flow-v1",

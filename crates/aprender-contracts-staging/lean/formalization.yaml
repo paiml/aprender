@@ -788,3 +788,21 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/nn/functional_tests_swiglu_contract.rs::falsify_sg_001_zero_x_preservation
       evidence: FALSIFY-SG-001 (contracts/swiglu-kernel-v1.yaml), verifies elementwise SwiGLU zero preservation on zero inputs
+  - module: ProvableContracts/Theorems/Inference/HybridLayerDispatch.lean
+    model_of: realizar::qwen4_p1_state::LayerStateKind
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/qwen4_p1_state.rs::gdn_conv_ring_matches_causal_conv1d_channel_outer
+      evidence: FALSIFY-HL-005 (contracts/hybrid-layer-dispatch-v1.yaml), verifies causal 1D convolution ring output matches reference causal conv1d over hybrid attention/GDN state
+  - module: ProvableContracts/Theorems/Agent/AgentLoop.lean
+    model_of: batuta::agent::guard::LoopGuard
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-orchestrate/src/agent/runtime_tests_advanced.rs::test_sovereign_privacy_blocks_network
+      evidence: FALSIFY-AL-004 (contracts/batuta/agent-loop-v1.yaml), verifies sovereign privacy tier blocks all network tool calls (companion max-iterations termination test test_max_iterations_reached lives in crates/aprender-orchestrate/src/agent/runtime_tests.rs)
+  - module: ProvableContracts/Theorems/Training/BayesianLogisticMap.lean
+    model_of: aprender::bayesian::logistic::BayesianLogisticRegression
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/bayesian/logistic_tests.rs::test_pmat864_map_targets_declared_precision_not_n_lambda
+      evidence: FT-BLR-MAP-001 (contracts/bayesian-logistic-map-v1.yaml), verifies BayesianLogisticRegression::fit converges to the declared lambda-MAP rather than the over-shrunk n*lambda mode (companion prior-precision and sample-replication tests live in crates/aprender-core/src/bayesian/logistic_tests.rs)
