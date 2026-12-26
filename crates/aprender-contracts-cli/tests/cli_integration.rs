@@ -276,7 +276,7 @@ mod status {
         assert!(contract.qa_gate.is_some());
         assert_eq!(contract.equations.len(), 1);
         assert_eq!(contract.proof_obligations.len(), 9);
-        assert_eq!(contract.falsification_tests.len(), 9);
+        assert_eq!(contract.falsification_tests.len(), 11);
         assert_eq!(contract.kani_harnesses.len(), 12);
     }
 
@@ -327,7 +327,7 @@ mod audit {
         let report = audit_contract(&contract);
         assert_eq!(report.equations, 1);
         assert_eq!(report.obligations, 9);
-        assert_eq!(report.falsification_tests, 9);
+        assert_eq!(report.falsification_tests, 11);
         assert_eq!(report.kani_harnesses, 12);
     }
 

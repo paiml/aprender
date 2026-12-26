@@ -361,7 +361,7 @@ falsification_tests:
   rule: APR-path neutral params no-regression (PMAT-820)
   prediction: top_k of 0, V and more, with top_p of 0, 1 and more, draws the token of the
     temperature alone, at every r
-  test: cargo test -p aprender-serve --lib falsify_sa_018_neutral_settings_change_no_draw
+  test: cargo test -p aprender-serve --lib falsify_sa_007_neutral_settings_change_no_draw
   if_fails: A filter that is off cuts tokens away
 - id: FALSIFY-SA-008
   rule: Dense quantized decode honors repeat_penalty
@@ -434,11 +434,11 @@ falsification_tests:
     one, and so is the last token that top-p keeps for top_p = r
   test: cargo test -p aprender-serve --lib falsify_sa_017_a_draw_from_a_long_row_lands_where_r_says
   if_fails: The running sum is kept in f32 and drifts over the vocabulary
-- id: FALSIFY-SA-019
+- id: FALSIFY-SA-018
   rule: The penalty lowers each token of the window once
   prediction: Over 2000 texts, window sizes and penalties the logits are those of the formula in
     RepeatWindow.lean, bit for bit; two repeated tokens can keep their order
-  test: cargo test -p aprender-serve --lib falsify_sa_019_the_window_is_lowered_once
+  test: cargo test -p aprender-serve --lib falsify_sa_018_the_window_is_lowered_once
   if_fails: A token is lowered twice, one outside the window is touched, or the early return differs
 kani_harnesses:
 - id: KANI-SA-001

@@ -144,7 +144,7 @@ falsification_tests:
   prediction: 'a Linear without bias maps zeros to zeros, exactly, for weights up to 1e33; with bias 1.5 it gives 1.5'
   test: cargo test -p aprender-serve --lib falsify_kv_005b_zero_in_zero_out
   if_fails: 'Bias term leaking into zero-input result'
-- id: FALSIFY-KV-007
+- id: FALSIFY-KV-006
   rule: 'Streaming cache bytes'
   prediction: 'StreamingKVCache::memory_bytes is L * S * n * d_k * 2 * 4'
   test: cargo test -p aprender-serve --lib falsify_kv_001_memory_formula

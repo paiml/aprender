@@ -255,7 +255,7 @@ falsification_tests:
   prediction: for 2000 and 151936 entries, all equal or a ramp, the sum in f64 is within 1e-6 of 1
   test: cargo test -p aprender-core --lib falsify_sm_010_long_rows_sum_to_one
   if_fails: The exponentials are added up in f32
-- id: FALSIFY-SM-012
+- id: FALSIFY-SM-011
   rule: Normalization of long rows, scalar and AVX2
   prediction: as FALSIFY-SM-010, for both paths of softmax_1d_alloc
   test: cargo test -p aprender-compute --lib falsify_sm_012_long_rows_sum_to_one_scalar_and_simd

@@ -290,5 +290,5 @@ qa_gate:
   - mae_rmse_ordering
   - perfect_prediction
   - mse_symmetry
-  pass_criteria: All 9 falsification tests pass
+  pass_criteria: All 10 falsification tests pass
   falsification: Swap numerator/denominator in R² formula

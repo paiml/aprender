@@ -322,7 +322,7 @@ mod tests {
         }
     }
 
-    /// FALSIFY-SM-012: rows of the size of a vocabulary, for both code paths
+    /// FALSIFY-SM-011: rows of the size of a vocabulary, for both code paths
     #[test]
     fn falsify_sm_012_long_rows_sum_to_one_scalar_and_simd() {
         for n in [2_000_usize, 151_936] {

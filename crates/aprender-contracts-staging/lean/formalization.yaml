@@ -74,11 +74,11 @@ models:
       test: crates/aprender-serve/src/sampling_seeded_draw_tests.rs::falsify_sa_012_draw_gives_the_rows_of_the_lean_table
       evidence: FALSIFY-SA-012 (contracts/sampling-algorithms-v1.yaml), the 23 rows of the table in the Lean file at three temperatures, and 1900 choices of logits, temperature, top-k and top-p, at both ends and in the middle of the part of each kept token
   - module: ProvableContracts/Theorems/Sampling/RepeatWindow.lean
-    model_of: realizar::gguf::OwnedQuantizedModel::apply_repeat_penalty
+    model_of: realizar::gguf::inference::generation::OwnedQuantizedModel::apply_repeat_penalty
     relation:
       kind: test_witnessed
-      test: crates/aprender-serve/src/gguf/inference/generation_argmax_basic.rs::falsify_sa_019_the_window_is_lowered_once
-      evidence: FALSIFY-SA-019 (contracts/sampling-algorithms-v1.yaml), 2000 texts, windows and penalties against the formula of the Lean file, bit for bit (the companion falsify_sa_018_neutral_settings_change_no_draw checks the draw with the filters off)
+      test: crates/aprender-serve/src/gguf/inference/generation_argmax_basic.rs::falsify_sa_018_the_window_is_lowered_once
+      evidence: FALSIFY-SA-018 (contracts/sampling-algorithms-v1.yaml), 2000 texts, windows and penalties against the formula of the Lean file, bit for bit (the companion falsify_sa_007_neutral_settings_change_no_draw checks the draw with the filters off)
   - module: ProvableContracts/Theorems/Sampling/TopKSelect.lean
     model_of: realizar::sampling::sort_best_first
     relation:

@@ -162,6 +162,11 @@ falsification_tests:
   prediction: 'with a sequence, another one and a fork that changed its last page, the only equal slots are those of the 8 positions in the two shared pages'
   test: cargo test -p aprender-serve --lib falsify_pkv_001_slots_meet_only_in_shared_pages
   if_fails: 'A block table holds a block twice, or the slot formula is wrong'
+- id: FALSIFY-PKV-002
+  rule: The old allocate_blocks is gone
+  prediction: 'the case of PKV-INV-009 ends with 8 free blocks, not 6'
+  test: cargo test -p aprender-serve --lib falsify_pkv_006_every_page_is_free_or_owned
+  if_fails: 'allocate_blocks takes no sequence again'
 - id: FALSIFY-PKV-003
   rule: Block allocation monotonicity
   prediction: 'for the lengths 0 to 257 and five block sizes, a longer sequence takes no fewer blocks'
@@ -187,11 +192,6 @@ falsification_tests:
   prediction: 'one sequence with 1 + 2 of 8 blocks: after it is freed all 8 are free, and a freed sequence gets no blocks'
   test: cargo test -p aprender-serve --lib falsify_pkv_006_every_page_is_free_or_owned
   if_fails: 'allocate_blocks hands out blocks that belong to no sequence'
-- id: FALSIFY-PKV-008
-  rule: The old allocate_blocks is gone
-  prediction: 'the case of PKV-INV-009 ends with 8 free blocks, not 6'
-  test: cargo test -p aprender-serve --lib falsify_pkv_006_every_page_is_free_or_owned
-  if_fails: 'allocate_blocks takes no sequence again'
 kani_harnesses:
 - id: KANI-PKV-001
   obligation: PKV-INV-001

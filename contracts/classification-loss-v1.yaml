@@ -157,11 +157,6 @@ falsification_tests:
   prediction: "after train_batch with one bad sample the weights have the same bits, the optimizer the same step count, and no gradient is left"
   test: cargo test -p aprender-train --lib falsify_closs_003_train_batch_refuses_a_bad_loss
   if_fails: "The optimizer steps on NaN, or the gradient of the good samples stays."
-- id: FALSIFY-CLOSS-003B
-  rule: a bad micro-batch spoils its cycle
-  prediction: "the same holds for accumulated gradients, with the bad micro-batch first or last"
-  test: cargo test -p aprender-train --lib falsify_closs_003_accumulation_refuses_a_bad_loss
-  if_fails: "The cycle steps on the good micro-batches alone."
 - id: FALSIFY-CLOSS-004
   rule: an infinite gradient changes nothing
   prediction: "a batch with a finite loss whose gradients overflow in their sum leaves the weights as they were"
@@ -172,16 +167,16 @@ falsification_tests:
   prediction: "a trainer with a NaN bias stops after one of three epochs, and the state file reads as Failed with a NaN loss"
   test: cargo test -p aprender-train --lib falsify_closs_005_nan_loss_stops_training_and_reaches_the_monitor
   if_fails: "The loss is hidden from the monitor, or the reader fails on null."
-- id: FALSIFY-CLOSS-007
-  rule: the losses stay in their bounds
-  prediction: "for seeded logits of 1 to 7 classes the three losses are in the bounds of CLOSS-BND-001 to 003, up to rounding"
-  test: cargo test -p aprender-train --lib falsify_closs_007_classification_losses_stay_in_their_bounds
-  if_fails: "A term of a loss is missing, or the floor is applied to a probability above it."
 - id: FALSIFY-CLOSS-006
   rule: the coordinator halts on a NaN loss
   prediction: "a worker that sends zeros as gradients and a NaN loss makes collect_and_reduce return an error"
   test: cargo test -p aprender-train --lib falsify_closs_006_server_halts_on_a_nan_loss
   if_fails: "A refused batch is averaged as a gradient of zero."
+- id: FALSIFY-CLOSS-007
+  rule: the losses stay in their bounds
+  prediction: "for seeded logits of 1 to 7 classes the three losses are in the bounds of CLOSS-BND-001 to 003, up to rounding"
+  test: cargo test -p aprender-train --lib falsify_closs_007_classification_losses_stay_in_their_bounds
+  if_fails: "A term of a loss is missing, or the floor is applied to a probability above it."
 - id: FALSIFY-CLOSS-008
   rule: a diverged trial never wins
   prediction: "NaN, both infinities and a failed status sort last for every order of arrival, and without a finite trial there is no best one"
@@ -197,6 +192,11 @@ falsification_tests:
   prediction: "TPE puts NaN and infinite scores among the bad examples, never among the good ones, and does not count them for the random start"
   test: cargo test -p aprender-train --lib non_finite_scores_are_only_ever_bad_examples
   if_fails: "The sort by score puts NaN anywhere, or panics."
+- id: FALSIFY-CLOSS-011
+  rule: a bad micro-batch spoils its cycle
+  prediction: "the same holds for accumulated gradients, with the bad micro-batch first or last"
+  test: cargo test -p aprender-train --lib falsify_closs_003_accumulation_refuses_a_bad_loss
+  if_fails: "The cycle steps on the good micro-batches alone."
 
 qa_gate:
   id: F-CLOSS-001

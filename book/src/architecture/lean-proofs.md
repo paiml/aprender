@@ -296,7 +296,7 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   penalty takes it below. With both in the window it can stay ahead: the contract had promised otherwise.
   With top-k and top-p off every token is kept, and at temperature 1 the softmax is that of the logits.
 - Code: `OwnedQuantizedModel::apply_repeat_penalty`, and `draw` in `crates/aprender-serve/src/sampling.rs`.
-- Tests: `falsify_sa_019_the_window_is_lowered_once` and `falsify_sa_018_neutral_settings_change_no_draw`.
+- Tests: `falsify_sa_018_the_window_is_lowered_once` and `falsify_sa_007_neutral_settings_change_no_draw`.
 - Not proved: rounding, and logits that are not finite.
 
 **`ProvableContracts.Theorems.Sampling.TopKSelect`**

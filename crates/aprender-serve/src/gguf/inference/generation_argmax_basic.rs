@@ -312,11 +312,11 @@ mod tests {
         assert!((logits[2] - 2.0).abs() < 1e-6, "token 2 inside window penalized");
     }
 
-    /// FALSIFY-SA-019 (contracts/sampling-algorithms-v1.yaml): the loop gives the formula proved in
+    /// FALSIFY-SA-018 (contracts/sampling-algorithms-v1.yaml): the loop gives the formula proved in
     /// `ProvableContracts/Theorems/Sampling/RepeatWindow.lean`: a token of the window is lowered once,
     /// any other keeps its bits.
     #[test]
-    fn falsify_sa_019_the_window_is_lowered_once() {
+    fn falsify_sa_018_the_window_is_lowered_once() {
         let mut state = 7_u64;
         let mut next = |n: u64| {
             state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(11);
@@ -343,7 +343,7 @@ mod tests {
             let got: Vec<u32> = got.into_iter().map(f32::to_bits).collect();
             assert_eq!(
                 got, expected,
-                "FALSIFIED SA-019: {logits:?}, {recent:?}, {penalty}, {last_n}"
+                "FALSIFIED SA-018: {logits:?}, {recent:?}, {penalty}, {last_n}"
             );
         }
         // Both tokens repeated: 4 and 3 become 2 and 1.5, and token 0 stays the largest.

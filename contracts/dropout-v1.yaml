@@ -191,5 +191,5 @@ qa_gate:
   - unbiased_expectation
   - shape_preservation
   - probability_range
-  pass_criteria: All 4 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 5 falsification tests pass + Kani harnesses verify
   falsification: Replace scale factor 1/(1-p) with 1.0 to break unbiasedness

@@ -219,5 +219,5 @@ qa_gate:
   - mrr_bounded
   - ndcg_perfect
   - ndcg_bounded
-  pass_criteria: All 6 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 8 falsification tests pass + Kani harnesses verify
   falsification: NDCG exceeds 1.0 due to IDCG computation using wrong sort order
