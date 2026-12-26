@@ -500,3 +500,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/nn/transformer/tests_attention_scaling_contract.rs::falsify_ascl_006_shape_correctness
       evidence: FALSIFY-ASCL-006 (contracts/attention-scaling-v1.yaml), verifies the [batch, heads, q_len, kv_len] shape of the attention weights; the variance, bound and saturation theorems are over the reals and have no test of the same strength
+  - module: ProvableContracts/Theorems/RMSNorm/QkHeadNorm.lean
+    model_of: realizar::gguf::ops::apply_per_head_rms_norm
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/apr_transformer/tests/qk_norm_cached.rs::pmat799_qk_norm_matches_independent_reference
+      evidence: verifies apply_per_head_rms_norm on one head of 4 values against an independent RMSNorm reference (contracts/qk-norm-v1.yaml); the test has no buffer of several heads
