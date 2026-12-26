@@ -212,8 +212,8 @@ pub fn apr_import<P: AsRef<Path>>(
     // PMAT-223: Pass user metadata for preservation in APR custom field
     // GH-205: Pass F16 raw tensors for passthrough
     write_apr_file(
-        mapped_tensors,
-        mapped_f16_raw,
+        &mapped_tensors,
+        &mapped_f16_raw,
         output_path,
         &options,
         tokenizer_for_write,
@@ -308,7 +308,7 @@ pub(crate) fn apr_import_gguf_raw(
     validation_result.total_score = 85;
 
     write_apr_file_raw(
-        mapped_tensors,
+        &mapped_tensors,
         output_path,
         options,
         Some(&effective_tokenizer),

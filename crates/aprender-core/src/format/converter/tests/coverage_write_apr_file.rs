@@ -21,8 +21,8 @@
         };
         let empty_f16: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = BTreeMap::new();
         let result = write_apr_file(
-            tensors.clone(),
-            empty_f16.clone(), // GH-205: F16 passthrough
+            &tensors,
+            &empty_f16, // GH-205: F16 passthrough
             &output_path,
             &options,
             None,
@@ -70,8 +70,8 @@
         };
         let empty_f16: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = BTreeMap::new();
         let result = write_apr_file(
-            tensors.clone(),
-            empty_f16.clone(), // GH-205: F16 passthrough
+            &tensors,
+            &empty_f16, // GH-205: F16 passthrough
             &output_path,
             &options,
             Some(&tokenizer),
@@ -129,8 +129,8 @@
         };
         let empty_f16: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = BTreeMap::new();
         let result = write_apr_file(
-            tensors.clone(),
-            empty_f16.clone(),
+            &tensors,
+            &empty_f16,
             &output_path,
             &options,
             None,
@@ -163,8 +163,8 @@
 
         let empty_f16: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = BTreeMap::new();
         let result = write_apr_file(
-            tensors.clone(),
-            empty_f16.clone(),
+            &tensors,
+            &empty_f16,
             &output_path,
             &options,
             None,
@@ -193,8 +193,8 @@
 
         let empty_f16: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = BTreeMap::new();
         let result = write_apr_file(
-            tensors.clone(),
-            empty_f16.clone(),
+            &tensors,
+            &empty_f16,
             &output_path,
             &options,
             None,
@@ -223,8 +223,8 @@
         };
         let empty_f16: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = BTreeMap::new();
         let result = write_apr_file(
-            tensors.clone(),
-            empty_f16.clone(),
+            &tensors,
+            &empty_f16,
             &output_path,
             &options,
             None,
@@ -291,8 +291,8 @@
         };
         let empty_f16: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = BTreeMap::new();
         let result = write_apr_file(
-            tensors.clone(),
-            empty_f16.clone(),
+            &tensors,
+            &empty_f16,
             &output_path,
             &options,
             None,

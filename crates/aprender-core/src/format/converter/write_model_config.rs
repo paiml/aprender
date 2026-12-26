@@ -197,7 +197,7 @@ fn map_gguf_dtype(dtype: u32, tensor_name: &str) -> Result<TensorDType> {
     model_config.map_or(false, |c| c.hidden_size.is_some() && c.num_layers.is_some() && c.num_heads.is_some() && c.vocab_size.is_some())
 )]
 pub(crate) fn write_apr_file_raw(
-    mut tensors: BTreeMap<String, GgufRawTensor>,
+    tensors: &BTreeMap<String, GgufRawTensor>,
     output: &Path,
     _options: &ImportOptions,
     tokenizer: Option<&GgufTokenizer>,
@@ -207,7 +207,10 @@ pub(crate) fn write_apr_file_raw(
     // GH-202: Handle tied embeddings (common in Qwen2.5, LLaMA, etc.).
     // APR-EMBED-001 EG-6b: a file recorded for verbatim GGUF export keeps
     // exactly the source tensors, so no lm_head is synthesized.
-    let has_tied_embeddings = gguf_kv.is_none() && tie_gguf_lm_head(&mut tensors);
+    let (tensors, has_tied_embeddings) = match gguf_kv {
+        Some(_) => (std::borrow::Cow::Borrowed(tensors), false),
+        None => resolve_tied_embeddings(tensors),
+    };
 
     // Calculate total parameter count (approximate - based on shapes)
     let param_count: u64 = tensors
@@ -317,9 +320,9 @@ pub(crate) fn write_apr_file_raw(
     // GH-202/GH-208: Add tensors with native quantization format.
     // Shape is ALREADY in APR format after enforce_import_contract().
     // GGML data layout is row-major when shape is reversed — no transpose needed.
-    for (name, tensor) in tensors {
-        let apr_dtype = map_gguf_dtype(tensor.dtype, &name)?;
-        writer.add_tensor(name, apr_dtype, tensor.shape, tensor.data);
+    for (name, tensor) in tensors.iter() {
+        let apr_dtype = map_gguf_dtype(tensor.dtype, name)?;
+        writer.add_tensor(name, apr_dtype, tensor.shape.clone(), tensor.data.clone());
     }
 
     // Write to file

@@ -43,8 +43,8 @@ mod tests {
 
         let empty_f16: BTreeMap<String, (Vec<u8>, Vec<usize>, bool)> = BTreeMap::new();
         write_apr_file(
-            tensors.clone(),
-            empty_f16.clone(),
+            &tensors,
+            &empty_f16,
             &output_path,
             &options,
             None, // No tokenizer

@@ -944,8 +944,8 @@ mod tie_payload_len_8542 {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("short.apr");
         let res = crate::format::converter::write::write_apr_file(
-            f32_map.clone(),
-            raw.clone(),
+            &f32_map,
+            &raw,
             &out,
             &ImportOptions {
                 architecture: Architecture::Qwen2,
