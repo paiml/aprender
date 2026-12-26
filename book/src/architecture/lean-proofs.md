@@ -340,6 +340,12 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `float_f32_and_f64_add_sub_mul_honor_explicit_rounding`.
 - Not proved: that the text of the instructions follows this table.
 
+**`ProvableContracts.Theorems.BLAS.BlisGemm`**
+- Proved: BLIS `kc`-blocked, `k`-tail zero-padded GEMM equals scalar reference GEMM over `ℝ` (`gemm_blis_eq_ref`, `gemm_correctness`, `BG-INV-001`), and piecewise AVX2 SiLU (Cody-Waite degree-6 Taylor `exp` on `|x| ≤ 50`, falling back to `silu_scalar` for `|x| > 50`) stays within `1e-5` of scalar SiLU (`silu_avx2_parity`, `BG-INV-002`).
+- Code: `gemm_blis` in `crates/aprender-compute/src/blis/compute.rs` and `Avx2Backend::swish` in `crates/aprender-compute/src/backends/avx2/mod.rs`.
+- Test: `crates/aprender-compute/src/blis/tests/blis_gemm.rs::test_gemm_blis_edge_m_not_divisible_by_mr` (`FALSIFY-BLIS-002`, non-`mr`-aligned GEMM).
+- Not proved: `|x| > 50` SIMD branch (scalar fallback in model), `elementwise_parity` ops `{add, sub, mul, gelu}`, AVX-512 paths, out-of-range `mr × nr` panel lanes (only `kc`-tail zero-padding is exercised at valid `(i, j)`), and IEEE-754 `f32` rounding or SIMD instruction encoding.
+
 ## Statistics
 
 **`ProvableContracts.Theorems.Statistics.SumsOfSquares`**
@@ -578,6 +584,24 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `AprV2Model::get_tensor_f32` in `crates/aprender-serve/src/apr/loading_mmap.rs` and `check.rs`/`stage.rs`.
 - Test: `vocab_lmhead_parity::apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head` (`ALFCC-INV-004`).
 - Not proved: mmap byte decoding and floating-point NaN/Inf bit encoding (tested in Rust).
+
+**`ProvableContracts.Theorems.Document.DocumentIntegrityA`**
+- Proved: exact sound-and-complete characterizations of Markdown heading hierarchy (`DI-INV-001`: empty list or starts with H1, single H1, levels in `1..=6`, no level skips), SVG safety (`DI-INV-002`: contains `<svg>`, `viewBox`, `xmlns`, zero `<script>`/`<foreignObject>`), and GFM table column parity (`DI-INV-003`).
+- Code: `validate_heading_hierarchy`, `validate_svg`, `validate_tables` in `crates/aprender-contracts/src/doc_integrity.rs`.
+- Test: `crates/aprender-contracts/src/doc_integrity_tests.rs::falsify_doc_001_heading_skip` (`FALSIFY-DOC-001`, heading skip; companion SVG/table tests live in `doc_integrity_tests.rs`).
+- Not proved: raw Markdown/XML lexical parsing, XML tree root placement vs substring `<svg>`, SVG `width/height ∈ (0, 10000]` bounds, exact `xmlns` URI matching, or `DI-INV-007..008`, `DI-BND-009..010` (unimplemented in Rust).
+
+**`ProvableContracts.Theorems.Document.DocumentIntegrityB`**
+- Proved: exact sound-and-complete characterizations of line-level README drift detection (`DI-POST-004`: `¬isStale ↔ actual = generated`), link well-formedness (`DI-INV-005`: non-empty, no `javascript:` prefix, no spaces), and code fence language tags (`DI-INV-006`).
+- Code: `detect_readme_drift`, `validate_links`, `validate_code_fences` in `crates/aprender-contracts/src/doc_integrity.rs`.
+- Test: `crates/aprender-contracts/src/doc_integrity_tests.rs::falsify_doc_007_readme_drift` (`FALSIFY-DOC-007`, README drift; companion link/fence tests live in `doc_integrity_tests.rs`).
+- Not proved: Markdown lexical extraction of links/fences, README trailing-whitespace/final-newline normalization and `generate_readme`, `KNOWN_LANGUAGES` or whitespace-only fence tags, filesystem link target resolution, HTTP reachability, or case-folded URL scheme normalization.
+
+**`ProvableContracts.Theorems.Security.AprModelSecurity`**
+- Proved: byte-exact AEAD XOR-stream roundtrip with payload length and `12+16` wire framing (`AMS-RT-001`), non-vacuous 16-byte tag tamper rejection plus ciphertext, 12-byte nonce, and wrong-key rejection when MAC differs (`AMS-INV-002`), manifest tensor coverage and hash-mismatch rejection (`AMS-POST-003`), and injective length-prefixed KDF input framing with sound-and-complete Argon2id minimum parameter validation (`65536 KiB / 3 / 1`, satisfied by default `65536 KiB / 3 / 4`, `kdf_framing_and_params`).
+- Code: `encrypt_model`, `decrypt_model`, `EncryptionConfig` (ChaCha20-Poly1305 + Argon2id; contract header cites AES-256-GCM) in `crates/aprender-registry/src/crypto.rs` and `crates/apr-cli/src/commands/publish.rs`.
+- Test: `crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip` (`FALSIFY-SEC-001`, roundtrip; companion tamper/manifest tests live in `crypto.rs` and `publish_tests.rs`).
+- Not proved: `AMS-DET-004` unconditional salt-injectivity into 32-byte keys (remains `sorry`; false by pigeonhole on unbounded `Bytes`), cryptographic IND-CCA2/MAC/SHA-256/Argon2id collision resistance, nonce uniqueness across calls, constant-time tag verification / timing side-channel resistance, distinct-key ciphertext inequality (`encrypt(m, k1) ≠ encrypt(m, k2)`), tensor-name keying in manifests (modeled positionally as `List Bytes`), canonical JSON serialization, and cryptographic manifest signing.
 
 ## Definitions Without a Proof
 
