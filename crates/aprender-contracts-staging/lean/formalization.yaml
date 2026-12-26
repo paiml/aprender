@@ -524,3 +524,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-contracts/src/kernels/transpose.rs::falsify_tp_004_avx2_scalar_parity
       evidence: FALSIFY-TP-004 (contracts/transpose-kernel-v1.yaml), verifies that the AVX2 and the scalar transpose of a 2048 x 128 matrix are equal value by value (the tiled variant in aprender-compute has its own test, test_avx2_scalar_parity in crates/aprender-compute/src/blis/transpose.rs)
+  - module: ProvableContracts/Theorems/MatMul/KernelLoops.lean
+    model_of: provable_contracts::kernels::matmul::matmul_scalar
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/kernels/matmul.rs::test_matmul_non_square
+      evidence: FALSIFY-MM-001 (contracts/matmul-kernel-v1.yaml), verifies length and entries of a 2 x 3 by 3 x 2 product (the quantized part models fused_q8_0_q8_0_dot_scalar in aprender-serve, tested by test_fused_q8_0_q8_0_dot_scalar_multi_block)

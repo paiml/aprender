@@ -340,6 +340,72 @@ mod tests {
         assert_ulp_eq(&scalar_out, &avx2_out, 4);
     }
 
+    /// Deterministic values in `[lo, hi)`.
+    #[cfg(target_arch = "x86_64")]
+    fn seeded(len: usize, seed: u64, lo: f32, hi: f32) -> Vec<f32> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                #[allow(clippy::cast_precision_loss)]
+                let unit = (state >> 40) as f32 / (1u64 << 24) as f32;
+                lo + unit * (hi - lo)
+            })
+            .collect()
+    }
+
+    /// FALSIFY-MM-003, obligation MM-EQ-004: AVX2 against scalar, on the 8-wide path and its tail.
+    ///
+    /// Terms of one sign: 4 ULP of the result. Terms of both signs may cancel, and then no number
+    /// of ULPs of the result is enough (last case); there the difference stays within 4 ULP of
+    /// the sum of the sizes of the terms.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn falsify_mm_003_avx2_within_4_ulp_of_scalar() {
+        if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
+            return;
+        }
+        let run = |a: &[f32], b: &[f32], m: usize, p: usize, n: usize| {
+            let (mut scalar, mut avx2) = (vec![0.0f32; m * n], vec![0.0f32; m * n]);
+            matmul_scalar(a, b, m, p, n, &mut scalar);
+            unsafe { matmul_avx2(a, b, m, p, n, &mut avx2) };
+            (scalar, avx2)
+        };
+        for seed in 0..50 {
+            for p in 1..=16 {
+                for n in [1, 7, 8, 13, 16, 40] {
+                    let m = 3;
+                    let a = seeded(m * p, seed, 0.1, 5.0);
+                    let b = seeded(p * n, seed + 1000, 0.1, 5.0);
+                    let (scalar, avx2) = run(&a, &b, m, p, n);
+                    assert_ulp_eq(&scalar, &avx2, 4);
+
+                    let a = seeded(m * p, seed + 2000, -5.0, 5.0);
+                    let b = seeded(p * n, seed + 3000, -5.0, 5.0);
+                    let (scalar, avx2) = run(&a, &b, m, p, n);
+                    let abs = |v: &[f32]| v.iter().map(|x| x.abs()).collect::<Vec<_>>();
+                    let (size, _) = run(&abs(&a), &abs(&b), m, p, n);
+                    for ((s, v), size) in scalar.iter().zip(&avx2).zip(&size) {
+                        assert!(
+                            (s - v).abs() <= 4.0 * f32::EPSILON * size,
+                            "p={p} n={n}: scalar {s}, avx2 {v}, size of the terms {size}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // -1 * RN(x * x) + x * x: the scalar path rounds the product and gets 0, the fused path
+        // keeps the rounding error.
+        let x = 1.0f32 + f32::EPSILON;
+        let b: Vec<f32> = [[x * x; 8], [x; 8]].concat();
+        let (scalar, avx2) = run(&[-1.0, x], &b, 1, 2, 8);
+        assert_eq!(scalar, [0.0; 8]);
+        assert_eq!(avx2, [f32::EPSILON * f32::EPSILON; 8]);
+    }
+
     // ── PTX structural tests ────────────────────────────────────────────
 
     #[test]
