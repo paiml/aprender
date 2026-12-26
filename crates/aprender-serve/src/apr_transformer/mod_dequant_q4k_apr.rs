@@ -64,7 +64,7 @@ fn dequant_by_dtype(tensor_data: &[u8], dims: &[usize], dtype: u8) -> Vec<f32> {
                 dequantize_apr_q4_native(tensor_data, num_elements)
             }
         },
-        9 => {
+        9 | 129 => {
             let num_elements: usize = dims.iter().product();
             dequantize_apr_q8_native(tensor_data, num_elements)
         },

@@ -710,7 +710,12 @@ impl OwnedQuantizedModelCuda {
         }
 
         // GH-280: Capability gate — refuse GPU if model requires unsupported ops.
-        let model = Self::check_gpu_capability(model)?;
+        let mut model = Self::check_gpu_capability(model)?;
+
+        // Tied Q4K APR models inherit APR_TYPE_Q8 (129) for lm_head from the
+        // 8-bit token table; materialize it as F32 once at GPU load time since
+        // CUDA has no APR_TYPE_Q8 GEMV kernel.
+        model.materialize_aprq8_lm_head_for_gpu();
 
         // PMAT-785: Quant gate — refuse GPU for any quant type lacking a verified
         // GPU GEMV kernel, so it cannot be silently decoded as Q4_K → garbage.

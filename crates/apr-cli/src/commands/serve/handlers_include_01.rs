@@ -47,7 +47,7 @@ fn start_apr_server_gpu(
         .dimmed()
     );
 
-    let quantized = OwnedQuantizedModel::from_apr(&mapped)
+    let mut quantized = OwnedQuantizedModel::from_apr(&mapped)
         .map_err(|e| CliError::InferenceFailed(format!("Failed to create quantized model: {e}")))?;
 
     // #3571: a stack with no layers has no answer to give — refused at load, as on every route.
@@ -72,6 +72,7 @@ fn start_apr_server_gpu(
     let (model_source, offload) = apr_gpu_provenance(
         model_path, config, Some(cfg.architecture.as_str()), Some(cfg.context_length), Some(quantized.layers().len()),
     )?;
+    quantized.materialize_aprq8_lm_head_for_gpu();
     if quantized.first_gpu_unsupported_quant().is_some() {
         return Err(CliError::InferenceFailed("APR model uses a quantization type without a verified GPU kernel (PMAT-785)".into()));
     }

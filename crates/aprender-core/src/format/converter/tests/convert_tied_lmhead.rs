@@ -443,4 +443,260 @@ mod tests_convert_tied_lmhead {
             "AprReader must refuse 0-byte lm_head when embed_tokens shape disagrees"
         );
     }
+
+
+    /// FALSIFY-CONVERT-TIED-LMHEAD-003 (SafeTensors -> Q4K):
+    /// Q4K packs `model.embed_tokens.weight` as AprQ8 (4 + V*H bytes) and writes
+    /// tied `lm_head.weight` as a shaped 0-byte F32 placeholder.
+    #[test]
+    fn test_convert_tied_q4k_packs_embed_q8_and_zero_byte_lm_head() {
+        use crate::format::v2::TensorDType;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("tied.safetensors");
+        let output = dir.path().join("out.apr");
+        tied_embedding_safetensors(&input);
+
+        apr_convert(
+            input.to_string_lossy().as_ref(),
+            output.to_string_lossy().as_ref(),
+            ConvertOptions {
+                quantize: Some(QuantizationType::Q4K),
+                ..Default::default()
+            },
+        )
+        .expect("apr_convert q4k ok");
+
+        let bytes = std::fs::read(&output).expect("read apr");
+        let reader = AprV2Reader::from_bytes(&bytes).expect("parse apr");
+        let embed = reader
+            .get_tensor("model.embed_tokens.weight")
+            .expect("embedding present");
+        let lm_head = reader
+            .get_tensor("lm_head.weight")
+            .expect("lm_head placeholder present");
+
+        assert_eq!(embed.dtype, TensorDType::AprQ8, "embed must be AprQ8");
+        assert_eq!(embed.size, 4 + 8 * 4, "AprQ8 embed must be 4 + V*H bytes");
+        assert_eq!(lm_head.shape, vec![8, 4], "placeholder keeps [vocab, hidden]");
+        assert_eq!(lm_head.dtype, TensorDType::F32, "placeholder uses F32 dtype");
+        assert_eq!(lm_head.size, 0, "tied lm_head must be 0 bytes");
+    }
+
+    /// ET-00 path (`apr import` -> `.apr` with duplicated lm_head -> `apr quantize -s q4k`):
+    /// an `.apr` whose `lm_head.weight` equals `model.embed_tokens.weight` collapses
+    /// `lm_head.weight` to a 0-byte placeholder and packs the embedding at 8 bits.
+    #[test]
+    fn test_convert_tied_apr_deduplicates_identical_lm_head_q4k() {
+        use crate::format::v2::{AprV2Metadata, AprV2Writer, TensorDType};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("imported.apr");
+        let output = dir.path().join("quant.apr");
+
+        let embed: Vec<f32> = (0..32).map(|i| (i as f32) * 0.02 - 0.3).collect();
+        let mut meta = AprV2Metadata::new("llama");
+        meta.architecture = Some("llama".to_string());
+        meta.vocab_size = Some(8);
+        meta.hidden_size = Some(4);
+        let mut writer = AprV2Writer::new(meta);
+        writer.add_f32_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
+        writer.add_f32_tensor("lm_head.weight", vec![8, 4], &embed);
+        std::fs::write(&input, writer.write().expect("write apr")).expect("save apr");
+
+        apr_convert(
+            input.to_string_lossy().as_ref(),
+            output.to_string_lossy().as_ref(),
+            ConvertOptions {
+                quantize: Some(QuantizationType::Q4K),
+                ..Default::default()
+            },
+        )
+        .expect("apr_convert apr->q4k ok");
+
+        let bytes = std::fs::read(&output).expect("read apr");
+        let reader = AprV2Reader::from_bytes(&bytes).expect("parse apr");
+        let embed_t = reader.get_tensor("model.embed_tokens.weight").expect("embed");
+        let lm_head_t = reader.get_tensor("lm_head.weight").expect("lm_head");
+        assert_eq!(embed_t.dtype, TensorDType::AprQ8);
+        assert_eq!(lm_head_t.size, 0, "duplicate lm_head must collapse to 0 bytes");
+        assert_eq!(lm_head_t.shape, vec![8, 4]);
+    }
+
+    /// Genuinely untied model (`lm_head.weight != model.embed_tokens.weight`):
+    /// Q4K keeps `lm_head.weight` materialized while packing `embed_tokens` as AprQ8.
+    #[test]
+    fn test_convert_untied_q4k_preserves_distinct_lm_head() {
+        use crate::format::v2::TensorDType;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("untied.safetensors");
+        let output = dir.path().join("out.apr");
+
+        let embed: Vec<f32> = (0..32).map(|i| (i as f32) * 0.01 + 0.1).collect();
+        let lm_head: Vec<f32> = (0..32).map(|i| -(i as f32) * 0.02 - 0.5).collect();
+        let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
+        tensors.insert("model.embed_tokens.weight".to_string(), (embed, vec![8, 4]));
+        tensors.insert("lm_head.weight".to_string(), (lm_head, vec![8, 4]));
+        save_safetensors(&input, &tensors).expect("write untied safetensors");
+
+        apr_convert(
+            input.to_string_lossy().as_ref(),
+            output.to_string_lossy().as_ref(),
+            ConvertOptions {
+                quantize: Some(QuantizationType::Q4K),
+                ..Default::default()
+            },
+        )
+        .expect("apr_convert untied q4k ok");
+
+        let bytes = std::fs::read(&output).expect("read apr");
+        let reader = AprV2Reader::from_bytes(&bytes).expect("parse apr");
+        let embed_t = reader.get_tensor("model.embed_tokens.weight").expect("embed");
+        let lm_head_t = reader.get_tensor("lm_head.weight").expect("lm_head");
+        assert_eq!(embed_t.dtype, TensorDType::AprQ8);
+        assert_eq!(lm_head_t.dtype, TensorDType::F32);
+        assert_eq!(lm_head_t.size, 32 * 4, "untied lm_head must stay materialized");
+    }
+
+    /// 135M SmolLM2 shape (vocab=49152, hidden=576, 30 layers, inter=1536, heads=9, kv=3, tied):
+    /// Q4K payload must be <= 0.40x of the 16-bit source (269.0 MB).
+    #[test]
+    fn test_q4k_135m_shape_size_ratio_under_040() {
+        let vocab = 49_152usize;
+        let hidden = 576usize;
+        let kv = 192usize;
+        let inter = 1_536usize;
+        let layers = 30usize;
+
+        let mut source_f16_bytes = 0u64;
+        let mut q4k_bytes = 0u64;
+
+        let mut add = |name: &str, shape: &[usize], tied_zero: bool| {
+            let elems: u64 = shape.iter().map(|&d| d as u64).product();
+            if !tied_zero {
+                source_f16_bytes += elems * 2;
+                q4k_bytes += q4k_tensor_bytes(name, shape);
+            }
+        };
+
+        add("model.embed_tokens.weight", &[vocab, hidden], false);
+        add("lm_head.weight", &[vocab, hidden], true);
+        add("model.norm.weight", &[hidden], false);
+        for l in 0..layers {
+            add(&format!("model.layers.{l}.input_layernorm.weight"), &[hidden], false);
+            add(&format!("model.layers.{l}.post_attention_layernorm.weight"), &[hidden], false);
+            add(&format!("model.layers.{l}.self_attn.q_proj.weight"), &[hidden, hidden], false);
+            add(&format!("model.layers.{l}.self_attn.k_proj.weight"), &[kv, hidden], false);
+            add(&format!("model.layers.{l}.self_attn.v_proj.weight"), &[kv, hidden], false);
+            add(&format!("model.layers.{l}.self_attn.o_proj.weight"), &[hidden, hidden], false);
+            add(&format!("model.layers.{l}.mlp.gate_proj.weight"), &[inter, hidden], false);
+            add(&format!("model.layers.{l}.mlp.up_proj.weight"), &[inter, hidden], false);
+            add(&format!("model.layers.{l}.mlp.down_proj.weight"), &[hidden, inter], false);
+        }
+
+        let ratio = q4k_bytes as f64 / source_f16_bytes as f64;
+        assert!(
+            ratio <= 0.40,
+            "135M Q4K payload {q4k_bytes} / f16 source {source_f16_bytes} = {ratio:.4} > 0.40"
+        );
+    }
+
+    /// Streaming Q4K writer (`streaming_quantize_apr_to_q4k`, used for >= 4 GiB models)
+    /// must match the small writer on a tied `.apr` with duplicated full `lm_head.weight`:
+    /// both emit `AprQ8` embed + 0-byte tied `lm_head.weight` + `tied_embeddings = true`.
+    #[test]
+    fn test_streaming_q4k_matches_small_writer_on_tied_apr() {
+        use crate::format::v2::TensorDType;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let apr_in = dir.path().join("full-tied.apr");
+        let small_out = dir.path().join("small-q4k.apr");
+        let stream_out = dir.path().join("stream-q4k.apr");
+
+        let embed: Vec<f32> = (0..32).map(|i| (i as f32) * 0.01 + 0.1).collect();
+        let mut meta = AprV2Metadata::new("llama");
+        meta.architecture = Some("llama".to_string());
+        meta.vocab_size = Some(8);
+        meta.hidden_size = Some(4);
+        meta.num_layers = Some(1);
+        meta.num_heads = Some(1);
+        meta.num_kv_heads = Some(1);
+        let mut w = AprV2Writer::new(meta);
+        w.add_f32_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
+        w.add_f32_tensor("lm_head.weight", vec![8, 4], &embed);
+        w.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
+        std::fs::write(&apr_in, w.write().expect("write apr")).expect("save apr");
+
+        apr_convert(
+            apr_in.to_string_lossy().as_ref(),
+            small_out.to_string_lossy().as_ref(),
+            ConvertOptions {
+                quantize: Some(QuantizationType::Q4K),
+                ..Default::default()
+            },
+        )
+        .expect("small writer q4k");
+        streaming_quantize_apr_to_q4k(&apr_in, &stream_out).expect("streaming writer q4k");
+
+        let r_small = AprV2Reader::from_bytes(&std::fs::read(&small_out).expect("read small"))
+            .expect("parse small");
+        let r_stream = AprV2Reader::from_bytes(&std::fs::read(&stream_out).expect("read stream"))
+            .expect("parse stream");
+        for (label, r) in [("small", &r_small), ("stream", &r_stream)] {
+            assert_eq!(
+                r.metadata()
+                    .custom
+                    .get("tied_embeddings")
+                    .and_then(|v| v.as_bool()),
+                Some(true),
+                "{label}: tied_embeddings flag must be true"
+            );
+            let e = r.get_tensor("model.embed_tokens.weight").expect("embed");
+            let l = r.get_tensor("lm_head.weight").expect("lm_head");
+            assert_eq!(e.dtype, TensorDType::AprQ8, "{label}: embed must be AprQ8");
+            assert_eq!(l.size, 0, "{label}: tied lm_head must be 0 bytes");
+            assert_eq!(l.shape, vec![8, 4], "{label}: tied lm_head shape");
+        }
+        // Byte-for-byte tensor payload equality between small and streaming writers.
+        for name in ["model.embed_tokens.weight", "lm_head.weight", "model.norm.weight"] {
+            assert_eq!(
+                r_small.get_tensor_data(name),
+                r_stream.get_tensor_data(name),
+                "small vs streaming bytes must match for {name}"
+            );
+        }
+
+        // Untied head through streaming writer: distinct lm_head stays materialized
+        // and tied_embeddings is not set.
+        let untied_in = dir.path().join("untied.apr");
+        let untied_out = dir.path().join("untied-stream-q4k.apr");
+        let distinct_lm: Vec<f32> = (0..32).map(|i| -(i as f32) * 0.02 - 0.5).collect();
+        let mut um = AprV2Metadata::new("llama");
+        um.architecture = Some("llama".to_string());
+        um.vocab_size = Some(8);
+        um.hidden_size = Some(4);
+        um.num_layers = Some(1);
+        um.num_heads = Some(1);
+        um.num_kv_heads = Some(1);
+        let mut uw = AprV2Writer::new(um);
+        uw.add_f32_tensor("model.embed_tokens.weight", vec![8, 4], &embed);
+        uw.add_f32_tensor("lm_head.weight", vec![8, 4], &distinct_lm);
+        uw.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
+        std::fs::write(&untied_in, uw.write().expect("write untied apr")).expect("save untied");
+
+        streaming_quantize_apr_to_q4k(&untied_in, &untied_out).expect("streaming untied q4k");
+        let ru = AprV2Reader::from_bytes(&std::fs::read(&untied_out).expect("read untied"))
+            .expect("parse untied");
+        assert!(
+            !ru.metadata().custom.contains_key("tied_embeddings"),
+            "untied streaming output must not set tied_embeddings"
+        );
+        assert_eq!(
+            ru.get_tensor("model.embed_tokens.weight").expect("e").dtype,
+            TensorDType::AprQ8
+        );
+        let lu = ru.get_tensor("lm_head.weight").expect("untied lm_head");
+        assert_eq!(lu.size, 32 * 4, "untied streaming lm_head must stay materialized");
+    }
 }
