@@ -61,6 +61,38 @@ fn falsify_mr_004_r2_deterministic() {
     assert_eq!(r2_1, r2_2, "FALSIFIED MR-004: R² differs on same input");
 }
 
+/// FALSIFY-RM-008: R² is a number, at most 1, and 1 for a perfect prediction, for targets of any size a
+/// finite f32 can have. Sums of squares in f32 are infinite from about 1e19 and 0 below about 1e-23.
+#[test]
+fn falsify_rm_008_r_squared_holds_for_every_size_of_target() {
+    for scale in [1e-38_f32, 1e-30, 1e-10, 1.0, 1e10, 1e20, 1e30, 1.6e38] {
+        let y = Vector::from_vec(vec![scale, -scale, 0.5 * scale, 2.0 * scale]);
+        let negated = Vector::from_vec(y.as_slice().iter().map(|v| -v).collect());
+        assert_eq!(
+            r_squared(&y, &y),
+            1.0,
+            "FALSIFIED RM-008: perfect prediction, scale {scale}"
+        );
+        let r2 = r_squared(&negated, &y);
+        // 1 - 4 * 6.25 / (6.25 - 4 * 0.625^2), whatever the scale.
+        assert!(
+            (f64::from(r2) - (1.0 - 25.0 / 4.6875)).abs() < 1e-5,
+            "FALSIFIED RM-008: R²={r2} at scale {scale}"
+        );
+    }
+}
+
+/// FALSIFY-RM-009: targets that do not vary give 0, also when an f32 mean would miss them by rounding.
+#[test]
+fn falsify_rm_009_r_squared_of_constant_targets_is_zero() {
+    for n in 1..200 {
+        let y = Vector::from_vec(vec![0.1_f32; n]);
+        let pred = Vector::from_vec(vec![0.2_f32; n]);
+        let r2 = r_squared(&pred, &y);
+        assert!(r2 == 0.0, "FALSIFIED RM-009: R²={r2} for {n} equal targets");
+    }
+}
+
 mod mr_proptest_falsify {
     use super::*;
     use proptest::prelude::*;

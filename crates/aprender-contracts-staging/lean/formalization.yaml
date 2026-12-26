@@ -650,3 +650,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_cm_009_f32_metrics_are_close_to_the_exact_fractions
       evidence: FALSIFY-CM-009 (contracts/metrics-classification-v1.yaml), every metric and average against the same definitions worked out in f64 on 3000 seeded inputs
+  - module: ProvableContracts/Theorems/Metrics/RegressionScores.lean
+    model_of: aprender::metrics::r_squared
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/tests_regression_contract.rs::falsify_rm_008_r_squared_holds_for_every_size_of_target
+      evidence: FALSIFY-RM-008 (contracts/metrics-regression-v1.yaml), R² of a perfect and of the negated prediction from 1e-38 to 1.6e38 (the companion falsify_rm_009_r_squared_of_constant_targets_is_zero covers equal targets)

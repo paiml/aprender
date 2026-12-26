@@ -1109,6 +1109,15 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: float rounding. In f32 a Weighted average can be a rounding step above 1; the test bounds
   by how much.
 
+**`ProvableContracts.Theorems.Metrics.RegressionScores`** (`contracts/metrics-regression-v1.yaml`)
+- Proved: R² is at most 1, MSE, MAE and RMSE are not negative, MAE is at most RMSE, MSE is symmetric, and a
+  perfect prediction has errors of 0 and, if the targets vary, R² = 1. The two sums of R² are at most
+  4 n M² for values up to M, so they fit f64 for all f32 values.
+- Code: `r_squared`, `mse`, `mae` and `rmse` in `crates/aprender-core/src/metrics/mod.rs`.
+- Test: `falsify_rm_008_r_squared_holds_for_every_size_of_target`.
+- Not proved: float rounding. `mse` and `rmse` take their sums in f32, where they overflow for errors above
+  about 1e19 and become 0 below about 1e-23.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

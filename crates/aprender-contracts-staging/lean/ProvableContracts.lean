@@ -218,3 +218,4 @@ import ProvableContracts.Theorems.Quantization.InterleavedQ4kDot
 import ProvableContracts.Theorems.Tensor.TensorNameSearch
 import ProvableContracts.Theorems.Quantization.Int8PerRow
 import ProvableContracts.Theorems.Metrics.ClassificationCounts
+import ProvableContracts.Theorems.Metrics.RegressionScores

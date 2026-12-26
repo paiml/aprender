@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-19'
   author: PAIML Engineering
   description: Regression metrics — error measurement for continuous predictions
@@ -90,36 +90,92 @@ proof_obligations:
   formal: R² ≤ 1.0 for all y, ŷ with Var(y) > 0
   tolerance: 1.0e-06
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RegressionScores.r_squared_at_most_one
+  lean:
+    theorem: Metrics.RegressionScores.r_squared_at_most_one
+    module: ProvableContracts.Theorems.Metrics.RegressionScores
+    status: proved
+    notes: >-
+      Over the reals. It holds in f32 too: the code takes both sums in f64, where the squares of f32
+      values cannot overflow (r_squared_sums_bounded), 1 minus a number that is not negative is at
+      most 1 after rounding, and FALSIFY-RM-008 checks it from 1e-38 to 1.6e38. Before version 1.0.1
+      the sums were in f32 and targets above about 1e19 gave NaN. For targets that do not vary the
+      code returns 0.
 - id: MR-BND-002
   type: bound
   property: MSE non-negativity
   formal: MSE ≥ 0 for all y, ŷ
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RegressionScores.mse_not_negative
+  lean:
+    theorem: Metrics.RegressionScores.mse_not_negative
+    module: ProvableContracts.Theorems.Metrics.RegressionScores
+    status: proved
+    notes: >-
+      Over the reals. A sum of squares keeps its sign under rounding.
 - id: MR-INV-003
   type: invariant
   property: MAE-RMSE ordering (Jensen's inequality)
   formal: MAE(y, ŷ) ≤ RMSE(y, ŷ) for all y, ŷ
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RegressionScores.mae_at_most_rmse
+  lean:
+    theorem: Metrics.RegressionScores.mae_at_most_rmse
+    module: ProvableContracts.Theorems.Metrics.RegressionScores
+    status: proved
+    notes: >-
+      Over the reals. In f32 both can round, and squares below about 1e-45 become 0, so an RMSE of
+      errors that small can be below the MAE.
 - id: MR-EQ-004
   type: equivalence
   property: Perfect prediction identity
-  formal: R² = 1 ∧ MSE = 0 ∧ MAE = 0 ∧ RMSE = 0 when ŷ = y
+  formal: 'MSE = 0 ∧ MAE = 0 ∧ RMSE = 0 when ŷ = y, and R² = 1 when also Var(y) > 0'
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RegressionScores.perfect_prediction_scores
+  lean:
+    theorem: Metrics.RegressionScores.perfect_prediction_scores
+    module: ProvableContracts.Theorems.Metrics.RegressionScores
+    status: proved
+    notes: >-
+      R² needs targets that vary: for equal targets the code returns 0. The errors are 0 for any
+      targets. All differences are exactly 0, so rounding changes nothing.
 - id: MR-INV-005
   type: invariant
   property: MSE symmetry
   formal: MSE(y, ŷ) = MSE(ŷ, y)
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RegressionScores.mse_swap
+  lean:
+    theorem: Metrics.RegressionScores.mse_swap
+    module: ProvableContracts.Theorems.Metrics.RegressionScores
+    status: proved
+    notes: >-
+      Over the reals. In f32 the results are the same bits, since a - b and b - a differ only in
+      sign.
 - id: MR-BND-006
   type: bound
   property: MAE non-negativity
   formal: MAE ≥ 0 for all y, ŷ
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RegressionScores.mae_not_negative
+  lean:
+    theorem: Metrics.RegressionScores.mae_not_negative
+    module: ProvableContracts.Theorems.Metrics.RegressionScores
+    status: proved
+    notes: >-
+      Over the reals. A sum of absolute values keeps its sign under rounding.
 - id: MR-BND-007
   type: bound
   property: RMSE non-negativity
   formal: RMSE ≥ 0 for all y, ŷ
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.RegressionScores.rmse_not_negative
+  lean:
+    theorem: Metrics.RegressionScores.rmse_not_negative
+    module: ProvableContracts.Theorems.Metrics.RegressionScores
+    status: proved
+    notes: >-
+      Over the reals. The square root is not negative in f32 either.
 falsification_tests:
 - id: FALSIFY-RM-001
   rule: R² upper bound
@@ -138,7 +194,7 @@ falsification_tests:
   if_fails: Implementation violates Jensen's inequality
 - id: FALSIFY-RM-004
   rule: Perfect prediction identity
-  prediction: 'When ŷ = y: R²=1, MSE=0, MAE=0, RMSE=0'
+  prediction: 'When ŷ = y: MSE=0, MAE=0, RMSE=0, and R²=1 if the targets vary'
   test: proptest with y = ŷ for random vectors
   if_fails: Floating-point error accumulation
 - id: FALSIFY-RM-005
@@ -156,6 +212,16 @@ falsification_tests:
   prediction: RMSE ≥ 0 for all y, ŷ ∈ [-1000, 1000]ⁿ
   test: proptest with 10000 random vector pairs, n=2..128
   if_fails: Negative value from sqrt or arithmetic overflow in squared sum
+- id: FALSIFY-RM-008
+  rule: R² holds for every size of target
+  prediction: a perfect prediction gives exactly 1 and the negated one 1 - 16/3, for targets from 1e-38 to 1.6e38
+  test: cargo test -p aprender-core --lib falsify_rm_008_r_squared_holds_for_every_size_of_target
+  if_fails: The sums of squares are taken in f32, where they become infinite (NaN) or 0
+- id: FALSIFY-RM-009
+  rule: R² of targets that do not vary is 0
+  prediction: 1 to 199 targets of 0.1 give exactly 0 for a wrong prediction
+  test: cargo test -p aprender-core --lib falsify_rm_009_r_squared_of_constant_targets_is_zero
+  if_fails: The mean is rounded to f32, so equal targets get a variance and R² a huge negative value
 kani_harnesses:
 - id: KANI-RM-001
   obligation: '1'
@@ -219,5 +285,5 @@ qa_gate:
   - mae_rmse_ordering
   - perfect_prediction
   - mse_symmetry
-  pass_criteria: All 7 falsification tests pass
+  pass_criteria: All 9 falsification tests pass
   falsification: Swap numerator/denominator in R² formula

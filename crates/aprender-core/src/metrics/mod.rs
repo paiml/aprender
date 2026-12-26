@@ -58,22 +58,23 @@ pub fn r_squared(y_pred: &Vector<f32>, y_true: &Vector<f32>) -> f32 {
     contract_pre_r_squared!(y_pred.as_slice());
     assert_eq!(y_pred.len(), y_true.len(), "Vectors must have same length");
 
-    let y_mean = y_true.mean();
+    // Sums of squares in f64: in f32 they are infinite for targets above about 1e19, which gave NaN,
+    // and the rounding of an f32 mean gave equal targets a variance.
+    let targets = || y_true.as_slice().iter().map(|&t| f64::from(t));
+    let y_mean = targets().sum::<f64>() / y_true.len() as f64;
 
-    let ss_res: f32 = y_true
-        .as_slice()
-        .iter()
+    let ss_res: f64 = targets()
         .zip(y_pred.as_slice().iter())
-        .map(|(t, p)| (t - p).powi(2))
+        .map(|(t, &p)| (t - f64::from(p)).powi(2))
         .sum();
 
-    let ss_tot: f32 = y_true.as_slice().iter().map(|t| (t - y_mean).powi(2)).sum();
+    let ss_tot: f64 = targets().map(|t| (t - y_mean).powi(2)).sum();
 
     if ss_tot == 0.0 {
         return 0.0;
     }
 
-    1.0 - (ss_res / ss_tot)
+    (1.0 - ss_res / ss_tot) as f32
 }
 
 /// Computes the Mean Squared Error (MSE).
