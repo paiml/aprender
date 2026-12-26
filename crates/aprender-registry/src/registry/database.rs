@@ -113,9 +113,9 @@ impl RegistryDb {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path_ref = path.as_ref();
         let conn = Connection::open(path_ref)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let db = Self { conn };
         db.enable_wal(path_ref)?;
+        db.conn.busy_timeout(std::time::Duration::from_secs(5))?;
         db.init_schema()?;
         Ok(db)
     }
@@ -151,8 +151,40 @@ impl RegistryDb {
         }
     }
 
+    /// Return true if a SQLite error is a transient busy/locked contention error.
+    fn is_busy_err(err: &rusqlite::Error) -> bool {
+        matches!(
+            err,
+            rusqlite::Error::SqliteFailure(e, _)
+                if matches!(
+                    e.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                )
+        )
+    }
+
+    /// Return true when the connection is already in WAL journal mode.
+    fn is_wal_mode(&self) -> std::result::Result<bool, rusqlite::Error> {
+        let mode: String = self.conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        Ok(mode.eq_ignore_ascii_case("wal"))
+    }
+
+    /// Handle a transient busy/locked error during `PRAGMA journal_mode = WAL`.
+    /// Always checks `is_wal_mode()` (even on the final attempt) so a racing opener
+    /// that completed WAL migration succeeds; treats transient busy from `is_wal_mode()`
+    /// as retryable while budget remains.
+    fn handle_wal_busy(&self, orig_err: rusqlite::Error, can_retry: bool) -> Result<bool> {
+        match self.is_wal_mode() {
+            Ok(true) => Ok(true),
+            Ok(false) if can_retry => Ok(false),
+            Err(ref e) if can_retry && Self::is_busy_err(e) => Ok(false),
+            Ok(false) => Err(orig_err.into()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Execute one attempt of `PRAGMA journal_mode = WAL`.
-    /// Returns `Ok(true)` when WAL is active (or file is read-only), `Ok(false)` on transient busy.
+    /// Returns `Ok(true)` when WAL is active (or file is read-only), `Ok(false)` to retry.
     fn try_enable_wal_once(&self, can_retry: bool) -> Result<bool> {
         match self.conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0)) {
             Ok(new_mode) => Self::validate_wal_mode(&new_mode).map(|()| true),
@@ -161,23 +193,14 @@ impl RegistryDb {
             {
                 Ok(true)
             }
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if can_retry
-                    && matches!(
-                        err.code,
-                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                    ) =>
-            {
-                Ok(self.is_wal_mode()?)
-            }
+            Err(err) if Self::is_busy_err(&err) => self.handle_wal_busy(err, can_retry),
             Err(err) => Err(err.into()),
         }
     }
 
-    /// Return true when the connection is already in WAL journal mode.
-    fn is_wal_mode(&self) -> Result<bool> {
-        let mode: String = self.conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        Ok(mode.eq_ignore_ascii_case("wal"))
+    /// Enable SQLite write-ahead logging (WAL) within a 5-second wall-clock budget.
+    fn enable_wal(&self, path: &Path) -> Result<()> {
+        self.enable_wal_with_budget(path, std::time::Duration::from_secs(5))
     }
 
     /// Enable SQLite write-ahead logging (WAL) so point-in-time `VACUUM INTO`
@@ -185,29 +208,36 @@ impl RegistryDb {
     ///
     /// Checks the current journal mode first (read-only) so reopening an
     /// already-WAL database takes no write lock. On concurrent first-open
-    /// races (`DatabaseBusy`/`DatabaseLocked`), re-queries the journal mode
-    /// and retries with bounded backoff. Read-only pre-WAL files (such as
-    /// `0444` snapshots) cannot update the database header and are left
-    /// readable in their existing journal mode.
-    fn enable_wal(&self, path: &Path) -> Result<()> {
-        const MAX_ATTEMPTS: u32 = 20;
-
-        let mode: String = self.conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        if mode.eq_ignore_ascii_case("wal")
-            || mode.eq_ignore_ascii_case("memory")
-            || path.as_os_str().is_empty()
-        {
+    /// races (`DatabaseBusy`/`DatabaseLocked`), retries with a short per-step
+    /// SQLite busy timeout bounded by a single wall-clock `budget` (no timeout
+    /// amplification). Read-only pre-WAL files (such as `0444` snapshots)
+    /// cannot update the database header and are left readable in their
+    /// existing journal mode.
+    fn enable_wal_with_budget(&self, path: &Path, budget: std::time::Duration) -> Result<()> {
+        if path.as_os_str().is_empty() {
             return Ok(());
         }
 
-        for attempt in 0..MAX_ATTEMPTS {
-            if self.try_enable_wal_once(attempt + 1 < MAX_ATTEMPTS)? {
+        let step_timeout = budget.min(std::time::Duration::from_millis(50));
+        self.conn.busy_timeout(step_timeout)?;
+        let deadline = std::time::Instant::now() + budget;
+
+        match self.conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") || mode.eq_ignore_ascii_case("memory") => {
                 return Ok(());
             }
-            let delay_ms = u64::from((attempt + 1).min(10)) * 5;
-            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            Ok(_) => {}
+            Err(err) if Self::is_busy_err(&err) => {}
+            Err(err) => return Err(err.into()),
         }
-        unreachable!("enable_wal retry loop always returns on final attempt")
+
+        loop {
+            let can_retry = std::time::Instant::now() < deadline;
+            if self.try_enable_wal_once(can_retry)? {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// HELIX-IDEA-007 — atomic point-in-time snapshot via SQLite
@@ -939,6 +969,42 @@ mod tests {
         assert!(RegistryDb::validate_wal_mode("WAL").is_ok());
         assert!(RegistryDb::validate_wal_mode("delete").is_err());
         assert!(RegistryDb::validate_wal_mode("off").is_err());
+    }
+
+    /// `enable_wal_with_budget` must honor its wall-clock budget under an
+    /// active `SHARED` lock on a pre-WAL database (no 20x busy_timeout
+    /// amplification).
+    #[test]
+    fn enable_wal_respects_wall_clock_budget_under_shared_lock() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("prewal.db");
+
+        {
+            let setup_conn = Connection::open(&db_path).unwrap();
+            let mode: String =
+                setup_conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0)).unwrap();
+            assert_eq!(mode.to_lowercase(), "delete");
+            setup_conn.execute_batch("CREATE TABLE seed (x INTEGER)").unwrap();
+        }
+
+        let reader = Connection::open(&db_path).unwrap();
+        reader.execute_batch("BEGIN DEFERRED").unwrap();
+        let _: i64 = reader.query_row("SELECT COUNT(*) FROM seed", [], |r| r.get(0)).unwrap();
+
+        let opener = RegistryDb { conn: Connection::open(&db_path).unwrap() };
+        let start = std::time::Instant::now();
+        let res = opener.enable_wal_with_budget(&db_path, std::time::Duration::from_millis(150));
+        let elapsed = start.elapsed();
+
+        assert!(
+            matches!(res, Err(PachaError::Database(_))),
+            "expected DatabaseBusy error under active SHARED lock, got: {res:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "enable_wal exceeded wall-clock budget (elapsed: {elapsed:?})"
+        );
+        reader.execute_batch("COMMIT").unwrap();
     }
 
     /// With `busy_timeout(0)` on both connections (no retry masking), an active
