@@ -6,27 +6,6 @@ import ProvableContracts.Theorems.FP8.Interchange
 section
 namespace ProvableContracts.FP8
 open ProvableContracts.Quantization
-theorem _root_.PvlChallenge.ProvableContracts.FP8.clampMag_le (maxv x : ℝ) (h : 0 ≤ maxv) : clampMag maxv x ≤ maxv := sorry
-end ProvableContracts.FP8
-end
-
-section
-namespace ProvableContracts.FP8
-open ProvableContracts.Quantization
-theorem _root_.PvlChallenge.ProvableContracts.FP8.clampMag_nonneg (maxv x : ℝ) : 0 ≤ clampMag maxv x := sorry
-end ProvableContracts.FP8
-end
-
-section
-namespace ProvableContracts.FP8
-open ProvableContracts.Quantization
-theorem _root_.PvlChallenge.ProvableContracts.FP8.gridRound_mono (ulp : ℝ) (h : ulp > 0) {x₁ x₂ : ℝ} (hle : x₁ ≤ x₂) : gridRound ulp x₁ ≤ gridRound ulp x₂ := sorry
-end ProvableContracts.FP8
-end
-
-section
-namespace ProvableContracts.FP8
-open ProvableContracts.Quantization
 theorem _root_.PvlChallenge.ProvableContracts.FP8.range_e4m3 (neg : Bool) (mag : ℝ) : |fp8Decode E4M3_MAX neg mag| ≤ E4M3_MAX := sorry
 end ProvableContracts.FP8
 end
@@ -41,20 +20,6 @@ end
 section
 namespace ProvableContracts.FP8
 open ProvableContracts.Quantization
-theorem _root_.PvlChallenge.ProvableContracts.FP8.sign_preservation_neg (ulp maxv x : ℝ) (hx : x < 0) (hmag : 0 < clampMag maxv (gridRound ulp |x|)) : fp8 ulp maxv x < 0 := sorry
-end ProvableContracts.FP8
-end
-
-section
-namespace ProvableContracts.FP8
-open ProvableContracts.Quantization
-theorem _root_.PvlChallenge.ProvableContracts.FP8.sign_preservation_pos (ulp maxv x : ℝ) (hx : 0 < x) (hmag : 0 < clampMag maxv (gridRound ulp |x|)) : 0 < fp8 ulp maxv x := sorry
-end ProvableContracts.FP8
-end
-
-section
-namespace ProvableContracts.FP8
-open ProvableContracts.Quantization
-theorem _root_.PvlChallenge.ProvableContracts.FP8.zero_roundtrip (ulp : ℝ) : gridRound ulp 0 = 0 := sorry
+theorem _root_.PvlChallenge.ProvableContracts.FP8.sign_preservation (ulp maxv x : ℝ) : (0 < x → 0 < clampMag maxv (gridRound ulp |x|) → 0 < fp8 ulp maxv x) ∧ (x < 0 → 0 < clampMag maxv (gridRound ulp |x|) → fp8 ulp maxv x < 0) ∧ gridRound ulp 0 = 0 ∧ (0 ≤ maxv → fp8 ulp maxv 0 = 0) := sorry
 end ProvableContracts.FP8
 end
