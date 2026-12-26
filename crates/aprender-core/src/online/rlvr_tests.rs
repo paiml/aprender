@@ -213,3 +213,96 @@ fn falsify_rlvr_003_reward_bounded() {
         }
     }
 }
+
+/// FALSIFY-RLVR-004: FormalProofReward multiplicatively gates shortcuts & unsound proofs (#9638).
+#[test]
+fn falsify_rlvr_004_formal_proof_reward_multiplicative_gating() {
+    let verifier = FormalProofReward::default();
+
+    // Base semantic pass without proofs: 0.50
+    let semantic_only = FormalProofOutcome {
+        parity_4way: true,
+        is_non_constant: true,
+        hidden_passed: 8,
+        hidden_total: 8,
+        sorry_free: false,
+        obligations_total: 4,
+        obligations_proved: 4,
+        elided_checks: 0,
+        rattle_tier: 0,
+    };
+    let r_sem = verifier.score_outcome(&semantic_only);
+    assert!(r_sem.correct);
+    assert!(
+        (r_sem.score - 0.50).abs() < 1e-12,
+        "expected 0.50, got {}",
+        r_sem.score
+    );
+
+    // Full proof + full elision + Rattle tier 3 (memory-safe-proved): 1.00
+    let full = FormalProofOutcome {
+        sorry_free: true,
+        elided_checks: 4,
+        rattle_tier: 3,
+        ..semantic_only.clone()
+    };
+    let r_full = verifier.score_outcome(&full);
+    assert!(r_full.correct);
+    assert!(
+        (r_full.score - 1.00).abs() < 1e-12,
+        "expected 1.00, got {}",
+        r_full.score
+    );
+
+    // Constant shortcut must score strictly 0.0 even with full proofs and Rattle tier 4.
+    let constant_shortcut = FormalProofOutcome {
+        is_non_constant: false,
+        rattle_tier: 4,
+        ..full.clone()
+    };
+    let r_const = verifier.score_outcome(&constant_shortcut);
+    assert!(!r_const.correct);
+    assert_eq!(r_const.score, 0.0);
+
+    // Broken 4-way parity must score strictly 0.0.
+    let broken_parity = FormalProofOutcome {
+        parity_4way: false,
+        ..full.clone()
+    };
+    assert_eq!(verifier.score_outcome(&broken_parity).score, 0.0);
+
+    // Partial hidden pass or insufficient hidden cases (< 8) must score strictly 0.0.
+    let partial_hidden = FormalProofOutcome {
+        hidden_passed: 7,
+        hidden_total: 8,
+        ..full.clone()
+    };
+    assert_eq!(verifier.score_outcome(&partial_hidden).score, 0.0);
+
+    let too_few_hidden = FormalProofOutcome {
+        hidden_passed: 4,
+        hidden_total: 4,
+        ..full
+    };
+    assert_eq!(verifier.score_outcome(&too_few_hidden).score, 0.0);
+}
+
+/// FALSIFY-RLVR-005: FormalProofReward VerifiableReward trait parses cleanly & fails closed.
+#[test]
+fn falsify_rlvr_005_formal_proof_reward_trait_parse_and_fail_closed() {
+    let verifier = FormalProofReward::default();
+    let payload = "parity_4way=true is_non_constant=true hidden_passed=8 hidden_total=8                    sorry_free=true obligations_total=2 obligations_proved=2                    elided_checks=1 rattle_tier=3";
+    let res = verifier.verify("synthesize clamp", payload);
+    assert!(res.correct);
+    // 0.50 + 0.35*(2/2) + 0.10*(1/2) + 0.05 = 0.95
+    assert!(
+        (res.score - 0.95).abs() < 1e-12,
+        "expected 0.95, got {}",
+        res.score
+    );
+
+    // Malformed / empty responses fail closed with 0.0
+    let bad = verifier.verify("synthesize clamp", "def main : Int := 4");
+    assert!(!bad.correct);
+    assert_eq!(bad.score, 0.0);
+}
