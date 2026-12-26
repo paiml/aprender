@@ -212,3 +212,6 @@ import ProvableContracts.Theorems.Inference.ServeStreamToolCalls
 import ProvableContracts.Theorems.Compute.FftF32
 import ProvableContracts.Theorems.Training.CrossEntropyKernel
 import ProvableContracts.Theorems.Compute.SwigluKernel
+import ProvableContracts.Theorems.Inference.HybridLayerDispatch
+import ProvableContracts.Theorems.Agent.AgentLoop
+import ProvableContracts.Theorems.Training.BayesianLogisticMap

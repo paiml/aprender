@@ -1035,6 +1035,24 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_gtr_002_range_ends_with_the_file`.
 - Not proved: the other readers of tensor bytes.
 
+**`ProvableContracts.Theorems.Inference.HybridLayerDispatch`** (`contracts/hybrid-layer-dispatch-v1.yaml`)
+- Proved: every valid layer index partitions exclusively into `attention` or `linear`; matrix multiplication is associative over exact reals; linear attention differs from softmax attention on a concrete `1x1` witness; asymmetric K/V head shapes are realizable while `oProj` + residual addition preserve `hiddenDim`; head grouping `nV % nK = 0` holds iff `nV = nK * g` for positive `g`; causal 1D convolution preserves sequence length; and lane-blocked SIMD linear attention (`B` blocks × `W` lanes) equals scalar `linearAttn` exactly.
+- Code: `LayerStateKind`, `Qwen4RequestState`, and causal Conv1D state in `crates/aprender-serve/src/qwen4_p1_state.rs`.
+- Test: `crates/aprender-serve/src/qwen4_p1_state.rs::gdn_conv_ring_matches_causal_conv1d_channel_outer`.
+- Not proved: IEEE-754 `f32` FMA accumulation order differences between SIMD and scalar linear attention or GPU kernel scheduling.
+
+**`ProvableContracts.Theorems.Agent.AgentLoop`** (`contracts/batuta/agent-loop-v1.yaml`)
+- Proved: the agent loop preserves iteration and cost bounds and reaches a fixed point within `maxIter - s.iter` steps; `failed` and `done` states are absorbing and non-guard `act` transitions return to `reason`; context compaction enforces the token window while preserving the system prompt and is idempotent; parallel write-write calls require distinct resources, message appends preserve existing prefixes, and a `block` pre-hook prevents `execute`; and under the `sovereign` privacy tier, valid manifests disallow remote models and non-stdio MCP transports, unauthorized calls return `permError`, and every tool trace emits zero network egress.
+- Code: `LoopGuard` in `crates/aprender-orchestrate/src/agent/guard.rs` and privacy enforcement in `crates/aprender-orchestrate/src/agent/`.
+- Test: `crates/aprender-orchestrate/src/agent/runtime_tests_advanced.rs::test_sovereign_privacy_blocks_network`.
+- Not proved: OS kernel Landlock/Seatbelt syscall enforcement, JSONL file crash-truncation I/O, or LLM ping-pong detection heuristics.
+
+**`ProvableContracts.Theorems.Training.BayesianLogisticMap`** (`contracts/bayesian-logistic-map-v1.yaml`)
+- Proved: over exact real arithmetic, the coordinate derivative of the un-normalized log-posterior equals `Xᵀ(y - p) - λβ`; the directional derivative of the negative gradient equals the symmetric positive-definite quadratic form `vᵀ(XᵀWX + λI)v` bounded below by `λ‖v‖²`; for `n ≥ 2` and `λ > 0`, the true stationary point at precision `λ` never coincides with the over-shrunk `(1/n)`-averaged data-gradient stationary point at precision `n·λ` for any nonzero `β`; and uniform positive step scaling `η / n` preserves the exact stationary point.
+- Code: `BayesianLogisticRegression::fit` in `crates/aprender-core/src/bayesian/logistic.rs`.
+- Test: `crates/aprender-core/src/bayesian/logistic_tests.rs::test_pmat864_map_targets_declared_precision_not_n_lambda`.
+- Not proved: IEEE-754 `f32` rounding, gradient-ascent step-size convergence rate, or Cholesky inversion conditioning of the Laplace Hessian.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
