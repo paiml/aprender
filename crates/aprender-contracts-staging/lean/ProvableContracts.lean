@@ -216,3 +216,6 @@ import ProvableContracts.Theorems.Compute.SwigluKernel
 import ProvableContracts.Theorems.Inference.HybridLayerDispatch
 import ProvableContracts.Theorems.Agent.AgentLoop
 import ProvableContracts.Theorems.Training.BayesianLogisticMap
+import ProvableContracts.Theorems.Training.NormBackwardGradflow
+import ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
+import ProvableContracts.Theorems.Inference.ShardedGgufMerge

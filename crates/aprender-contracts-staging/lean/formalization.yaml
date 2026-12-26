@@ -632,3 +632,21 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/bayesian/logistic_tests.rs::test_pmat864_map_targets_declared_precision_not_n_lambda
       evidence: FT-BLR-MAP-001 (contracts/bayesian-logistic-map-v1.yaml), verifies BayesianLogisticRegression::fit converges to the declared lambda-MAP rather than the over-shrunk n*lambda mode (companion prior-precision and sample-replication tests live in crates/aprender-core/src/bayesian/logistic_tests.rs)
+  - module: ProvableContracts/Theorems/Training/NormBackwardGradflow.lean
+    model_of: aprender::nn::normalization::LayerNorm
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/normalization/tests_norm_backward_gradflow.rs::layernorm_backward_flows_grad_to_gamma_and_beta
+      evidence: FALSIFY-LAYERNORM-BACKWARD-GRAD-FLOW-001 (contracts/norm-backward-gradflow-v1.yaml), verifies LayerNorm gamma/beta backward gradients against central finite-difference gradcheck (companion RMSNorm, BatchNorm1d, and GroupNorm gradchecks live in tests_norm_backward_gradflow.rs and tests_batchnorm_groupnorm_backward.rs)
+  - module: ProvableContracts/Theorems/Training/PoolFlattenEmbeddingGradflow.lean
+    model_of: aprender::autograd::grad_fn::FlattenBackward
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/conv/tests_pool_flatten_backward_gradflow.rs::flatten_backward_flows_grad_to_input
+      evidence: FALSIFY-FLATTEN-BACKWARD-GRAD-FLOW-001 (contracts/pool-flatten-embedding-backward-gradflow-v1.yaml), verifies Flatten backward gradient against central finite-difference gradcheck (companion MaxPool1d, MaxPool2d, AvgPool2d, and GlobalAvgPool2d tests live in tests_pool_flatten_backward_gradflow.rs; Embedding scatter-add tests live in crates/aprender-core/src/models/qwen2/tests_embedding_backward_gradflow.rs)
+  - module: ProvableContracts/Theorems/Inference/ShardedGgufMerge.lean
+    model_of: aprender::format::gguf::merge::merge_gguf_shards
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/format/gguf/merge.rs::merge_two_part_roundtrip
+      evidence: FT-MERGE-001 (contracts/sharded-gguf-merge-v1.yaml), verifies 2-part GGUF shard merge preserves all tensors and strips split.* metadata (companion non-whitelisted metadata and duplicate-tensor tests live in crates/aprender-core/src/format/gguf/merge.rs; real-loader interop test merged_sharded_gguf_loads_in_realizar lives in crates/apr-cli/src/commands/pull.rs)
