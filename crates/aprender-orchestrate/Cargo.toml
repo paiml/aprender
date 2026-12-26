@@ -336,7 +336,7 @@ proptest = "1.5"
 blake3 = "1.8"
 filetime = "0.2"
 trueno-cuda-edge = { path = "../aprender-cuda-edge", package = "aprender-cuda-edge" }
-jugar-probar = { path = "../aprender-test-lib", package = "aprender-test-lib", features = ["browser"] }  # PMAT-955: path-only dev-dep
+jugar-probar = { path = "../aprender-test-lib", package = "aprender-test-lib", features = ["browser", "llm"] }  # PMAT-955: path-only dev-dep
 tokio-tungstenite = "0.24"
 tokio = { version = "1.48", features = ["test-util"] }  # paused clock: the retry tests wait out their backoff in virtual time
 

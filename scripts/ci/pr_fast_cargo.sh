@@ -23,21 +23,44 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 stats="$here/build_perf_stats.sh"; ranker="$here/../test-time-rank.sh"
 tmp_marks=""; tmp_integ="$(mktemp)"; nx_emitted=0; integ_emitted=0
 side_pid=""; brake_pid=""; check_args=(); side_log="$(mktemp)"
+mem_pid=""; phase_file="$(mktemp)"; mem_log="$(mktemp)"; beside_flag="$(mktemp)"
+memstat="${PR_FAST_MEMSTAT:-/sys/fs/cgroup/memory.stat}"
+printf 'init\n' > "$phase_file"; printf '0\n' > "$beside_flag"
 if [ -n "${BUILD_PERF_MARKS_FILE:-}" ]; then marks_file="$BUILD_PERF_MARKS_FILE"
 else tmp_marks="$(mktemp)"; marks_file="$tmp_marks"; fi
 emit_executed() { printf 'BUILD-PERF-002 executed-tests step=%s count=%s\n' "$1" "$2"; }
+report_phase_mem() {
+  printf 'BUILD-PERF-002 phase-anon-peak begin\n'
+  if [ -s "$mem_log" ]; then
+    awk '{
+      p=$1; a=$2+0; f=$3+0; b=$4+0
+      if (!(p in n)) order[++k]=p
+      n[p]++; if (a>ap[p]) ap[p]=a; if (f>fp[p]) fp[p]=f; if (b>bm[p]) bm[p]=b
+      tn++; if (a>oa) oa=a; if (f>of) of=f
+    } END {
+      for (i=1; i<=k; i++) { p=order[i]; printf "  %s: anon_peak=%.0f file_peak=%.0f samples=%d beside_max=%d\n", p, ap[p], fp[p], n[p], bm[p] }
+      printf "  overall: anon_peak=%.0f file_peak=%.0f samples=%d\n", oa, of, tn
+    }' "$mem_log"
+  else
+    printf '  not_measured (anon unavailable in %s)\n' "$memstat"
+  fi
+  printf 'BUILD-PERF-002 phase-anon-peak end\n'
+}
 report_stats() {
   local rc=$?
   if [ -n "$side_pid" ]; then   # an earlier step failed while the check ran beside: stop it, show what it said
     kill -TERM -- "-$side_pid" 2>/dev/null || kill -TERM "$side_pid" 2>/dev/null || true
+    atomic_write "$beside_flag" 0
     echo "== output of the check so far (an earlier step failed)"; cat -- "$side_log" || true
   fi
   [ -z "$brake_pid" ] || kill "$brake_pid" 2>/dev/null || true
+  [ -z "$mem_pid" ] || { kill -TERM "$mem_pid" 2>/dev/null || true; wait "$mem_pid" 2>/dev/null || true; }
   [ "$nx_emitted" -ne 0 ] || emit_executed nextest_run not_measured
   [ "$integ_emitted" -ne 0 ] || emit_executed integration_tests not_measured
   bash "$stats" report "$marks_file" || true
+  report_phase_mem || true
   [ -z "${BUILD_PERF_REPORTED_FLAG:-}" ] || : > "$BUILD_PERF_REPORTED_FLAG" 2>/dev/null || true
-  rm -f -- "$tmp_integ" "$side_log" ${tmp_marks:+"$tmp_marks"}
+  rm -f -- "$tmp_integ" "$side_log" "$phase_file" "$phase_file.tmp" "$mem_log" "$beside_flag" "$beside_flag.tmp" ${tmp_marks:+"$tmp_marks"}
   exit "$rc"
 }
 trap report_stats EXIT
@@ -69,8 +92,15 @@ refresh_copy_index() {
   fi
 }
 [ "$mode" = NONE ] || refresh_copy_index
+atomic_write() { printf '%s\n' "$2" > "$1.tmp" 2>/dev/null && mv -f -- "$1.tmp" "$1" 2>/dev/null || true; }
 run() { echo "== cargo $*"; cargo "$@" </dev/null; }
-mark() { bash "$stats" mark "$1" "$marks_file"; }
+mark() {
+  case "$1" in
+    *_start) atomic_write "$phase_file" "${1%_start}"; mem_sample_once ;;
+    *_end) mem_sample_once; atomic_write "$phase_file" idle ;;
+  esac
+  bash "$stats" mark "$1" "$marks_file"
+}
 run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${phase}_end"; }
 # The check is front-end work, and clippy plus the test build leave most of the container's processors idle. It has its
 # own target dir (in one dir, cargo's build lock would line the two up again) and 4 jobs, so the build keeps the lead.
@@ -79,8 +109,33 @@ run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${
 # caller reads it, alone. Without an anon figure to watch it only runs there.
 side_limit=22000000000
 side_dir="${CARGO_TARGET_DIR:-target}/pr-fast-check"
-memstat="${PR_FAST_MEMSTAT:-/sys/fs/cgroup/memory.stat}"
 anon_bytes() { awk '$1 == "anon" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$memstat" 2>/dev/null || true; }
+mem_sample_once() {
+  local ph="" bs="0" pair=""
+  [ -r "$memstat" ] || return 0
+  pair="$(awk '$1=="anon"{a=$2} $1=="file"{f=$2} END{if(a~/^[0-9]+$/) printf "%s %s", a, (f~/^[0-9]+$/?f:0)}' "$memstat" 2>/dev/null || true)"
+  [ -n "$pair" ] || return 0
+  IFS= read -r ph < "$phase_file" 2>/dev/null || ph="init"
+  IFS= read -r bs < "$beside_flag" 2>/dev/null || bs="0"
+  printf '%s %s %s\n' "${ph:-init}" "$pair" "${bs:-0}" >> "$mem_log" 2>/dev/null || true
+}
+mem_sampler() {
+  local parent="$1" secs="${PR_FAST_MEM_SAMPLE_SECS:-1}"
+  [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs=1
+  trap 'local jp; jp="$(jobs -p 2>/dev/null || true)"; [ -z "$jp" ] || kill $jp 2>/dev/null || true; exit 0' TERM INT
+  while kill -0 "$parent" 2>/dev/null; do
+    mem_sample_once
+    sleep "$secs" </dev/null >/dev/null 2>&1 &
+    wait "$!" 2>/dev/null || true
+  done
+}
+start_mem_sampler() {
+  [ -z "$mem_pid" ] || return 0
+  [ -n "$(anon_bytes)" ] || return 0
+  mem_sample_once
+  mem_sampler "$$" </dev/null >/dev/null 2>&1 &
+  mem_pid=$!
+}
 brake() { # $1 the check's process group. A kill that hits nothing (before setsid has run) is tried again.
   local used said=0
   while kill -0 "$1" 2>/dev/null || kill -0 -- "-$1" 2>/dev/null; do
@@ -104,6 +159,7 @@ check_beside() {
   echo "== cargo check $* (runs beside the next steps; its output follows)"
   CARGO_TARGET_DIR="$side_dir" setsid cargo check "$@" --jobs 4 </dev/null > "$side_log" 2>&1 &
   side_pid=$!
+  atomic_write "$beside_flag" 1
   brake "$side_pid" &
   brake_pid=$!
 }
@@ -113,10 +169,11 @@ check_read() { # the check's output and exit code; a second call does nothing
   if [ -n "$side_pid" ]; then
     wait "$side_pid" || rc=$?
     side_pid=""; kill "$brake_pid" 2>/dev/null || true
+    atomic_write "$beside_flag" 0
     echo "== output of the check"; cat -- "$side_log"
     [ "$rc" -ge 128 ] || { [ "$rc" -ne 0 ] && grep -qE 'sccache: Compile(r killed| terminated) by signal 9|\(signal: 9, SIGKILL' "$side_log"; } || alone=0   # brake, or the kernel (cargo, or a compiler of it): no verdict yet
   fi
-  if [ "$alone" -eq 1 ]; then rc=0; CARGO_TARGET_DIR="$side_dir" run check "${check_args[@]}" || rc=$?; fi
+  if [ "$alone" -eq 1 ]; then rc=0; mark check_alone_start; CARGO_TARGET_DIR="$side_dir" run check "${check_args[@]}" || rc=$?; mark check_alone_end; fi
   check_args=()
   [ "$rc" -eq 0 ] || { echo "::error::cargo check failed (exit $rc)" >&2; exit "$rc"; }
   mark check_end
@@ -201,9 +258,10 @@ case "$mode" in
   NONE) echo "pr-fast cargo: nothing to compile" ;;
   ALL)
     install_toolchain
+    start_mem_sampler
     check_beside --workspace "${gpu[@]}" --all-targets --locked
     run_phase clippy clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
-    run test --workspace "${gpu[@]}" --lib --bins --locked --no-run   # what nextest runs next, built meanwhile
+    run_phase test_build test --workspace "${gpu[@]}" --lib --bins --locked --no-run   # what nextest runs next, built meanwhile
     check_read
     run_nextest nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
     mark integration_tests_start; integ_rc=0
@@ -260,6 +318,7 @@ case "$mode" in
     [ "$lib" = 0 ] || targets+=(--lib)
     [ "$bin" = 0 ] || targets+=(--bins)
     install_toolchain
+    start_mem_sampler
     # Type-check what no other phase compiles: the examples and the benches. clippy below type-checks every lib and
     # bin, nextest builds their unit tests, and integration_build compiles every test target, all for this same
     # package set, so --all-targets checked those a second time. The plan names the benches (--benches would pull every
@@ -272,6 +331,7 @@ case "$mode" in
       # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call
       # (aprender-compute included, no filter and no separate compute call). A different -p set is a different
       # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
+      run_phase test_build test "${all[@]}" "${targets[@]}" --locked --no-run
       run_nextest nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
     fi
     check_read   # where the check stood in a partial plan: after the unit tests (ALL reads it before them)
