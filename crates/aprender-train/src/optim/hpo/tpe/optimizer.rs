@@ -67,7 +67,7 @@ impl TPEOptimizer {
         self.trials
             .iter()
             .filter(|t| t.status == TrialStatus::Completed)
-            .min_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))
+            .min_by(|a, b| a.score.total_cmp(&b.score))
     }
 
     /// Suggest next configuration to try
@@ -90,40 +90,47 @@ impl TPEOptimizer {
         Ok(trial)
     }
 
-    /// Record trial result
+    /// Record trial result. A score that is not finite makes it a failed trial.
     pub fn record(&mut self, mut trial: Trial, score: f64, iterations: usize) {
         trial.complete(score, iterations);
         self.trials.push(trial);
     }
 
-    /// Record failed trial
+    /// Record failed trial. It is never the best one, does not count for the random start, and
+    /// tells the search which configurations to avoid.
     pub fn record_failed(&mut self, mut trial: Trial) {
         trial.fail();
         self.trials.push(trial);
     }
 
+    /// Splits the trials into good (l) and bad (g) by the gamma quantile. The failed ones,
+    /// which include every score that is not finite, are bad.
+    pub(crate) fn split_good_bad(&self) -> (Vec<&Trial>, Vec<&Trial>) {
+        let mut good: Vec<_> =
+            self.trials.iter().filter(|t| t.status == TrialStatus::Completed).collect();
+        good.sort_by(|a, b| a.score.total_cmp(&b.score));
+        let n_good = ((good.len() as f64) * self.gamma).ceil() as usize;
+        let failed = self.trials.iter().filter(|t| t.status == TrialStatus::Failed);
+        // Without a failed trial, one finite trial is kept back so that `bad` is not empty.
+        let keep = usize::from(failed.clone().next().is_none());
+        let n_good = n_good.max(1).min(good.len().saturating_sub(keep));
+        let mut bad = good.split_off(n_good);
+        bad.extend(failed);
+        (good, bad)
+    }
+
     /// TPE sampling (internal)
     fn tpe_sample<R: Rng>(&self, rng: &mut R) -> HashMap<String, ParameterValue> {
-        let completed: Vec<_> =
-            self.trials.iter().filter(|t| t.status == TrialStatus::Completed).collect();
-
-        if completed.is_empty() {
+        if self.n_trials() == 0 {
             return self.space.sample_random(rng);
         }
 
-        // Split trials into good (l) and bad (g) by gamma quantile
-        let n_good = ((completed.len() as f64) * self.gamma).ceil() as usize;
-        let n_good = n_good.max(1).min(completed.len() - 1);
-
-        let mut sorted: Vec<_> = completed.clone();
-        sorted.sort_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal));
-
-        let (good_trials, bad_trials) = sorted.split_at(n_good);
+        let (good_trials, bad_trials) = self.split_good_bad();
 
         // Sample each parameter using TPE
         let mut config = HashMap::new();
         for (name, domain) in self.space.iter() {
-            let value = self.sample_parameter_tpe(name, domain, good_trials, bad_trials, rng);
+            let value = self.sample_parameter_tpe(name, domain, &good_trials, &bad_trials, rng);
             config.insert(name.clone(), value);
         }
 

@@ -184,8 +184,8 @@ fn run_apply(
         ),
     );
 
-    if let Some(best) = result.trials.get(result.best_trial_id) {
-        log(level, LogLevel::Normal, &format!("  Best trial #{}", result.best_trial_id + 1));
+    if let Some(best) = result.best_trial() {
+        log(level, LogLevel::Normal, &format!("  Best trial #{}", best.id + 1));
         log(
             level,
             LogLevel::Normal,

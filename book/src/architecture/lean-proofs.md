@@ -1250,7 +1250,7 @@ float rounding is not covered, except where an entry says that the values may be
 - Proved: the cross-entropy lies between the gap from the target logit to the largest one and that gap plus
   log K; with the floor of 1e-10 under the probability it is at most log(1e10) times the class weight; the
   BCE loss is at most log 2 above the largest logit. A batch with one bad sample leaves the weights as they
-  were.
+  were. In a sorted leaderboard the trials that failed or diverged stand after all others.
 - Code: `cross_entropy_loss`, `weighted_cross_entropy` and `bce_with_logits_loss` in
   `crates/aprender-train/src/finetune/classification.rs`, and the steps in `classify_pipeline/training.rs`.
 - Test: `falsify_closs_007_classification_losses_stay_in_their_bounds`.

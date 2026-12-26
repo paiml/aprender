@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   kind: pattern
   created: '2026-12-26'
   author: PAIML Engineering
@@ -14,7 +14,7 @@ metadata:
   - 'crates/aprender-train/src/finetune/classify_pipeline/training.rs'
 
 name: classification-loss
-version: 1.0.0
+version: 1.0.1
 
 equations:
   cross_entropy:
@@ -127,6 +127,19 @@ proof_obligations:
       The promise is about a file, and about NaN in it, which JSON writes as null; the Lean model
       has neither.
     test: crates/aprender-train/src/finetune/classify_trainer_tests.rs::falsify_closs_005_nan_loss_stops_training_and_reaches_the_monitor
+- id: CLOSS-INV-008
+  type: invariant
+  property: "on the leaderboard of the tuner the trials with finite losses come first, the lowest validation loss at the top, and a trial that failed or diverged stands after all of them"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.ClassificationLosses.failed_trials_sort_last
+  lean:
+    theorem: Training.ClassificationLosses.failed_trials_sort_last
+    module: ProvableContracts.Theorems.Training.ClassificationLosses
+    status: proved
+    notes: >-
+      The proof is about a sorted list in which such a trial counts as infinite, which is the score
+      that TrialSummary::search_score gives it. That a trial with a NaN in any epoch is marked as
+      failed, and that the search and the schedulers never take it for a good one, is tested.
 
 falsification_tests:
 - id: FALSIFY-CLOSS-001
@@ -169,6 +182,21 @@ falsification_tests:
   prediction: "a worker that sends zeros as gradients and a NaN loss makes collect_and_reduce return an error"
   test: cargo test -p aprender-train --lib falsify_closs_006_server_halts_on_a_nan_loss
   if_fails: "A refused batch is averaged as a gradient of zero."
+- id: FALSIFY-CLOSS-008
+  rule: a diverged trial never wins
+  prediction: "NaN, both infinities and a failed status sort last for every order of arrival, and without a finite trial there is no best one"
+  test: cargo test -p aprender-train --lib a_trial_with_a_non_finite_loss_sorts_last_and_never_wins
+  if_fails: "NaN compares as equal, so it stays at the top of the leaderboard."
+- id: FALSIFY-CLOSS-009
+  rule: a trial that diverged late has failed too
+  prediction: "a low loss in an epoch before the NaN gives the status failed and the score infinity"
+  test: cargo test -p aprender-train --lib a_diverged_trial_is_failed_and_scores_infinity
+  if_fails: "Only the best epoch of the trial is looked at."
+- id: FALSIFY-CLOSS-010
+  rule: a bad score does not steer the search
+  prediction: "TPE puts NaN and infinite scores among the bad examples, never among the good ones, and does not count them for the random start"
+  test: cargo test -p aprender-train --lib non_finite_scores_are_only_ever_bad_examples
+  if_fails: "The sort by score puts NaN anywhere, or panics."
 
 qa_gate:
   id: F-CLOSS-001

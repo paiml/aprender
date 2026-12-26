@@ -539,3 +539,105 @@ fn test_falsify_scheduler_case_insensitive() {
     assert_eq!("Median".parse::<SchedulerKind>().expect("valid"), SchedulerKind::Median);
     assert_eq!("NONE".parse::<SchedulerKind>().expect("valid"), SchedulerKind::None);
 }
+
+fn trial_with(id: usize, val_loss: f64, train_loss: f64, status: &str) -> TrialSummary {
+    TrialSummary {
+        id,
+        val_loss,
+        val_accuracy: 0.5,
+        train_loss,
+        train_accuracy: 0.5,
+        epochs_run: 1,
+        time_ms: 1,
+        config: HashMap::new(),
+        status: status.to_string(),
+    }
+}
+
+/// Whatever the order of arrival: trials with a finite loss first, by loss; then the others.
+#[test]
+fn a_trial_with_a_non_finite_loss_sorts_last_and_never_wins() {
+    let trials = [
+        trial_with(0, f64::NAN, 1.0, "completed"),
+        trial_with(1, 2.0, 1.0, "completed"),
+        trial_with(2, f64::NEG_INFINITY, 1.0, "completed"),
+        trial_with(3, 1.0, 1.0, "completed"),
+        trial_with(4, 0.1, f64::NAN, "stopped_early"),
+        trial_with(5, 0.2, 1.0, "failed"),
+        trial_with(6, 1.5, 1.0, "pruned"),
+    ];
+    for shift in 0..trials.len() {
+        let mut tuner = ClassifyTuner::new(TuneConfig::default()).expect("valid");
+        for i in 0..trials.len() {
+            tuner.record_trial(trials[(i + shift) % trials.len()].clone());
+        }
+        let ids: Vec<usize> = tuner.leaderboard.iter().map(|t| t.id).collect();
+        assert_eq!(ids[..3], [3, 6, 1], "shift {shift}");
+        assert_eq!(tuner.best_trial().map(|t| t.id), Some(3));
+        let result = tuner.into_result(1);
+        assert_eq!(result.best_trial_id, 3);
+        assert_eq!(result.best_trial().map(|t| t.id), Some(3), "the id is no position");
+    }
+}
+
+#[test]
+fn no_trial_is_best_when_every_loss_is_non_finite() {
+    let mut tuner = ClassifyTuner::new(TuneConfig::default()).expect("valid");
+    tuner.record_trial(trial_with(0, f64::NAN, 1.0, "completed"));
+    tuner.record_trial(trial_with(1, f64::INFINITY, f64::INFINITY, "failed"));
+    assert!(tuner.best_trial().is_none());
+    assert!(tuner.into_result(1).best_trial().is_none());
+}
+
+/// JSON writes NaN and infinity as `null`; the leaderboard of such a run must stay readable.
+#[test]
+fn a_leaderboard_with_a_failed_trial_can_be_read_back() {
+    let mut tuner = ClassifyTuner::new(TuneConfig::default()).expect("valid");
+    tuner.record_trial(trial_with(0, f64::INFINITY, f64::NAN, "failed"));
+    tuner.record_trial(trial_with(1, 2.0, 1.0, "completed"));
+    let json = serde_json::to_string(&tuner.into_result(1)).expect("json");
+    let back: TuneResult = serde_json::from_str(&json).expect("readable");
+    assert_eq!(back.best_trial().map(|t| t.id), Some(1));
+    assert!(back.trials[1].val_loss.is_nan() && back.trials[1].train_loss.is_nan());
+}
+
+#[test]
+fn no_searcher_calls_a_non_finite_trial_the_best() {
+    for strategy in [TuneStrategy::Tpe, TuneStrategy::Grid, TuneStrategy::Random] {
+        let config = TuneConfig { strategy, ..TuneConfig::default() };
+        let mut searcher = ClassifyTuner::new(config).expect("valid").build_searcher();
+        for score in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+            let trial = searcher.suggest().expect("suggest");
+            searcher.record(trial, score, 1);
+        }
+        assert!(searcher.best().is_none(), "{strategy}: nothing finite yet");
+        for score in [3.0, 2.0, f64::NAN] {
+            let trial = searcher.suggest().expect("suggest");
+            searcher.record(trial, score, 1);
+        }
+        assert_eq!(searcher.best().map(|t| t.score), Some(2.0), "{strategy}");
+    }
+}
+
+/// A scheduler stops a trial with a non-finite loss, and such a loss in the history does not
+/// move the cutoff for the others.
+#[test]
+fn schedulers_stop_non_finite_trials_and_ignore_them_as_history() {
+    let mut asha = AshaScheduler::new(1, 3.0);
+    let mut median = MedianScheduler::new(1);
+    for (id, loss) in [f64::NAN, 1.0, f64::NEG_INFINITY, 2.0, f64::NAN, 3.0].iter().enumerate() {
+        for epoch in 0..2 {
+            asha.record_metric(id, epoch, *loss);
+            median.record_metric(id, epoch, *loss);
+        }
+    }
+    let schedulers: [&dyn TuneScheduler; 2] = [&asha, &median];
+    for s in schedulers {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(s.should_stop(9, 0, bad), "{bad} in the grace period");
+            assert!(s.should_stop(9, 1, bad), "{bad}");
+        }
+        assert!(!s.should_stop(9, 1, 2.0), "the cutoff over 1, 2, 3 is 2");
+        assert!(s.should_stop(9, 1, 2.5));
+    }
+}

@@ -5736,3 +5736,49 @@ fn falsify_closs_005_nan_loss_stops_training_and_reaches_the_monitor() {
     assert!(matches!(snapshot.status, crate::monitor::tui::TrainingStatus::Failed(_)));
     assert!(snapshot.loss.is_nan());
 }
+
+/// The coordinator stops at the first epoch whose loss is not finite, as `train` does.
+#[test]
+fn coordinator_stops_on_a_non_finite_validation_loss() {
+    use crate::finetune::worker_client::WorkerClient;
+    let free = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = free.local_addr().expect("addr");
+    drop(free);
+    let worker = std::thread::spawn(move || {
+        let connect = || WorkerClient::connect(DistributedConfig::worker(addr), 1, "cpu");
+        let client = (0..400)
+            .find_map(|_| {
+                let client = connect().ok();
+                if client.is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                client
+            })
+            .expect("connect");
+        let len = tiny_pipeline(2).num_trainable_parameters();
+        while let Ok(Some(shard)) = client.receive_shard() {
+            client.send_gradients(shard.step, vec![0.0; len], 0.5, 1, 1).expect("send");
+            if client.receive_averaged().is_err() {
+                break;
+            }
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("aprender_coord_nan_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = TrainingConfig {
+        epochs: 3,
+        checkpoint_dir: dir.clone(),
+        distributed: Some(DistributedConfig::coordinator(addr, 1)),
+        ..TrainingConfig::default()
+    };
+    let mut pipeline = tiny_pipeline(2);
+    pipeline.config.class_weights = Some(vec![f32::NAN; 2]);
+    let mut trainer = ClassifyTrainer::new(pipeline, make_corpus(8, 2), config).expect("valid");
+    let result = trainer.train();
+    worker.join().expect("worker");
+    assert_eq!(result.epoch_metrics.len(), 1, "no epoch after the broken one");
+    assert!(!result.epoch_metrics[0].val_loss.is_finite());
+    assert!(result.stopped_early);
+    assert!(!dir.join("best").exists(), "a broken epoch is never the best checkpoint");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -26,11 +26,17 @@ impl Trial {
         Self { id, config, score: f64::INFINITY, iterations: 0, status: TrialStatus::Pending }
     }
 
-    /// Mark trial as complete with score
+    /// Mark trial as complete with score. A score that is NaN or infinite is no result: the
+    /// trial has then failed, and its score is infinity.
     pub fn complete(&mut self, score: f64, iterations: usize) {
-        self.score = score;
         self.iterations = iterations;
-        self.status = TrialStatus::Completed;
+        if score.is_finite() {
+            self.score = score;
+            self.status = TrialStatus::Completed;
+        } else {
+            self.score = f64::INFINITY;
+            self.fail();
+        }
     }
 
     /// Mark trial as failed

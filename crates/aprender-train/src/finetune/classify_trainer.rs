@@ -625,6 +625,13 @@ impl ClassifyTrainer {
             }
 
             epoch_metrics_vec.push(metrics);
+
+            // As in `train`: a loss that is not finite ends the training.
+            if self.fail_monitor_on_non_finite(avg_loss, val_loss) {
+                eprintln!("[coordinator] Loss is not finite after epoch {}, stopping", epoch + 1);
+                stopped_early = true;
+                break;
+            }
         }
 
         server.shutdown_workers();

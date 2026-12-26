@@ -161,4 +161,27 @@ theorem bad_batch_is_skipped (opt : W → G → W) (g : W → S → Option G) (w
         simp
     rw [guardedStep, hb]; rfl
 
+-- Status: proved
+/-- The leaderboard of the tuner: the losses in order, with `⊤` for a trial that failed or diverged. The
+trials with a finite loss come first, the lowest one at the top; no failed trial stands before one of them. -/
+theorem failed_trials_sort_last {board : List (WithTop ℝ)} (h : board.Pairwise (· ≤ ·)) :
+    ∃ (finite : List ℝ) (failed : ℕ), finite.Pairwise (· ≤ ·) ∧
+      board = finite.map (fun x : ℝ => (x : WithTop ℝ)) ++ List.replicate failed ⊤ := by
+  induction board with
+  | nil => exact ⟨[], 0, List.Pairwise.nil, rfl⟩
+  | cons a rest ih =>
+    obtain ⟨ha, hr⟩ := List.pairwise_cons.1 h
+    obtain ⟨finite, failed, hf, rfl⟩ := ih hr
+    induction a using WithTop.recTopCoe with
+    | top =>
+      have hnil : finite = [] := by
+        cases finite with
+        | nil => rfl
+        | cons x xs => simpa using ha x (by simp)
+      subst hnil
+      exact ⟨[], failed + 1, List.Pairwise.nil, by simp [List.replicate_succ]⟩
+    | coe x =>
+      refine ⟨x :: finite, failed, List.pairwise_cons.2 ⟨fun y hy => ?_, hf⟩, by simp⟩
+      exact WithTop.coe_le_coe.1 (ha y (by simp [hy]))
+
 end ProvableContracts.Training.ClassificationLosses

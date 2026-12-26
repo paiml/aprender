@@ -19,7 +19,8 @@ pub trait TuneSearcher {
     /// Suggest the next trial configuration to evaluate.
     fn suggest(&mut self) -> crate::Result<Trial>;
 
-    /// Record a completed trial's score.
+    /// Record a completed trial's score. A score that is NaN or infinite marks the trial as
+    /// failed: it is never the best one, and TPE takes it as an example of what to avoid.
     fn record(&mut self, trial: Trial, score: f64, epochs: usize);
 
     /// Get the best trial so far (lowest score).
@@ -30,7 +31,8 @@ pub trait TuneSearcher {
 ///
 /// Wraps existing HyperbandScheduler logic for ASHA-style pruning.
 pub trait TuneScheduler {
-    /// Should this trial be stopped early?
+    /// Should this trial be stopped early? A pruning scheduler always stops one whose loss is
+    /// not finite.
     ///
     /// # Arguments
     /// * `trial_id` - Current trial index
@@ -112,7 +114,7 @@ impl TuneSearcher for GridSearcher {
         self.trials
             .iter()
             .filter(|t| t.status == TrialStatus::Completed)
-            .min_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))
+            .min_by(|a, b| a.score.total_cmp(&b.score))
     }
 }
 
@@ -152,7 +154,7 @@ impl TuneSearcher for RandomSearcher {
         self.trials
             .iter()
             .filter(|t| t.status == TrialStatus::Completed)
-            .min_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))
+            .min_by(|a, b| a.score.total_cmp(&b.score))
     }
 }
 
@@ -187,19 +189,26 @@ impl AshaScheduler {
 
 impl TuneScheduler for AshaScheduler {
     fn should_stop(&self, _trial_id: usize, epoch: usize, val_loss: f64) -> bool {
+        if !val_loss.is_finite() {
+            return true;
+        }
         if epoch < self.grace_period {
             return false;
         }
 
         // Collect all completed trials' val_loss at this epoch
-        let mut losses_at_epoch: Vec<f64> =
-            self.history.iter().filter_map(|h| h.get(epoch).copied()).collect();
+        let mut losses_at_epoch: Vec<f64> = self
+            .history
+            .iter()
+            .filter_map(|h| h.get(epoch).copied())
+            .filter(|l| l.is_finite())
+            .collect();
 
         if losses_at_epoch.is_empty() {
             return false;
         }
 
-        losses_at_epoch.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        losses_at_epoch.sort_by(f64::total_cmp);
 
         // Keep top 1/eta — prune if val_loss is above the cutoff
         let keep_fraction = 1.0 / self.reduction_factor;
@@ -237,18 +246,25 @@ impl MedianScheduler {
 
 impl TuneScheduler for MedianScheduler {
     fn should_stop(&self, _trial_id: usize, epoch: usize, val_loss: f64) -> bool {
+        if !val_loss.is_finite() {
+            return true;
+        }
         if epoch < self.n_warmup {
             return false;
         }
 
-        let mut losses: Vec<f64> =
-            self.history.iter().filter_map(|h| h.get(epoch).copied()).collect();
+        let mut losses: Vec<f64> = self
+            .history
+            .iter()
+            .filter_map(|h| h.get(epoch).copied())
+            .filter(|l| l.is_finite())
+            .collect();
 
         if losses.len() < 2 {
             return false;
         }
 
-        losses.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        losses.sort_by(f64::total_cmp);
         let median = losses[losses.len() / 2];
         val_loss > median
     }
