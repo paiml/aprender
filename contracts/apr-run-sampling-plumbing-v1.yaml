@@ -140,7 +140,7 @@ falsification_tests:
     test_harness: "cargo test -p apr-cli --test qwen4_chat_format"
     expected_output: "test result: ok"
     if_fails: "a sampling flag does not reach the qwen4exp decoder, or the greedy answer changed."
-  - id: FALSIFY-QWEN4-OPTIONS-8079
+  - id: FALSIFY-RUN-SAMPLING-008
     name: the_refused_option_is_that_of_the_lean_table
     prediction: "For the 26 rows of the table in the Lean file (Inference/RunOptions.lean), where they are proved for the model, refuse_unbuilt_options passes or refuses, and the first option it names is the one of the row."
     test_harness: "cargo test -p apr-cli --lib falsify_qwen4_options_8079_the_rows_of_the_lean_table"
