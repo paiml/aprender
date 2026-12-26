@@ -338,3 +338,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-compute/src/backends/q4k/tests_golden.rs::test_golden_vector_q4k_dispatch_vs_dequant
       evidence: FALSIFY-NEON-002 (contracts/trueno/neon-dequant-v1.yaml), cross-validates SIMD-dispatched Q4_K matmul against scalar dequantize_q4k_to_f32 across 16x1024 elements (rel_error < 0.05 || abs_error < 0.01; looser than 1e-5 elementwise dequant target)
+  - module: ProvableContracts/Theorems/GPU/PtxCodegenSafety.lean
+    model_of: trueno_gpu::launch_budget::validate_launch
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-gpu/src/launch_budget.rs::rejects_register_budget_overflow
+      evidence: FALSIFY-PTX-003 (contracts/trueno/ptx-codegen-safety-v1.yaml), verifies register budget overflow refusal in validate_launch chained with the full CPU and CUDA launch_budget suites
