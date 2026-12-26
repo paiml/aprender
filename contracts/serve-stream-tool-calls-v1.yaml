@@ -54,6 +54,7 @@ equations:
     postconditions:
     - calls ≠ [] ⟹ one delta.tool_calls chunk before the terminal chunk, finish_reason "tool_calls"
     - calls = [] ⟹ finish_reason is what from_generation returns (stop or length)
+    lean_theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.split_independence
   stream_nonstream_parity:
     formula: calls_stream(t) = calls_body(t[m..]) ∧ finish_stream(t) = finish_body(t[m..])
     domain: a generation t with a marker at m
@@ -65,6 +66,7 @@ equations:
     - the same request and the same generated text
     postconditions:
     - streamed calls, minus their index, equal the non-streaming message.tool_calls
+    lean_theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.stream_nonstream_parity
   stream_no_tools_passthrough:
     formula: tools = none ∨ tool_choice = "none" ⟹ sse(tokens) = sse_v0.70.2(tokens)
     domain: any token sequence through either SSE builder
@@ -76,37 +78,62 @@ equations:
     - the request declares no tools, or tool_choice is "none"
     postconditions:
     - the body is byte-identical to the v0.70.2 golden
+    lean_theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.no_tools_or_none_passthrough
 proof_obligations:
 - id: SSTC-INV-001
   type: invariant
   property: A parsed call never reaches delta.content
   formal: calls ≠ [] ⟹ ∀ c ∈ content, c ∩ t[m..] = ∅
   applies_to: stream_tool_call_split
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.parsed_call_never_in_content
+    module: ProvableContracts.Theorems.Inference.ServeStreamToolCalls
+    status: proved
 - id: SSTC-EQ-002
   type: equivalence
   property: Streamed calls and finish reason equal the non-streaming body's
   formal: calls_stream(t) = calls_body(t[m..]) ∧ finish_stream = finish_body
   applies_to: stream_nonstream_parity
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.stream_nonstream_parity
+    module: ProvableContracts.Theorems.Inference.ServeStreamToolCalls
+    status: proved
 - id: SSTC-INV-003
   type: invariant
   property: Split independence
   formal: ∀ partitions P, Q of t, detect(P).calls = detect(Q).calls
   applies_to: stream_tool_call_split
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.split_independence
+    module: ProvableContracts.Theorems.Inference.ServeStreamToolCalls
+    status: proved
 - id: SSTC-INV-004
   type: invariant
   property: No text is lost when no call parses
   formal: calls = [] ⟹ concat(content) = t
   applies_to: stream_tool_call_split
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.no_text_lost_without_calls
+    module: ProvableContracts.Theorems.Inference.ServeStreamToolCalls
+    status: proved
 - id: SSTC-BOUND-005
   type: bound
   property: The hold-back is bounded
   formal: held_len ≤ MAX_HELD_BYTES = max(|marker|) − 1 = 10
   applies_to: stream_tool_call_split
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.holdback_bounded
+    module: ProvableContracts.Theorems.Inference.ServeStreamToolCalls
+    status: proved
 - id: SSTC-EQ-006
   type: equivalence
   property: No tools or tool_choice none leaves the stream byte-identical to v0.70.2
   formal: tools = ∅ ∨ tool_choice = none ⟹ sse(tokens) ≡ golden_v0.70.2(tokens)
   applies_to: stream_no_tools_passthrough
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.ServeStreamToolCalls.no_tools_or_none_passthrough
+    module: ProvableContracts.Theorems.Inference.ServeStreamToolCalls
+    status: proved
 enforcement:
   call_not_content:
     description: A streamed tool call arrives as delta.tool_calls with finish_reason tool_calls, on both SSE builders

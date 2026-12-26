@@ -53,7 +53,7 @@ report_stats() {
     atomic_write "$beside_flag" 0
     echo "== output of the check so far (an earlier step failed)"; cat -- "$side_log" || true
   fi
-  [ -z "$brake_pid" ] || kill "$brake_pid" 2>/dev/null || true
+  [ -z "$brake_pid" ] || { kill -TERM "$brake_pid" 2>/dev/null || true; wait "$brake_pid" 2>/dev/null || true; }
   [ -z "$mem_pid" ] || { kill -TERM "$mem_pid" 2>/dev/null || true; wait "$mem_pid" 2>/dev/null || true; }
   [ "$nx_emitted" -ne 0 ] || emit_executed nextest_run not_measured
   [ "$integ_emitted" -ne 0 ] || emit_executed integration_tests not_measured
@@ -102,12 +102,28 @@ mark() {
   bash "$stats" mark "$1" "$marks_file"
 }
 run_phase() { local phase="$1"; shift; mark "${phase}_start"; run "$@"; mark "${phase}_end"; }
+# Cap test-binary compile+link parallelism to fit a 16 GiB container: in measured ALL runs
+# (51931950473, 51935993936), test_build peaked at 16.44-17.74 GiB anon under CARGO_BUILD_JOBS=8
+# while clippy (<=5.85 GiB), nextest_run (<=5.85 GiB) and integration_tests (<=3.89 GiB) stayed
+# well below 16 GiB. Honor PR_FAST_TEST_BUILD_JOBS (default 4, clamped <= CARGO_BUILD_JOBS).
+test_build_jobs="${PR_FAST_TEST_BUILD_JOBS:-4}"
+[[ "$test_build_jobs" =~ ^[1-9][0-9]{0,5}$ ]] || test_build_jobs=4
+if [[ "${CARGO_BUILD_JOBS:-}" =~ ^[1-9][0-9]{0,5}$ ]] && [ "$test_build_jobs" -gt "$CARGO_BUILD_JOBS" ]; then
+  test_build_jobs="$CARGO_BUILD_JOBS"
+fi
+run_phase_jobs() {
+  local phase="$1" jobs="$2"; shift 2
+  mark "${phase}_start"
+  echo "== cargo (CARGO_BUILD_JOBS=$jobs) $*"
+  CARGO_BUILD_JOBS="$jobs" cargo "$@" </dev/null
+  mark "${phase}_end"
+}
 # The check is front-end work, and clippy plus the test build leave most of the container's processors idle. It has its
 # own target dir (in one dir, cargo's build lock would line the two up again) and 4 jobs, so the build keeps the lead.
-# THE BRAKE: both must fit the container's 32 GB. In one real run of the old order the test build alone reached 17.6 GB
-# of anonymous memory and the check alone 9.1 GB. Past side_limit the check beside is stopped and runs again where the
-# caller reads it, alone. Without an anon figure to watch it only runs there.
-side_limit=22000000000
+# THE BRAKE: keep combined anon memory under a 16 GiB container budget (~6 GiB headroom). clippy + check_beside peaked
+# at 5.68-5.85 GiB, so 10 GB lets check_beside finish alongside clippy and stops it promptly if test_build pushes above.
+side_limit="${PR_FAST_SIDE_LIMIT:-10000000000}"
+[[ "$side_limit" =~ ^[1-9][0-9]{0,17}$ ]] || side_limit=10000000000
 side_dir="${CARGO_TARGET_DIR:-target}/pr-fast-check"
 anon_bytes() { awk '$1 == "anon" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$memstat" 2>/dev/null || true; }
 mem_sample_once() {
@@ -122,7 +138,7 @@ mem_sample_once() {
 mem_sampler() {
   local parent="$1" secs="${PR_FAST_MEM_SAMPLE_SECS:-1}"
   [[ "$secs" =~ ^[1-9][0-9]*$ ]] || secs=1
-  trap 'local jp; jp="$(jobs -p 2>/dev/null || true)"; [ -z "$jp" ] || kill $jp 2>/dev/null || true; exit 0' TERM INT
+  trap 'local jp; jp="$(jobs -p 2>/dev/null || true)"; [ -z "$jp" ] || { kill $jp 2>/dev/null || true; wait $jp 2>/dev/null || true; }; exit 0' TERM INT
   while kill -0 "$parent" 2>/dev/null; do
     mem_sample_once
     sleep "$secs" </dev/null >/dev/null 2>&1 &
@@ -138,14 +154,22 @@ start_mem_sampler() {
 }
 brake() { # $1 the check's process group. A kill that hits nothing (before setsid has run) is tried again.
   local used said=0
+  trap 'local jp; jp="$(jobs -p 2>/dev/null || true)"; [ -z "$jp" ] || { kill $jp 2>/dev/null || true; wait $jp 2>/dev/null || true; }; exit 0' TERM INT
   while kill -0 "$1" 2>/dev/null || kill -0 -- "-$1" 2>/dev/null; do
+    if [ "$said" -eq 0 ] && [ -r "/proc/$1/status" ] && awk '$1=="State:"{z=($2=="Z"); exit} END{exit !z}' "/proc/$1/status" 2>/dev/null; then
+      atomic_write "$beside_flag" 0
+      break
+    fi
     used="$(anon_bytes)"
     if [ "$said" -eq 0 ] && [ "${used:-0}" -gt "$side_limit" ]; then
       said=1; echo "brake: $used bytes of anonymous memory, the check beside is stopped"
+      atomic_write "$beside_flag" 0
     fi
     [ "$said" -eq 0 ] || kill -TERM -- "-$1" 2>/dev/null || true   # again each time, until the group is gone
-    sleep 2
+    sleep 1 </dev/null >/dev/null 2>&1 &
+    wait "$!" 2>/dev/null || true
   done
+  atomic_write "$beside_flag" 0
 }
 # Two cargo calls start in check_beside's callers. Where the pinned toolchain is missing both install it and collide (job
 # 160045497563), so one call installs it first, before any other cargo call.
@@ -168,7 +192,8 @@ check_read() { # the check's output and exit code; a second call does nothing
   [ "${#check_args[@]}" -gt 0 ] || return 0
   if [ -n "$side_pid" ]; then
     wait "$side_pid" || rc=$?
-    side_pid=""; kill "$brake_pid" 2>/dev/null || true
+    side_pid=""
+    if [ -n "$brake_pid" ]; then kill -TERM "$brake_pid" 2>/dev/null || true; wait "$brake_pid" 2>/dev/null || true; brake_pid=""; fi
     atomic_write "$beside_flag" 0
     echo "== output of the check"; cat -- "$side_log"
     [ "$rc" -ge 128 ] || { [ "$rc" -ne 0 ] && grep -qE 'sccache: Compile(r killed| terminated) by signal 9|\(signal: 9, SIGKILL' "$side_log"; } || alone=0   # brake, or the kernel (cargo, or a compiler of it): no verdict yet
@@ -261,7 +286,7 @@ case "$mode" in
     start_mem_sampler
     check_beside --workspace "${gpu[@]}" --all-targets --locked
     run_phase clippy clippy --workspace "${gpu[@]}" --lib --bins --locked -- -D warnings
-    run_phase test_build test --workspace "${gpu[@]}" --lib --bins --locked --no-run   # what nextest runs next, built meanwhile
+    run_phase_jobs test_build "$test_build_jobs" test --workspace "${gpu[@]}" --lib --bins --locked --no-run   # what nextest runs next, built meanwhile
     check_read
     run_nextest nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
     mark integration_tests_start; integ_rc=0
@@ -331,11 +356,11 @@ case "$mode" in
       # BUILD-PERF-002 (BP-36): nextest names the SAME package set and target flags as every other compile call
       # (aprender-compute included, no filter and no separate compute call). A different -p set is a different
       # feature unification, so nextest used to rebuild the test profile (measured, run 48496575166).
-      run_phase test_build test "${all[@]}" "${targets[@]}" --locked --no-run
+      run_phase_jobs test_build "$test_build_jobs" test "${all[@]}" "${targets[@]}" --locked --no-run
       run_nextest nextest run --profile ci "${all[@]}" "${targets[@]}" --locked --no-tests=pass
     fi
     check_read   # where the check stood in a partial plan: after the unit tests (ALL reads it before them)
-    run_phase integration_build test "${all[@]}" --tests --no-run --locked
+    CARGO_BUILD_JOBS="$test_build_jobs" run_phase integration_build test "${all[@]}" --tests --no-run --locked
     # The plan's list (targets WITHOUT required-features; `--test '*'` also matches gated targets, which cargo refuses
     # while their features are off). Per crate, ONE cargo call holds every listed target as --test <name>; a crate with
     # none gets a skip line, never a silent pass. A missing list is an error.
