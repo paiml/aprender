@@ -131,7 +131,7 @@ generate_lean() {
 }
 
 run_self_test() {
-  local good empty dup blank_q out_dir out_txt leaked
+  local good empty dup blank_q blank_err out_dir out_txt leaked
   _SELF_TEST_TMP="$(mktemp -d)"
   [ -n "$_SELF_TEST_TMP" ] && [ "$_SELF_TEST_TMP" != "/" ] || die "mktemp failed"
 
@@ -161,12 +161,13 @@ YAML
   dup="$_SELF_TEST_TMP/dup-v1.yaml"
   printf 'proof_obligations:\n- id: A-1\n- id: a_1\n' > "$dup"
   blank_q="$_SELF_TEST_TMP/blank-v1.yaml"
-  printf 'proof_obligations:\n- id: "   "\n' > "$blank_q"
+  printf 'proof_obligations:\n- id: VALID-1\n- id: "   "\n' > "$blank_q"
   out_dir="$_SELF_TEST_TMP/out"; mkdir -p "$out_dir"
 
   ! bash "$0" --contract "$_SELF_TEST_TMP/missing.yaml" --domain Demo --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: missing accepted"
   ! bash "$0" --contract "$empty" --domain Demo --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: empty accepted"
-  ! bash "$0" --contract "$blank_q" --domain Demo --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: blank quoted id accepted"
+  ! blank_err="$(bash "$0" --contract "$blank_q" --domain Demo --stem Foo --out-dir "$out_dir" 2>&1)" || die "self-test: blank quoted id accepted"
+  grep -qF 'blank quoted obligation id' <<< "$blank_err" || die "self-test: blank quoted id missing diagnostic: $blank_err"
   ! bash "$0" --contract "$good" --domain "../bad" --stem Foo --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: bad domain accepted"
   ! bash "$0" --contract "$good" --domain Demo --stem "bad/stem" --out-dir "$out_dir" >/dev/null 2>&1 || die "self-test: bad stem accepted"
   ! bash "$0" --contract "$good" --domain Demo --stem Foo --out-dir "" >/dev/null 2>&1 || die "self-test: empty --out-dir accepted"
