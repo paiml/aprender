@@ -29,17 +29,25 @@ impl SGD {
         let grad_cell = param.grad_cell();
         let grad = grad_cell.borrow();
         let Some(grad) = grad.as_ref() else { return };
-        // Arrays are always contiguous
-        let grad = grad.as_slice().expect("grad array is contiguous");
-        let param = param.data_mut().as_slice_mut().expect("param array is contiguous");
+        let param_data = param.data_mut();
 
-        // SIMD pays off from 16 elements up
-        match (grad.len() >= 16, self.momentum > 0.0) {
-            (true, true) => self.momentum_step_simd(i, grad, param),
-            // Simple SGD: param -= lr * grad (using SIMD axpy)
-            (true, false) => super::simd::simd_axpy(-self.lr, grad, param),
-            (false, true) => self.momentum_step_small(i, grad, param),
-            (false, false) => sub_scaled(param, grad, self.lr),
+        // SIMD pays off from 16 elements up when buffers are contiguous
+        if grad.len() >= 16 {
+            if let (Some(g), Some(p)) = (grad.as_slice(), param_data.as_slice_mut()) {
+                if self.momentum > 0.0 {
+                    self.momentum_step_simd(i, g, p);
+                } else {
+                    // Simple SGD: param -= lr * grad (using SIMD axpy)
+                    super::simd::simd_axpy(-self.lr, g, p);
+                }
+                return;
+            }
+        }
+
+        if self.momentum > 0.0 {
+            self.momentum_step_small(i, grad, param_data);
+        } else {
+            sub_scaled(param_data, grad, self.lr);
         }
     }
 
@@ -64,28 +72,40 @@ impl SGD {
         super::simd::simd_axpy(-self.lr, velocity, param);
     }
 
-    /// The same rule in plain loops, for tensors too small for SIMD.
-    fn momentum_step_small(&mut self, i: usize, grad: &[f32], param: &mut [f32]) {
+    /// The same rule in plain loops, for tensors too small for SIMD or non-contiguous.
+    fn momentum_step_small(&mut self, i: usize, grad: &Array1<f32>, param: &mut Array1<f32>) {
         if let Some(velocity) = &mut self.velocities[i] {
             assert_eq!(velocity.len(), grad.len(), "Velocity and gradient lengths must match");
-            for (v, &g) in velocity.iter_mut().zip(grad) {
-                *v = *v * self.momentum + g;
+            if let (Some(v_s), Some(g_s)) = (velocity.as_slice_mut(), grad.as_slice()) {
+                for (v, &g) in v_s.iter_mut().zip(g_s) {
+                    *v = *v * self.momentum + g;
+                }
+            } else {
+                for j in 0..grad.len() {
+                    velocity[j] = velocity[j] * self.momentum + grad[j];
+                }
             }
         } else {
             // The first step takes the gradient as it is, sign of zero included.
-            self.velocities[i] = Some(Array1::from(grad.to_vec()));
+            self.velocities[i] = Some(Array1::from_iter(grad.iter().copied()));
         }
 
         let velocity = self.velocities[i].as_ref().expect("velocity buffer initialized above");
-        sub_scaled(param, velocity.as_slice().expect("velocity array is contiguous"), self.lr);
+        sub_scaled(param, velocity, self.lr);
     }
 }
 
 /// `param -= x * lr`, element by element.
-fn sub_scaled(param: &mut [f32], x: &[f32], lr: f32) {
+fn sub_scaled(param: &mut Array1<f32>, x: &Array1<f32>, lr: f32) {
     assert_eq!(param.len(), x.len(), "Parameter and update lengths must match");
-    for (p, &x) in param.iter_mut().zip(x) {
-        *p -= x * lr;
+    if let (Some(p_s), Some(x_s)) = (param.as_slice_mut(), x.as_slice()) {
+        for (p, &xi) in p_s.iter_mut().zip(x_s) {
+            *p -= xi * lr;
+        }
+        return;
+    }
+    for i in 0..param.len() {
+        param[i] -= x[i] * lr;
     }
 }
 

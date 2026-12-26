@@ -58,43 +58,47 @@ impl AdamW {
         let grad_cell = param.grad_cell();
         let grad = grad_cell.borrow();
         let Some(grad) = grad.as_ref() else { return };
-        // Arrays are always contiguous
-        let grad = grad.as_slice().expect("grad array is contiguous");
-        let param = param.data_mut().as_slice_mut().expect("param array is contiguous");
 
-        // SIMD pays off from 16 elements up
-        if grad.len() < 16 {
-            // Decoupled weight decay:
-            // θ_t = (1 - lr * λ) * θ_{t-1} - lr_t * m_t / (√v_t + ε)
-            let step = SmallAdamStep {
-                beta1: self.beta1,
-                beta2: self.beta2,
-                lr_t,
-                epsilon: self.epsilon,
-                param_factor: 1.0 - self.lr * self.weight_decay,
-            };
-            step.apply(grad, &mut self.m[i], &mut self.v[i], param);
-            return;
+        // SIMD pays off from 16 elements up when buffers are contiguous
+        if grad.len() >= 16 {
+            if self.m[i].is_none() {
+                self.m[i] = Some(Array1::zeros(grad.len()));
+                self.v[i] = Some(Array1::zeros(grad.len()));
+            }
+            let m = self.m[i].as_mut().expect("momentum buffer initialized above");
+            let v = self.v[i].as_mut().expect("velocity buffer initialized above");
+            if let (Some(g), Some(m_s), Some(v_s), Some(p)) = (
+                grad.as_slice(),
+                m.as_slice_mut(),
+                v.as_slice_mut(),
+                param.data_mut().as_slice_mut(),
+            ) {
+                super::simd::simd_adamw_update(
+                    g,
+                    m_s,
+                    v_s,
+                    p,
+                    self.beta1,
+                    self.beta2,
+                    self.lr,
+                    lr_t,
+                    self.weight_decay,
+                    self.epsilon,
+                );
+                return;
+            }
         }
 
-        if self.m[i].is_none() {
-            self.m[i] = Some(Array1::zeros(grad.len()));
-            self.v[i] = Some(Array1::zeros(grad.len()));
-        }
-        let m = self.m[i].as_mut().expect("momentum buffer initialized above");
-        let v = self.v[i].as_mut().expect("velocity buffer initialized above");
-        super::simd::simd_adamw_update(
-            grad,
-            m.as_slice_mut().expect("momentum array is contiguous"),
-            v.as_slice_mut().expect("velocity array is contiguous"),
-            param,
-            self.beta1,
-            self.beta2,
-            self.lr,
+        // Decoupled weight decay:
+        // θ_t = (1 - lr * λ) * θ_{t-1} - lr_t * m_t / (√v_t + ε)
+        let step = SmallAdamStep {
+            beta1: self.beta1,
+            beta2: self.beta2,
             lr_t,
-            self.weight_decay,
-            self.epsilon,
-        );
+            epsilon: self.epsilon,
+            param_factor: 1.0 - self.lr * self.weight_decay,
+        };
+        step.apply(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
     }
 
     // ── Checkpoint state accessors (F-CKPT-004) ────────────────────────
