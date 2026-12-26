@@ -624,6 +624,22 @@
     {
       "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-004",
       "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    },
+    {
+      "what": "kv-cache-sizing-v1.yaml#KV-EQ-006",
+      "reason": "It compared a SIMD sizing routine with the scalar one, and there is no SIMD sizing code."
+    },
+    {
+      "what": "paged-attention-v1.yaml#PA-EQ-003",
+      "reason": "It compared attention through a block table with contiguous attention, and no attention code reads a block table."
+    },
+    {
+      "what": "paged-kv-cache-v1.yaml#PKV-EQ-002",
+      "reason": "It compared paged with contiguous attention output, and no attention code reads the pages."
+    },
+    {
+      "what": "paged-kv-cache-v1.yaml#PKV-INV-006",
+      "reason": "It asked for tables of fixed shape for graph capture. The tables are growing vectors, and there is no graph capture."
     }
   ]
 }
