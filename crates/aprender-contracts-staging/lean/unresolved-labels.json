@@ -1850,6 +1850,14 @@
       "label": "Theorems.Delta"
     },
     {
+      "contract": "gated-delta-net-v1",
+      "label": "Theorems.Output"
+    },
+    {
+      "contract": "gated-delta-net-v1",
+      "label": "Theorems.Read"
+    },
+    {
       "contract": "gbm-v1",
       "label": "Theorems.Gradient_Boost"
     },

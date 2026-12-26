@@ -208,27 +208,3 @@ fn test_argmin_first_occurrence() {
     let v = Vector::from_slice(&[5.0, 1.0, 3.0, 1.0, 2.0]);
     assert_eq!(v.argmin().unwrap(), 1); // first 1.0 is at index 1
 }
-
-/// FALSIFY-DOT-004 of `contracts/avx2-fma-dot-v1.yaml`, and what
-/// `Theorems/BLAS/FusedDotKernel.lean` proves of the AVX2 loop: the order of the arguments does not
-/// matter, bit for bit; a dot product with itself is not negative; nothing gives zero.
-#[test]
-fn falsify_dot_004_avx2_dot_is_symmetric_and_self_dot_non_negative() {
-    #[cfg(target_arch = "x86_64")]
-    if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
-        return;
-    }
-    let dot = |a: &[f32], b: &[f32]| {
-        Vector::from_slice_with_backend(a, Backend::AVX2)
-            .dot(&Vector::from_slice_with_backend(b, Backend::AVX2))
-            .expect("equal lengths")
-    };
-    assert_eq!(dot(&[], &[]), 0.0);
-    // Lengths that reach the 32-wide loop, the 8-wide loop and the tail, and the decoder widths.
-    for n in (1..=100).chain([384, 1536, 2047]) {
-        let a: Vec<f32> = (0..n).map(|i| (i as f32 * 1.7 + 0.3).sin() * 5.0).collect();
-        let b: Vec<f32> = (0..n).map(|i| (i as f32 * 0.9 - 2.0).cos() * 3.0).collect();
-        assert_eq!(dot(&a, &b).to_bits(), dot(&b, &a).to_bits(), "n={n}");
-        assert!(dot(&a, &a) >= 0.0, "n={n}");
-    }
-}

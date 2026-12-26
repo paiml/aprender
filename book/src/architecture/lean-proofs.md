@@ -878,23 +878,6 @@ float rounding is not covered, except where an entry says that the values may be
   `test_rmsnorm_simd_within_8_ulp_of_scalar_at_head_widths`. For heads small against √ε the RMS is not
   near 1.
 
-**`ProvableContracts.Theorems.MatMul.KernelLoops`** (`contracts/matmul-kernel-v1.yaml`)
-- Proved: the loops write rows × columns values, each the sum it should be; the product is associative
-  and distributes over sums; the error of the 8-bit dot product is bounded by the scales.
-- Code: `matmul_scalar` in `crates/aprender-contracts/src/kernels/matmul.rs`, and
-  `fused_q8_0_q8_0_dot_scalar` in `aprender-serve`.
-- Test: `test_matmul_non_square`.
-- Not proved: the AVX2 loop. It is **not** within 4 ULP of the scalar one when terms cancel;
-  `falsify_mm_003_avx2_within_4_ulp_of_scalar` tests what does hold and shows the exception.
-
-**`ProvableContracts.Theorems.BLAS.FusedDotKernel`** (`contracts/avx2-fma-dot-v1.yaml`)
-- Proved, with a rounding after every step: the order of the two arguments does not matter; a dot
-  product with itself is not negative; empty input gives zero.
-- Code: `Avx2Backend::dot` in `crates/aprender-compute/src/backends/avx2/ops/reductions.rs`.
-- Test: `falsify_dot_004_avx2_dot_is_symmetric_and_self_dot_non_negative`.
-- Not proved: infinities and NaN, and the distance to the scalar loop, which has the same exception as
-  above and is tested by `falsify_dot_001_avx2_within_4_ulp_of_the_terms`.
-
 **`ProvableContracts.Theorems.Transpose.BlockedKernel`** (`contracts/transpose-kernel-v1.yaml`)
 - Proved, for values of any type: the AVX2 transpose leaves the same buffer as the scalar one, and moves
   every element exactly once.
