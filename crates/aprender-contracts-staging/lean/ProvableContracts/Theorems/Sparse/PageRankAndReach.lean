@@ -167,7 +167,7 @@ noncomputable def exactAdded (r : Fin n → ℝ) (l : List (Fin n)) (j : Fin n) 
 
 variable {fl D out} {u : ℝ}
 
-theorem degree_pos (hn : 0 < n) (v : Fin n) :
+theorem positive_degree (hn : 0 < n) (v : Fin n) :
     (0 : ℝ) < if out v = [] then (n : ℝ) else (out v).length := by
   split_ifs with h
   · exact_mod_cast hn
@@ -176,7 +176,7 @@ theorem degree_pos (hn : 0 < n) (v : Fin n) :
 theorem share_near (h : RelRound u fl) (hD : 0 ≤ D) (hn : 0 < n) {r : Fin n → ℝ}
     (hr : ∀ i, 0 ≤ r i) (v : Fin n) :
     Near u 3 (share fl D out r v) (exactShare D out r v) := by
-  have hd := degree_pos (out := out) hn v
+  have hd := positive_degree (out := out) hn v
   have hx : 0 ≤ D * r v := mul_nonneg hD (hr v)
   exact Near.round h (div_nonneg hx hd.le)
     (Near.div h (k := 1) (l := 1) hx hd (Near.round h hx (Near.refl _))
@@ -184,7 +184,7 @@ theorem share_near (h : RelRound u fl) (hD : 0 ≤ D) (hn : 0 < n) {r : Fin n �
 
 theorem exactShare_nonneg (hD : 0 ≤ D) (hn : 0 < n) {r : Fin n → ℝ} (hr : ∀ i, 0 ≤ r i)
     (v : Fin n) : 0 ≤ exactShare D out r v :=
-  div_nonneg (mul_nonneg hD (hr v)) (degree_pos hn v).le
+  div_nonneg (mul_nonneg hD (hr v)) (positive_degree hn v).le
 
 /-- One addition of a share. -/
 theorem add_share (h : RelRound u fl) {k : ℕ} {a x s e : ℝ} (hx : 0 ≤ x) (he : 0 ≤ e)
@@ -267,7 +267,7 @@ theorem sum_exactAdded (hn : 0 < n) (r : Fin n → ℝ) :
   have hone : ∀ v, ∑ j, ((if out v = [] then 1 else (out v).count j : ℕ) : ℝ) *
       exactShare D out r v = D * r v := by
     intro v
-    have hd := degree_pos (out := out) hn v
+    have hd := positive_degree (out := out) hn v
     rw [← Finset.sum_mul, exactShare, ← mul_div_assoc, div_eq_iff hd.ne', mul_comm]
     congr 1
     split_ifs with hv

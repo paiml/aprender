@@ -2246,18 +2246,6 @@
       "label": "Theorems.Sampling_Temperature"
     },
     {
-      "contract": "int8-symmetric-quant-v1",
-      "label": "Theorems.Dequant_Dot"
-    },
-    {
-      "contract": "int8-symmetric-quant-v1",
-      "label": "Theorems.Per_Row_Scale"
-    },
-    {
-      "contract": "int8-symmetric-quant-v1",
-      "label": "Theorems.Quantize"
-    },
-    {
       "contract": "iterator-v1",
       "label": "Theorems.Iterator"
     },
@@ -2304,26 +2292,6 @@
     {
       "contract": "kv-cache-equivalence-v1",
       "label": "Theorems.Prefill_Incremental"
-    },
-    {
-      "contract": "kv-cache-sizing-v1",
-      "label": "Theorems.Bias_Absence"
-    },
-    {
-      "contract": "kv-cache-sizing-v1",
-      "label": "Theorems.Hybrid_Accounting"
-    },
-    {
-      "contract": "kv-cache-sizing-v1",
-      "label": "Theorems.Per_Token_Per_Layer"
-    },
-    {
-      "contract": "kv-cache-sizing-v1",
-      "label": "Theorems.Total_Kv_Memory"
-    },
-    {
-      "contract": "kv-cache-sizing-v1",
-      "label": "Theorems.Zero_Input_Identity"
     },
     {
       "contract": "layer-parity-v1",
@@ -2555,23 +2523,11 @@
     },
     {
       "contract": "metrics-classification-v1",
-      "label": "Theorems.Accuracy"
-    },
-    {
-      "contract": "metrics-classification-v1",
       "label": "Theorems.Confusion_Matrix"
     },
     {
       "contract": "metrics-classification-v1",
       "label": "Theorems.F1_Score"
-    },
-    {
-      "contract": "metrics-classification-v1",
-      "label": "Theorems.Precision"
-    },
-    {
-      "contract": "metrics-classification-v1",
-      "label": "Theorems.Recall"
     },
     {
       "contract": "metrics-clustering-v1",
@@ -2814,14 +2770,6 @@
       "label": "Theorems.Reproducible_Build"
     },
     {
-      "contract": "online-softmax-v1",
-      "label": "Theorems.Online_Normalizer"
-    },
-    {
-      "contract": "online-softmax-v1",
-      "label": "Theorems.Standard_Softmax"
-    },
-    {
       "contract": "optimization-v1",
       "label": "Theorems.Cg_Minimize"
     },
@@ -2846,48 +2794,12 @@
       "label": "Theorems.Run_Tracking"
     },
     {
-      "contract": "paged-attention-v1",
-      "label": "Theorems.Block_Allocation"
-    },
-    {
-      "contract": "paged-attention-v1",
-      "label": "Theorems.Block_Table_Lookup"
-    },
-    {
-      "contract": "paged-attention-v1",
-      "label": "Theorems.Copy_On_Write"
-    },
-    {
-      "contract": "paged-kv-cache-v1",
-      "label": "Theorems.Block_Allocation"
-    },
-    {
-      "contract": "paged-kv-cache-v1",
-      "label": "Theorems.Block_Table_Invariant"
-    },
-    {
       "contract": "paged-kv-cache-v1",
       "label": "Theorems.Fragmentation_Free"
     },
     {
       "contract": "paged-kv-cache-v1",
-      "label": "Theorems.Graph_Compatibility"
-    },
-    {
-      "contract": "paged-kv-cache-v1",
       "label": "Theorems.Paged_Contiguous_Equivalence"
-    },
-    {
-      "contract": "paged-kv-cache-v1",
-      "label": "Theorems.Slot_Mapping"
-    },
-    {
-      "contract": "pagerank-kernel-v1",
-      "label": "Theorems.BFS_Shortest_Path"
-    },
-    {
-      "contract": "pagerank-kernel-v1",
-      "label": "Theorems.PageRank_Stochastic"
     },
     {
       "contract": "pagerank-kernel-v1",
@@ -3136,14 +3048,6 @@
     {
       "contract": "q3k-dequant-v1",
       "label": "Theorems.Q3K_Dequant_Formula"
-    },
-    {
-      "contract": "q4k-interleaved-scale-min-v1",
-      "label": "Theorems.Q4K_GetScaleMinK4"
-    },
-    {
-      "contract": "q4k-interleaved-scale-min-v1",
-      "label": "Theorems.Q4K_Interleaved_Dot_Parity"
     },
     {
       "contract": "q4k-q6k-superblock-v1",
@@ -3594,30 +3498,6 @@
       "label": "Theorems.Throughput_Bound"
     },
     {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Base_Frequency"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Linear_Interpolation"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Ntk_Scaled_Base"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Rotation_Matrix"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Yarn_Mixed_Frequency"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Yarn_Ramp"
-    },
-    {
       "contract": "safetensors-cpu-dispatch-v1",
       "label": "Theorems.Format_Parity"
     },
@@ -3842,26 +3722,6 @@
       "label": "Theorems.Step_Monotonicity"
     },
     {
-      "contract": "sliding-window-attention-v1",
-      "label": "Theorems.Attention_Sparsity"
-    },
-    {
-      "contract": "sliding-window-attention-v1",
-      "label": "Theorems.Causal_Window_Mask"
-    },
-    {
-      "contract": "sliding-window-attention-v1",
-      "label": "Theorems.Effective_Context"
-    },
-    {
-      "contract": "sliding-window-attention-v1",
-      "label": "Theorems.Multi_Layer_Receptive_Field"
-    },
-    {
-      "contract": "sliding-window-attention-v1",
-      "label": "Theorems.Window_Mask"
-    },
-    {
       "contract": "sovereign-tensor-v1",
       "label": "Theorems.Dot_Product"
     },
@@ -4032,14 +3892,6 @@
     {
       "contract": "tensor-layout-v1",
       "label": "Theorems.ValidatedTensorConstruction"
-    },
-    {
-      "contract": "tensor-names-v1",
-      "label": "Theorems.Architecture_Normalization"
-    },
-    {
-      "contract": "tensor-names-v1",
-      "label": "Theorems.Name_Resolution"
     },
     {
       "contract": "tensor-shape-flow-v1",
@@ -4424,14 +4276,6 @@
     {
       "contract": "work-dbc-v1",
       "label": "Theorems.WorkLifecycle"
-    },
-    {
-      "contract": "yarn-rope-original-base-v1",
-      "label": "Theorems.Yarn_Extrap_Original_Base"
-    },
-    {
-      "contract": "yarn-rope-original-base-v1",
-      "label": "Theorems.Yarn_Interp_Base_Over_Scale"
     }
   ]
 }

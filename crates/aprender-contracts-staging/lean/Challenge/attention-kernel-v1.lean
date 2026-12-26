@@ -1,6 +1,7 @@
 import ProvableContracts.Theorems.Attention.ScaledDotProduct
 import ProvableContracts.Theorems.Attention.ScaledScoreGuarantees
 import ProvableContracts.Theorems.Attention.Scaling
+import ProvableContracts.Theorems.Attention.SlidingWindowMasks
 import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
 import ProvableContracts.Theorems.RMSNorm.QkHeadNorm
 import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
@@ -113,6 +114,62 @@ open Finset MeasureTheory ProbabilityTheory
 open ProvableContracts ProvableContracts.Softmax ProvableContracts.AttentionScaling
 theorem _root_.PvlChallenge.ProvableContracts.Attention.ScaledScoreGuarantees.weighted_score_bound {n : ℕ} (x y γq γk : RVec (n + 1)) {ε A B : ℝ} (hε : 0 < ε) (hq : ∀ i, |γq i| ≤ A) (hk : ∀ i, |γk i| ≤ B) : |dot (RMSNorm.rmsnorm x γq ε) (RMSNorm.rmsnorm y γk ε) / Real.sqrt (n + 1 : ℝ)| ≤ A * B * Real.sqrt (n + 1 : ℝ) := sorry
 end ProvableContracts.Attention.ScaledScoreGuarantees
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.causal_never_looks_ahead (n W i j : ℕ) (h : i < j) : ¬Sees (causalWindow n W i) j := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.context_grows_with_position (n W : ℕ) : Monotone (fun i => effectiveContext W i n) ∧ (∀ i, effectiveContext W i n = min (min (i + 1) n) W) ∧ ∀ i, effectiveContext W i n = seen n (causalWindow n W i) := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.keys_seen_by_a_query (n W i : ℕ) (hi : i < n) : seen n (causalWindow n W i) = min (i + 1) W ∧ seen n (causalWindow n W i) ≤ W ∧ seen n (symmetricWindow n W i) ≤ 2 * (W / 2) + 1 ∧ seen n (symmetricWindow n W i) ≤ W + 1 ∧ seen 3 (symmetricWindow 3 2 1) = 3 := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.masks_and_diagonal (n W : ℕ) (hW : 0 < W) (i j : ℕ) (hi : i < n) (hj : j < n) : (Sees (causalWindow n W i) j ↔ j ≤ i ∧ i - j < W) ∧ (Sees (symmetricWindow n W i) j ↔ i - j ≤ W / 2 ∧ j - i ≤ W / 2) ∧ (Sees (symmetricWindow n W i) j ↔ Sees (symmetricWindow n W j) i) ∧ Sees (causalWindow n W i) i ∧ Sees (symmetricWindow n W i) i := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.receptive_field_of_layers (W : ℕ) (hW : 0 < W) : (∀ n L i j, i < n → (Reaches n W L i j ↔ j ≤ i ∧ i - j < receptive W L)) ∧ (2 ≤ W → StrictMono (receptive W)) ∧ (∀ L, receptive 1 L = 1) ∧ receptive W 1 = W := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.seen_eq (n : ℕ) (w : ℕ × ℕ) (h : w.2 ≤ n) : seen n w = w.2 - w.1 := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.sparsity_of_wide_windows (n W : ℕ) (hn : 0 < n) : (n ≤ W → sparsity n (causalWindow n W) = ((n : ℚ) - 1) / (2 * n)) ∧ (sparsity n (symmetricWindow n W) = 0 ↔ n ≤ W / 2 + 1) := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.window_weights_sum_to_one (n W : ℕ) (hW : 0 < W) (i : ℕ) (hi : i < n) (s : ℕ → ℝ) (m : ℝ) : ∀ w ∈ ({causalWindow n W i, symmetricWindow n W i} : Set (ℕ × ℕ)), ∑ j ∈ range n, weight w s m j = 1 ∧ ∀ j, 0 < weight w s m j ↔ Sees w j := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
 end
 
 section

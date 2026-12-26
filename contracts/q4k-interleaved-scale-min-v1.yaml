@@ -45,7 +45,7 @@ equations:
     - 'j == 0 -> (q[0] & 63, q[4] & 63); the ONLY sub-block the prior bespoke decoder also got right'
     - 'the decode reads only q[0..12]; never out of bounds'
     - 'returned scale, min are both in [0, 63] for any input bytes'
-    lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.decode_is_scale_min_k4
+    lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.scale_min_k4_is_the_decode
 
   interleaved_dot_decode_parity:
     formula: |
@@ -81,9 +81,9 @@ proof_obligations:
 - id: QISM-INV-002
   type: invariant
   property: 'scale/min decode is ggml get_scale_min_k4 exactly: the pair of sub-block j is where the equation get_scale_min_k4 puts it, it undoes the packing of the encoder for all 6-bit values, it is at most 63, it reads bytes 0..11 only, and the 12 bytes [0xAD,0x72,0xC3,0x1E,0xB5,0x49,0xE6,0x3C,0x96,0x6B,0x2D,0xD4] give (45,53),(50,9),(3,38),(30,60),(38,41),(27,22),(61,50),(4,13)'
-  lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.decode_is_scale_min_k4
+  lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.scale_min_k4_is_the_decode
   lean:
-    theorem: Quantization.InterleavedQ4kDot.decode_is_scale_min_k4
+    theorem: Quantization.InterleavedQ4kDot.scale_min_k4_is_the_decode
     module: ProvableContracts.Theorems.Quantization.InterleavedQ4kDot
     status: proved
     notes: >-

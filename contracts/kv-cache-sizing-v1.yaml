@@ -44,7 +44,7 @@ equations:
     - kv_layers <= total_layers
     preconditions:
     - capacity > 0
-    lean_theorem: ProvableContracts.Serving.KvCacheBytes.attention_layers_counted
+    lean_theorem: ProvableContracts.Serving.KvCacheBytes.layers_with_attention_counted
   bias_absence:
     formula: has_bias=false => count(bias_tensors) == 0
     domain: Model configuration
@@ -89,9 +89,9 @@ proof_obligations:
   property: 'Hybrid KV layers bounded'
   applies_to: all
   formal: kv_layers <= total_layers
-  lean_theorem: ProvableContracts.Serving.KvCacheBytes.attention_layers_counted
+  lean_theorem: ProvableContracts.Serving.KvCacheBytes.layers_with_attention_counted
   lean:
-    theorem: Serving.KvCacheBytes.attention_layers_counted
+    theorem: Serving.KvCacheBytes.layers_with_attention_counted
     module: ProvableContracts.Theorems.Serving.KvCacheBytes
     status: proved
     notes: >-

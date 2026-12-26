@@ -93,7 +93,7 @@ def attentionLayers (layers interval : ℕ) : ℕ :=
 /-- **At most all layers hold a cache.** A hybrid model of `L` layers with an attention layer at the end
 of each group of `interval` has `L / interval` of them. The two are equal exactly when every layer is
 one (`interval = 1`), or when there are none at all. -/
-theorem attention_layers_counted (layers interval : ℕ) (hi : 0 < interval) :
+theorem layers_with_attention_counted (layers interval : ℕ) (hi : 0 < interval) :
     attentionLayers layers interval = layers / interval ∧
       attentionLayers layers interval ≤ layers ∧
       (attentionLayers layers interval = layers ↔ interval = 1 ∨ layers = 0) := by

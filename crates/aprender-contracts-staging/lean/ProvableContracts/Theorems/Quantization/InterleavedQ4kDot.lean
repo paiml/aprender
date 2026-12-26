@@ -55,7 +55,7 @@ theorem byte_range : ∀ x < 256, ∀ y < 4, ((x &&& 0x0F) ||| (y <<< 4)) ≤ 63
 /-- **The decoder of ggml.** The scale and minimum of sub-block `j` are where `get_scale_min_k4`
 puts them; they undo the packing of the quantizer for all 6-bit values; they are at most 63; only
 bytes 0 to 11 are read; and on the twelve bytes of the contract they are the eight known pairs. -/
-theorem decode_is_scale_min_k4 :
+theorem scale_min_k4_is_the_decode :
     (∀ q j, j < 4 → scaleMin q j = (q j &&& 63, q (j + 4) &&& 63)) ∧
     (∀ q j, 4 ≤ j → scaleMin q j = ((q (j + 4) &&& 0x0F) ||| ((q (j - 4) >>> 6) <<< 4),
       (q (j + 4) >>> 4) ||| ((q j >>> 6) <<< 4))) ∧
