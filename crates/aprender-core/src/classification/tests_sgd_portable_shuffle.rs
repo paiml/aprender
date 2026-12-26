@@ -17,6 +17,7 @@
 //! the 64-bit release-mode partner sequence that the fix preserves bit-for-bit.
 
 use super::{shuffle_partner, FitMode, LogisticRegression};
+use crate::metrics::agreement::matthews_corrcoef;
 use crate::primitives::Matrix;
 
 /// Linearly separable 2-D problem with enough rows that the Fisher-Yates loop
@@ -154,4 +155,61 @@ fn test_minibatch_equals_batch() {
     // The comparison can fail: a smaller batch gives another model.
     let half = bits(LogisticRegression::new().with_fit_mode(FitMode::MiniBatch(10)));
     assert_ne!(half, batch, "MiniBatch(10) on 20 samples");
+}
+
+/// Stop rule (`apr-stochastic-lr-v1.yaml`, ASL-INV-006): the intercept counts. With all features zero
+/// every coefficient gradient is zero, and only the intercept can learn: three of four samples are
+/// positive, so it must go to `ln 3`. The SGD modes stopped after one epoch.
+#[test]
+fn falsify_sgd_005_intercept_is_trained_before_the_stop() {
+    let x = Matrix::from_vec(8, 1, vec![0.0; 8]).expect("8x1 matrix");
+    let y = [1, 1, 1, 0, 1, 1, 1, 0];
+    let fit = |mode| {
+        let mut model = LogisticRegression::new()
+            .with_fit_mode(mode)
+            .with_max_iter(5000);
+        model.fit(&x, &y).expect("fit must succeed");
+        model.intercept()
+    };
+    let expected = 3.0_f32.ln();
+    for mode in [
+        FitMode::Batch,
+        FitMode::Stochastic,
+        FitMode::MiniBatch(1),
+        FitMode::MiniBatch(3),
+    ] {
+        let intercept = fit(mode.clone());
+        assert!(
+            (intercept - expected).abs() < 0.05,
+            "{mode:?}: intercept {intercept}, expected {expected}"
+        );
+    }
+}
+
+/// FALSIFY-SGD-002: 190 negative and 10 positive samples that overlap a little. After the same number
+/// of epochs the stochastic mode finds the rare class (MCC above 0.3) and the full batch does not.
+#[test]
+fn test_stochastic_imbalanced() {
+    let (n, rare) = (200, 10);
+    let mut values = Vec::new();
+    let mut y = Vec::new();
+    for i in 0..n {
+        let positive = i % (n / rare) == 0;
+        // Between -1 and 1, spread evenly by the golden ratio.
+        let noise = |k: usize| ((i * 2 + k) as f32 * 0.618_034).fract() * 2.0 - 1.0;
+        let center = if positive { 1.5 } else { 0.0 };
+        values.extend([center + noise(0), center + noise(1)]);
+        y.push(usize::from(positive));
+    }
+    let x = Matrix::from_vec(n, 2, values).expect("200x2 matrix");
+    let mcc = |mode| {
+        let mut model = LogisticRegression::new()
+            .with_fit_mode(mode)
+            .with_max_iter(50);
+        model.fit(&x, &y).expect("fit must succeed");
+        matthews_corrcoef(&model.predict(&x), &y)
+    };
+    let (stochastic, batch) = (mcc(FitMode::Stochastic), mcc(FitMode::Batch));
+    assert!(stochastic > 0.3, "stochastic MCC {stochastic}");
+    assert!(stochastic > batch, "stochastic {stochastic}, batch {batch}");
 }

@@ -319,6 +319,30 @@ fn test_reduce_on_plateau_step_without_metric() {
     assert_eq!(scheduler.last_epoch(), 2);
 }
 
+/// FT-PLATEAU-PATIENCE-004: a `step` without a metric changes no rate, before the first metric or
+/// between two. One such call first made the scheduler keep the rate zero, so it never lowered any.
+#[test]
+fn test_reduce_on_plateau_plain_steps_change_no_rate() {
+    let run = |calls: &[Option<f32>]| {
+        let mut optimizer = MockOptimizer::new(0.1);
+        let mut scheduler = ReduceLROnPlateau::new(PlateauMode::Min, 0.5, 1);
+        for call in calls {
+            match call {
+                Some(metric) => scheduler.step_with_metric(&mut optimizer, *metric),
+                None => scheduler.step(&mut optimizer),
+            }
+        }
+        (optimizer.lr(), scheduler.get_lr())
+    };
+    let metrics = [Some(1.0); 3];
+    assert_eq!(run(&metrics), (0.05, 0.05));
+    assert_eq!(run(&[None, metrics[0], metrics[1], metrics[2]]), (0.05, 0.05));
+    assert_eq!(
+        run(&[None, None, metrics[0], None, metrics[1], None, metrics[2], None]),
+        (0.05, 0.05)
+    );
+}
+
 #[test]
 fn test_reduce_on_plateau_min_lr_clamp() {
     let mut optimizer = MockOptimizer::new(0.001);

@@ -72,8 +72,7 @@ falsification_tests:
 - id: FALSIFY-SGD-002
   rule: stochastic mode improves imbalanced classification
   prediction: "MCC > 0.3 on imbalanced dataset with stochastic mode"
-  test: |
-    cargo test -p aprender-core --lib -- test_stochastic_imbalanced 2>&1 | grep "ok"
+  test: cargo test -p aprender-core --lib test_stochastic_imbalanced
   if_fails: "stochastic mode does not improve imbalanced classification"
 
 - id: FALSIFY-SGD-003
@@ -97,6 +96,12 @@ falsification_tests:
     The MMIX LCG constants are back in a usize expression: 4 "literal out of
     range for usize" errors on wasm32-unknown-unknown, and "attempt to multiply
     with overflow" from epoch 3 / index 13 in any debug build on 64-bit.
+
+- id: FALSIFY-SGD-005
+  rule: the intercept is trained before an early stop
+  prediction: "with all features zero and three of four labels positive, every mode reaches the intercept ln 3"
+  test: cargo test -p aprender-core --lib falsify_sgd_005_intercept_is_trained_before_the_stop
+  if_fails: "the stop rule of an SGD mode leaves the gradient of the intercept out again"
 
 proof_obligations:
 - id: ASL-INV-001
@@ -157,9 +162,22 @@ proof_obligations:
       For usize of 32 and of 64 bits: the same partner and the same order, and the cast back loses
       nothing. Assumes: i + 1 fits in u64, as above; i + 1 is the one plain addition. That the crate
       compiles for wasm32 is checked by scripts/check_wasm32_core_builds.sh.
+- id: ASL-INV-006
+  type: invariant
+  property: "an SGD mode stops early only after an epoch in which every gradient, that of the intercept included, was below the tolerance"
+  formal: "epochs < max_iter => in the last epoch every update has |intercept gradient| < tol and |coefficient gradient j| < tol for all j"
+  lean_theorem: ProvableContracts.Training.SgdFitModes.early_stop_needs_small_intercept
+  lean:
+    theorem: Training.SgdFitModes.early_stop_needs_small_intercept
+    module: ProvableContracts.Theorems.Training.SgdFitModes
+    status: proved
+    notes: >-
+      Assumes: a largest value below a bound has both arguments below it, which f32::max breaks only
+      for NaN. For both SGD modes, any batch size and any number type. The gradient of a coefficient
+      includes its L2 term.
 
 verification_summary:
-  total_obligations: 5
-  proven: 5
-  tested: 2
+  total_obligations: 6
+  proven: 6
+  tested: 3
   status: proved

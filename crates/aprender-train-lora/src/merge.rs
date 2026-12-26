@@ -45,89 +45,35 @@ impl MergeEngine {
         alpha: f32,
         rank: u32,
     ) -> Vec<f32> {
-        let scale_factor = self.scale * alpha / rank as f32;
-        let r = rank as usize;
-
-        // Infer matrix dimensions from flat arrays and rank (PEFT layout).
-        // A: [r, d_in] stored row-major → lora_a.len() = r * d_in
-        // B: [d_out, r] stored row-major → lora_b.len() = d_out * r
-        let d_in = lora_a.len() / r;
-        let d_out = lora_b.len() / r;
-
-        // W_base is [d_out, d_in] stored row-major (standard weight layout).
-        // W_merged = W_base + scale * (B @ A)
-        // where B is [d_out, r] and A is [r, d_in]
-        // Result: [d_out, d_in] — same shape as W_base
         let mut result = base_weights.to_vec();
-
-        if d_out * d_in != base_weights.len() {
-            // Defensive re-derivation of dims (same PEFT layout: A:[r,d_in], B:[d_out,r]).
-            let d_in_alt = lora_a.len() / r;
-            let d_out_alt = lora_b.len() / r;
-            if d_out_alt * d_in_alt == base_weights.len() {
-                // ΔW = B[d_out, r] @ A[r, d_in] = [d_out, d_in]
-                for row in 0..d_out_alt {
-                    for col in 0..d_in_alt {
-                        let mut sum = 0.0f32;
-                        for k in 0..r {
-                            sum += lora_b[row * r + k] * lora_a[k * d_in_alt + col];
-                        }
-                        result[row * d_in_alt + col] += scale_factor * sum;
-                    }
-                }
-                return result;
-            }
-            // Fall through — dimensions incompatible, return base unchanged
-            eprintln!(
-                "[WARN] LoRA merge dimension mismatch: base={}, A={}x{}, B={}x{}",
-                base_weights.len(),
-                d_in,
-                r,
-                r,
-                d_out
-            );
-            return result;
-        }
-
-        // PEFT layout: A is [r, d_in], B is [d_out, r].
-        // ΔW = B @ A = [d_out, r] @ [r, d_in] = [d_out, d_in] ✓
-        // W_merged = W_base + scale · ΔW (same indexing as QLoRALayer::merge_to_f32).
-        for row in 0..d_out {
-            for col in 0..d_in {
-                let mut sum = 0.0f32;
-                for k in 0..r {
-                    // B[row, k] = lora_b[row * r + k]
-                    // A[k, col] = lora_a[k * d_in + col]
-                    sum += lora_b[row * r + k] * lora_a[k * d_in + col];
-                }
-                result[row * d_in + col] += scale_factor * sum;
-            }
-        }
-
+        add_delta(
+            &mut result,
+            lora_a,
+            lora_b,
+            self.scale * alpha / rank as f32,
+            rank as usize,
+        );
         result
     }
 
-    /// Merge multiple adapters with different scales.
+    /// Merge several adapters, each with its own rank, alpha and scale.
+    ///
+    /// W_merged = W_base + Σ over the adapters of (engine scale * adapter scale * alpha / rank) * (B @ A)
+    ///
+    /// The layout is that of [`MergeEngine::merge`], and the result is that of merging the adapters
+    /// one after the other. An adapter whose shape does not fit the base weights is left out, with a
+    /// warning. Contract: `contracts/lora-merge-multiple-v1.yaml`.
     pub fn merge_multiple(&self, base_weights: &[f32], adapters: &[AdapterWeights]) -> Vec<f32> {
         let mut result = base_weights.to_vec();
-
         for adapter in adapters {
-            let scale_factor = adapter.scale * adapter.alpha / adapter.rank as f32;
-            for (i, w) in result.iter_mut().enumerate() {
-                let a_val = adapter
-                    .lora_a
-                    .get(i % adapter.lora_a.len())
-                    .copied()
-                    .unwrap_or(0.0);
-                let b_val = adapter
-                    .lora_b
-                    .get(i % adapter.lora_b.len())
-                    .copied()
-                    .unwrap_or(0.0);
-                *w += scale_factor * a_val * b_val;
-            }
+            add_delta(
+                &mut result,
+                &adapter.lora_a,
+                &adapter.lora_b,
+                self.scale * adapter.scale * adapter.alpha / adapter.rank as f32,
+                adapter.rank as usize,
+            );
         }
-
         result
     }
 
@@ -159,6 +105,30 @@ impl MergeEngine {
                 output_path.display()
             ),
         })
+    }
+}
+
+/// Add `scale * (B @ A)` to `weights`, all row-major: A is [r, d_in], B is [d_out, r] and the weights
+/// are [d_out, d_in]. The same indexing as `QLoRALayer::merge_to_f32`. If the shapes do not fit, warn
+/// and leave the weights as they are.
+fn add_delta(weights: &mut [f32], lora_a: &[f32], lora_b: &[f32], scale: f32, r: usize) {
+    let d_in = lora_a.len() / r;
+    let d_out = lora_b.len() / r;
+    if d_out * d_in != weights.len() {
+        eprintln!(
+            "[WARN] LoRA merge dimension mismatch: base={}, A={r}x{d_in}, B={d_out}x{r}",
+            weights.len(),
+        );
+        return;
+    }
+    for row in 0..d_out {
+        for col in 0..d_in {
+            let mut sum = 0.0f32;
+            for k in 0..r {
+                sum += lora_b[row * r + k] * lora_a[k * d_in + col];
+            }
+            weights[row * d_in + col] += scale * sum;
+        }
     }
 }
 
@@ -310,14 +280,122 @@ mod tests {
         let base = vec![1.0, 2.0, 3.0, 4.0];
 
         let adapters = vec![
-            AdapterWeights::new(vec![0.1, 0.1], vec![0.5, 0.5], 16.0, 64),
-            AdapterWeights::new(vec![0.2, 0.2], vec![0.3, 0.3], 8.0, 32).with_scale(0.5),
+            AdapterWeights::new(vec![0.1, 0.1], vec![0.5, 0.5], 16.0, 1),
+            AdapterWeights::new(vec![0.2, 0.2], vec![0.3, 0.3], 8.0, 1).with_scale(0.5),
         ];
 
         let merged = engine.merge_multiple(&base, &adapters);
 
         // Result should differ from base
         assert!(merged.iter().zip(&base).any(|(m, b)| (m - b).abs() > 1e-6));
+    }
+
+    /// FALSIFY-LMM-001 (`lora-merge-multiple-v1.yaml`): two adapters of different rank, worked out
+    /// by hand. `d_in` is 3 and `d_out` is 2, so a transposed or element-wise product shows.
+    #[test]
+    fn falsify_lmm_001_merge_multiple_adds_matrix_products() {
+        let base = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+        // B A = [3, 4]^T [1, 0, 2] = [3, 0, 6, 4, 0, 8], times 0.5 * 2 / 1 = 1.
+        let first =
+            AdapterWeights::new(vec![1.0, 0.0, 2.0], vec![3.0, 4.0], 2.0, 1).with_scale(0.5);
+        // B is the identity, so B A = A = [1, 2, 3, 4, 5, 6], times 4 / 2 = 2.
+        let second = AdapterWeights::new(
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            vec![1.0, 0.0, 0.0, 1.0],
+            4.0,
+            2,
+        );
+        let engine = MergeEngine::new();
+        assert_eq!(
+            engine.merge_multiple(&base, &[first.clone(), second.clone()]),
+            [15.0, 24.0, 42.0, 52.0, 60.0, 80.0]
+        );
+        // The scale of the engine counts too, as in `merge`.
+        assert_eq!(
+            engine
+                .with_scale(2.0)
+                .merge_multiple(&base, &[first, second]),
+            [20.0, 28.0, 54.0, 64.0, 70.0, 100.0]
+        );
+    }
+
+    /// FALSIFY-LMM-002: merging a list is merging its adapters one after the other, bit for bit.
+    #[test]
+    fn falsify_lmm_002_merge_multiple_is_repeated_merge() {
+        let value = |i: usize| ((i * 37 + 11) % 101) as f32 / 50.0 - 1.0;
+        for (d_out, d_in) in [(1, 1), (2, 3), (3, 2), (5, 7), (8, 8)] {
+            let base: Vec<f32> = (0..d_out * d_in).map(value).collect();
+            let adapters: Vec<AdapterWeights> = (1..=4)
+                .map(|r| {
+                    let a = (0..r * d_in).map(|i| value(i + 7 * r)).collect();
+                    let b = (0..d_out * r).map(|i| value(i + 13 * r)).collect();
+                    AdapterWeights::new(a, b, 8.0, r as u32)
+                })
+                .collect();
+            let engine = MergeEngine::new().with_scale(0.75);
+            let mut one_by_one = base.clone();
+            for a in &adapters {
+                one_by_one = engine.merge(&one_by_one, &a.lora_a, &a.lora_b, a.alpha, a.rank);
+            }
+            assert_eq!(engine.merge_multiple(&base, &adapters), one_by_one);
+        }
+    }
+
+    /// Two adapters for a 2x3 weight with small whole numbers, so that `f32` is exact.
+    fn whole_number_adapters() -> Vec<AdapterWeights> {
+        vec![
+            AdapterWeights::new(vec![1.0, -2.0, 3.0], vec![4.0, -5.0], 2.0, 1),
+            AdapterWeights::new(
+                vec![1.0, 2.0, 0.0, -1.0, 3.0, 2.0],
+                vec![2.0, 1.0, -3.0, 4.0],
+                2.0,
+                2,
+            ),
+        ]
+    }
+
+    /// FALSIFY-LMM-003: the merged weights act as `W x + sum of scale * B (A x)`.
+    #[test]
+    fn falsify_lmm_003_merged_forward_is_base_plus_adapters() {
+        let (d_out, d_in) = (2, 3);
+        let times = |m: &[f32], x: &[f32]| -> Vec<f32> {
+            m.chunks(x.len())
+                .map(|row| row.iter().zip(x).map(|(a, b)| a * b).sum())
+                .collect()
+        };
+        let base = [7.0, -1.0, 2.0, 0.0, 5.0, -4.0];
+        let adapters = whole_number_adapters();
+        let merged = MergeEngine::new().merge_multiple(&base, &adapters);
+        assert_eq!(merged.len(), d_out * d_in);
+        for x in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [3.0, -2.0, 5.0]] {
+            let mut expected = times(&base, &x);
+            for a in &adapters {
+                let up = times(&a.lora_b, &times(&a.lora_a, &x));
+                for (e, u) in expected.iter_mut().zip(up) {
+                    *e += a.scale * a.alpha / a.rank as f32 * u;
+                }
+            }
+            assert_eq!(times(&merged, &x), expected);
+        }
+    }
+
+    /// FALSIFY-LMM-004: the order of the adapters does not matter where `f32` is exact.
+    #[test]
+    fn falsify_lmm_004_order_of_adapters_is_irrelevant() {
+        let base = [7.0, -1.0, 2.0, 0.0, 5.0, -4.0];
+        let mut adapters = whole_number_adapters();
+        let merged = MergeEngine::new().merge_multiple(&base, &adapters);
+        adapters.reverse();
+        assert_eq!(MergeEngine::new().merge_multiple(&base, &adapters), merged);
+        assert_ne!(merged, base);
+    }
+
+    /// FALSIFY-LMM-005: the input on which the element-wise product gave `[3, 8, 3, 8]`.
+    #[test]
+    fn falsify_lmm_005_not_the_elementwise_product() {
+        let adapter = AdapterWeights::new(vec![1.0, 2.0], vec![3.0, 4.0], 1.0, 1);
+        let merged = MergeEngine::new().merge_multiple(&[0.0; 4], &[adapter]);
+        assert_eq!(merged, [3.0, 6.0, 4.0, 8.0]);
     }
 
     #[test]

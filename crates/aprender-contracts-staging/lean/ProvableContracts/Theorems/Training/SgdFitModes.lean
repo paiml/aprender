@@ -179,6 +179,55 @@ theorem epochs_orders (w : ℕ) (c : Settings α) (n : ℕ)
         congr 2
         omega
 
+/-- If the largest gradient lies below `t`, so did every gradient that went into it. -/
+theorem foldl_max_lt {β : Type*} [LT β] (o : Ops β)
+    (hmax : ∀ a b t : β, o.max a b < t → a < t ∧ b < t) (g : ℕ → β) (t : β) (l : List ℕ) (m : β) (h : l.foldl (fun m j => o.max m (o.abs (g j))) m < t) :
+    m < t ∧ ∀ j ∈ l, o.abs (g j) < t := by
+  induction l generalizing m with
+  | nil => exact ⟨h, by simp⟩
+  | cons a l ih =>
+    have h1 := ih _ h
+    have h2 := hmax _ _ _ h1.1
+    exact ⟨h2.1, by simpa using ⟨h2.2, h1.2⟩⟩
+
+/-- A fold that keeps a largest gradient. If it ends below `t`, `small` held at every step. -/
+theorem small_at_every_step {β γ δ : Type*} [LT δ] (f : γ × δ → β → γ × δ) (t : δ)
+    (small : γ → β → Prop) (hf : ∀ st b, (f st b).2 < t → st.2 < t ∧ small st.1 b)
+    (l : List β) (st : γ × δ) (h : (l.foldl f st).2 < t) :
+    st.2 < t ∧ ∀ pre b post, l = pre ++ b :: post → small (pre.foldl f st).1 b := by
+  induction l generalizing st with
+  | nil => exact ⟨h, by simp⟩
+  | cons a l ih =>
+    have h1 := ih _ h
+    have h2 := hf _ _ h1.1
+    refine ⟨h2.1, fun pre b post hl => ?_⟩
+    cases pre with
+    | nil =>
+      obtain ⟨rfl, _⟩ := List.cons.inj hl
+      exact h2.2
+    | cons x pre =>
+      obtain ⟨rfl, hl'⟩ := List.cons.inj hl
+      exact h1.2 pre b post hl'
+
+/-- Fewer epochs than `fuel` mean that the last one ended with a small gradient, and that the result
+is the model after it. -/
+theorem epochs_early_stop (w : ℕ) (c : Settings α) (n : ℕ)
+    (visit : Params α → List ℕ → Params α × α) (fuel epoch : ℕ) (order : Array ℕ) (p : Params α)
+    (h : (epochs w c n visit fuel epoch order p).2.length < fuel) :
+    ∃ q last, (epochs w c n visit fuel epoch order p).2.getLast? = some last ∧
+      (epochs w c n visit fuel epoch order p).1 = (visit q last.toList).1 ∧
+      (visit q last.toList).2 < c.tol := by
+  induction fuel generalizing epoch order p with
+  | zero => simp at h
+  | succ fuel ih =>
+    simp only [epochs] at h ⊢
+    split
+    · next hs => exact ⟨p, _, rfl, rfl, hs⟩
+    · next hs =>
+      simp only [hs, if_false, List.length_cons, Nat.add_lt_add_iff_right] at h
+      obtain ⟨q, last, h1, h2, h3⟩ := ih _ _ _ h
+      exact ⟨q, last, by simp [List.getLast?_cons, h1], h2, h3⟩
+
 variable [Zero α] [Add α] [Sub α] [Mul α]
 
 /-- `sample_weights[i] * (predict_proba(row i) - y[i])` -/
@@ -193,7 +242,7 @@ def stochasticStep (o : Ops α) (c : Settings α) (s : Samples α) (st : Params 
   let g := fun j => e * s.x i j + c.l2Penalty * st.1.coef j
   ({ coef := fun j => st.1.coef j - c.learningRate * g j
      intercept := st.1.intercept - c.learningRate * e },
-    (List.range s.d).foldl (fun m j => o.max m (o.abs (g j))) st.2)
+    (List.range s.d).foldl (fun m j => o.max m (o.abs (g j))) (o.max st.2 (o.abs e)))
 
 /-- `fit_stochastic`, with the order of each epoch. -/
 def fitStochastic (w : ℕ) (o : Ops α) (c : Settings α) (s : Samples α) (p : Params α) :
@@ -252,9 +301,11 @@ def fitBatch (o : Ops α) (c : Settings α) (s : Samples α) : ℕ → Params α
 /-- One batch of `fit_minibatch`: the new model and `max_grad`. -/
 def miniBatchStep (o : Ops α) (c : Settings α) (s : Samples α) (st : Params α × α)
     (batch : List ℕ) : Params α × α :=
+  let ig := interceptGrad o s st.1 batch
   let cg := coefGrad o s st.1 batch
-  (descend c st.1 (interceptGrad o s st.1 batch) cg,
-    (List.range s.d).foldl (fun m j => o.max m (o.abs (cg j + c.l2Penalty * st.1.coef j))) st.2)
+  (descend c st.1 ig cg,
+    (List.range s.d).foldl (fun m j => o.max m (o.abs (cg j + c.l2Penalty * st.1.coef j)))
+      (o.max st.2 (o.abs ig)))
 
 /-- `fit_minibatch`, with the order of each epoch. -/
 def fitMiniBatch (w : ℕ) (o : Ops α) (c : Settings α) (s : Samples α) (size : ℕ) (p : Params α) :
@@ -333,6 +384,51 @@ theorem full_mini_batch_is_batch (w : ℕ) (o : Ops α) (c : Settings α) (s : S
     generalize c.maxIter = fuel
     generalize ({ coef := fun _ => 0, intercept := 0 } : Params α) = p
     simp only [fitBatch_eq_modeless]
+
+/-! ## The early stop -/
+
+/-- What the stop rule asks of one sample of `fit_stochastic`. -/
+def SampleSmall (o : Ops α) (c : Settings α) (s : Samples α) (q : Params α) (i : ℕ) : Prop :=
+  o.abs (sampleError o s q i) < c.tol ∧
+    ∀ j < s.d, o.abs (sampleError o s q i * s.x i j + c.l2Penalty * q.coef j) < c.tol
+
+/-- What the stop rule asks of one batch of `fit_minibatch`. -/
+def BatchSmall (o : Ops α) (c : Settings α) (s : Samples α) (q : Params α) (batch : List ℕ) : Prop :=
+  o.abs (interceptGrad o s q batch) < c.tol ∧
+    ∀ j < s.d, o.abs (coefGrad o s q batch j + c.l2Penalty * q.coef j) < c.tol
+
+-- Status: proved
+/-- **No early stop before the intercept is trained.** If one of the two SGD modes stops before
+`max_iter` epochs, then in its last epoch every update found a gradient below the tolerance, that of
+the intercept and that of each coefficient, and the result is the model after this epoch. `max` may
+be any function whose result is below a bound only if both arguments are; `f32::max` is one, except
+for NaN. -/
+theorem early_stop_needs_small_intercept (w : ℕ) (o : Ops α) (c : Settings α) (s : Samples α)
+    (p : Params α) (hmax : ∀ a b t : α, o.max a b < t → a < t ∧ b < t) :
+    ((fitStochastic w o c s p).2.length < c.maxIter →
+      ∃ q last, (fitStochastic w o c s p).2.getLast? = some last ∧
+        (fitStochastic w o c s p).1 = (last.toList.foldl (stochasticStep o c s) (q, 0)).1 ∧
+        ∀ pre i post, last.toList = pre ++ i :: post →
+          SampleSmall o c s (pre.foldl (stochasticStep o c s) (q, 0)).1 i) ∧
+    (∀ size, (fitMiniBatch w o c s size p).2.length < c.maxIter →
+      ∃ q last, (fitMiniBatch w o c s size p).2.getLast? = some last ∧
+        (fitMiniBatch w o c s size p).1 =
+          ((last.toList.toChunks size).foldl (miniBatchStep o c s) (q, 0)).1 ∧
+        ∀ pre batch post, last.toList.toChunks size = pre ++ batch :: post →
+          BatchSmall o c s (pre.foldl (miniBatchStep o c s) (q, 0)).1 batch) := by
+  constructor
+  · intro h
+    obtain ⟨q, last, h1, h2, h3⟩ := epochs_early_stop _ _ _ _ _ _ _ _ h
+    refine ⟨q, last, h1, h2, (small_at_every_step _ c.tol _ (fun st i hi => ?_) _ _ h3).2⟩
+    have hj := foldl_max_lt o hmax _ _ _ _ hi
+    have hm := hmax _ _ _ hj.1
+    exact ⟨hm.1, hm.2, fun j hjd => hj.2 j (List.mem_range.mpr hjd)⟩
+  · intro size h
+    obtain ⟨q, last, h1, h2, h3⟩ := epochs_early_stop _ _ _ _ _ _ _ _ h
+    refine ⟨q, last, h1, h2, (small_at_every_step _ c.tol _ (fun st batch hi => ?_) _ _ h3).2⟩
+    have hj := foldl_max_lt o hmax _ _ _ _ hi
+    have hm := hmax _ _ _ hj.1
+    exact ⟨hm.1, hm.2, fun j hjd => hj.2 j (List.mem_range.mpr hjd)⟩
 
 end Code
 

@@ -70,7 +70,7 @@ proof_obligations:
       For every patience, both modes and any number type: up to patience metrics that are not better
       keep the rate of the scheduler and of the optimizer, after a first metric, after an improvement
       and after a reduction. The example is included. A metric is not better if is_better is false.
-      NaN metrics are not covered, nor a call of LRScheduler::step before the first metric.
+      NaN metrics are not covered. RLP-INV-004 covers calls of LRScheduler::step.
 - id: RLP-INV-002
   type: invariant
   property: PO-REDUCE-ON-N-PLUS-1 the (N+1)-th non-improving epoch reduces LR
@@ -104,6 +104,21 @@ proof_obligations:
       the rate stays. Better means what the code compares, metric < best - threshold for Min. In f32
       that difference is rounded, so an improvement that beats the threshold by less than the rounding
       can count as a bad epoch. Also proved: one improving epoch sets the counter to 0 from any state.
+- id: RLP-INV-004
+  type: invariant
+  property: PO-PLAIN-STEPS a step without a metric changes no rate
+  formal: |
+    For every sequence of calls of step() and step_with_metric(m), in any order, the rate of the
+    scheduler, the rate of the optimizer, the best metric and num_bad_epochs are those after the calls
+    of step_with_metric alone.
+  lean_theorem: ProvableContracts.Training.PlateauScheduler.plain_steps_change_no_rate
+  lean:
+    theorem: Training.PlateauScheduler.plain_steps_change_no_rate
+    module: ProvableContracts.Theorems.Training.PlateauScheduler
+    status: proved
+    notes: >-
+      For a new scheduler, both modes and any number type. Before this obligation, one step() before the
+      first metric left the rate of the scheduler at 0, so it never lowered the rate of the optimizer.
 
 falsification_tests:
 - id: FT-PLATEAU-PATIENCE-001
@@ -130,6 +145,11 @@ falsification_tests:
   prediction: 'a strictly-improving metric sequence leaves lr at lr₀ regardless of epoch count.'
   if_fails: 'num_bad_epochs is not reset on improvement, or the guard fires on improving epochs.'
   evidence: cargo test -p aprender-core --lib test_reduce_on_plateau_continuous_improvement
+- id: FT-PLATEAU-PATIENCE-004
+  rule: a step without a metric changes no rate
+  prediction: 'with plain steps before, between and after three equal metrics, patience 1 still lowers 0.1 to 0.05.'
+  test: cargo test -p aprender-core --lib test_reduce_on_plateau_plain_steps_change_no_rate
+  if_fails: 'step_with_metric reads the rate of the optimizer only if no epoch has passed (last_epoch == 0).'
 
 kani_harnesses:
 - id: KANI-PLATEAU-PATIENCE-001

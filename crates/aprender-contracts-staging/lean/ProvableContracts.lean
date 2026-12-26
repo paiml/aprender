@@ -204,3 +204,4 @@ import ProvableContracts.Theorems.Training.SgdFitModes
 import ProvableContracts.Theorems.Quantization.Q3kSuperBlock
 import ProvableContracts.Theorems.Rand.CounterGenerators
 import ProvableContracts.Theorems.Quantization.GgmlTypeIds
+import ProvableContracts.Theorems.Training.LoraMergeSeveral

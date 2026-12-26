@@ -6,9 +6,9 @@ import Mathlib.Tactic.NormNum
 # The plateau scheduler
 
 Models `aprender::nn::ReduceLROnPlateau` (`crates/aprender-core/src/nn/scheduler/improvement.rs`):
-`new` and `step_with_metric`, for both modes, with the optimizer whose learning rate it sets.
+`new`, `step_with_metric` and `step`, for both modes, with the optimizer whose learning rate it sets.
 
-One step reads the rate of the optimizer on the first call, compares the metric with the best one,
+One step with a metric reads the rate of the optimizer if it has none yet, compares the metric with the best one,
 sets the counter of bad epochs to `0` or adds one, and, if the counter is above `patience`, takes
 `max (current * factor) min_lr` as the new rate. If that is not below the current rate, nothing
 changes and the counter keeps its value.
@@ -43,6 +43,26 @@ structure State (α : Type*) where
   lastEpoch : ℕ
   optLr : α
 
+section Rate
+
+variable {α : Type*} [Zero α] [DecidableEq α]
+
+/-- The first `if` of `step_with_metric`: take the rate of the optimizer if there is none yet. -/
+def adopt (s : State α) : State α :=
+  if s.currentLr = 0 then { s with currentLr := s.optLr } else s
+
+/-- The scheduler has a rate, or the optimizer has rate zero as well. So it is after every
+`step_with_metric`, by `ready_after_step`. -/
+def Ready (s : State α) : Prop := s.currentLr = 0 → s.optLr = 0
+
+theorem adopt_of_ready {s : State α} (h : Ready s) : adopt s = s := by
+  unfold adopt
+  split
+  · next h0 => cases s; simp only [Ready] at h h0; subst h0; simp [h rfl]
+  · rfl
+
+end Rate
+
 section Code
 
 variable {α : Type*} [Zero α] [Add α] [Sub α] [Mul α] [Max α] [LT α] [DecidableLT α]
@@ -59,10 +79,6 @@ def better (c : Config α) : Option α → α → Bool
     match c.mode with
     | .min => decide (m < b - c.threshold)
     | .max => decide (b + c.threshold < m)
-
-/-- The first `if` of `step_with_metric`: take the rate of the optimizer on the first call. -/
-def adopt (s : State α) : State α :=
-  if s.lastEpoch = 0 ∧ s.currentLr = 0 then { s with currentLr := s.optLr } else s
 
 /-- The middle of `step_with_metric`: the best metric and the counter of bad epochs. -/
 def count (c : Config α) (s : State α) (m : α) : State α :=
@@ -85,6 +101,13 @@ def reduce (c : Config α) (s : State α) : State α :=
 def stepWithMetric (c : Config α) (s : State α) (m : α) : State α :=
   reduce c (count c (adopt s) m)
 
+/-- `LRScheduler::step` for this scheduler: only the epoch counter goes up. -/
+def plainStep (s : State α) : State α := { s with lastEpoch := s.lastEpoch + 1 }
+
+/-- Calls of both kinds in any order: `none` is `step`, `some m` is `step_with_metric`. -/
+def runMixed (c : Config α) (s : State α) (calls : List (Option α)) : State α :=
+  calls.foldl (fun s call => call.elim (plainStep s) (stepWithMetric c s)) s
+
 /-- One call of `step_with_metric` per metric. -/
 def run (c : Config α) (s : State α) (ms : List α) : State α :=
   ms.foldl (stepWithMetric c) s
@@ -105,7 +128,7 @@ theorem improving_step (c : Config α) (s : State α) (m : α) (h : better c s.b
   simp [stepWithMetric, count, hb, h, reduce, he, ho]
 
 /-- Bad epochs up to the patience only count. -/
-theorem tolerated_run (c : Config α) (ms : List α) (s : State α) (hs : s.lastEpoch ≠ 0)
+theorem tolerated_run (c : Config α) (ms : List α) (s : State α) (hs : Ready s)
     (hlen : s.bad + ms.length ≤ c.patience) (hbad : ∀ m ∈ ms, better c s.best m = false) :
     run c s ms =
       { s with bad := s.bad + ms.length, lastEpoch := s.lastEpoch + ms.length } := by
@@ -117,8 +140,8 @@ theorem tolerated_run (c : Config α) (ms : List α) (s : State α) (hs : s.last
     have h1 : stepWithMetric c s m =
         { s with bad := s.bad + 1, lastEpoch := s.lastEpoch + 1 } := by
       have : ¬ c.patience < s.bad + 1 := by omega
-      simp [stepWithMetric, adopt, hs, count, hm, reduce, this]
-    have := ih { s with bad := s.bad + 1, lastEpoch := s.lastEpoch + 1 } (by simp)
+      simp [stepWithMetric, adopt_of_ready hs, count, hm, reduce, this]
+    have := ih { s with bad := s.bad + 1, lastEpoch := s.lastEpoch + 1 } hs
       (by simp only; omega) (fun x hx => hbad x (List.mem_cons_of_mem _ hx))
     simp only [run, List.foldl_cons, h1] at this ⊢
     rw [this]
@@ -139,7 +162,7 @@ theorem fresh_run (c : Config α) (lr m₀ : α) (ms : List α) :
 
 /-- The bad epoch after `patience` bad ones: the counter passes the patience. -/
 theorem exceeding_run (c : Config α) (s : State α) (ms : List α) (m : α)
-    (hs : s.lastEpoch ≠ 0) (h0 : s.bad = 0) (hlen : ms.length = c.patience)
+    (hs : Ready s) (h0 : s.bad = 0) (hlen : ms.length = c.patience)
     (hbad : ∀ x ∈ ms ++ [m], better c s.best x = false) :
     run c s (ms ++ [m]) =
       if max (s.currentLr * c.factor) c.minLr < s.currentLr then
@@ -153,7 +176,39 @@ theorem exceeding_run (c : Config α) (s : State α) (ms : List α) (m : α)
   have hm := hbad m (by simp)
   simp only [run] at hrun ⊢
   rw [List.foldl_append, hrun]
-  simp [stepWithMetric, adopt, hs, count, hm, reduce, h0, hlen]
+  have hr : adopt { s with bad := c.patience, lastEpoch := s.lastEpoch + c.patience } =
+      { s with bad := c.patience, lastEpoch := s.lastEpoch + c.patience } := adopt_of_ready hs
+  rw [h0, hlen, Nat.zero_add]
+  simp [stepWithMetric, hr, count, hm, reduce]
+
+/-- After any `step_with_metric` the scheduler has the rate of the optimizer, or one of its own. -/
+theorem ready_after_step (c : Config α) (s : State α) (m : α) : Ready (stepWithMetric c s m) := by
+  have ha : Ready (adopt s) := by
+    unfold adopt; split
+    · exact id
+    · next h => exact fun h0 => absurd h0 h
+  have hc : Ready (count c (adopt s) m) := by unfold count; split <;> exact ha
+  unfold stepWithMetric reduce
+  split
+  · split
+    · exact id
+    · exact hc
+  · exact hc
+
+/-- Equal but for the epoch counter. -/
+def SameButEpoch (s t : State α) : Prop :=
+  s.currentLr = t.currentLr ∧ s.best = t.best ∧ s.bad = t.bad ∧ s.optLr = t.optLr
+
+/-- The epoch counter takes no part in a step. -/
+theorem step_same (c : Config α) {s t : State α} (h : SameButEpoch s t) (m : α) :
+    SameButEpoch (stepWithMetric c s m) (stepWithMetric c t m) := by
+  obtain ⟨a, b, n, e, o⟩ := s
+  obtain ⟨a', b', n', e', o'⟩ := t
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  simp only at h1 h2 h3 h4
+  subst h1 h2 h3 h4
+  unfold stepWithMetric adopt count reduce SameButEpoch
+  split <;> split <;> split <;> (try split) <;> simp_all
 
 end Code
 
@@ -162,14 +217,14 @@ noncomputable def example850 : Config ℝ :=
   { mode := .min, factor := 0.5, patience := 1, minLr := 1e-8, threshold := 1e-4 }
 
 -- Status: proved
-/-- **`patience` bad epochs are tolerated.** Take any state with a counter of zero after at least one
-epoch, so after a first metric, an improvement or a reduction. Up to `patience` metrics that are
+/-- **`patience` bad epochs are tolerated.** Take any state with a counter of zero and a rate, so after a first metric, an improvement or a reduction (`Ready` holds after every step with a
+metric). Up to `patience` metrics that are
 not better leave the rate of the scheduler and that of the optimizer as they are, for any number
 type. The second part says the same for a new scheduler and its first metric. The third is the
 example with rate 0.1, patience 1 and one bad epoch. -/
 theorem patience_bad_epochs_keep_lr {α : Type*} [Zero α] [Add α] [Sub α] [Mul α] [Max α] [LT α]
     [DecidableLT α] [DecidableEq α] :
-    (∀ (c : Config α) (s : State α) (ms : List α), s.lastEpoch ≠ 0 → s.bad = 0 →
+    (∀ (c : Config α) (s : State α) (ms : List α), Ready s → s.bad = 0 →
       ms.length ≤ c.patience → (∀ m ∈ ms, better c s.best m = false) →
       (run c s ms).optLr = s.optLr ∧ (run c s ms).currentLr = s.currentLr ∧
         (run c s ms).bad = ms.length) ∧
@@ -183,12 +238,12 @@ theorem patience_bad_epochs_keep_lr {α : Type*} [Zero α] [Add α] [Sub α] [Mu
   refine ⟨fun c s ms hs h0 hl hb => ?_, fun c lr m₀ ms hl hb => ?_, ?_⟩
   · rw [tolerated_run c ms s hs (by omega) hb]
     simp [h0]
-  · rw [fresh_run, tolerated_run c ms _ (by simp) (by simpa using hl) hb]
+  · rw [fresh_run, tolerated_run c ms _ (by simp [Ready]) (by simpa using hl) hb]
     simp
   · have h := baseline_step example850 0.1 1
     have h2 := tolerated_run example850 [1]
       { currentLr := 0.1, best := some 1, bad := 0, lastEpoch := 1, optLr := 0.1 }
-      (by simp) (by simp [example850]) (by simp [better, example850]; norm_num)
+      (by simp [Ready]) (by simp [example850]) (by simp [better, example850]; norm_num)
     simp only [run, List.foldl_cons, List.foldl_nil] at h2 ⊢
     rw [h, h2]
     simp
@@ -201,7 +256,7 @@ zero again. Close to `min_lr`, but above it, they become `max (rate * factor) mi
 At or below `min_lr` the rate stays. The last part is the example: 0.1 becomes 0.05 at the second
 bad epoch. -/
 theorem epoch_after_patience_reduces_lr :
-    (∀ (c : Config ℝ) (s : State ℝ) (ms : List ℝ) (m : ℝ), s.lastEpoch ≠ 0 → s.bad = 0 →
+    (∀ (c : Config ℝ) (s : State ℝ) (ms : List ℝ) (m : ℝ), Ready s → s.bad = 0 →
       ms.length = c.patience → (∀ x ∈ ms ++ [m], better c s.best x = false) →
       0 < s.currentLr → 0 < c.factor → c.factor < 1 →
       (c.minLr ≤ s.currentLr * c.factor →
@@ -229,7 +284,7 @@ theorem epoch_after_patience_reduces_lr :
   · have h := baseline_step example850 0.1 1
     have h2 := exceeding_run example850
       { currentLr := 0.1, best := some 1, bad := 0, lastEpoch := 1, optLr := 0.1 } [1] 1
-      (by simp) rfl (by simp [example850]) (by simp [better, example850]; norm_num)
+      (by simp [Ready]) rfl (by simp [example850]) (by simp [better, example850]; norm_num)
     have e : max ((0.1 : ℝ) * example850.factor) example850.minLr = 0.05 := by
       simp only [example850]; norm_num
     simp only [run, List.foldl_cons, List.foldl_nil, List.cons_append, List.nil_append,
@@ -252,7 +307,7 @@ theorem improvement_never_reduces_lr {α : Type*} [Zero α] [Add α] [Sub α] [M
     (∀ (s : State α) (m : α), better c s.best m = true →
       (stepWithMetric c s m).bad = 0 ∧ (stepWithMetric c s m).optLr = s.optLr ∧
         (stepWithMetric c s m).currentLr = (adopt s).currentLr) := by
-  have go : ∀ (ms : List α) (s : State α), s.lastEpoch ≠ 0 → s.bad = 0 →
+  have go : ∀ (ms : List α) (s : State α), Ready s → s.bad = 0 →
       Improving c s.best ms →
       (run c s ms).bad = 0 ∧ (run c s ms).optLr = s.optLr ∧
         (run c s ms).currentLr = s.currentLr := by
@@ -262,20 +317,46 @@ theorem improvement_never_reduces_lr {α : Type*} [Zero α] [Add α] [Sub α] [M
     | cons m ms ih =>
       intro s hs _ hi
       have h1 := improving_step c s m hi.1
-      have ha : adopt s = s := by simp [adopt, hs]
+      have ha : adopt s = s := adopt_of_ready hs
       rw [ha] at h1
       simp only [run, List.foldl_cons] at ih ⊢
       rw [h1]
-      exact ih _ (by simp) rfl hi.2
+      exact ih _ hs rfl hi.2
   refine ⟨fun lr ms hi => ?_, fun s m h => ?_⟩
   · cases ms with
     | nil => simp [run, fresh]
     | cons m ms =>
       have h := go ms { currentLr := lr, best := some m, bad := 0, lastEpoch := 1, optLr := lr }
-        (by simp) rfl hi.2
+        (by simp [Ready]) rfl hi.2
       rw [fresh_run]
       exact ⟨h.1, by omega, h.2.1, fun _ => h.2.2⟩
   · rw [improving_step c s m h]
     exact ⟨rfl, rfl, rfl⟩
+
+-- Status: proved
+/-- **Steps without a metric change no rate.** Take any calls of `step` and `step_with_metric` on a new
+scheduler, in any order. The rates, the best metric and the counter of bad epochs are those after the
+calls with a metric alone. So plain steps before the first metric do no harm, and the rate falls
+where the patience rule says. Before December 2026 one such step was enough, and the scheduler never
+read the rate of the optimizer and never lowered it. For any number type and both modes. -/
+theorem plain_steps_change_no_rate {α : Type*} [Zero α] [Add α] [Sub α] [Mul α] [Max α] [LT α]
+    [DecidableLT α] [DecidableEq α] (c : Config α) (lr : α) (calls : List (Option α)) :
+    (runMixed c (fresh lr) calls).optLr = (run c (fresh lr) (calls.filterMap id)).optLr ∧
+      (runMixed c (fresh lr) calls).currentLr =
+        (run c (fresh lr) (calls.filterMap id)).currentLr ∧
+      (runMixed c (fresh lr) calls).best = (run c (fresh lr) (calls.filterMap id)).best ∧
+      (runMixed c (fresh lr) calls).bad = (run c (fresh lr) (calls.filterMap id)).bad := by
+  have go : ∀ (calls : List (Option α)) (s t : State α), SameButEpoch s t →
+      SameButEpoch (runMixed c s calls) (run c t (calls.filterMap id)) := by
+    intro calls
+    induction calls with
+    | nil => exact fun _ _ h => h
+    | cons call calls ih =>
+      intro s t h
+      cases call with
+      | none => exact ih (plainStep s) t h
+      | some m => exact ih _ _ (step_same c h m)
+  obtain ⟨h1, h2, h3, h4⟩ := go calls (fresh lr) (fresh lr) ⟨rfl, rfl, rfl, rfl⟩
+  exact ⟨h4, h1, h2, h3⟩
 
 end ProvableContracts.Training.PlateauScheduler
