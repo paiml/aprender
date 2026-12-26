@@ -1146,6 +1146,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: float rounding. A student that gives a token less than 1e-9 has a logged loss below the
   divergence that it is trained on.
 
+**`ProvableContracts.Theorems.Training.PerPositionStep`** (`contracts/distill-per-position-kd-v1.yaml`)
+- Proved: a row trains on exactly the smallest of the numbers of teacher positions, student positions and
+  labels, and no read is past the end; so B rows of L positions give B * L gradients. Equal logits with
+  alpha = 0 give a loss and gradients of 0.
+- Code: `kd_step_per_position` in `crates/aprender-train-distill/src/kd_step.rs`.
+- Test: `falsify_perpos_003_agreement_is_exactly_zero`.
+- Not proved: float overflow. In f32 a temperature of 1e20 gives NaN.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

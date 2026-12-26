@@ -674,3 +674,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-train-distill/src/kd_step.rs::falsify_kd_008_soft_term_is_forward_kl_above_the_floor
       evidence: F-KD-FORWARD-KL-008 (contracts/kd-loss-forward-kl-v1.yaml), the soft term against the divergence worked out in f64, above and below the floor (the companion falsify_kd_009_gradient_is_the_slope_of_the_exact_loss checks the gradient)
+  - module: ProvableContracts/Theorems/Training/PerPositionStep.lean
+    model_of: entrenar_distill::kd_step::kd_step_per_position
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-distill/src/kd_step.rs::falsify_perpos_003_agreement_is_exactly_zero
+      evidence: FT-PERPOS-003 (contracts/distill-per-position-kd-v1.yaml), loss and gradients for equal logits, many sizes and temperatures (the companions pmat_perpos_001_trains_on_all_positions and pmat_perpos_004_ragged_rows_use_min_positions count the positions)

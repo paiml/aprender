@@ -943,4 +943,56 @@ mod tests {
         assert_eq!(first.to_bits(), second.to_bits());
         assert_eq!(before, (bits(&s), bits(&t)));
     }
+
+    /// FT-PERPOS-003 (contract distill-per-position-kd-v1): equal logits and alpha 0 give a loss and
+    /// gradients of exactly 0 in f32, for logits up to 1e32 and temperatures up to 1e19.
+    #[test]
+    fn falsify_perpos_003_agreement_is_exactly_zero() {
+        let vocab = 5;
+        let labels = vec![vec![0_usize, 4, 9]];
+        let mut seed = 3;
+        for size in [0.0_f32, 1.0, 50.0, 1e6, 1e32] {
+            for temperature in [0.0_f32, 1e-3, 1.0, 4.0, 1e19] {
+                let logits: Vec<_> = (0..3)
+                    .map(|_| seeded_logits(&mut seed, vocab, size))
+                    .collect();
+                let mut teacher = GivenTeacher(logits.clone());
+                let (loss, grads) = kd_step_per_position(
+                    &mut teacher,
+                    &[vec![1, 2, 3]],
+                    &labels,
+                    temperature,
+                    0.0,
+                    |_| logits.clone(),
+                )
+                .expect("per-position step");
+                assert_eq!(
+                    loss, 0.0,
+                    "FALSIFIED PERPOS-003: size {size}, T {temperature}"
+                );
+                assert_eq!(grads[0].len(), 3);
+                assert!(
+                    grads[0].iter().flatten().all(|&g| g == 0.0),
+                    "FALSIFIED PERPOS-003: size {size}, T {temperature}: {grads:?}"
+                );
+            }
+        }
+    }
+
+    /// A teacher that returns the given logits for the positions of its only row.
+    struct GivenTeacher(Vec<Vec<f32>>);
+
+    impl TeacherLogitsProvider for GivenTeacher {
+        fn vocab_size(&self) -> usize {
+            self.0[0].len()
+        }
+
+        fn logits_for_batch(&mut self, _input_ids: &[Vec<u32>]) -> Result<Vec<Vec<f32>>> {
+            Ok(vec![self.0[0].clone()])
+        }
+
+        fn logits_per_position(&mut self, _input_ids: &[Vec<u32>]) -> Result<Vec<Vec<Vec<f32>>>> {
+            Ok(vec![self.0.clone()])
+        }
+    }
 }
