@@ -331,3 +331,61 @@ fn test_avx2_min_matches_scalar() {
 
     assert_eq!(avx2_result, scalar_result);
 }
+
+/// Deterministic values in `[lo, hi)`.
+#[cfg(target_arch = "x86_64")]
+fn seeded(len: usize, seed: u64, lo: f32, hi: f32) -> Vec<f32> {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            lo + (state >> 40) as f32 / (1u64 << 24) as f32 * (hi - lo)
+        })
+        .collect()
+}
+
+/// FALSIFY-DOT-001 and -003, obligation AFD-EQ-001 of `avx2-fma-dot-v1.yaml`: the AVX2 dot product
+/// against the plain loop and against `ScalarBackend::dot`.
+///
+/// The tolerance is 4 ULP of the sum of the sizes of the terms, `4 * EPSILON * sum |a_i * b_i|`.
+/// 4 ULP of the result cannot be promised: terms may cancel, as in the last case.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn falsify_dot_001_avx2_within_4_ulp_of_the_terms() {
+    if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
+        eprintln!("Skipping AVX2 test: CPU does not support AVX2+FMA");
+        return;
+    }
+    let plain = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+
+    let lengths = (1..=130).chain([255, 256, 257, 384, 1000, 1536, 2047, 2048]);
+    for n in lengths {
+        for seed in 0..20 {
+            let a = seeded(n, seed, -5.0, 5.0);
+            let b = seeded(n, seed + 1000, -5.0, 5.0);
+            let size: f64 =
+                a.iter().zip(&b).map(|(x, y)| (f64::from(*x) * f64::from(*y)).abs()).sum();
+            let bound = 4.0 * f64::from(f32::EPSILON) * size;
+            // SAFETY: features checked above, both slices have `n` values.
+            let (avx2, scalar) = unsafe { (Avx2Backend::dot(&a, &b), ScalarBackend::dot(&a, &b)) };
+            for (name, want) in [("plain loop", plain(&a, &b)), ("ScalarBackend", scalar)] {
+                let diff = (f64::from(avx2) - f64::from(want)).abs();
+                assert!(
+                    diff <= bound,
+                    "n={n} seed={seed}: {avx2} vs {name} {want}, bound {bound:e}"
+                );
+            }
+        }
+    }
+
+    // -1 * RN(x * x) + x * x in one lane: the plain loop rounds the product and gets 0, the fused
+    // lane keeps the rounding error.
+    let x = 1.0f32 + f32::EPSILON;
+    let (mut a, mut b) = ([0.0f32; 16], [0.0f32; 16]);
+    (a[0], b[0], a[8], b[8]) = (-1.0, x * x, x, x);
+    assert_eq!(plain(&a, &b), 0.0);
+    // SAFETY: features checked above, both slices have 16 values.
+    assert_eq!(unsafe { Avx2Backend::dot(&a, &b) }, f32::EPSILON * f32::EPSILON);
+}
