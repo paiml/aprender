@@ -1,5 +1,5 @@
 {
-  "build_identity": "0aa68b796359d787a29be9826d8b968f5520b1d9",
+  "build_identity": "7114af00bb8346df3a2dc35f1c80d6af4f449a38",
   "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
@@ -7,10 +7,10 @@
     "driver": "none",
     "oracle": "f64_definition:gelu_tanh:0.5x(1+tanh(sqrt(2/pi)(x+0.044715x^3)))",
     "row_sha256": "95ff3763275c5de29147b9932ab35df984104b8c90ee062fbcde36883a64cb97",
-    "source_sha256": "8606b7fe9adb664f0e574336872716f1e335f1f35d617106ac11afd158eced04",
+    "source_sha256": "ed66e2d53e4df50b5c73a138af6a52e944e8254b67a889e27fdbeee76da9e607",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "e78cb0bd4e31a4684fcd7ed027ccdd43317219ba0e152b50b3eec19298082dae",
+  "input_set_hash": "b99fc9faa6c3131319e701ba00f2e4749868f7c089c726b86e1538b5cc806bbc",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -38,7 +38,7 @@
   },
   "source_fn": "gelu",
   "tolerance_rel": 2e-7,
-  "ts": "2026-12-25T18:30:28Z",
+  "ts": "2026-12-26T17:35:36Z",
   "workload": {
     "n": 896,
     "seed": 1161367296,

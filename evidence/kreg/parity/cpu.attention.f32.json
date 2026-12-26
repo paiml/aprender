@@ -1,5 +1,5 @@
 {
-  "build_identity": "bf5bd0fb2840ee0aee0f5429979f4a090005924d",
+  "build_identity": "7114af00bb8346df3a2dc35f1c80d6af4f449a38",
   "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
@@ -33,12 +33,12 @@
   "registry_precision": "f32",
   "schema": "kernel-parity-receipt/v1",
   "served": {
-    "max_abs_err": 2.0482558032997034e-7,
-    "max_rel_err": 7.225632483497156e-7
+    "max_abs_err": 1.8249837008266212e-7,
+    "max_rel_err": 5.311185754961942e-7
   },
   "source_fn": "attention_with_cache_gqa_into",
   "tolerance_rel": 2e-6,
-  "ts": "2026-12-25T04:34:12Z",
+  "ts": "2026-12-26T17:35:37Z",
   "workload": {
     "n": 896,
     "seed": 1161367296,
