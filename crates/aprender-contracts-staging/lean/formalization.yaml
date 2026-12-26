@@ -554,3 +554,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/quantize/tests/dequantize.rs::test_dequantize_q3_k_golden_values
       evidence: FT-Q3K-001 (contracts/q3k-dequant-v1.yaml), the hand-computed first three values of the canonical block (companion length tests live in the same file, the get_tensor_f32 test test_gguf_model_get_tensor_f32_q3_k in crates/aprender-serve/src/gguf/loader_gguf_model_02.rs)
+  - module: ProvableContracts/Theorems/Rand/CounterGenerators.lean
+    model_of: trueno_rand::Philox4x32
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-rand/src/tests.rs::falsify_rand_counter_philox_known_answers
+      evidence: FALSIFY-RANDCTR-001 (contracts/rand-counter-v1.yaml), the published known answers of Philox (Threefry, the counters and the bit flips have falsify_rand_counter_threefry_known_answers, falsify_rand_counter_is_a_function_of_key_and_counter and falsify_rand_counter_one_bit_changes_about_half_the_output in the same file)
