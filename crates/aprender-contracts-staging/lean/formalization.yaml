@@ -260,3 +260,9 @@ models:
       test: crates/aprender-core/src/format/converter/tests/convert_tied_lmhead.rs::test_tied_placeholder_readers_and_all_export_formats
 # There is no stored unrefined count: `pv lint --gate refinement` measures it at HEAD and at BASE
 # (merge-base(HEAD, origin/main)) in the same run, and fails on a module unrefined at HEAD but not at BASE.
+  - module: ProvableContracts/Theorems/Classification/SvcRbfSmoRefactor.lean
+    model_of: aprender::classification::svc_rbf::SVCRbf::fit
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/classification/tests_svc_smo_reference.rs::fit_matches_the_repeating_solver
+      evidence: FALSIFY-SVC-RBF-009 (contracts/svc-rbf-v1.yaml), verifies bit-for-bit parity of split SVCRbf::fit helpers against the reference SMO solver across 384 fits
