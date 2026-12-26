@@ -2287,10 +2287,6 @@
     },
     {
       "contract": "kmeans-kernel-v1",
-      "label": "Theorems.Objective"
-    },
-    {
-      "contract": "kmeans-kernel-v1",
       "label": "Theorems.Update"
     },
     {

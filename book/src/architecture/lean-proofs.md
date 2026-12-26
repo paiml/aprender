@@ -270,6 +270,7 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `best_first` and `draw` in `crates/aprender-serve/src/sampling.rs`.
 - Test: `falsify_sampler_nan_001_draws_as_if_the_nan_tokens_were_not_there`.
 - Not proved: the probabilities, the draw itself, and the other samplers of the workspace.
+
 **`ProvableContracts.Theorems.Sampling.SeededDraw`**
 - Proved: a token is drawn exactly when the random number lies in the part of the line from 0 to 1
   that belongs to it. That part is as long as the probability of the token among those top-k and
@@ -345,6 +346,7 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   `crates/aprender-quant/src/quantize.rs`.
 - Test: `falsify_qs_008_padded_rows_survive_the_file`.
 - Not proved: what is lost when the values of a block are quantized.
+
 **`ProvableContracts.Theorems.Quantization.GgufKQuantSize`**
 - Proved: for the 8 modeled GGML quantization types `{Q4_0, Q8_0, Q2_K..Q8_K}` (codes 2, 8,
   10–15), the exact `ggml-common.h` super-block byte sizes (`Q2_K=84`, `Q3_K=110`, `Q4_K=144`,
@@ -455,6 +457,7 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Test: `grouped_rows_equal_rows_computed_one_by_one`,
   `grouped_router_rows_equal_rows_computed_one_by_one`.
 - Not proved: that the program reads the right weight for each row and column. This is tested.
+
 **`ProvableContracts.Theorems.BLAS.BlisGemm`**
 - Proved: BLIS `kc`-blocked, `k`-tail zero-padded GEMM equals scalar reference GEMM over `ℝ` (`gemm_blis_eq_ref`, `gemm_correctness`, `BG-INV-001`), and piecewise AVX2 SiLU (Cody-Waite degree-6 Taylor `exp` on `|x| ≤ 50`, falling back to `silu_scalar` for `|x| > 50`) stays within `1e-5` of scalar SiLU (`silu_avx2_parity`, `BG-INV-002`).
 - Code: `gemm_blis` in `crates/aprender-compute/src/blis/compute.rs` and `Avx2Backend::swish` in `crates/aprender-compute/src/backends/avx2/mod.rs`.
@@ -694,6 +697,7 @@ Code of an area that changes without a contract is only reported. After a proof 
 **After a change to a Lean file or to a theorem name in a contract**, commit it, then run
 `pv challenge gen`, `pv discharge gen-axioms` and `pv discharge run`. Until then the summary is out of
 date and no theorem counts.
+
 **`ProvableContracts.Theorems.Clustering.KMeansAssignEquiv`**
 - Proved: centroid feature-major indexing `j * K + k` is injective over `[0, K) × [0, D)`, `16×16`
   blocked tiling covers every `(k, j)` centroid entry exactly once, the feature-major and row-major
@@ -910,8 +914,8 @@ float rounding is not covered, except where an entry says that the values may be
   `crates/aprender-core/src/cluster/kmeans_impl.rs`.
 - Test: `falsify_km_002_objective_never_grows_with_an_empty_cluster`.
 - Not proved: descent in f32. For points far from zero compared with their spread the objective can
-  grow: by up to 1 % in one round, in a run at 100000 with spread 1. That the AVX2 entry point gives the scalar labels is tested, by
-  `falsify_km_005_avx2_labels_equal_scalar`.
+  grow: by up to 1 % in one round, in a run at 100000 with spread 1. That the AVX2 entry point gives
+  the scalar labels is tested, by `falsify_km_005_avx2_labels_equal_scalar`.
 
 **`ProvableContracts.Theorems.Training.PlateauScheduler`** (`contracts/reduce-lr-plateau-v1.yaml`)
 - Proved: with patience N, N bad epochs in a row keep the learning rate, and the next one multiplies it
@@ -921,6 +925,7 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `test_reduce_on_plateau_patience_strictly_greater`.
 - Not proved: a metric that is NaN, and a call of `step`, which takes no metric, before the first
   `step_with_metric`. After such a call the scheduler never reads the rate and never lowers it.
+
 **`ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry`** (`contracts/special-tokens-registry-v1.yaml`)
 - Proved: every special token id of the nine families is below the vocabulary size of its family; every
   mapped architecture leads to exactly one family; a loaded model is accepted exactly if its present eos
@@ -937,6 +942,7 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `LogisticRegression::fit` and `shuffle_partner` in `crates/aprender-core/src/classification/mod.rs`.
 - Test: `test_minibatch_equals_batch`.
 - Not proved: how random the orders are, and that the stochastic fit converges or helps a rare class.
+
 **`ProvableContracts.Theorems.Quantization.Q3kSuperBlock`** (`contracts/q3k-dequant-v1.yaml`)
 - Proved, for any float arithmetic: data that is not whole 110-byte blocks is refused; each block gives
   256 values; a GGUF tensor of type 11 reaches this decoder and is never an unsupported type.
