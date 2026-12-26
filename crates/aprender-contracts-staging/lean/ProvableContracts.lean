@@ -1,3 +1,4 @@
+import ProvableContracts.Tactics
 -- Root module: imports all definitions and theorems
 -- Linear algebra definitions
 -- Linear algebra theorems
@@ -6,7 +7,6 @@
 -- AdamW optimizer
 -- Discrete Fourier Transform
 import ProvableContracts.Basic
-import ProvableContracts.Tactics
 import ProvableContracts.Defs.AbsolutePosition
 import ProvableContracts.Defs.AdamW
 import ProvableContracts.Defs.Alibi
@@ -209,3 +209,5 @@ import ProvableContracts.Theorems.Training.LoraMergeSeveral
 import ProvableContracts.Theorems.Serving.BidirectionalWindow
 import ProvableContracts.Theorems.Serving.SharedPageUpdate
 import ProvableContracts.Theorems.Serving.TensorRange
+import ProvableContracts.Theorems.Inference.ServeStreamToolCalls
+import ProvableContracts.Theorems.Compute.FftF32

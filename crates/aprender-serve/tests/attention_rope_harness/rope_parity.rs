@@ -21,6 +21,7 @@ mod tests {
     /// Tests GPU RoPE against CPU RoPE at multiple positions.
     /// Hypothesis H1: GPU RoPE is miscalculating theta or position for tokens > 1.
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_rope_parity_multi_position() {
         eprintln!("\n╔══════════════════════════════════════════════════════════════════════╗");
         eprintln!("║  PHASE 15: THE ROPE DIVERGENCE HUNT                                  ║");
@@ -30,10 +31,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping test: model not found at {:?}", model_path);
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         // Load model
         let mapped =
@@ -192,6 +194,7 @@ mod tests {
 
     /// Test GPU RoPE with single token (position 0) - should match
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_rope_position_zero() {
         eprintln!("\n═══════════════════════════════════════════════════════════════════════");
         eprintln!("TEST: RoPE at Position 0 (Single Token)");
@@ -200,10 +203,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping test: model not found");
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
@@ -270,6 +274,7 @@ mod tests {
 
     /// Test GPU RoPE with two tokens (positions 0 and 1)
     #[test]
+    #[ignore = "requires local TinyLlama GGUF fixture and CUDA GPU"]
     fn test_rope_position_one() {
         eprintln!("\n═══════════════════════════════════════════════════════════════════════");
         eprintln!("TEST: RoPE at Positions 0 and 1 (Two Tokens)");
@@ -278,10 +283,11 @@ mod tests {
         let model_path =
             std::path::Path::new(env!("HOME")).join("models/TinyLlama-1.1B-Chat-v1.0-Q4_K_M.gguf");
 
-        if !model_path.exists() {
-            eprintln!("⚠️  Skipping test: model not found");
-            return;
-        }
+        assert!(
+            model_path.exists(),
+            "TinyLlama GGUF fixture missing at {}",
+            model_path.display()
+        );
 
         let mapped =
             MappedGGUFModel::from_path(model_path.to_str().unwrap()).expect("Failed to mmap GGUF");
