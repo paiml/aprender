@@ -59,6 +59,13 @@ end
 section
 namespace ProvableContracts.Sampling.SeededDraw
 open MeasureTheory
+theorem _root_.PvlChallenge.ProvableContracts.Sampling.SeededDraw.share_is_probability {T p : ℝ} {k : ℕ} {xs pre post : Tokens} {x : ℕ × ℝ} (hn : (xs.map Prod.fst).Nodup) (hx : probs T (kept T k p xs) = pre ++ x :: post) : volume {r | r ∈ Set.Ioc (0 : ℝ) 1 ∧ draw T k p r xs = x.1} = ENNReal.ofReal x.2 := sorry
+end ProvableContracts.Sampling.SeededDraw
+end
+
+section
+namespace ProvableContracts.Sampling.SeededDraw
+open MeasureTheory
 theorem _root_.PvlChallenge.ProvableContracts.Sampling.SeededDraw.share_is_softmax {T p a : ℝ} {k t : ℕ} {xs pre post : Tokens} (hn : (xs.map Prod.fst).Nodup) (hx : kept T k p xs = pre ++ (t, a) :: post) : volume {r | r ∈ Set.Ioc (0 : ℝ) 1 ∧ draw T k p r xs = t} = ENNReal.ofReal (Real.exp (a / T) / ((kept T k p xs).map fun y => Real.exp (y.2 / T)).sum) := sorry
 end ProvableContracts.Sampling.SeededDraw
 end

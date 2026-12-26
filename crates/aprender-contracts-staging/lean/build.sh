@@ -7,8 +7,8 @@
 #   rc 1  a `warning:` in ProvableContracts.lean or under ProvableContracts/ (our proofs), or the build failed --
 #         judged even on a cold cache: a failure is never hidden behind a decline
 #   rc 2  `decline: mathlib cache miss -- not a verdict`: an otherwise clean log shows a Mathlib MODULE elaborated
-#         (`Built Mathlib.X`). A native object (`Built Mathlib.X:c.o`) for the test executable is not a miss: the
-#         cache ships oleans, not objects (measured on lambda 2026-09-24, 3 such lines on a warm cache).
+#         (`Built Mathlib.X`). A native object (`Built Mathlib.X:c.o`) is not a miss: the cache ships oleans, not
+#         objects. No target of ours asks for one: the `Test` target is a library (see lakefile.lean).
 #   Mathlib's own warnings are ignored: they are not ours to fix.
 #
 #   ./build.sh                  fetch the cache, build, judge   (lambda, warm cache: ~6 min)

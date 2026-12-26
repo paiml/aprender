@@ -82,7 +82,7 @@ proof_obligations:
   applies_to: all
   lean_theorem: ProvableContracts.Theorems.Serving.PrefillLastLogits.prefill_eq
   lean:
-    theorem: PrefillLastLogits.prefill_eq
+    theorem: ProvableContracts.Theorems.Serving.PrefillLastLogits.prefill_eq
     module: ProvableContracts.Theorems.Serving.PrefillLastLogits
     status: proved
     mathlib_imports:

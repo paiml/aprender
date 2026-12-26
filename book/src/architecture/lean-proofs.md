@@ -634,6 +634,66 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
   and against the old code wherever no two pairs tie.
 - Not proved: that the Rust code follows this model, and that `i64` counts do not overflow. The
   model writes a pair as one number; the code compares `(left, right)` in the same order.
+## The Gate for Inference, Compute and Training
+
+A contract makes promises, its *proof obligations*. For the contracts of three areas a pull request
+is checked with
+
+```text
+pv discharge gate contracts --base origin/main
+```
+
+It reads files and git, starts no Lean, and needs the full git history of the branch.
+
+**Which contracts.** `contracts/proof-areas.json` lists them by area, together with the code of each
+area. The name of a contract plays no role. A contract that is tied to this code and is not listed
+fails the gate. It is tied if a `binding.yaml` binds it there, if the code names it in `contract("...")`,
+or if its own text names the directory or `-p <crate>`. If the contract is about something else, put it
+under `outside` with a reason. A new contract without any such tie is only named in the output.
+
+**What an obligation counts as.**
+
+| Counts as | When |
+|---|---|
+| proved | `lean.status: proved`, the theorem is in a fresh `discharge-summary.json`, and a file in `Challenge/` states it |
+| exempt | `lean.status: not-applicable`, with `lean.reason` (why Lean cannot prove it) and `lean.test` (a Rust test that exists and is not ignored) |
+| open | everything else |
+
+An exemption looks like this. Speed, files, the network and exact float rounding are typical reasons.
+
+```yaml
+lean:
+  theorem: none
+  status: not-applicable
+  reason: The promise is about the speed of one machine.
+  test: crates/aprender-serve/src/sampling.rs::name_of_the_test
+```
+
+**What fails.** It compares with the commit where the branch left `main`.
+
+- A contract of an area was changed, renamed or added, and one of its obligations is open.
+- An area has more open obligations than `proof-areas.json` records, or the record was raised.
+- An obligation, a contract or a piece of an area's code is gone. If that is right, add an entry to
+  `removed` in the same change: `contract.yaml#ID`, `contract.yaml` or `code:crates/x/`, with a reason.
+  An old entry covers nothing new.
+
+Code of an area that changes without a contract is only reported. After a proof is added,
+`pv discharge gate contracts --lower` writes the new, lower numbers. It never raises one.
+
+**Exit codes.** 0 passed, 1 failed, 2 no commit to compare with, 3 a file or git could not be read.
+2 is not a pass: the check could not be done.
+
+**What it does not see.**
+
+- Whether a theorem really says what the obligation says. The gate checks that it exists, was checked
+  by Lean and has its statement written down. A person has to read the two side by side.
+- Whether the Rust code does what the theorem says. That is why `pv lean-status` can show 0 where this
+  gate shows proofs: it counts a theorem only if a model ties it to the code, and none exists yet.
+- Whether the summary is honest. It is a file, and only the job with `pv discharge run` makes it again.
+
+**After a change to a Lean file or to a theorem name in a contract**, commit it, then run
+`pv challenge gen`, `pv discharge gen-axioms` and `pv discharge run`. Until then the summary is out of
+date and no theorem counts.
 **`ProvableContracts.Theorems.Clustering.KMeansAssignEquiv`**
 - Proved: centroid feature-major indexing `j * K + k` is injective over `[0, K) × [0, D)`, `16×16`
   blocked tiling covers every `(k, j)` centroid entry exactly once, the feature-major and row-major

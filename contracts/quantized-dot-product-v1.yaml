@@ -384,7 +384,7 @@ proof_obligations:
   applies_to: all
   requires: format.has_dmin == true
   lean:
-    theorem: QuantizedDotProduct.bsum_decomposition_total
+    theorem: ProvableContracts.QuantizedDotProduct.bsum_precompute_eq_inline
     module: ProvableContracts.QuantizedDotProduct
     status: proved
     depends_on:

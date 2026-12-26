@@ -23,6 +23,7 @@ pub use gates::{collect_yaml_files, UNWALKED_DIRS};
 pub mod bindings_gate;
 mod gates_extended;
 pub mod misleading_contract_gate;
+mod plain_lex;
 pub mod ratchet_gates;
 pub mod references_gate;
 pub mod refinement_gate;

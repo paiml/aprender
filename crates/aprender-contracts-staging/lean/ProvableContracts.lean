@@ -71,10 +71,12 @@ import ProvableContracts.Theorems.FFT.Parseval
 import ProvableContracts.Theorems.FP8.Interchange
 import ProvableContracts.Theorems.GEMV.Correctness
 import ProvableContracts.Theorems.GatedDeltaNet.HeadBlocks
+import ProvableContracts.Theorems.GatedDeltaNet.Recurrence
 import ProvableContracts.Theorems.Gelu.GeluBounds
 import ProvableContracts.Theorems.Gelu.GeluMono
 import ProvableContracts.Theorems.Gelu.GeluSign
 import ProvableContracts.Theorems.Gelu.GeluZero
+import ProvableContracts.Theorems.GgufExportSymmetry.Roundtrip
 import ProvableContracts.Theorems.Gqa.ConvexBound
 import ProvableContracts.Theorems.Gqa.Distribution
 import ProvableContracts.Theorems.Gqa.HeadMapping
@@ -93,6 +95,7 @@ import ProvableContracts.Theorems.LayerNorm.DenominatorPositive
 import ProvableContracts.Theorems.LayerNorm.Idempotency
 import ProvableContracts.Theorems.LayerNorm.ShiftInvariance
 import ProvableContracts.Theorems.LayerNorm.Standardization
+import ProvableContracts.Theorems.Lora.MergeForwardEquiv
 import ProvableContracts.Theorems.MatMul.Associativity
 import ProvableContracts.Theorems.MatMul.EdgeSum
 import ProvableContracts.Theorems.MatMul.Identity
@@ -108,6 +111,7 @@ import ProvableContracts.Theorems.QuantizedDotProduct.BsumDecomposition
 import ProvableContracts.Theorems.QuantizedDotProduct.ErrorBound
 import ProvableContracts.Theorems.RMSNorm.DenominatorPositive
 import ProvableContracts.Theorems.RMSNorm.ScaleInvariance
+import ProvableContracts.Theorems.Rope.Rope
 import ProvableContracts.Theorems.SVD.NonNegative
 import ProvableContracts.Theorems.Sampling.BlockArgmax
 import ProvableContracts.Theorems.Sampling.NanDropped
@@ -123,8 +127,10 @@ import ProvableContracts.Theorems.Serving.StreamDecode
 import ProvableContracts.Theorems.Sampling.TopKSelect
 import ProvableContracts.Theorems.Sigmoid.SigmoidBounded
 import ProvableContracts.Theorems.Sigmoid.SigmoidSymmetry
+import ProvableContracts.Theorems.Sigmoid.SiluAsymptotic
 import ProvableContracts.Theorems.Sigmoid.SiluLowerBound
 import ProvableContracts.Theorems.Sigmoid.SiluMonotone
+import ProvableContracts.Theorems.Sigmoid.SiluSign
 import ProvableContracts.Theorems.GPU.CacheKeyParity
 import ProvableContracts.Theorems.Sigmoid.SiluZero
 import ProvableContracts.Theorems.Sigmoid.SwigluGating
@@ -138,6 +144,7 @@ import ProvableContracts.Theorems.Sparse.SpMVLinear
 import ProvableContracts.Theorems.Tokenizer.ByteGlyph
 import ProvableContracts.Theorems.Tokenizer.MergeHeap
 import ProvableContracts.Theorems.Tokenizer.MergeIds
+import ProvableContracts.Theorems.TensorTranspose.Roundtrip
 import ProvableContracts.Theorems.Transpose.Involution
 
 -- Modules nothing imported, so `lake build` never compiled them and leanchecker never

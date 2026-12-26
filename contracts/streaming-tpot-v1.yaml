@@ -48,7 +48,7 @@ proof_obligations:
   applies_to: all
   lean_theorem: ProvableContracts.Theorems.Serving.StreamDecode.text_after_push
   lean:
-    theorem: StreamDecode.text_after_push
+    theorem: ProvableContracts.Theorems.Serving.StreamDecode.text_after_push
     module: ProvableContracts.Theorems.Serving.StreamDecode
     status: proved
     mathlib_imports:
@@ -64,7 +64,7 @@ proof_obligations:
   applies_to: all
   lean_theorem: ProvableContracts.Theorems.Serving.StopWindow.stop_in_window
   lean:
-    theorem: StopWindow.stop_in_window
+    theorem: ProvableContracts.Theorems.Serving.StopWindow.stop_in_window
     module: ProvableContracts.Theorems.Serving.StopWindow
     status: proved
     mathlib_imports:

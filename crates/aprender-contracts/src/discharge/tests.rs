@@ -161,8 +161,8 @@ fn render_pins_only_the_cone_and_quotes_odd_components() {
         capstones: vec!["P.D.t".into()],
     };
     let s = render_axioms(&roots, &cone, &["propext".into(), "P.1x".into()], &form);
-    assert!(s.contains("run_cmd pvlAxiomsSubset `P.D.t pvlPinned"));
-    assert!(!s.contains("`P.D.u"));
+    assert!(s.contains("\npvl_axioms_subset\n  P.D.t\n"));
+    assert!(!s.contains("P.D.u"));
     assert!(s.contains("1 pinned; 1 bound outside"));
     assert!(s.contains("[`propext, `P.«1x»]"));
     assert_eq!(name_lit("A._x.y'"), "`A._x.y'");
@@ -356,8 +356,8 @@ fn generate_pins_the_cone_and_counts_the_orphaned_root() {
     let g = generate(&fx.lean(), &fx.contracts()).expect("generate");
     let (text, b) = (g.text, g.binding);
     assert_eq!(b.roots.len(), 2);
-    assert!(text.contains("run_cmd pvlAxiomsSubset `ProvableContracts.Gelu.gelu_bound pvlPinned"));
-    assert!(!text.contains("`ProvableContracts.Orphan.lone"), "{text}");
+    assert!(text.contains("\npvl_axioms_subset\n  ProvableContracts.Gelu.gelu_bound\n"));
+    assert!(!text.contains("ProvableContracts.Orphan.lone"), "{text}");
     assert!(text.contains("-- 1 pinned; 1 bound outside"), "{text}");
     let r = {
         fx.generate_to_disk();
@@ -716,4 +716,36 @@ fn private_theorems_are_not_roots_but_their_escapes_still_scan() {
     let t = Tree::load(&fx.lean()).expect("load");
     assert!(bind(&t, &fx.contracts()).roots.is_empty());
     assert_eq!(escapes(&t).len(), 1);
+}
+
+/// An obligation that claims a proof binds its theorem by name, with or without the root namespace; a name that is
+/// no theorem is missing. Any other status binds nothing.
+#[test]
+fn bind_takes_the_theorem_of_a_proved_obligation() {
+    let fx = Fx::new();
+    let claim = |id: &str, theorem: &str, status: &str| {
+        format!("- id: {id}\n  lean:\n    theorem: {theorem}\n    status: {status}\n")
+    };
+    fx.put(
+        "contracts/gelu-v1.yaml",
+        &format!(
+            "proof_obligations:\n{}{}{}{}- id: none\n",
+            claim("A", "Gelu.gelu_bound", "proved"),
+            claim("B", "ProvableContracts.Orphan.lone", "proved"),
+            claim("C", "Gelu.label", "proved"),
+            claim("D", "Gelu.not_yet", "wip"),
+        ),
+    );
+    let b = bind(&Tree::load(&fx.lean()).expect("load"), &fx.contracts());
+    let roots: Vec<&str> = b.roots.iter().map(|r| r.fqn.as_str()).collect();
+    assert_eq!(
+        roots,
+        [
+            "ProvableContracts.Gelu.gelu_bound",
+            "ProvableContracts.Orphan.lone"
+        ]
+    );
+    let missing = ("gelu-v1".to_string(), "ProvableContracts.Gelu.label".into());
+    assert_eq!(b.missing, [missing].into());
+    assert!(b.unresolved_labels.is_empty());
 }

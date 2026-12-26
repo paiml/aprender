@@ -46,7 +46,7 @@ proof_obligations:
     applies_to: all
     lean_theorem: ProvableContracts.Theorems.Tokenizer.ByteGlyph.decode_encode
     lean:
-      theorem: ByteGlyph.decode_encode
+      theorem: ProvableContracts.Theorems.Tokenizer.ByteGlyph.decode_encode
       module: ProvableContracts.Theorems.Tokenizer.ByteGlyph
       status: proved
       mathlib_imports:

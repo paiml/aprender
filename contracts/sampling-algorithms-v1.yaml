@@ -160,7 +160,7 @@ proof_obligations:
   applies_to: all
   lean_theorem: ProvableContracts.Sampling.BlockArgmax.block_search_eq_walk
   lean:
-    theorem: BlockArgmax.block_search_eq_walk
+    theorem: ProvableContracts.Sampling.BlockArgmax.block_search_eq_walk
     module: ProvableContracts.Theorems.Sampling.BlockArgmax
     status: proved
     depends_on:
@@ -242,7 +242,7 @@ proof_obligations:
   applies_to: all
   lean_theorem: ProvableContracts.Theorems.Sampling.NanDropped.selection_is_sort_cut
   lean:
-    theorem: NanDropped.selection_is_sort_cut
+    theorem: ProvableContracts.Theorems.Sampling.NanDropped.selection_is_sort_cut
     module: ProvableContracts.Theorems.Sampling.NanDropped
     status: proved
     mathlib_imports:

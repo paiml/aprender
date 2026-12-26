@@ -34,6 +34,7 @@ pub mod obligations;
 pub mod ontology;
 pub mod pipeline;
 pub mod probar;
+pub mod proof_gate;
 pub mod proof_status;
 pub mod ptx_audit;
 pub mod query;

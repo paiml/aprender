@@ -93,7 +93,7 @@ proof_obligations:
 - id: SM54B5-BND-006
   type: bound
   property: Each output bounded in (0,1)
-  formal: 0 < σ(x)_i < 1 for all i
+  formal: 0 < σ(x)_i < 1 for all i when x has at least 2 entries (a single entry gives 1)
   applies_to: all
   lean:
     theorem: Softmax.softmax_bounded

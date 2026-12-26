@@ -1,5 +1,5 @@
 {
-  "tree_sha": "670bc194642b274e191cdea67297ca19f3384df4",
+  "tree_sha": "947922d3efcfd5e705222356394c9a22ceef3d72",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "341/341",
+  "challenges_closed": "395/395",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "a1c9eb161ec5ba788c59bfaf032ced05cc4c6c0770bd5cf03874db0aab9a93d5",
+      "blake3": "50f8c39cd7e79d5e349f9dc32f079680ba59a6ac01c4123ade723b199ab12ae6",
       "theorems": []
     },
     {
@@ -624,6 +624,25 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/GatedDeltaNet/Recurrence.lean",
+      "blake3": "595f6e31249a4ccefaae7c239aa1e123a9df82a3d89e177b357b23f5380572db",
+      "theorems": [
+        "ProvableContracts.GatedDeltaNet.decay_mem_unit_interval",
+        "ProvableContracts.GatedDeltaNet.decay_pos",
+        "ProvableContracts.GatedDeltaNet.decay_lt_one",
+        "ProvableContracts.GatedDeltaNet.outer_shape",
+        "ProvableContracts.GatedDeltaNet.write_preserves_shape",
+        "ProvableContracts.GatedDeltaNet.write_iterate_preserves_shape",
+        "ProvableContracts.GatedDeltaNet.conv1d_causal",
+        "ProvableContracts.GatedDeltaNet.conv1d_future_indep",
+        "ProvableContracts.GatedDeltaNet.normSq_nonneg",
+        "ProvableContracts.GatedDeltaNet.normSq_pos_of_ne",
+        "ProvableContracts.GatedDeltaNet.l2norm_pos_of_ne",
+        "ProvableContracts.GatedDeltaNet.normalize_same_direction",
+        "ProvableContracts.GatedDeltaNet.normalize_scalar_pos"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Gelu/GeluBounds.lean",
       "blake3": "e8bffa9544d895e32e16f71a18cf74467d8cfdee73c8afe543d47df90d39c9a0",
       "theorems": [
@@ -653,6 +672,19 @@
       "blake3": "01b6999bde0f01747c3c4c244b67409b3b9b27100e6b4d40a4054b91d8f9331a",
       "theorems": [
         "ProvableContracts.Gelu.gelu_zero"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/GgufExportSymmetry/Roundtrip.lean",
+      "blake3": "ac9acdfa1c41a41358288dc000e638a65108bdfea5e02998af7fc0e3f4645bfa",
+      "theorems": [
+        "ProvableContracts.GgufExportSymmetry.export_rejects_aprq8",
+        "ProvableContracts.GgufExportSymmetry.export_rejects_aprq4",
+        "ProvableContracts.GgufExportSymmetry.import_rejects_q8_0",
+        "ProvableContracts.GgufExportSymmetry.dtype_roundtrip",
+        "ProvableContracts.GgufExportSymmetry.dtype_roundtrip_section",
+        "ProvableContracts.GgufExportSymmetry.export_preserves_shape",
+        "ProvableContracts.GgufExportSymmetry.export_import_roundtrip"
       ]
     },
     {
@@ -873,6 +905,22 @@
       "theorems": [
         "ProvableContracts.LayerNorm.variance_layernorm_ratio",
         "ProvableContracts.LayerNorm.variance_layernorm_standardized"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Lora/MergeForwardEquiv.lean",
+      "blake3": "737590c68cbd91480f77225e29bd4cc1ef7355ae1cd1a0c1e53f320ba4f4664b",
+      "theorems": [
+        "ProvableContracts.Lora.dot_vadd_left",
+        "ProvableContracts.Lora.dot_smul_left",
+        "ProvableContracts.Lora.matvec_madd",
+        "ProvableContracts.Lora.matvec_msmul",
+        "ProvableContracts.Lora.dot_vecmat",
+        "ProvableContracts.Lora.matvec_matmul_assoc",
+        "ProvableContracts.Lora.merge_distributes",
+        "ProvableContracts.Lora.lora_merge_forward_equiv",
+        "ProvableContracts.Lora.composed_affine",
+        "ProvableContracts.Lora.composed_affine_scaled"
       ]
     },
     {
@@ -1392,6 +1440,19 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Rope/Rope.lean",
+      "blake3": "7858159da6ba7f0666f60044073c790cc4861199b3537cdbd764f8c45c954c71",
+      "theorems": [
+        "ProvableContracts.Rope.rope_norm_sq",
+        "ProvableContracts.Rope.rope_identity",
+        "ProvableContracts.Rope.rope_angle_add",
+        "ProvableContracts.Rope.rope_relative",
+        "ProvableContracts.Rope.ropePairs_normSq",
+        "ProvableContracts.Rope.ropePairs_norm_le",
+        "ProvableContracts.Rope.ropeList_length"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/SVD/NonNegative.lean",
       "blake3": "220f6fa40f300409b1815a368ecf7bfa520434ef1e8edaefca13d4dbbf9d5fe5",
       "theorems": [
@@ -1581,6 +1642,14 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Sigmoid/SiluAsymptotic.lean",
+      "blake3": "10b4e34254715e01fe66c0f3cca4e012d781202039d7e78ebd6d5b2c033305e2",
+      "theorems": [
+        "ProvableContracts.Sigmoid.silu_lt_self",
+        "ProvableContracts.Sigmoid.silu_gap_bound"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Sigmoid/SiluLowerBound.lean",
       "blake3": "9126b1d1e20bd58446cdda7770b8472ce3d73b59ea7454a6fc563450395e3d8c",
       "theorems": [
@@ -1598,6 +1667,15 @@
         "ProvableContracts.Sigmoid.silu_strictMono_pos",
         "ProvableContracts.Sigmoid.sigmoid_mono",
         "ProvableContracts.Sigmoid.silu_mono_nonneg"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sigmoid/SiluSign.lean",
+      "blake3": "a8ff17688243bc7b81b326ff793e073f46771774c528c7a5c88958f79dd9da6d",
+      "theorems": [
+        "ProvableContracts.Sigmoid.silu_pos_of_pos",
+        "ProvableContracts.Sigmoid.silu_neg_of_neg",
+        "ProvableContracts.Sigmoid.silu_sign"
       ]
     },
     {
@@ -1667,6 +1745,21 @@
         "ProvableContracts.Sparse.spmv_add",
         "ProvableContracts.Sparse.spmv_smul",
         "ProvableContracts.Sparse.spmv_zero"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/TensorTranspose/Roundtrip.lean",
+      "blake3": "810d065ed1e2d05bd90e19bd478a4f2bf6bb7446e0b7fbb6860e202b183b371d",
+      "theorems": [
+        "ProvableContracts.TensorTranspose.transpose_shape",
+        "ProvableContracts.TensorTranspose.transpose_element",
+        "ProvableContracts.TensorTranspose.transpose_involution",
+        "ProvableContracts.TensorTranspose.roundtrip_preserves_element",
+        "ProvableContracts.TensorTranspose.shape_transpose_involution",
+        "ProvableContracts.TensorTranspose.shape_transpose_involution_vec",
+        "ProvableContracts.TensorTranspose.swapIdx_involutive",
+        "ProvableContracts.TensorTranspose.swapIdx_injective",
+        "ProvableContracts.TensorTranspose.swapIdx_surjective"
       ]
     },
     {
