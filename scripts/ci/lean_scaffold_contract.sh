@@ -137,11 +137,13 @@ mapfile -t POS < <(extract_obligations "$CONTRACT")
 [ -n "$OUT_DIR" ] || die "invalid --out-dir: empty"
 case "$OUT_DIR" in *$'\n'*) die "newline in --out-dir not supported" ;; esac
 case "/$OUT_DIR/" in */../*) die "path traversal not allowed in --out-dir: $OUT_DIR" ;; esac
+case "$OUT_DIR" in /*) _OUT_TARGET="$OUT_DIR" ;; *) _OUT_TARGET="./$OUT_DIR" ;; esac
 # OUT_DIR validated non-empty, no newline, no '..' path components
 # bashrs disable-next-line=SEC010
-mkdir -p -- "$OUT_DIR"
+mkdir -p -- "$_OUT_TARGET"
 # bashrs disable-next-line=SEC010
-OUT_DIR="$(cd -- "$OUT_DIR" && pwd -P)" || die "invalid --out-dir: $OUT_DIR"
+_OUT_CANON="$(CDPATH='' cd -- "$_OUT_TARGET" && pwd -P)" || die "invalid --out-dir: $OUT_DIR"
+OUT_DIR="$_OUT_CANON"
 TARGET="$OUT_DIR/$STEM.lean"
 [ ! -e "$TARGET" ] || [ "$FORCE" -eq 1 ] || die "target already exists (use --force): $TARGET"
 
