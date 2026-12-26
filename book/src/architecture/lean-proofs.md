@@ -1135,6 +1135,17 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_dpo_003_loss_falls_with_the_chosen_ratio`.
 - Not proved: float rounding. `gradient` leaves out label smoothing, which `compute` applies.
 
+**`ProvableContracts.Theorems.Training.SoftTargetKl`** (`contracts/kd-loss-forward-kl-v1.yaml`)
+- Proved: the forward divergence is not negative, and 0 exactly for equal distributions. The code, which
+  takes no logarithm below 1e-9, computes it exactly while no probability is below that, and never more
+  than V * 1e-9 beside it on the wrong side of 0 or above it. The slope of T² times the divergence in a
+  student logit is the KD term of `kd_logit_gradient`; the logged loss has it above the floor.
+- Code: `kd_loss`, `kd_logit_gradient` and `kd_loss_and_grad` in
+  `crates/aprender-train-distill/src/kd_step.rs`.
+- Test: `falsify_kd_008_soft_term_is_forward_kl_above_the_floor`.
+- Not proved: float rounding. A student that gives a token less than 1e-9 has a logged loss below the
+  divergence that it is trained on.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

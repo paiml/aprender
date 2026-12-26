@@ -221,3 +221,4 @@ import ProvableContracts.Theorems.Metrics.ClassificationCounts
 import ProvableContracts.Theorems.Metrics.RegressionScores
 import ProvableContracts.Theorems.Metrics.RankingScores
 import ProvableContracts.Theorems.Training.PreferenceLoss
+import ProvableContracts.Theorems.Training.SoftTargetKl
