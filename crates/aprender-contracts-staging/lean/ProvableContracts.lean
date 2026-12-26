@@ -166,3 +166,4 @@ import ProvableContracts.Theorems.Mining.AprioriSingleItemSkip
 import ProvableContracts.Theorems.Quantization.GgufKQuantSize
 import ProvableContracts.Theorems.Quantization.QuantizeRoundtrip
 import ProvableContracts.Theorems.BLAS.BlisGemm
+import ProvableContracts.Theorems.Document.DocumentIntegrityA

@@ -314,3 +314,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-compute/src/blis/tests/blis_gemm.rs::test_gemm_blis_edge_m_not_divisible_by_mr
       evidence: FALSIFY-BLIS-002 (contracts/trueno/blis-gemm-v1.yaml), verifies BLIS GEMM numerical correctness for non-mr-aligned m
+  - module: ProvableContracts/Theorems/Document/DocumentIntegrityA.lean
+    model_of: provable_contracts::doc_integrity::validate_heading_hierarchy
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/doc_integrity_tests.rs::falsify_doc_001_heading_skip
+      evidence: FALSIFY-DOC-001 (contracts/document-integrity-v1.yaml), verifies heading hierarchy skip rejection in validate_heading_hierarchy (companion SVG and table tests live in doc_integrity_tests.rs)
