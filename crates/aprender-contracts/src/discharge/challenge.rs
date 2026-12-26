@@ -426,7 +426,17 @@ struct Scope {
     frames: Vec<Frame>,
 }
 
-/// The scope still active at 1-based `line`: `open`/`variable`/`universe`/`set_option` commands (continuation lines,
+/// The commands that change what a later statement in their scope says.
+const SCOPED: &[&str] = &[
+    "open",
+    "variable",
+    "universe",
+    "set_option",
+    "include",
+    "omit",
+];
+
+/// The scope still active at 1-based `line`: the [`SCOPED`] commands (continuation lines,
 /// indented, joined; `… in` forms skipped) in the frame they were issued in. `namespace`/`section`/
 /// `noncomputable section` open a frame; `end` closes one.
 fn preamble(blanked: &str, line: usize) -> Scope {
@@ -464,7 +474,7 @@ fn preamble(blanked: &str, line: usize) -> Scope {
             });
         } else if head == "end" {
             scope.frames.pop();
-        } else if matches!(head, "open" | "variable" | "universe" | "set_option") {
+        } else if SCOPED.contains(&head) {
             if !cmd.ends_with(" in") {
                 let cmds = match scope.frames.last_mut() {
                     Some(f) => &mut f.cmds,

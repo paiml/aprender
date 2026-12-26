@@ -19,6 +19,7 @@ section
 namespace ProvableContracts.Training.AdamWStepRange
 section main
 variable {fl32 fl64 : ℝ → ℝ} (h32 : Rounds32 fl32) (h64 : Rounds64 fl64)
+include h32 h64
 theorem _root_.PvlChallenge.ProvableContracts.Training.AdamWStepRange.corrected_moments_finite {c : Coeffs} (hc : c.Valid) {g : ℝ} (hg : |g| ≤ f32Max) {s : State} (hs : s.InRange) : ((trace fl32 c g s).Within f32Max ∧ usedTrace fl32 fl64 c g s = trace fl32 c g s ∨ (trace fl64 c g s).Within (2 ^ (432 : ℤ)) ∧ usedTrace fl32 fl64 c g s = trace fl64 c g s) ∧ |(usedTrace fl32 fl64 c g s).mHat| ≤ 2 ^ (432 : ℤ) ∧ 0 ≤ (usedTrace fl32 fl64 c g s).vHat ∧ (usedTrace fl32 fl64 c g s).vHat ≤ 2 ^ (432 : ℤ) := sorry
 end main
 end ProvableContracts.Training.AdamWStepRange
@@ -46,6 +47,7 @@ section
 namespace ProvableContracts.Training.AdamWStepRange
 section main
 variable {fl32 fl64 : ℝ → ℝ} (h32 : Rounds32 fl32) (h64 : Rounds64 fl64)
+include h32 h64
 theorem _root_.PvlChallenge.ProvableContracts.Training.AdamWStepRange.second_moment_nonneg_every_step {c : ℕ → Coeffs} (hc : ∀ n, (c n).Valid) (g : ℕ → ℝ) {s : State} (hs : s.InRange) (n : ℕ) : 0 ≤ (states fl32 fl64 c g s n).v ∧ (states fl32 fl64 c g s n).InRange := sorry
 end main
 end ProvableContracts.Training.AdamWStepRange
@@ -55,6 +57,7 @@ section
 namespace ProvableContracts.Training.AdamWStepRange
 section main
 variable {fl32 fl64 : ℝ → ℝ} (h32 : Rounds32 fl32) (h64 : Rounds64 fl64)
+include h32 h64
 theorem _root_.PvlChallenge.ProvableContracts.Training.AdamWStepRange.stored_state_in_range {c : Coeffs} (hc : c.Valid) (g : ℝ) {s : State} (hs : s.InRange) : (step fl32 fl64 c g s).InRange := sorry
 end main
 end ProvableContracts.Training.AdamWStepRange

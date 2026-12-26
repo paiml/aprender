@@ -563,3 +563,19 @@ fn falsify_pv_challenge_keeps_the_lines_of_a_let_in_brackets() {
         ))
     );
 }
+
+/// `include` puts a hypothesis into a statement that does not name it, `omit` takes an instance out: without them the
+/// challenge pins another statement.
+#[test]
+fn falsify_pv_challenge_keeps_what_include_and_omit_change() {
+    let src = "variable {f : Nat → Nat} (h : f 0 = 0)\ninclude h\nomit [Nonempty Nat]\ntheorem t : True := trivial\n";
+    let scope = bounded(|| preamble(src, 4));
+    assert_eq!(
+        scope.top,
+        vec![
+            "variable {f : Nat → Nat} (h : f 0 = 0)",
+            "include h",
+            "omit [Nonempty Nat]"
+        ]
+    );
+}
