@@ -1,8 +1,22 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-03-09'
   author: PAIML Engineering
-  description: Online softmax — single-pass max+sum via running normalizer (Milakov & Gimelshein 2018)
+  description: |
+    Online softmax: max and sum in one pass with a running normalizer (Milakov & Gimelshein 2018), as in
+    OwnedQuantizedModel::online_softmax of
+    crates/aprender-serve/src/gguf/inference/forward/attention.rs, which goes through the scores in tiles.
+
+    Changed in 1.0.1. The obligations are now proved over the reals, so these were corrected:
+    The code kept the running sum in f32, and it drifted: for the score 6 before 4095 zeros the weights
+    added up to 1 + 3.4e-5, and for a million zeros with a last score of 10, in tiles of 5000, to
+    1 - 4.1e-5. The sum is f64 now. OS-EQ-005 and OS-INV-006 are exact over the reals, and OS-BND-011
+    states the bound for f32.
+    OS-INV-007 (all outputs positive) holds over the reals only. For the scores [0, -200] the second
+    weight is 0, since exp(-200) is 0 in f32. OS-BND-011 says which weights stay positive.
+    POST-1 allows the weight 1, which a single score gets.
+    OS-INV-010 said that the scores are read twice. The code reads every score three times: in its tile
+    for the maximum and again for the sum, and at the end for the result.
   references:
   - Milakov & Gimelshein (2018) Online normalizer calculation for softmax
   - Rabe & Staats (2022) Self-attention Does Not Need O(n²) Memory
@@ -20,7 +34,7 @@ requires:
 ensures:
 - id: POST-1
   statement: the output is a probability vector of the input's length
-  formal: 'len(σ(x)) = len(x) ∧ ∀i: 0 < σ(x)_i < 1 ∧ |Σ σ(x)_i - 1| < ε'
+  formal: 'len(σ(x)) = len(x) ∧ ∀i: 0 < σ(x)_i ≤ 1 ∧ |Σ σ(x)_i - 1| < ε'
   formal_status: parsed
 - id: POST-2
   statement: the output preserves the order of the scores
@@ -32,7 +46,7 @@ equations:
       \    m_i = max(m_{i-1}, x_i)\n    d_i = d_{i-1} · exp(m_{i-1} - m_i) + exp(x_i - m_i)\nFinal: softmax(x)_j = exp(x_j\
       \ - m_n) / d_n\n"
     domain: x ∈ ℝ^n, n ≥ 1
-    codomain: σ(x) ∈ (0,1)^n, Σ σ(x)_i = 1
+    codomain: σ(x) ∈ (0,1]^n, Σ σ(x)_i = 1
     invariants:
     - d_i > 0 for all i (sum of positive exponentials)
     - m_i = max(x_1, ..., x_i)
@@ -40,67 +54,138 @@ equations:
     preconditions:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
-    lean_theorem: Theorems.Online_Normalizer
+    lean_theorem: ProvableContracts.Softmax.OnlineScan.normalizer_update
   standard_softmax:
     formula: σ(x)_i = exp(x_i - max(x)) / Σ_j exp(x_j - max(x))
     domain: x ∈ ℝ^n
-    codomain: (0,1)^n
+    codomain: (0,1]^n
     preconditions:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
-    lean_theorem: Theorems.Standard_Softmax
+    lean_theorem: ProvableContracts.Softmax.OnlineScan.online_is_standard
 proof_obligations:
 - id: OS-LINV-001
   type: loop_invariant
-  property: Running max tracks true max of elements seen
-  formal: '∀k ≤ i: m_i ≥ x_k ∧ m_i = max(x_1, ..., x_i)'
+  property: 'after each tile the running max is the largest score seen: m >= x_k for every x_k seen, and m is one of them'
   applies_to_phase: online_scan
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.scan_holds_max_and_sum
+  lean:
+    theorem: Softmax.OnlineScan.scan_holds_max_and_sum
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Over the reals, for every tile size. The scores seen after k tiles are the first k * tile_size.
 - id: OS-LINV-002
   type: loop_invariant
-  property: Running sum_exp is correct partial sum
-  formal: d_i = Σ_{j=1}^{i} exp(x_j - m_i)
+  property: 'after each tile the running sum is the sum of exp(x_j - m) over the scores x_j seen, with m the running max'
   applies_to_phase: online_scan
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.scan_holds_max_and_sum
+  lean:
+    theorem: Softmax.OnlineScan.scan_holds_max_and_sum
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. 
 - id: OS-LVAR-003
   type: loop_variant
-  property: Remaining elements decreases each iteration
-  formal: V(state) = n - i, V ≥ 0, V strictly decreasing
+  property: 'the number of scores left, n - k * tile_size after k tiles, falls with every tile and ends at 0'
   applies_to_phase: online_scan
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.tiles_use_up_the_scores
+  lean:
+    theorem: Softmax.OnlineScan.tiles_use_up_the_scores
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Tile size 0 counts as 1, as in the code.
 - id: OS-OLD-004
   type: old_state
-  property: Normalizer update preserves equivalence to full recomputation
-  formal: d_i = old(d_{i-1}) · exp(old(m_{i-1}) - m_i) + exp(x_i - m_i)
+  property: 'for a tile with largest score l: m = max(old(m), l) and d = old(d) * exp(old(m) - m) + sum of exp(x - m) over the tile'
+  applies_to: all
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.normalizer_update
+  lean:
+    theorem: Softmax.OnlineScan.normalizer_update
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. With tiles of one score this is the update of the equation online_normalizer.
 - id: OS-EQ-005
   type: equivalence
-  property: Online matches standard softmax
-  formal: '|online_softmax(x) - standard_softmax(x)| < ε element-wise'
-  tolerance: 1.0e-05
+  property: 'over the reals online_softmax(x) = standard_softmax(x) = exp(x_i) / sum of exp(x_j), for every tile size'
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.online_is_standard
+  lean:
+    theorem: Softmax.OnlineScan.online_is_standard
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. OS-BND-011 has the bound for f32.
 - id: OS-INV-006
   type: invariant
-  property: Output sums to 1
-  formal: '|Σ σ(x)_i - 1.0| < ε'
-  tolerance: 1.0e-06
+  property: 'over the reals the weights of a non-empty score vector sum to 1, and there is one for each score'
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.weights_sum_to_one
+  lean:
+    theorem: Softmax.OnlineScan.weights_sum_to_one
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. OS-BND-011 has the bound for f32.
 - id: OS-INV-007
   type: invariant
-  property: All outputs strictly positive
-  formal: σ(x)_i > 0 for all i
+  property: 'over the reals every weight is positive, however far its score lies below the largest'
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.weights_positive
+  lean:
+    theorem: Softmax.OnlineScan.weights_positive
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. In f32 a weight can underflow to 0; OS-BND-011 says how far it cannot.
 - id: OS-MON-008
   type: monotonicity
-  property: Order preservation
-  formal: x_i > x_j ⟹ σ(x)_i > σ(x)_j
+  property: 'Order preservation'
   applies_to: all
+  formal: x_i > x_j ⟹ σ(x)_i > σ(x)_j
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.order_is_kept
+  lean:
+    theorem: Softmax.OnlineScan.order_is_kept
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. In f32 two scores can get the same weight.
 - id: OS-INV-009
   type: invariant
-  property: Shift invariance
-  formal: softmax(x + c) = softmax(x) for any scalar c
+  property: 'Shift invariance'
   applies_to: all
+  formal: softmax(x + c) = softmax(x) for any scalar c
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.shift_changes_nothing
+  lean:
+    theorem: Softmax.OnlineScan.shift_changes_nothing
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      Over the reals; float rounding is not covered. In f32 it is exact when every x_i + c is.
 - id: OS-INV-010
   type: invariant
-  property: Two-pass (not three)
-  formal: 'Reads scores array exactly twice: once for online max+sum, once for normalize'
+  property: 'two passes over the scores, and three reads of each: in its tile for the maximum, in its tile for the sum, and once for the result; nothing past the scores is read'
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.OnlineScan.every_score_is_read_three_times
+  lean:
+    theorem: Softmax.OnlineScan.every_score_is_read_three_times
+    module: ProvableContracts.Theorems.Softmax.OnlineScan
+    status: proved
+    notes: >-
+      The order of the reads in the model is taken from the loops of the code.
+- id: OS-BND-011
+  type: bound
+  property: 'in f32, for n <= 4096 finite scores: |online - softmax in f64| <= 2^-22 for each weight, |sum in f64 - 1| <= 2^-22, and a weight is > 0 if its score is at most 87 below the largest'
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The rounding of f32 exp, sums and quotients is not in the Lean model.
+    test: crates/aprender-serve/src/gguf/inference/forward/batch_tests.rs::falsify_osm_001_online_softmax_in_f32
 kernel_structure:
   phases:
   - name: online_scan
@@ -111,87 +196,92 @@ kernel_structure:
     invariant: Each weight computed from final (m, d) state
 falsification_tests:
 - id: FALSIFY-OSM-001
-  rule: Equivalence to standard softmax
-  prediction: '|online_softmax(x) - standard_softmax(x)| < 1e-5 element-wise'
-  test: proptest with random f32 vectors, lengths 1..4096
-  if_fails: Online normalizer update has numerical drift
+  rule: 'Equivalence to softmax'
+  prediction: 'every weight is within 2^-22 of the softmax in f64, for 1 to 4096 scores, five spreads and four tile sizes'
+  test: cargo test -p aprender-serve --lib falsify_osm_001_online_softmax_in_f32
+  if_fails: 'Online normalizer update has numerical drift'
 - id: FALSIFY-OSM-002
-  rule: Sum-to-one
-  prediction: '|Σ online_softmax(x)_i - 1.0| < 1e-6'
-  test: proptest with random vectors including extreme ranges
-  if_fails: Normalizer denominator computation error
+  rule: 'Sum-to-one'
+  prediction: 'the sum of the weights, taken in f64, is within 2^-22 of 1'
+  test: cargo test -p aprender-serve --lib falsify_osm_001_online_softmax_in_f32
+  if_fails: 'Normalizer denominator computation error'
 - id: FALSIFY-OSM-003
-  rule: Positivity
-  prediction: online_softmax(x)_i > 0 for all i
-  test: proptest including vectors with large negative values
-  if_fails: Underflow in exp() not handled
+  rule: 'Positivity'
+  prediction: 'a score at most 87 below the largest gets a positive weight; for [0, -200] the weights are [1, 0]'
+  test: cargo test -p aprender-serve --lib falsify_osm_001_online_softmax_in_f32
+  if_fails: 'exp() underflows earlier than f32 must'
 - id: FALSIFY-OSM-004
-  rule: Shift invariance
-  prediction: '|online_softmax(x + c) - online_softmax(x)| < 1e-6'
-  test: proptest with random shift c in [-1000, 1000]
-  if_fails: Max subtraction not properly applied
+  rule: 'Shift invariance'
+  prediction: 'for multiples of 1/4 and shifts that f32 adds exactly, the weights are the same bit for bit'
+  test: cargo test -p aprender-serve --lib falsify_osm_004_exact_shift_changes_nothing
+  if_fails: 'Max subtraction not properly applied'
 - id: FALSIFY-OSM-005
-  rule: Decoder attention dimensions
-  prediction: Correct for kv_len in {1, 6, 64, 448, 1500}
-  test: deterministic test with Whisper self-attn and cross-attn dimensions
-  if_fails: Edge case at specific sequence lengths
+  rule: 'Decoder attention dimensions'
+  prediction: 'the bounds of OSM-001 to 003 hold for kv_len in {1, 6, 64, 448, 1500}'
+  test: cargo test -p aprender-serve --lib falsify_osm_001_online_softmax_in_f32
+  if_fails: 'Edge case at specific sequence lengths'
 - id: FALSIFY-OSM-006
-  rule: Single-element softmax
-  prediction: online_softmax([x]) = [1.0] for any finite x
-  test: exact equality test
-  if_fails: Base case handling
+  rule: 'Single-element softmax'
+  prediction: 'online_softmax([x]) = [1.0] exactly'
+  test: cargo test -p aprender-serve --lib falsify_osm_004_exact_shift_changes_nothing
+  if_fails: 'Base case handling'
 - id: FALSIFY-OSM-007
-  rule: Loop invariant — running max
-  prediction: After processing x_1..x_i, m_i = max(x_1..x_i)
-  test: Instrument online_scan loop, assert invariant at each step for random vectors
-  if_fails: Running max not updated correctly when new element is smaller
+  rule: 'Loop invariant: running max'
+  prediction: 'with the largest score in the middle or at either end, all tile sizes give the softmax'
+  test: cargo test -p aprender-serve --lib falsify_osm_001_online_softmax_in_f32
+  if_fails: 'Running max not updated correctly when new element is smaller'
 - id: FALSIFY-OSM-008
-  rule: Loop variant — termination
-  prediction: Loop counter advances by exactly 1 per iteration, terminates at n
-  test: Verify n - i strictly decreasing and reaches 0
-  if_fails: Off-by-one in loop bounds or infinite loop
+  rule: 'Loop variant: termination'
+  prediction: 'the scan ends with one weight per score, also for tiles that do not divide n'
+  test: cargo test -p aprender-serve --lib falsify_osm_001_online_softmax_in_f32
+  if_fails: 'Off-by-one in loop bounds or infinite loop'
 - id: FALSIFY-OSM-009
-  rule: Old state — normalizer update
-  prediction: d_i computed from old d_{i-1} matches full recomputation Σ exp(x_j - m_i)
-  test: 'proptest: compute d both ways at each step, assert equality within ε'
-  if_fails: Normalizer rescaling factor exp(m_{i-1} - m_i) incorrect
+  rule: 'Old state: normalizer update'
+  prediction: 'with rising scores nearly every tile rescales the sum, and the weights stay within 2^-22'
+  test: cargo test -p aprender-serve --lib falsify_osm_001_online_softmax_in_f32
+  if_fails: 'Normalizer rescaling factor exp(m_{i-1} - m_i) incorrect'
 - id: FALSIFY-OSM-010
-  rule: Loop invariant — partial sum correctness
-  prediction: d_i = Σ_{j=1}^{i} exp(x_j - m_i) holds after processing each element
-  test: Instrument scan loop, recompute partial sum from scratch at each step
-  if_fails: Running sum accumulation diverges from recomputed sum
+  rule: 'Loop invariant: partial sum'
+  prediction: 'tiles of 1, 7, 64 and 5000 scores all give the softmax'
+  test: cargo test -p aprender-serve --lib falsify_osm_001_online_softmax_in_f32
+  if_fails: 'Running sum accumulation diverges from recomputed sum'
+- id: FALSIFY-OSM-011
+  rule: 'Long sums do not drift'
+  prediction: 'the score 6 before 4095 zeros, and a million zeros with a last score of 10: the weights add up to 1 within 2^-22 for tiles of 1, 64 and 5000'
+  test: cargo test -p aprender-serve --lib falsify_osm_011_long_sums_do_not_drift
+  if_fails: 'The running sum is f32 again'
 kani_harnesses:
 - id: online-softmax-v1-kani-001
-  obligation: Online matches standard softmax
+  obligation: OS-EQ-005
   bound: 8
   strategy: bounded_int
 - id: KANI-ONLINE-002
-  obligation: Running max tracks true max of elements seen
+  obligation: OS-LINV-001
   property: Running max tracks true max of elements seen
   bound: 8
   strategy: exhaustive
 - id: KANI-ONLINE-003
-  obligation: Running sum_exp is correct partial sum
+  obligation: OS-LINV-002
   property: Running sum_exp is correct partial sum
   bound: 8
   strategy: stub_float
 - id: KANI-ONLINE-004
-  obligation: Remaining elements decreases each iteration
+  obligation: OS-LVAR-003
   property: Remaining elements decreases each iteration
   bound: 8
   strategy: exhaustive
 - id: KANI-ONLINE-005
-  obligation: Normalizer update preserves equivalence to full recomputation
+  obligation: OS-OLD-004
   property: Normalizer update preserves equivalence to full recomputation
   bound: 8
   strategy: exhaustive
 - id: KANI-ONLINE-006
-  obligation: Output sums to 1
+  obligation: OS-INV-006
   property: Output sums to 1
   bound: 8
   strategy: stub_float
 - id: KANI-ONLINE-007
-  obligation: All outputs strictly positive
+  obligation: OS-INV-007
   property: All outputs strictly positive
   bound: 8
   strategy: exhaustive
@@ -206,8 +296,8 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-ONLINE-010
-  obligation: Two-pass (not three)
-  property: Two-pass (not three)
+  obligation: OS-INV-010
+  property: Two passes, three reads per score
   bound: 8
   strategy: exhaustive
 qa_gate:

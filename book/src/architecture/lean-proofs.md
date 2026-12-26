@@ -1214,6 +1214,16 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_yrob_001_yarn_keeps_the_original_base`.
 - Not proved: rounding.
 
+**`ProvableContracts.Theorems.Softmax.OnlineScan`** (`contracts/online-softmax-v1.yaml`)
+- Proved, over the reals and for every tile size: after each tile the state is the largest score seen and
+  the sum of the exponentials taken from it; the scan ends; the result is the standard softmax, so its
+  weights are positive, sum to 1, keep the order and do not change with a shift. Each score is read
+  three times.
+- Code: `online_softmax` in `crates/aprender-serve/src/gguf/inference/forward/attention.rs`.
+- Test: `falsify_osm_001_online_softmax_in_f32`.
+- Not proved: rounding. The test checks the bounds for f32. There a weight can be 0. Before December
+  2026 the running sum was f32, and drifted on long inputs.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

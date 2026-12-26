@@ -722,3 +722,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::falsify_yrob_001_yarn_keeps_the_original_base
       evidence: FT-YARN-874-004 (contracts/yarn-rope-original-base-v1.yaml), base and frequencies of YaRN against plain RoPE and dynamic NTK, for four dimensions and four scales
+  - module: ProvableContracts/Theorems/Softmax/OnlineScan.lean
+    model_of: realizar::gguf::inference::forward::batch::OwnedQuantizedModel::online_softmax
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/inference/forward/batch_tests.rs::falsify_osm_001_online_softmax_in_f32
+      evidence: FALSIFY-OSM-001 (contracts/online-softmax-v1.yaml), 1 to 4096 scores in four tile sizes against the softmax in f64 (the companions falsify_osm_004 and falsify_osm_011 check exact shifts, single scores and long sums)
