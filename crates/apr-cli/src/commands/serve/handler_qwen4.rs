@@ -52,7 +52,10 @@ fn refuse_unbuilt_serve_options(config: &ServerConfig) -> Result<()> {
         (other_backend, "--backend"),
         (*batch, "--batch"),
         (*trace, "--trace"),
-        (!matches!(trace_level.as_str(), "basic" | "none"), "--trace-level"),
+        (
+            !matches!(trace_level.as_str(), "basic" | "none"),
+            "--trace-level",
+        ),
         (*profile, "--profile"),
         (*ollama_compat, "--ollama-compat"),
         (otlp_endpoint.is_some(), "--otlp-endpoint"),
