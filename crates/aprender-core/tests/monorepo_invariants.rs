@@ -1174,7 +1174,6 @@ fn draft_gate_canon() -> Vec<(&'static str, String)> {
         ("ci-paths", format!("github.event_name != 'merge_group' && {DF}")),
         ("book-build", format!("github.event_name != 'merge_group' && {DF} && needs.ci-paths.outputs.book == 'true'")),
         ("book-deploy", "github.event_name == 'push' && github.ref == 'refs/heads/main'".into()),
-        ("book-chapter-examples-compile", format!("github.event_name != 'merge_group' && {DF} && needs.ci-paths.outputs.book_contracts == 'true'")),
         ("book-chapter-examples-run", format!("github.event_name != 'merge_group' && {DF} && needs.ci-paths.outputs.book_contracts == 'true'")),
         ("book-integration-tests", format!("github.event_name != 'merge_group' && {DF} && needs.ci-paths.outputs.book_contracts == 'true'")),
         ("book-contract-enforcement", format!("github.event_name != 'merge_group' && {DF} && needs.ci-paths.outputs.book_contracts == 'true'")),

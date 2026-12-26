@@ -1489,6 +1489,9 @@ jobs:
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book == 'true'
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     permissions:
       contents: read
       pages: write
@@ -1531,8 +1534,8 @@ jobs:
         run: setsid --wait bash scripts/check_book_linkcheck.sh
       - name: CLI parity gate (FALSIFY-BOOK-CLI-PARITY-001)
         run: |
-          bash scripts/cargo_step.sh 'install apr-cli' -- \
-            cargo install --path crates/apr-cli --locked --quiet --root "$RUNNER_TEMP/cargo-tools"
+          bash scripts/cargo_step.sh 'install apr-cli (debug)' -- \
+            cargo install --debug --path crates/apr-cli --locked --quiet --root "$RUNNER_TEMP/cargo-tools"
           setsid --wait bash scripts/check_book_cli_parity.sh
       - name: CLI example-block gate (FALSIFY-BOOK-EXAMPLE-001)
         run: setsid --wait bash scripts/check_book_example_block.sh
@@ -1573,8 +1576,8 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v5
 
-  book-chapter-examples-compile:
-    name: Chapter Examples Compile
+  book-chapter-examples-run:
+    name: Chapter Examples Compile & Run
     needs: [ci-paths]
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
@@ -1600,48 +1603,7 @@ jobs:
             echo "SCCACHE_CACHE_SIZE=50G" >> "$GITHUB_ENV"
             mkdir -p "$HOME/data/sccache"
           fi
-      - name: Build all 27 chapter examples
-        run: |
-          for ch in ch01_hello_apr ch02_tensors ch03_apr_format ch04_supervised \
-            ch05_unsupervised ch06_ensembles ch07_model_selection ch08_transformer \
-            ch09_inference ch10_training ch11_formats ch12_serving ch13_profiling \
-            ch14_contracts ch15_orchestrate ch16_timeseries ch17_bayesian \
-            ch18_graphs ch19_text ch20_rag ch21_vs_candle ch22_vs_llamacpp \
-            ch23_training_bench ch24_switch_pytorch ch25_switch_ollama \
-            ch26_switch_ndarray ch27_switch_unsloth; do
-            echo "::group::Build $ch"
-            cargo build -p aprender-core --example "$ch"
-            echo "::endgroup::"
-          done
-
-  book-chapter-examples-run:
-    name: Chapter Examples Run
-    needs: [ci-paths, book-chapter-examples-compile]
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true && needs.ci-paths.outputs.book_contracts == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","ci"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    env:
-      CARGO_TERM_COLOR: always
-      RUSTFLAGS: -D warnings
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
-      CARGO_INCREMENTAL: 0
-    steps:
-      - uses: actions/checkout@v7
-      # The pin only: runners on one machine share ~/.rustup, so no moving name and no `rustup default`.
-      - name: install the toolchain rust-toolchain.toml pins
-        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
-      - name: Enable sccache (when present on runner)
-        run: |
-          if command -v sccache >/dev/null 2>&1; then
-            echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
-            echo "SCCACHE_DIR=$HOME/data/sccache" >> "$GITHUB_ENV"
-            echo "SCCACHE_CACHE_SIZE=50G" >> "$GITHUB_ENV"
-            mkdir -p "$HOME/data/sccache"
-          fi
-      - name: Run all 27 chapter examples
+      - name: Compile and run all 27 chapter examples
         run: |
           PASS=0; FAIL=0
           for ch in ch01_hello_apr ch02_tensors ch03_apr_format ch04_supervised \
@@ -1651,7 +1613,7 @@ jobs:
             ch18_graphs ch19_text ch20_rag ch21_vs_candle ch22_vs_llamacpp \
             ch23_training_bench ch24_switch_pytorch ch25_switch_ollama \
             ch26_switch_ndarray ch27_switch_unsloth; do
-            echo "::group::Run $ch"
+            echo "::group::Build & Run $ch"
             if cargo run -p aprender-core --example "$ch"; then
               PASS=$((PASS+1))
             else

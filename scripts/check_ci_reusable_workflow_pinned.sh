@@ -299,7 +299,7 @@ EOF
 
   # The REAL ci.yml with the action put back into ONE book job: that line must be named.
   local job n found hit
-  for job in book-chapter-examples-compile book-chapter-examples-run book-integration-tests; do
+  for job in book-chapter-examples-run book-integration-tests; do
     rm -rf "${tmp:?}/tree"; mkdir -p "$tmp/tree/.github/workflows"
     n=$(awk -v job="  $job:" -v out="$tmp/tree/.github/workflows/ci.yml" '
       { print >out }
