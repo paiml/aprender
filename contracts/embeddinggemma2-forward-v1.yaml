@@ -25,6 +25,7 @@ equations:
     - every block has an attn_q tensor
     postconditions:
     - 'every layer has exactly one kind and the kind set is {local, global}'
+    lean_theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_layer_kind_from_file
   local_attention:
     formula: A_local(x)_i = softmax_j( q_i . k_j + M_ij ) v_j with M_ij = 0 if |i - j| <= floor(W / 2) else -inf
     domain: x in R^{n x d_model}, W = sliding_window read from metadata
@@ -38,6 +39,7 @@ equations:
     - n > 0
     postconditions:
     - 'output.shape == input.shape and all output values are finite'
+    lean_theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_local_attention_window
   global_attention:
     formula: A_global(x)_i = softmax_j( q_i . k_j + P_ij ) v_j with P_ij = 0 for real tokens, -inf for padding
     domain: x in R^{n x d_model}
@@ -49,6 +51,7 @@ equations:
     - n > 0
     postconditions:
     - 'output.shape == input.shape and all output values are finite'
+    lean_theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_global_attention_bidirectional
   gated_gelu_ffn:
     formula: FFN(h) = W_down( GELU_tanh(W_gate h) * (W_up h) )
     domain: h in R^{n x d_model}
@@ -59,6 +62,7 @@ equations:
     - ffn_gate, ffn_up and ffn_down are present in every block
     postconditions:
     - 'output.shape == input.shape and all output values are finite'
+    lean_theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_gated_gelu_distinct_from_silu
   mean_pool:
     formula: p = (1 / |R|) * sum_{i in R} H_i, R = indices of real (non-padding) tokens
     domain: H in R^{n x d_model}, |R| >= 1
@@ -71,6 +75,7 @@ equations:
     - '|R| >= 1'
     postconditions:
     - 'output.len() == d_model'
+    lean_theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_mean_pool_ignores_padding
   projection:
     formula: e = W_out p, W_out = output.weight read from the file
     domain: p in R^{d_model}
@@ -82,6 +87,7 @@ equations:
     - output.weight exists with shape [d_model, d_out]
     postconditions:
     - 'output.len() == embedding_length_out'
+    lean_theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_projected_output_shape
   l2_normalise:
     formula: u = e / ||e||_2
     domain: e in R^{d}, ||e||_2 > 0
@@ -93,6 +99,7 @@ equations:
     - '||e||_2 > 0 and finite'
     postconditions:
     - 'output.len() == embedding_length_out'
+    lean_theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_l2_normalize_unit_norm
   truncation:
     formula: t_k = u[0..k] / ||u[0..k]||_2, k in {768, 512, 256, 128}
     domain: u in R^{d_out}, k <= d_out
@@ -104,52 +111,80 @@ equations:
     - k is one of the declared Matryoshka dimensions
     postconditions:
     - 'output.len() == k and abs(norm(output) - 1) <= 1e-5'
+    lean_theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_truncation_renormalizes_prefix
 proof_obligations:
 - id: EG2-INV-001
   type: invariant
   property: Layer kind from the file
   formal: "∀ l ∈ blocks: kind(l) = f(shape(attn_q[l]), metadata) ∧ kind(l) ∈ {local, global}"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_layer_kind_from_file
+    status: proved
 - id: EG2-INV-002
   type: invariant
   property: Local attention window, half width h = W / 2 rounded down
   formal: "∀ l ∈ local, ∀ i, j: abs(i - j) > h ⇒ weight(i, j) = 0 ∧ abs(i - j) ≤ h ⇒ weight(i, j) > 0"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_local_attention_window
+    status: proved
 - id: EG2-INV-003
   type: invariant
   property: Bidirectional global attention
   formal: "∀ l ∈ global, ∀ i, j ∈ real: weight(i, j) > 0 ∧ weight(j, i) > 0"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_global_attention_bidirectional
+    status: proved
 - id: EG2-INV-004
   type: invariant
   property: Gated GELU activation
   formal: "FFN(h) = W_down · (gelu_tanh(W_gate · h) × (W_up · h)) ∧ FFN_silu(h) ≠ FFN(h)"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_gated_gelu_distinct_from_silu
+    status: proved
 - id: EG2-INV-005
   type: invariant
   property: Mean pool over real tokens only
   formal: "∀ pad: ‖pool(x ++ pad) - pool(x)‖ ≤ 1e-6"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_mean_pool_ignores_padding
+    status: proved
 - id: EG2-INV-006
   type: invariant
   property: Projected output
   formal: "len(e) = embedding_length_out ∧ e = W_out · p"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_projected_output_shape
+    status: proved
 - id: EG2-BND-007
   type: bound
   property: Unit norm and finite
   formal: "abs(‖u‖₂ - 1) ≤ 1e-5 ∧ ∀ i: isFinite(u[i])"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_l2_normalize_unit_norm
+    status: proved
 - id: EG2-INV-008
   type: invariant
   property: Truncation re-normalises the leading dims
   formal: "∀ k ∈ {768, 512, 256, 128}: t_k = u[0..k] / ‖u[0..k]‖₂"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_truncation_renormalizes_prefix
+    status: proved
 - id: EG2-INV-009
   type: invariant
   property: Batch and order invariance
   formal: "∀ b ∈ {1, 8, 32}, ∀ pos < b: ‖embed(x) - embed_batch(B)[pos]‖ ≤ 1e-5"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_batch_order_invariance
+    status: proved
 - id: EG2-EQ-010
   type: equivalence
   property: Oracle parity
@@ -165,6 +200,7 @@ falsification_tests:
   rule: Local attention window
   prediction: Attention weights beyond the window are exactly zero in local layers
   test: a_position_outside_the_window_has_no_effect_eg2
+  test_harness: 'cargo test -p aprender-serve --lib a_position_outside_the_window_has_no_effect_eg2'
   if_fails: Window off by one, the full W taken on each side instead of W / 2, or a causal mask applied instead of a symmetric one
 - id: FALSIFY-EG2-003
   rule: Bidirectional global attention
@@ -190,11 +226,13 @@ falsification_tests:
   rule: Unit norm and finite
   prediction: Every output vector has norm 1 within 1e-5 and no NaN or Inf
   test: embeds_to_a_unit_vector_of_the_output_width_eg2
+  test_harness: 'cargo test -p aprender-serve --lib embeds_to_a_unit_vector_of_the_output_width_eg2'
   if_fails: Missing normalisation, or a float16 activation overflow (I-5)
 - id: FALSIFY-EG2-008
   rule: Truncation re-normalises the leading dims
   prediction: The 256 response equals the leading 256 of the 768 response, re-normalised
   test: truncation_keeps_the_prefix_direction_at_unit_length_eg2
+  test_harness: 'cargo test -p aprender-serve --lib truncation_keeps_the_prefix_direction_at_unit_length_eg2'
   if_fails: Truncation without re-normalisation, or the 512 response taken from the trunk
 - id: FALSIFY-EG2-009
   rule: Batch and order invariance
