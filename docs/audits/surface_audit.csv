@@ -693,22 +693,22 @@ aprender-orchestrate,aprender-orchestrate init,6,UNKNOWN,claude-code,no,0,entryp
 aprender-orchestrate,aprender-orchestrate mcp,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:233,high
 aprender-orchestrate,aprender-orchestrate optimize,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:110,high
 aprender-orchestrate,aprender-orchestrate oracle,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:215,high
-aprender-orchestrate,aprender-orchestrate pacha alias,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:86,high
+aprender-orchestrate,aprender-orchestrate pacha alias,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:86,high
 aprender-orchestrate,aprender-orchestrate pacha aliases,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:79,high
 aprender-orchestrate,aprender-orchestrate pacha decrypt,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:220,high
 aprender-orchestrate,aprender-orchestrate pacha encrypt,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:205,high
 aprender-orchestrate,aprender-orchestrate pacha keygen,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:156,high
-aprender-orchestrate,aprender-orchestrate pacha list,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:31,high
-aprender-orchestrate,aprender-orchestrate pacha pin,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:111,high
-aprender-orchestrate,aprender-orchestrate pacha prune,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:100,high
-aprender-orchestrate,aprender-orchestrate pacha pull,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:16,high
-aprender-orchestrate,aprender-orchestrate pacha rm,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:42,high
-aprender-orchestrate,aprender-orchestrate pacha run,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:125,high
-aprender-orchestrate,aprender-orchestrate pacha search,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:68,high
-aprender-orchestrate,aprender-orchestrate pacha show,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:57,high
+aprender-orchestrate,aprender-orchestrate pacha list,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:31,high
+aprender-orchestrate,aprender-orchestrate pacha pin,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:111,high
+aprender-orchestrate,aprender-orchestrate pacha prune,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:100,high
+aprender-orchestrate,aprender-orchestrate pacha pull,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:16,high
+aprender-orchestrate,aprender-orchestrate pacha rm,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:42,high
+aprender-orchestrate,aprender-orchestrate pacha run,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:125,high
+aprender-orchestrate,aprender-orchestrate pacha search,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:68,high
+aprender-orchestrate,aprender-orchestrate pacha show,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:57,high
 aprender-orchestrate,aprender-orchestrate pacha sign,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:171,high
-aprender-orchestrate,aprender-orchestrate pacha stats,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:97,high
-aprender-orchestrate,aprender-orchestrate pacha unpin,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:118,high
+aprender-orchestrate,aprender-orchestrate pacha stats,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:97,high
+aprender-orchestrate,aprender-orchestrate pacha unpin,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:118,high
 aprender-orchestrate,aprender-orchestrate pacha verify,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:190,high
 aprender-orchestrate,aprender-orchestrate parf,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:184,high
 aprender-orchestrate,aprender-orchestrate playbook lock,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/playbook.rs:101,high

@@ -675,19 +675,7 @@
     },
     {
       "contract": "apr-model-security-v1",
-      "label": "Theorems.AuthenticationIntegrity"
-    },
-    {
-      "contract": "apr-model-security-v1",
-      "label": "Theorems.EncryptionRoundtrip"
-    },
-    {
-      "contract": "apr-model-security-v1",
       "label": "Theorems.KeyDerivationCorrectness"
-    },
-    {
-      "contract": "apr-model-security-v1",
-      "label": "Theorems.PublishManifestIntegrity"
     },
     {
       "contract": "apr-serve-v1",
@@ -984,14 +972,6 @@
     {
       "contract": "blake3-state-v1",
       "label": "Theorems.Hash_String"
-    },
-    {
-      "contract": "blis-gemm-v1",
-      "label": "Theorems.ElementwiseParity"
-    },
-    {
-      "contract": "blis-gemm-v1",
-      "label": "Theorems.GemmCorrectness"
     },
     {
       "contract": "blis-thread-cap-v1",
@@ -1675,18 +1655,6 @@
     },
     {
       "contract": "document-integrity-v1",
-      "label": "Theorems.CodeFenceLanguage"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.HeadingHierarchy"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.LinkWellformedness"
-    },
-    {
-      "contract": "document-integrity-v1",
       "label": "Theorems.MediaDimensionBounds"
     },
     {
@@ -1699,19 +1667,7 @@
     },
     {
       "contract": "document-integrity-v1",
-      "label": "Theorems.ReadmeDrift"
-    },
-    {
-      "contract": "document-integrity-v1",
       "label": "Theorems.RequiredSections"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.SvgStructuralSafety"
-    },
-    {
-      "contract": "document-integrity-v1",
-      "label": "Theorems.TableColumnParity"
     },
     {
       "contract": "document-integrity-v1",

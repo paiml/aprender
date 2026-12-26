@@ -56,7 +56,7 @@
     }
   },
   "open": {
-    "compute": 537,
+    "compute": 535,
     "inference": 959,
     "training": 468
   },

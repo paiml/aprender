@@ -52,7 +52,7 @@ GIT=${GIT:-git}
 REPO=${TCG_REPO:-paiml/aprender}
 WF='nightly-quality.yml'
 ART='coverage-receipt'
-SURFACE='^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|crates/[^/]+/Cargo\.toml|crates/facades/[^/]+/Cargo\.toml|crates/facades/Cargo\.lock)$'
+SURFACE='^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|crates/[^/]+/Cargo\.toml|crates/facades/[^/]+/Cargo\.toml|crates/facades/Cargo\.lock|crates/aprender-serve/tests/fixtures/wasm32-engine/Cargo\.lock)$'
 
 # Pure. tcg_judge H FLOOR SCHEMA SHA STATUS PCT PASSED COVERED TOTAL REASON -> ok | bad <why>.
 # Absent JSON fields arrive as the word null.

@@ -470,3 +470,27 @@ models:
       kind: test_witnessed
       test: crates/aprender-compute/src/brick/quant_ops/nf4.rs::test_nf4_roundtrip_exhaustive
       evidence: FALSIFY-QROUND-004 (contracts/trueno/quantize-dequant-roundtrip-v1.yaml), exhaustive 16-code NF4 codebook bijectivity matching exact 2^-28 IEEE-754 f32 LUT and BST thresholds
+  - module: ProvableContracts/Theorems/BLAS/BlisGemm.lean
+    model_of: trueno::blis::compute::gemm_blis
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-compute/src/blis/tests/blis_gemm.rs::test_gemm_blis_edge_m_not_divisible_by_mr
+      evidence: FALSIFY-BLIS-002 (contracts/trueno/blis-gemm-v1.yaml), verifies BLIS GEMM numerical correctness for non-mr-aligned m
+  - module: ProvableContracts/Theorems/Document/DocumentIntegrityA.lean
+    model_of: provable_contracts::doc_integrity::validate_heading_hierarchy
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/doc_integrity_tests.rs::falsify_doc_001_heading_skip
+      evidence: FALSIFY-DOC-001 (contracts/document-integrity-v1.yaml), verifies heading hierarchy skip rejection in validate_heading_hierarchy (companion SVG and table tests live in doc_integrity_tests.rs)
+  - module: ProvableContracts/Theorems/Document/DocumentIntegrityB.lean
+    model_of: provable_contracts::doc_integrity::detect_readme_drift
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/doc_integrity_tests.rs::falsify_doc_007_readme_drift
+      evidence: FALSIFY-DOC-007 (contracts/document-integrity-v1.yaml), verifies README drift detection in detect_readme_drift (companion link and code-fence tests live in doc_integrity_tests.rs)
+  - module: ProvableContracts/Theorems/Security/AprModelSecurity.lean
+    model_of: pacha::crypto::encrypt_model
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip
+      evidence: FALSIFY-SEC-001 (contracts/apr-model-security-v1.yaml), verifies AEAD encrypt/decrypt byte-exact roundtrip (companion tamper and manifest tests live in crypto.rs and publish_tests.rs)

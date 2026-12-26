@@ -1,5 +1,5 @@
 {
-  "tree_sha": "de60fca78d1d3870d41b4221178ec13e6d26594d",
+  "tree_sha": "8baec119ee7a4e23e2d9484c7fb61819c5b1d856",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "384/384",
+  "challenges_closed": "395/395",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "c118062bb045b92766e63ff21972451f7db17e283db21c02619a731ee3a70719",
+      "blake3": "50f8c39cd7e79d5e349f9dc32f079680ba59a6ac01c4123ade723b199ab12ae6",
       "theorems": []
     },
     {
@@ -253,6 +253,15 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/BLAS/BlisGemm.lean",
+      "blake3": "0fc2eab31f88b087540372008017e9f2790c0942f25baea2d48a1a7b77f8c938",
+      "theorems": [
+        "ProvableContracts.BLAS.BlisGemm.gemm_blis_eq_ref",
+        "ProvableContracts.BLAS.BlisGemm.gemm_correctness",
+        "ProvableContracts.BLAS.BlisGemm.silu_avx2_parity"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/BLAS/SyrkSymmetric.lean",
       "blake3": "38b226c989985508e264a3133824209a41009515d6d60b4f6d5b3fd16850e57c",
       "theorems": [
@@ -421,6 +430,27 @@
         "ProvableContracts.CrossEntropy.hasDerivAt_log_exp_add_const",
         "ProvableContracts.CrossEntropy.ce_onehot_backward",
         "ProvableContracts.CrossEntropy.cross_entropy_onehot_backward"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Document/DocumentIntegrityA.lean",
+      "blake3": "0572f78a238980b703638c509a66658d62269a2323bb365f6b3afebe6ac3497c",
+      "theorems": [
+        "ProvableContracts.Theorems.Document.DocumentIntegrityA.noSkips_iff",
+        "ProvableContracts.Theorems.Document.DocumentIntegrityA.count_eq_zero_iff",
+        "ProvableContracts.Theorems.Document.DocumentIntegrityA.heading_hierarchy_sound_complete",
+        "ProvableContracts.Theorems.Document.DocumentIntegrityA.svg_no_script_injection",
+        "ProvableContracts.Theorems.Document.DocumentIntegrityA.table_column_parity"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Document/DocumentIntegrityB.lean",
+      "blake3": "fd54000f77ac7a56459ef39e5aafc084f4e8d5396f78d66b5d85d95d2624005b",
+      "theorems": [
+        "ProvableContracts.Theorems.Document.DocumentIntegrityB.diffLines_eq_zero_iff",
+        "ProvableContracts.Theorems.Document.DocumentIntegrityB.readme_drift_sound_complete",
+        "ProvableContracts.Theorems.Document.DocumentIntegrityB.link_wellformedness",
+        "ProvableContracts.Theorems.Document.DocumentIntegrityB.code_fence_language"
       ]
     },
     {
@@ -1537,6 +1567,16 @@
         "ProvableContracts.Sampling.TopKSelect.value_alone_is_not_enough",
         "ProvableContracts.Sampling.TopKSelect.fullSort_sorted",
         "ProvableContracts.Sampling.TopKSelect.cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Security/AprModelSecurity.lean",
+      "blake3": "de189349faaa26d0306acf754c3b802a5ca1ec7212b30c83bd3e1ef446a46b83",
+      "theorems": [
+        "ProvableContracts.Theorems.Security.AprModelSecurity.encryption_roundtrip",
+        "ProvableContracts.Theorems.Security.AprModelSecurity.authentication_integrity",
+        "ProvableContracts.Theorems.Security.AprModelSecurity.publish_manifest_integrity",
+        "ProvableContracts.Theorems.Security.AprModelSecurity.kdf_framing_and_params"
       ]
     },
     {
