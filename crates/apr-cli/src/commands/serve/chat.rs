@@ -35,6 +35,47 @@ fn merge_special_tokens_into_vocab(
     (bos_token_id, eos_token_id)
 }
 
+fn extract_token_str(val: &serde_json::Value) -> Option<String> {
+    let s = val.as_str().or_else(|| val.get("content").and_then(|c| c.as_str()))?;
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+fn read_json_file(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn find_sibling_tokenizer_config(path: &Path) -> Option<std::path::PathBuf> {
+    if let (Some(parent), Some(fname)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    {
+        if let Some(prefix) = fname.strip_suffix(".tokenizer.json") {
+            let prefixed = parent.join(format!("{prefix}.tokenizer_config.json"));
+            if prefixed.is_file() {
+                return Some(prefixed);
+            }
+        }
+    }
+    realizar::safetensors::find_sibling_file(path, "tokenizer_config.json")
+}
+
+/// Resolve the declared unknown token from `tokenizer.json` or sibling `tokenizer_config.json`.
+pub(crate) fn read_declared_unk_token(path: &Path) -> Option<String> {
+    let is_tj = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with("tokenizer.json"));
+    let tj = is_tj
+        .then(|| path.to_path_buf())
+        .or_else(|| realizar::safetensors::find_sibling_file(path, "tokenizer.json"));
+    let from_tj = tj
+        .as_deref()
+        .and_then(read_json_file)
+        .and_then(|j| j.pointer("/model/unk_token").and_then(extract_token_str));
+    from_tj.or_else(|| {
+        let tc = find_sibling_tokenizer_config(path)?;
+        read_json_file(&tc)?.get("unk_token").and_then(extract_token_str)
+    })
+}
+
 pub(crate) fn load_safetensors_tokenizer(path: &Path) -> Option<SafeTensorsTokenizerInfo> {
     let content = std::fs::read_to_string(path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&content).ok()?;
@@ -74,14 +115,23 @@ pub(crate) fn load_safetensors_tokenizer(path: &Path) -> Option<SafeTensorsToken
     let mut vocab = vocab;
     let (bos_token_id, eos_token_id) = merge_special_tokens_into_vocab(added_tokens, &mut vocab);
 
-    // Create BPE tokenizer with vocab and merge rules. #3609: the unknown token is the one
-    // tokenizer.json DECLARES (`model.unk_token`, null for byte-level models like Qwen),
-    // not a literal "<unk>" every model is assumed to have.
-    let unk_token = json
+    // Create BPE tokenizer with vocab and merge rules. #3609 / #9749: use `model.unk_token`
+    // when declared; when null/absent, try `None` FIRST (preserving lossless 256-byte BPE
+    // vocabularies) and lazily fall back to sibling `tokenizer_config.json` `unk_token`
+    // only if `None` fails and that token is in `vocab`.
+    let explicit_unk = json
         .get("model")
         .and_then(|m| m.get("unk_token"))
-        .and_then(|v| v.as_str());
-    let tokenizer = realizar::tokenizer::BPETokenizer::new(vocab.clone(), merges, unk_token).ok()?;
+        .and_then(extract_token_str);
+    let tokenizer = match explicit_unk.as_deref() {
+        Some(u) => realizar::tokenizer::BPETokenizer::new(vocab.clone(), merges, Some(u)).ok()?,
+        None => realizar::tokenizer::BPETokenizer::new(vocab.clone(), merges.clone(), None)
+            .or_else(|_| {
+                let fb = read_declared_unk_token(path).filter(|u| vocab.iter().any(|t| t == u));
+                realizar::tokenizer::BPETokenizer::new(vocab.clone(), merges, fb.as_deref())
+            })
+            .ok()?,
+    };
 
     Some(SafeTensorsTokenizerInfo {
         tokenizer: std::sync::Arc::new(tokenizer),

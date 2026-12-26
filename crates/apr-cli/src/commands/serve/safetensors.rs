@@ -393,6 +393,10 @@ include!("chat.rs");
 include!("simple.rs");
 
 #[cfg(all(test, feature = "inference"))]
+#[path = "tests/tests_9749_unk_token.rs"]
+mod tests_9749_unk_token;
+
+#[cfg(all(test, feature = "inference"))]
 #[path = "tests_safetensors_stop_4334.rs"]
 mod tests_safetensors_stop_4334;
 /// #4269 (workstream M of #4263): the ONE SafeTensors CPU generate both serve

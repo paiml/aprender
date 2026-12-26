@@ -145,13 +145,44 @@ impl AppState {
     ///
     /// # Errors
     ///
+    /// Build a BPE tokenizer, trying the vocabulary's own `<unk>` (or `None` for complete
+    /// 256-byte vocabularies) FIRST and lazily falling back to `fallback_unk` ONLY when that
+    /// fails (missing byte coverage, e.g. SmolLM2) and `fallback_unk` exists in `vocab`.
+    fn build_bpe_tokenizer(
+        vocab: Vec<String>,
+        merges: Option<Vec<(String, String)>>,
+        fallback_unk: Option<&str>,
+    ) -> Result<BPETokenizer, RealizarError> {
+        let make = |v: Vec<String>, m: Option<Vec<(String, String)>>, u: Option<&str>| match m {
+            Some(rules) if !rules.is_empty() => BPETokenizer::with_merges(v, rules, u),
+            _ => BPETokenizer::new(v, vec![], u),
+        };
+        let primary_unk = crate::tokenizer::vocabulary_unk_token(&vocab);
+        let fb = fallback_unk.filter(|u| vocab.iter().any(|t| t == u));
+        if let Some(fb_tok) = fb {
+            make(vocab.clone(), merges.clone(), primary_unk)
+                .or_else(|_| make(vocab, merges, Some(fb_tok)))
+        } else {
+            make(vocab, merges, primary_unk)
+        }
+    }
+
     /// Returns error if tokenizer creation fails
     pub fn with_quantized_model_and_vocab(
         quantized_model: crate::gguf::OwnedQuantizedModel,
         vocab: Vec<String>,
     ) -> Result<Self, RealizarError> {
-        let unk = crate::tokenizer::vocabulary_unk_token(&vocab); // #3609: never a literal
-        let tokenizer = BPETokenizer::new(vocab, vec![], unk)?;
+        Self::with_quantized_model_and_bpe_unk(quantized_model, vocab, None, None)
+    }
+
+    /// Create quantized CPU model state with optional BPE merges and lazy fallback `unk_token`.
+    pub fn with_quantized_model_and_bpe_unk(
+        quantized_model: crate::gguf::OwnedQuantizedModel,
+        vocab: Vec<String>,
+        merges: Option<Vec<(String, String)>>,
+        unk_token: Option<&str>,
+    ) -> Result<Self, RealizarError> {
+        let tokenizer = Self::build_bpe_tokenizer(vocab, merges, unk_token)?;
 
         // PMAT-181: Cache architecture for chat template auto-detection.
         // Qwen3 models get Qwen3NoThinkTemplate (disables thinking mode).
@@ -224,76 +255,28 @@ impl AppState {
         cuda_model: crate::gguf::OwnedQuantizedModelCuda,
         vocab: Vec<String>,
     ) -> Result<Self, RealizarError> {
-        let unk = crate::tokenizer::vocabulary_unk_token(&vocab); // #3609: never a literal
-        let tokenizer = BPETokenizer::new(vocab, vec![], unk)?;
-        // PMAT-073: Cache architecture at construction to avoid RwLock in hot path.
-        // model_architecture() was blocking HTTP handlers for ~2s due to read lock
-        // contention with the batch scheduler's write lock.
-        let arch = Some(cuda_model.model().config.architecture.clone());
-        let eos = cuda_model.model().config.eos_token_id;
-        // D5: cached for the same reason as `arch` — the pre-flight length check
-        // must not wait on the scheduler's write lock.
-        let serving_context = crate::gguf::dense_session::cap_context(
-            cuda_model.model().config.context_length,
-            cuda_model.executor().max_kv_len(),
-        );
-
-        let (audit_logger, audit_sink) = create_audit_state();
-        Ok(Self {
-            model: None,
-            tokenizer: Some(Arc::new(tokenizer)),
-            cache: None,
-            cache_key: None,
-            metrics: Arc::new(MetricsCollector::new()),
-            registry: None,
-            default_model_id: None,
-            apr_model: None,
-            audit_logger,
-            audit_sink,
-            #[cfg(feature = "gpu")]
-            gpu_model: None,
-            quantized_model: None,
-            #[cfg(feature = "gpu")]
-            cached_model: None,
-            #[cfg(feature = "gpu")]
-            dispatch_metrics: None,
-            #[cfg(feature = "gpu")]
-            batch_request_tx: None,
-            #[cfg(feature = "gpu")]
-            batch_config: None,
-            cuda_model: Some(Arc::new(std::sync::RwLock::new(cuda_model))),
-            #[cfg(feature = "cuda")]
-            safetensors_cuda_model: None,
-            cuda_batch_tx: None,
-            #[cfg(feature = "cuda")]
-            apr_q4k_tx: None,
-            apr_transformer: None,
-            cached_architecture: arch,
-            mapped_gguf_model: None,
-            moe_no_gpu: true,
-            qwen35_session: None,
-            embedding_model: None,
-            cached_eos_token_id: eos,
-            cached_serving_context: Some(serving_context),
-            verbose: false,
-            trace: false,
-            model_source: None,
-            effective: EffectiveConfigState::new(),
-        })
+        Self::with_cuda_model_and_bpe_unk(cuda_model, vocab, None, None)
     }
 
     /// GH-88: Create CUDA model state with proper BPE tokenizer (merge rules + special tokens).
-    ///
-    /// HuggingFace models (SafeTensors/APR imports) require merge-based BPE encoding.
-    /// GGUF models use greedy longest-match and should use `with_cuda_model_and_vocab`.
     #[cfg(feature = "cuda")]
     pub fn with_cuda_model_and_bpe(
         cuda_model: crate::gguf::OwnedQuantizedModelCuda,
         vocab: Vec<String>,
         merges: Vec<(String, String)>,
     ) -> Result<Self, RealizarError> {
-        let unk = crate::tokenizer::vocabulary_unk_token(&vocab); // #3609: never a literal
-        let tokenizer = BPETokenizer::with_merges(vocab, merges, unk)?;
+        Self::with_cuda_model_and_bpe_unk(cuda_model, vocab, Some(merges), None)
+    }
+
+    /// Create CUDA model state with optional BPE merges and lazy fallback `unk_token`.
+    #[cfg(feature = "cuda")]
+    pub fn with_cuda_model_and_bpe_unk(
+        cuda_model: crate::gguf::OwnedQuantizedModelCuda,
+        vocab: Vec<String>,
+        merges: Option<Vec<(String, String)>>,
+        unk_token: Option<&str>,
+    ) -> Result<Self, RealizarError> {
+        let tokenizer = Self::build_bpe_tokenizer(vocab, merges, unk_token)?;
         let arch = Some(cuda_model.model().config.architecture.clone());
         let eos = cuda_model.model().config.eos_token_id;
         // D5: cached for the same reason as `arch` — the pre-flight length check
