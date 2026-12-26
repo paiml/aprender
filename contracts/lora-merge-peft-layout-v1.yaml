@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-19'
   author: PAIML Engineering
   description: |
@@ -31,7 +31,7 @@ metadata:
   - 'Unsloth merge_and_unload (identical PEFT layout)'
 
 name: lora-merge-peft-layout
-version: 1.0.0
+version: 1.0.1
 scope: aprender-train-lora MergeEngine::merge (apr finetune merge CLI)
 
 equations:
@@ -66,10 +66,10 @@ equations:
       to within f32 tolerance (ΔW = B@A). A transpose/indexing bug in merge breaks
       this equality because the reference is computed via an INDEPENDENT path.
     domain: x in R^{d_in}; PEFT-layout A, B, W as above
-    codomain: y in R^{d_out}; max|y_merged - y_factored| < 1e-4
+    codomain: y in R^{d_out}; |y_merged - y_factored| <= (d_in + rank + 4) * 2^-23 * (|W| |x| + |scale| * |B| |A| |x|) per entry in f32
     invariants:
     - 'The reference forward is computed from the A,B factors, not from W_merged (non-tautological)'
-    - 'Measured CPU deterministic max|Δ| ~ 1.5e-8 << 1e-4 threshold'
+    - 'Equal over the reals; in f32 the difference grows with the size of the terms, so no fixed limit holds'
     preconditions:
     - 'd_out != d_in chosen so the merge path is unambiguous'
     lean_theorem: Theorems.Forward_Equivalence
@@ -83,6 +83,14 @@ proof_obligations:
     A = [[1,0,0],[0,2,0]] ([rank,d_in]), B = identity ([d_out,rank]):
     MergeEngine::new().merge(&W, &A, &B, 2.0, 2) == [1,0,0, 0,2,0] (= B@A).
     The pre-fix transposed code yields the WRONG [1,0,2, 0,0,0] (max abs error 2.0).
+  lean_theorem: ProvableContracts.Training.PeftLayoutMerge.merge_reads_peft_layout
+  lean:
+    theorem: Training.PeftLayoutMerge.merge_reads_peft_layout
+    module: ProvableContracts.Theorems.Training.PeftLayoutMerge
+    status: proved
+    notes: >-
+      For every shape and rank >= 1 the entry formula over the reals, and the example of this
+      contract by evaluation, for the code now and before the fix.
 - id: LMPL-INV-002
   type: invariant
   property: merge agrees with QLoRALayer::merge_to_f32
@@ -90,12 +98,34 @@ proof_obligations:
     For every (rank, d_in, d_out) and any A:[rank,d_in], B:[d_out,rank], W:[d_out,d_in]:
     MergeEngine::merge(W, A, B, alpha, rank) with scale=alpha/rank produces the same
     flat result as QLoRALayer::merge_to_f32 over the same dequantized W and factors.
+  lean_theorem: ProvableContracts.Training.PeftLayoutMerge.merge_is_the_qlora_merge
+  lean:
+    theorem: Training.PeftLayoutMerge.merge_is_the_qlora_merge
+    module: ProvableContracts.Theorems.Training.PeftLayoutMerge
+    status: proved
+    notes: >-
+      For numbers of any type, so bit for bit in f32: both run the same loops. Assumes factors of
+      the lengths rank * d_in and d_out * rank, which QLoRALayer has by its type, and the same
+      scale.
 - id: LMPL-CLS-003
   type: classification
-  property: merged weight is forward-equivalent to unmerged LoRA factors
-  formal: |
-    For every input x: x @ W_merged^T equals x @ W^T + scale*(x @ A^T @ B^T)
-    within max abs diff < 1e-4, where the reference is computed from A,B independently.
+  property: "merged weight is forward-equivalent to unmerged LoRA factors: x @ W_merged^T = x @ W^T + scale * (x @ A^T @ B^T) for every x, over the reals"
+  lean_theorem: ProvableContracts.Training.PeftLayoutMerge.merged_forward_is_factored_forward
+  lean:
+    theorem: Training.PeftLayoutMerge.merged_forward_is_factored_forward
+    module: ProvableContracts.Theorems.Training.PeftLayoutMerge
+    status: proved
+    notes: >-
+      For every shape, rank >= 1 and input. LMPL-BND-004 covers f32.
+- id: LMPL-BND-004
+  type: bound
+  property: "In f32 each entry of the two forward passes differs by at most (d_in + rank + 4) * 2^-23 times the sum of the sizes of its terms, |W| |x| + |scale| * |B| |A| |x|"
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about the rounding of f32, which the Lean model over the reals does not have.
+    test: crates/aprender-train-lora/src/merge.rs::falsify_lmpl_004_forward_error_is_relative_to_the_terms
 
 falsification_tests:
 - id: FT-MERGE-001
@@ -112,6 +142,7 @@ falsification_tests:
            -> FAILED, got [1.0,0.0,2.0,0.0,0.0,0.0] (max abs error 2.0)
     GREEN: cargo test -p aprender-train-lora --lib merge_uses_peft_layout
            -> ok (returns [1.0,0.0,0.0,0.0,2.0,0.0])
+  test: cargo test -p aprender-train-lora --lib merge_uses_peft_layout
 - id: FT-MERGE-002
   rule: merged-weight forward equals unmerged-LoRA forward (PEFT layout)
   prediction: |
@@ -135,6 +166,17 @@ falsification_tests:
   evidence: |
     GREEN: both paths use result[row*d_in+col] += scale*sum_k B[row,k]*A[k,col]
            (merge.rs main loop == qlora.rs:245-250).
+  test: cargo test -p aprender-train-lora --lib falsify_lmpl_005_merge_agrees_with_the_qlora_twin
+
+- id: FT-MERGE-004
+  rule: the forward error is relative to the size of the terms
+  prediction: |
+    For seeded weights and factors of size 1e-3 to 1e3, every entry of the two
+    forward passes is within (d_in + rank + 4) * 2^-23 of the sum of the sizes of
+    its terms, and some entry differs by more than 1e-4.
+  if_fails: |
+    An indexing error, or a sum that loses more than its rounding.
+  test: cargo test -p aprender-train-lora --lib falsify_lmpl_004_forward_error_is_relative_to_the_terms
 
 kani_harnesses:
 - id: KANI-MERGE-001

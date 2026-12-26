@@ -678,4 +678,87 @@ mod tests {
             "BEAT-LORA-MERGE: merged-forward ≡ factored-LoRA-forward — max|Δ|={max_abs_diff:.2e}"
         );
     }
+
+    fn times(m: &[f32], x: &[f32]) -> Vec<f32> {
+        m.chunks(x.len())
+            .map(|row| row.iter().zip(x).map(|(a, b)| a * b).sum())
+            .collect()
+    }
+
+    /// FT-MERGE-004 (`lora-merge-peft-layout-v1.yaml`): the merged weights act as the base with the
+    /// unmerged factors, up to the rounding of f32. The error grows with the numbers, so the limit is
+    /// relative to the sum of the sizes of all terms: a fixed limit of 1e-4 is broken by large weights.
+    #[test]
+    fn falsify_lmpl_004_forward_error_is_relative_to_the_terms() {
+        let mut seed = 1_u32;
+        let mut value = |size: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 23) as f32 * size - size
+        };
+        let mut largest_error = 0.0_f32;
+        for (d_out, d_in, r) in [(3, 4, 2), (1, 9, 1), (16, 5, 8), (2, 64, 4)] {
+            for size in [1e-3_f32, 1.0, 1e3] {
+                for _ in 0..50 {
+                    let base: Vec<f32> = (0..d_out * d_in).map(|_| value(size)).collect();
+                    let a: Vec<f32> = (0..r * d_in).map(|_| value(size)).collect();
+                    let b: Vec<f32> = (0..d_out * r).map(|_| value(size)).collect();
+                    let x: Vec<f32> = (0..d_in).map(|_| value(1.0)).collect();
+                    let alpha = 16.0_f32;
+                    let scale = alpha / r as f32;
+                    let merged = MergeEngine::new().merge(&base, &a, &b, alpha, r as u32);
+                    let by_merged = times(&merged, &x);
+                    let by_base = times(&base, &x);
+                    let by_factors = times(&b, &times(&a, &x));
+
+                    let sizes = |v: &[f32]| v.iter().map(|v| v.abs()).collect::<Vec<_>>();
+                    let x_size = sizes(&x);
+                    let base_size = times(&sizes(&base), &x_size);
+                    let factor_size = times(&sizes(&b), &times(&sizes(&a), &x_size));
+                    for row in 0..d_out {
+                        let error =
+                            (by_merged[row] - (by_base[row] + scale * by_factors[row])).abs();
+                        let terms = base_size[row] + scale * factor_size[row];
+                        let limit = (d_in + r + 4) as f32 * f32::EPSILON * terms;
+                        assert!(
+                            error <= limit,
+                            "FALSIFIED FT-MERGE-004: error {error} above {limit}, {d_out}x{d_in}, rank {r}"
+                        );
+                        largest_error = largest_error.max(error);
+                    }
+                }
+            }
+        }
+        assert!(
+            largest_error > 1e-4,
+            "no input breaks the fixed limit: {largest_error}"
+        );
+    }
+
+    /// FT-MERGE-003 (`lora-merge-peft-layout-v1.yaml`): `merge` gives the values of
+    /// `QLoRALayer::merge_to_f32` bit for bit, on the same dequantized base.
+    #[test]
+    fn falsify_lmpl_005_merge_agrees_with_the_qlora_twin() {
+        use entrenar::lora::{LoRALayer, QLoRALayer};
+        use entrenar::Tensor;
+        let value = |i: usize| ((i * 37 + 11) % 101) as f32 / 50.0 - 1.0;
+        for (d_out, d_in, r) in [(2, 3, 2), (5, 7, 1), (8, 4, 3), (16, 16, 4)] {
+            let base = Tensor::from_vec((0..d_out * d_in).map(value).collect(), false);
+            let mut layer = LoRALayer::new(base, d_out, d_in, r, 6.0);
+            // B is 0 in a new layer, so its merge is the dequantized base.
+            let dequantized = QLoRALayer::from_lora(layer.clone()).merge_to_f32();
+            let b: Vec<f32> = (0..d_out * r).map(|i| value(i + 5)).collect();
+            let a: Vec<f32> = (0..r * d_in).map(|i| value(i + 17)).collect();
+            *layer.lora_b_mut().data_mut() = b.clone().into();
+            *layer.lora_a_mut().data_mut() = a.clone().into();
+            let twin = QLoRALayer::from_lora(layer).merge_to_f32();
+            let merged = MergeEngine::new().merge(&dequantized, &a, &b, 6.0, r as u32);
+            let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits(&merged),
+                bits(&twin),
+                "FALSIFIED FT-MERGE-003: {d_out}x{d_in}, rank {r}"
+            );
+            assert_ne!(bits(&merged), bits(&dequantized));
+        }
+    }
 }

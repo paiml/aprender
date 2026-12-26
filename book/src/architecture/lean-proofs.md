@@ -1154,6 +1154,15 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_perpos_003_agreement_is_exactly_zero`.
 - Not proved: float overflow. In f32 a temperature of 1e20 gives NaN.
 
+**`ProvableContracts.Theorems.Training.PeftLayoutMerge`** (`contracts/lora-merge-peft-layout-v1.yaml`)
+- Proved: `merge` adds the scale times `B A` with `A` as rank x d_in and `B` as d_out x rank; the merged
+  weights act as the base with the unmerged factors on every input. For numbers of any type `merge` and
+  `QLoRALayer::merge_to_f32` give the same values.
+- Code: `MergeEngine::merge` in `crates/aprender-train-lora/src/merge.rs` and
+  `QLoRALayer::merge_to_f32` in `crates/aprender-train/src/lora/qlora.rs`.
+- Test: `falsify_lmpl_005_merge_agrees_with_the_qlora_twin`.
+- Not proved: float rounding; `falsify_lmpl_004_forward_error_is_relative_to_the_terms` bounds it.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

@@ -680,3 +680,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-train-distill/src/kd_step.rs::falsify_perpos_003_agreement_is_exactly_zero
       evidence: FT-PERPOS-003 (contracts/distill-per-position-kd-v1.yaml), loss and gradients for equal logits, many sizes and temperatures (the companions pmat_perpos_001_trains_on_all_positions and pmat_perpos_004_ragged_rows_use_min_positions count the positions)
+  - module: ProvableContracts/Theorems/Training/PeftLayoutMerge.lean
+    model_of: entrenar_lora::merge::MergeEngine::merge
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-lora/src/merge.rs::falsify_lmpl_005_merge_agrees_with_the_qlora_twin
+      evidence: FT-MERGE-003 (contracts/lora-merge-peft-layout-v1.yaml), merge against QLoRALayer::merge_to_f32 bit for bit (the companions merge_uses_peft_layout and falsify_lmpl_004_forward_error_is_relative_to_the_terms check the layout and the forward pass)
