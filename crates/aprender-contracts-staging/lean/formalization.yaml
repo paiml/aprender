@@ -284,3 +284,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/apr_transformer/tests/vocab_lmhead_parity.rs::apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head
       evidence: FALSIFY-APR-TIED-ZERO-LOGITS-001 (contracts/apr-load-fail-closed-config-v1.yaml), verifies 0-byte tied lm_head resolution in AprV2Model::get_tensor_f32 (paired with apr-cli check.rs::test_logits_are_all_zero_guard for logits_are_all_zero)
+  - module: ProvableContracts/Theorems/Clustering/KMeansAssignEquiv.lean
+    model_of: aprender::cluster::kmeans::KMeans
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/cluster/tests_kmeans_reference.rs::both_assignment_loops_match_the_reference
+      evidence: FALSIFY-KM-007 (contracts/kmeans-kernel-v1.yaml), verifies exact parity of feature-major and row-major loops across 396 shapes (paired with parallel_assignment_matches_the_reference for parallel chunking)
