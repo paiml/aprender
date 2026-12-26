@@ -106,10 +106,11 @@ proof_obligations:
   tolerance: 1.0e-06
   applies_to: all
   id: F-AUTOGRAD-CE-REDUCTION-001
+  # Not proved: the theorem gives the gradient of one sample; the reduction factor s is not in it.
   lean:
     theorem: ProvableContracts.CrossEntropy.cross_entropy_onehot_backward
     module: ProvableContracts.Theorems.CrossEntropy.SoftmaxBackward
-    status: proved
+    status: wip
     depends_on:
     - CrossEntropy.hasDerivAt_log_exp_add_const
     - CrossEntropy.ce_onehot_backward
@@ -156,62 +157,50 @@ proof_obligations:
   applies_to: all
   id: OBLIG-SOFTMAX-PARTITION-OF-UNITY
   lean:
-    theorem: ProvableContracts.SoftmaxCore.softmax_partition
-    module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
+    theorem: ProvableContracts.Softmax.partition_of_unity
+    module: ProvableContracts.Theorems.Softmax.PartitionOfUnity
     status: proved
-    core_only: true
-    notes: >-
-      Core-only (prelude, no Mathlib). softmax normalizes by exactly Z = sum_j
-      exp(z_j), so the numerator list sums to the denominator; in Z-scaled fixed
-      point the outputs sum to the full scale Z, which is Sum_i w_i/Z = 1.
+    notes: Proved over the reals for the softmax with exp; f32 rounding is not in it.
 - type: bound
   property: Softmax outputs are strictly positive (lower bound of (0,1])
   formal: softmax(z)_i > 0 for all i; equivalently the partition function Z > 0
   applies_to: all
   id: OBLIG-SOFTMAX-POSITIVE
   lean:
-    theorem: ProvableContracts.SoftmaxCore.softmax_denom_pos
-    module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
+    theorem: ProvableContracts.Softmax.softmax_pos
+    module: ProvableContracts.Theorems.Softmax.NonNegativity
     status: proved
-    core_only: true
-    notes: >-
-      Core-only. Z = sum of exp-weights is strictly positive (each exp(z_j) > 0),
-      so softmax(z)_i = w_i/Z > 0. Proved over Int weights with positive head.
+    notes: Proved over the reals for the softmax with exp; f32 rounding is not in it.
 - type: bound
   property: Softmax outputs are at most one (upper bound of (0,1])
   formal: softmax(z)_i <= 1 for all i; equivalently each weight w_i <= Z
   applies_to: all
   id: OBLIG-SOFTMAX-LE-ONE
   lean:
-    theorem: ProvableContracts.SoftmaxCore.softmax_num_le_denom
-    module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
+    theorem: ProvableContracts.AttentionScaling.softmax_le_one
+    module: ProvableContracts.Theorems.Attention.Scaling
     status: proved
-    core_only: true
-    notes: >-
-      Core-only. Each exp-weight is one term of the positive sum Z, so w_i <= Z,
-      hence softmax(z)_i = w_i/Z <= 1. Proved by induction over Int weight lists.
+    notes: Proved over the reals for the softmax with exp; f32 rounding is not in it.
 - type: bound
   property: Softmax outputs are strictly below one when mass exists elsewhere
   formal: softmax(z)_i < 1 when sum_{j!=i} exp(z_j) > 0; equivalently w_i < Z
   applies_to: all
   id: OBLIG-SOFTMAX-LT-ONE
   lean:
-    theorem: ProvableContracts.SoftmaxCore.softmax_num_lt_denom
-    module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
+    theorem: ProvableContracts.Softmax.softmax_lt_one
+    module: ProvableContracts.Theorems.Softmax.Bounded
     status: proved
-    core_only: true
-    notes: >-
-      Core-only. With strictly-positive mass in the remaining classes, the head
-      weight is strictly below Z, so softmax(z)_i < 1 (never saturates at 1).
+    notes: Proved over the reals for the softmax with exp; f32 rounding is not in it.
 - type: equivalence
   property: Log-softmax decomposition (log_softmax = z - logsumexp)
   formal: log_softmax(z)_i = z_i - lse, with lse = log(sum_j exp(z_j))
   applies_to: all
   id: OBLIG-LOG-SOFTMAX-DECOMPOSITION
+  # Not proved: the theorem subtracts two arbitrary integers; it does not mention softmax or the logarithm.
   lean:
     theorem: ProvableContracts.LogSoftmaxCore.log_softmax_decomp
     module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
-    status: proved
+    status: wip
     core_only: true
     notes: >-
       Core-only definitional identity log_softmax(z)_i = z_i - lse; the companion
@@ -221,8 +210,8 @@ verification_summary:
   total_obligations: 12
   l2_property_tested: 11
   l3_kani_proved: 3
-  l4_lean_proved: 9
-  l4_sorry_count: 0
+  l4_lean_proved: 7
+  l4_sorry_count: 2
   l4_not_applicable: 1
   mathlib_imports: true
 kernel_structure:

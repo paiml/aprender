@@ -265,6 +265,30 @@ fn lint_cache_second_run_hits() {
     assert!(r2.cache_stats.hits > 0);
 }
 
+/// The cache key holds the text of the contract wherever the file is: in the directory
+/// or below it.
+#[test]
+fn lint_cache_misses_a_changed_contract_anywhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("contracts");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let text = std::fs::read_to_string(contracts_dir().join("softmax-kernel-v1.yaml")).unwrap();
+    let (top, below) = (dir.join("top-v1.yaml"), dir.join("sub/below-v1.yaml"));
+    std::fs::write(&top, format!("{text}# top\n")).unwrap();
+    std::fs::write(&below, format!("{text}# below\n")).unwrap();
+    let misses = |path: &Path| {
+        run_lint(&LintConfig::new(path, None, 0.0))
+            .cache_stats
+            .misses
+    };
+
+    assert_eq!((misses(&dir), misses(&dir)), (2, 0));
+    for file in [&top, &below] {
+        std::fs::write(file, format!("{text}# changed {}\n", file.display())).unwrap();
+        assert_eq!((misses(&dir), misses(&dir)), (1, 0), "{}", file.display());
+    }
+}
+
 #[test]
 fn lint_validation_failure_skips_audit_and_score() {
     let tmp = tempfile::tempdir().unwrap();

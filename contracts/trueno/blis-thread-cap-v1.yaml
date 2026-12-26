@@ -58,7 +58,22 @@ falsification_tests:
   test: cgp profile scaling --size 512 (4T=176, 8T=173)
   if_fails: L3 size increased or cache sharing changed
 
+- id: FT-THREADCAP-003
+  rule: Rows are shared evenly, on tile boundaries
+  prediction: For 129 to 699 rows on 1 to 9 threads the parts cover every row once and the longest has ceil(ceil(m/8)/T) tiles
+  test: cargo test -p aprender-compute --lib falsify_threadcap_003_rows_are_shared_evenly
+  if_fails: row_unit or partition_m gives one thread more rows than needed, or parts overlap
+
 equations:
+  row_partition:
+    formula: "rows(t) = min(8 * share(t), m - start(t)), share(t) = n/T + (1 if t < n%T), n = ceil(m/8)"
+    domain: Row count m, thread count T, thread index t < T
+    codomain: Row range of thread t
+    preconditions:
+    - "T >= 1"
+    postconditions:
+    - every row belongs to exactly one thread
+    lean_theorem: ProvableContracts.MatMul.RowPartition.one_part_per_row
   amdahl_speedup:
     formula: "speedup = 1 / ((1-p) + p/n)"
     domain: Parallel fraction p, thread count n
@@ -107,6 +122,48 @@ proof_obligations:
   lean:
     theorem: Theorems.AmdahlSpeedup
     status: sorry
+- id: BTC-INV-003
+  type: invariant
+  property: Every row is computed by exactly one thread
+  formal: '∀ i < m. ∃! t < T. lo(t) ≤ i < hi(t)'
+  applies_to: row_partition
+  lean_theorem: ProvableContracts.MatMul.RowPartition.one_part_per_row
+  lean:
+    theorem: MatMul.RowPartition.one_part_per_row
+    module: ProvableContracts.Theorems.MatMul.RowPartition
+    status: proved
+    depends_on:
+    - MatMul.RowPartition.part_starts_on_tile
+    mathlib_imports:
+    - Mathlib.Algebra.Order.BigOperators.Group.Finset
+    - Mathlib.Data.Nat.ModEq
+    - Mathlib.Tactic.Linarith
+    - Mathlib.Tactic.Ring
+    notes: >-
+      About the loop of HeijunkaScheduler::partition_m, for any block size. The threads write their
+      rows of C through a raw pointer, so an overlap would be a data race. part_starts_on_tile: with
+      blocks of whole tiles every part starts on a tile boundary.
+- id: BTC-BND-004
+  type: bound
+  property: No split into whole blocks has a shorter longest part
+  formal: '∀ t < T. rows(t) ≤ ceil(ceil(m/mc) / T) * mc, and any split has a part of that many blocks'
+  applies_to: row_partition
+  lean_theorem: ProvableContracts.MatMul.RowPartition.longest_le
+  lean:
+    theorem: MatMul.RowPartition.longest_le
+    module: ProvableContracts.Theorems.MatMul.RowPartition
+    status: proved
+    depends_on:
+    - MatMul.RowPartition.best
+    mathlib_imports:
+    - Mathlib.Algebra.Order.BigOperators.Group.Finset
+    - Mathlib.Data.Nat.ModEq
+    - Mathlib.Tactic.Linarith
+    - Mathlib.Tactic.Ring
+    notes: >-
+      two_hundred_rows computes the case of the finding: parts of 128 and 72 rows with blocks of 128,
+      56, 48, 48 and 48 with blocks of 8. Not proved: that equal rows take equal time. They do not
+      for n, k <= 256, where row_unit keeps the blocks of 128.
 
 kani_harnesses:
 - id: KANI-TC-001

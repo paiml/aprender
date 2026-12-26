@@ -658,6 +658,16 @@ mod silu_contract_tests {
         }
     }
 
+    /// FALSIFY-SI-007: Sign preservation — SiLU(x) has the sign of x, for x that do not underflow
+    #[test]
+    fn falsify_si_007_sign_preservation() {
+        for &x in &[1e-30f32, 1e-6, 0.1, 1.0, 1.278, 5.0, 20.0, 80.0] {
+            let (pos, neg) = (silu_scalar(x), silu_scalar(-x));
+            assert!(pos > 0.0, "FALSIFIED SI-007: SiLU({x}) = {pos}");
+            assert!(neg < 0.0, "FALSIFIED SI-007: SiLU(-{x}) = {neg}");
+        }
+    }
+
     mod si_proptest_falsify {
         use super::*;
         use proptest::prelude::*;

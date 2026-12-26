@@ -26,7 +26,7 @@ include!("tests_blocks_and_slices.rs");
         writer.add_tensor("a.weight", TensorDType::F32, vec![2, 2], data);
         let mut bytes = Vec::new();
         writer.write_to(&mut bytes).expect("write APR");
-        let reader = AprV2Reader::from_bytes(&bytes).expect("read APR");
+        let reader = AprV2ReaderRef::from_bytes(&bytes).expect("read APR");
 
         let v = |names: &[&str], limit, stats| -> serde_json::Value {
             serde_json::from_str(&json_v2_string(&reader, names, limit, stats).expect("json")).expect("parse")

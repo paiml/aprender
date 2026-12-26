@@ -96,10 +96,8 @@ async fn handle_apr_cpu_openai_completion(
         let bpe_tok = if let Some(ref tok) = s.tokenizer {
             Arc::clone(&tok.tokenizer)
         } else if let Some(ref tok) = s.embedded_tokenizer {
-            let unk = tok.id_to_token.first().map_or("<unk>", String::as_str);
-            let bpe = realizar::tokenizer::BPETokenizer::new(tok.id_to_token.clone(), vec![], unk)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            Arc::new(bpe)
+            tok.logprobs_tokenizer()
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         } else {
             return Err((StatusCode::INTERNAL_SERVER_ERROR, "No tokenizer available".to_string()));
         };

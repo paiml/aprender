@@ -249,6 +249,46 @@ impl MappedFile {
     }
 }
 
+/// The contents of a whole file: mapped where the file allows it, read to the heap
+/// otherwise (a pipe, an empty file).
+///
+/// Looking at one part of a large mapped file does not copy all of it. The caller must not
+/// write to `path` while this is alive: truncating a mapped file makes later reads of it
+/// fail with SIGBUS.
+#[derive(Debug)]
+pub enum FileBytes {
+    /// Pages are read from the file when they are first used.
+    Mapped(MappedFile),
+    /// The whole file, already read.
+    Heap(Vec<u8>),
+}
+
+impl FileBytes {
+    /// Open `path`.
+    ///
+    /// # Errors
+    ///
+    /// The error of `std::fs::read` when the file can be neither mapped nor read.
+    pub fn open(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        let path = path.as_ref();
+        match MappedFile::open(path) {
+            Ok(map) => Ok(Self::Mapped(map)),
+            Err(_) => std::fs::read(path).map(Self::Heap),
+        }
+    }
+}
+
+impl std::ops::Deref for FileBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Mapped(map) => map.as_slice(),
+            Self::Heap(bytes) => bytes,
+        }
+    }
+}
+
 // ============================================================================
 // Legacy API (backward compatibility)
 // ============================================================================

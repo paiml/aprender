@@ -397,7 +397,7 @@ Baselines below are **measured**, not chosen — computed from
 | **Cluster membership** | 0 declared reassignments | a feature may not change `cluster_label` undeclared | RED — a silent move retires an obligation |
 | Quality ≤ 4, uncovered | **44** | `0` | RED — a known-broken feature with no gate |
 | `verified_hardware` UNKNOWN | **427** | `<= 427` | may never increase |
-| `confidence == low` and uncovered | **204** | `<= 204` | may never increase |
+| `confidence == low` and uncovered | **203** | `<= 203` | may never increase |
 
 Band baselines, same measurement: 1–2 → 58/80 (72.5%); 3–4 → 27/49 (55.1%);
 5–6 → 29/673 (4.3%); 7–8 → 8/8; 9–10 → 20/20.
@@ -1595,7 +1595,7 @@ The nine clusters at zero, largest first: `http-orchestrate-banco` (95),
 `test-harness` (49), `rag-eval` (44), `qa-cgp` (37), `simulation` (18),
 `orchestrate-pacha-secrets` (17).
 
-**Report both numbers or neither (T2).** "5 of 14 clusters gated (35.7%)" without "144 of 943 features gated (15.3%)" beside it is a proxy masquerading as coverage, and the gate refuses to emit it — *on this line too*.
+**Report both numbers or neither (T2).** "5 of 14 clusters gated (35.7%)" without "144 of 945 features gated (15.2%)" beside it is a proxy masquerading as coverage, and the gate refuses to emit it — *on this line too*.
 
 The rule is about the NUMBER, not about a phrasing, and it is enforced on every
 surface that can emit one: the gate's own report, the receipt, the output of
@@ -1731,7 +1731,7 @@ is why they exist in that exact wording.
 | 830 features / 28 binaries | `surface_audit.csv` | computed from the file |
 | 17.1% coverage, 27 binaries at 0% | same | computed |
 | 44 uncovered with quality ≤ 4 | same | computed |
-| 427 UNKNOWN hardware, 204 low-conf uncovered | same | computed |
+| 427 UNKNOWN hardware, 203 low-conf uncovered | same | computed |
 | 201 findings / 37 clusters, 171 open, 16 open P0 | `dogfood-0.63.0-ledger.md` | computed |
 | G1.3 substantive claim (serve lacks `value_parser`) | HEAD, 2026-08-22 | **VERIFIED** — `serve_commands.rs:73`, 0 `BACKEND_VALUES` |
 | G1.3 `extended_commands.rs:85`, `serve/types.rs:57` | HEAD | **VERIFIED** — note `:85` is the field, the `#[arg]` line is `:84` |
@@ -1748,7 +1748,7 @@ is why they exist in that exact wording.
 | "644 features scored 6" | CSV | **IMPRECISE** — 672 scored 6; 644 of those are *uncovered*. Corrected |
 | 830 rows / 28 binaries / 142 covered / 17.1% | CSV, recomputed | **VERIFIED** |
 | 44 quality ≤ 4 uncovered (all in `apr`) | CSV, recomputed | **VERIFIED** |
-| 427 UNKNOWN hardware, 204 low-conf uncovered | CSV, recomputed | **VERIFIED** |
+| 427 UNKNOWN hardware, 203 low-conf uncovered | CSV, recomputed | **VERIFIED** |
 | band splits 58/80, 27/49, 29/673, 8/8, 20/20 | CSV, recomputed | **VERIFIED** |
 | 201 findings / 37 clusters / 171 open / 16 open P0 | ledger, recomputed | **VERIFIED** |
 | `MAX_SKIP_PCT` bound in `dogfood_surfaces.sh` | HEAD `:70` | **VERIFIED** — default 40 |

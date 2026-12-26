@@ -296,7 +296,7 @@ fn test_map_tensor_names_preserves_count() {
         (vec![5.0, 6.0], vec![1, 2]),
     );
 
-    let mapped = map_tensor_names(&tensors, Architecture::Qwen2);
+    let mapped = map_tensor_names(tensors.clone(), Architecture::Qwen2);
     assert_eq!(mapped.len(), tensors.len(), "Should preserve tensor count");
 }
 

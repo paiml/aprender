@@ -381,6 +381,10 @@ include!("normalize.rs");
 include!("similarity.rs");
 
 #[cfg(test)]
+#[path = "tests_matmul_rows.rs"]
+mod tests_matmul_rows;
+
+#[cfg(test)]
 #[path = "tests_embedding_backward.rs"]
 mod tests_embedding_backward;
 

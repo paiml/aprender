@@ -453,6 +453,89 @@ fn make_f32_data(n: usize, val: f32) -> Vec<u8> {
     data
 }
 
+/// Layers are decoded on several threads. Every tensor of this file holds other numbers, so a
+/// layer in the wrong place or a Q/K/V part at the wrong offset shows.
+#[test]
+fn layers_of_an_apr_file_keep_their_order_and_parts() {
+    let (hidden, ff, vocab, layers) = (256usize, 256usize, 4usize, 9usize);
+    let kv = hidden / 2;
+    let tensor = |name: String, dims: &[usize], first: f32| {
+        let n: usize = dims.iter().product();
+        TensorDef {
+            name,
+            dtype: 0,
+            dims: dims.iter().map(|&d| d as u64).collect(),
+            data: (0..n).flat_map(|i| (first + i as f32).to_le_bytes()).collect(),
+        }
+    };
+    let parts: [(&str, Vec<usize>); 9] = [
+        ("input_layernorm", vec![hidden]),
+        ("post_attention_layernorm", vec![hidden]),
+        ("self_attn.q_proj", vec![hidden, hidden]),
+        ("self_attn.k_proj", vec![kv, hidden]),
+        ("self_attn.v_proj", vec![kv, hidden]),
+        ("self_attn.o_proj", vec![hidden, hidden]),
+        ("mlp.gate_proj", vec![ff, hidden]),
+        ("mlp.up_proj", vec![ff, hidden]),
+        ("mlp.down_proj", vec![hidden, ff]),
+    ];
+    let first = |layer: usize, part: usize| (layer * 16 + part + 1) as f32 * 65_536.0;
+    let mut tensors = vec![
+        tensor("model.embed_tokens.weight".into(), &[vocab, hidden], 1.0),
+        tensor("lm_head.weight".into(), &[vocab, hidden], 2.0),
+        tensor("model.norm.weight".into(), &[hidden], 3.0),
+    ];
+    // Last layer first: the order in the file is not the order of the layers.
+    for layer in (0..layers).rev() {
+        for (part, (name, dims)) in parts.iter().enumerate() {
+            let name = format!("model.layers.{layer}.{name}.weight");
+            tensors.push(tensor(name, dims, first(layer, part)));
+        }
+    }
+    // Two Q4_K layers among F32 ones, told apart by their bytes.
+    let q4k = |layer: usize| vec![layer as u8; hidden * ff / 256 * 144];
+    for layer in [2, 7] {
+        let name = format!("model.layers.{layer}.mlp.up_proj.weight");
+        let t = tensors.iter_mut().find(|t| t.name == name).expect("up_proj");
+        (t.dtype, t.data) = (12, q4k(layer));
+    }
+    let meta = format!(
+        r#"{{"hidden_size":{hidden},"num_hidden_layers":{layers},"num_attention_heads":4,"num_key_value_heads":2,"vocab_size":{vocab},"intermediate_size":{ff},"architecture":"llama"}}"#
+    );
+    let bytes = build_apr_v2(&meta, &tensors);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("ordered.apr");
+    std::fs::write(&path, &bytes).expect("write");
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("pool");
+    let from_file = pool.install(|| AprTransformer::from_apr_file(&path).expect("file"));
+    let from_bytes = AprTransformer::from_apr_bytes(&bytes).expect("bytes");
+    for apr in [from_file, from_bytes] {
+        assert_eq!(apr.layers.len(), layers);
+        let q4k_layers = apr.q4k_layers.as_ref().expect("two Q4_K layers");
+        assert_eq!(q4k_layers.len(), layers);
+        for (i, layer) in apr.layers.iter().enumerate() {
+            let want = |part: usize| -> Vec<f32> {
+                let n: usize = parts[part].1.iter().product();
+                (0..n).map(|j| first(i, part) + j as f32).collect()
+            };
+            assert_eq!(layer.attn_norm_weight, want(0), "layer {i}");
+            assert_eq!(layer.ffn_norm_weight, Some(want(1)), "layer {i}");
+            assert_eq!(layer.qkv_weight, [want(2), want(3), want(4)].concat(), "layer {i}");
+            assert_eq!(layer.attn_output_weight, want(5), "layer {i}");
+            assert_eq!(layer.ffn_gate_weight, Some(want(6)), "layer {i}");
+            assert_eq!(layer.ffn_down_weight, want(8), "layer {i}");
+            let quantized = [2, 7].contains(&i).then(|| q4k(i));
+            assert_eq!(q4k_layers[i].ffn_up_weight, quantized, "layer {i}");
+            if quantized.is_none() {
+                assert_eq!(layer.ffn_up_weight, want(7), "layer {i}");
+            }
+        }
+    }
+}
+
 include!("apr_04.rs");
 include!("fwc_q4k.rs");
 include!("fwc_q6k.rs");

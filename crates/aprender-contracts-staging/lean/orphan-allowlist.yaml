@@ -59,12 +59,6 @@
 - module: ProvableContracts.Theorems.GPU.DimensionIndependence
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.GatedDeltaNet.Recurrence
-  ticket: "#4347"
-  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.GgufExportSymmetry.Roundtrip
-  ticket: "#4347"
-  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.Image.Canny
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
@@ -104,9 +98,6 @@
 - module: ProvableContracts.Theorems.LoRA.Task_Vector
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.Lora.MergeForwardEquiv
-  ticket: "#4347"
-  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.MatMul.Distributivity
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
@@ -137,15 +128,6 @@
 - module: ProvableContracts.Theorems.Rand.Threefry
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.Rope.Rope
-  ticket: "#4347"
-  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.Sigmoid.SiluAsymptotic
-  ticket: "#4347"
-  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.Sigmoid.SiluSign
-  ticket: "#4347"
-  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.Sparse.BsrSpmv
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
@@ -162,9 +144,6 @@
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.TensorLayout.IndexAlgebra
-  ticket: "#4347"
-  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.TensorTranspose.Roundtrip
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.Tokenizer

@@ -74,6 +74,54 @@ proof_obligations:
   formal: '|fused - decomposed| < 1e-3'
   tolerance: 1e-3
   applies_to: all
+- id: KCE-EQ-007
+  type: equivalence
+  property: A prompt read with one LM head gives the same cache, logits and reply
+  formal: ∀ prompt. last_head(prompt) = every_head(prompt) ∧ generate(prompt) = generate_before(prompt)
+  tolerance: 0.0
+  applies_to: all
+  lean_theorem: ProvableContracts.Theorems.Serving.PrefillLastLogits.prefill_eq
+  lean:
+    theorem: ProvableContracts.Theorems.Serving.PrefillLastLogits.prefill_eq
+    module: ProvableContracts.Theorems.Serving.PrefillLastLogits
+    status: proved
+    mathlib_imports:
+    - Mathlib.Data.List.Basic
+    notes: The layers and the head are arbitrary functions; the head does not touch the cache.
+      generate_tokens covers leaving out the forward after the last token that fits, and
+      lastHead_heads and generate_forwards count the work.
+- id: KCE-EQ-008
+  type: equivalence
+  property: Prefill needs the LM head of the last token only
+  formal: '∀ tokens ∀ start ≤ len(tokens): prefill_last(tokens) = prefill_all(tokens), in cache, logits and failure'
+  applies_to: all
+  lean_theorem: ProvableContracts.Inference.prefillLast_eq
+  lean:
+    theorem: ProvableContracts.Inference.prefillLast_eq
+    module: ProvableContracts.Theorems.Inference.PrefillHead
+    status: proved
+    mathlib_imports: []
+    notes: >-
+      Core-only. The tokens start..n run through the layers one at a time; the head runs only at the
+      position p with p + 1 = n. prefillLast_heads: it runs once. The head does not touch the cache in
+      the model; in the program single_cache_final_output takes the hidden state and no cache.
+- id: KCE-INV-009
+  type: invariant
+  property: A failed decode step leaves the state as it was, without a copy of the whole state
+  formal: '∀ s ∀ changes: undo(position(s), history_lengths(s), journal, run(changes, s)) = s'
+  applies_to: all
+  lean_theorem: ProvableContracts.Inference.undo_run
+  lean:
+    theorem: ProvableContracts.Inference.undo_run
+    module: ProvableContracts.Theorems.Inference.StepUndo
+    status: proved
+    mathlib_imports:
+    - Mathlib.Logic.Function.Basic
+    notes: >-
+      A step advances the position, replaces recurrent states and appends to histories. The undo record
+      is the old position, the old length of every history and the replaced recurrent states, newest
+      first. undo_run holds after any list of changes, so also for a step that stopped in the middle.
+      oldest_first_is_wrong: a layer replaced twice needs the journal newest first.
 falsification_tests:
 - id: FALSIFY-KCE-001
   rule: Prefill/incremental
@@ -105,6 +153,32 @@ falsification_tests:
   prediction: cache.len after append = cache.len before append + new_token_count
   test: 'proptest: random initial cache + random new tokens, verify length delta'
   if_fails: Cache append writes wrong number of entries
+- id: FALSIFY-KCE-007
+  rule: A prompt read with one LM head gives the same cache, logits and reply
+  prediction: Banco's sync and streamed replies have the tokens, text and finish reason of the
+    loop that computed logits for every token
+  test: cargo test -p aprender-orchestrate --features banco --lib falsify_kce_007_generation_equals_the_loop_that_computed_every_logit
+  if_fails: The prefill returns the logits of another position, or the loop stops one token early
+- id: FALSIFY-KCE-008
+  rule: A prompt read with one LM head gives the same cache, logits and reply
+  prediction: forward_tokens_with_cache gives the logits and the cache of full forwards, bit for bit
+  test: cargo test -p aprender-serve --lib prefill_returns_the_last_logits_and_cache_of_the_full_forwards
+  if_fails: The prefill skips a layer or reads another position
+- id: FALSIFY-KCE-009
+  rule: 'KCE-EQ-008: head of the last token only'
+  prediction: The Qwen3-MoE session returns the bits of the full forward at the last position, for a prompt, a longer turn and a decode step
+  test: cargo test -p aprender-serve --lib moe_prefill_returns_the_last_logits_of_the_full_forwards
+  if_fails: The head runs at a wrong position or a prompt token does not reach the cache
+- id: FALSIFY-KCE-010
+  rule: 'KCE-INV-009: undo of a decode step'
+  prediction: After a step stopped before any layer, undo gives the state of a full copy taken before it
+  test: cargo test -p aprender-serve --lib undo_step_equals_restoring_a_full_snapshot
+  if_fails: A recurrent state, a history or the position of the failed step stays behind
+- id: FALSIFY-KCE-011
+  rule: 'KCE-INV-009 in the Qwen4 CPU runner'
+  prediction: The logits after failed and repeated steps have the bits of a runner that never failed
+  test: cargo test -p aprender-serve --lib failed_cpu_step_after_a_prefix_is_undone
+  if_fails: The runner changes state that the undo record does not cover
 kani_harnesses:
 - id: KANI-KCE-001
   obligation: KCE-INV-001
@@ -152,5 +226,5 @@ qa_gate:
   - page_shape
   - batched_serial
   - fused_kernel
-  pass_criteria: All 6 falsification tests pass
+  pass_criteria: All falsification tests pass
   falsification: Corrupt one KV cache entry to break equivalence

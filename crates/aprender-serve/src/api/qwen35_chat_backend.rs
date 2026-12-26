@@ -191,21 +191,21 @@ fn gen_config_from_request(
 /// The chat path and `POST /v1/chat/prompt-ids` both call this, so the ids that
 /// endpoint reports are the ids this path prefills (PRM-S1 v2, #4354).
 fn qwen35_prompt(
-    model: &crate::gguf::GGUFModel,
+    mapped: &crate::gguf::MappedGGUFModel,
     request: &ChatCompletionRequest,
     architecture: Option<&str>,
 ) -> Result<(String, Vec<u32>), String> {
     // #4650: the template's `# Tools` block is the only place the model learns a tool
     // exists and the `<tool_call>` format to call it in.
     let text = crate::api::realize_handlers::format_chat_messages_official_thinking_tools(
-        Some(model),
+        Some(&mapped.model),
         &request.messages,
         architecture,
         request.thinking(),
         request.tools.as_deref(),
     )
     .map_err(|e| e.to_string())?;
-    let ids = model.encode(&text).unwrap_or_default();
+    let ids = mapped.encode(&text).unwrap_or_default();
     Ok((text, ids))
 }
 
@@ -229,7 +229,7 @@ pub async fn chat_prompt_ids_handler(
         );
     };
     let architecture = state.model_architecture();
-    match qwen35_prompt(&mapped.model, &request, architecture.as_deref()) {
+    match qwen35_prompt(&mapped, &request, architecture.as_deref()) {
         Ok((prompt, ids)) => Json(serde_json::json!({
             "path": "qwen35",
             "prompt": prompt,
@@ -281,7 +281,7 @@ async fn try_qwen35_backend(
     let architecture = state.model_architecture();
     // #3723 thinking mode + template, via the same helper `POST /v1/chat/prompt-ids`
     // reports from (PRM-S1 v2), so the reported ids are the prefilled ids.
-    let input_ids = match qwen35_prompt(&mapped.model, request, architecture.as_deref()) {
+    let input_ids = match qwen35_prompt(&mapped, request, architecture.as_deref()) {
         Ok((_, ids)) => ids,
         Err(e) => return Some(fail_response(state, StatusCode::BAD_REQUEST, e)),
     };

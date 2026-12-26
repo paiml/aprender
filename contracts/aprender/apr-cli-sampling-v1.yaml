@@ -140,10 +140,11 @@ proof_obligations:
   property: Temperature must be non-negative
   formal: 'temperature >= 0.0'
   applies_to: temperature_bounds
+  # Not proved: the theorem says 0 < t implies 0 <= t; it does not say that a negative temperature is refused.
   lean:
-    theorem: Theorems.TemperatureScaling
+    theorem: ProvableContracts.Sampling.valid_temperature_nonneg
     module: ProvableContracts.Theorems.Sampling.TemperatureScaling
-    status: proved
+    status: wip
     notes: >
       ANALYTIC-PROVED. tempScale_monotone / tempScale_mono_le / tempScale_preserves_argmax /
       valid_temperature_nonneg: for a valid temperature t > 0, dividing logits by t is an
@@ -156,10 +157,11 @@ proof_obligations:
   property: Top-K 0 disables filtering
   formal: 'top_k == 0 => all tokens considered'
   applies_to: top_k_top_p_interaction
+  # Not proved: the theorem assumes a cut-off below every logit; it does not say that top_k = 0 gives one.
   lean:
-    theorem: Theorems.TopK
+    theorem: ProvableContracts.Sampling.topk_zero_keeps_all
     module: ProvableContracts.Theorems.Sampling.TopK
-    status: proved
+    status: wip
     notes: >
       ANALYTIC-PROVED (structural). topk_separates: every kept token strictly dominates every
       dropped token (top-k keeps the k largest logits, modelled by its cutoff threshold).
@@ -214,7 +216,7 @@ proof_obligations:
   formal: 'apply_penalty(logits, _, 1.0, _) == logits'
   applies_to: repeat_penalty
   lean:
-    theorem: Theorems.RepeatPenalty
+    theorem: ProvableContracts.Sampling.penalty_one_identity
     module: ProvableContracts.Theorems.Sampling.RepeatPenalty
     status: proved
     notes: >
@@ -345,6 +347,6 @@ verification_summary:
   total_obligations: 7
   l2_property_tested: 7
   l3_kani_proved: 5
-  l4_lean_proved: 3
-  l4_sorry_count: 0
+  l4_lean_proved: 1
+  l4_sorry_count: 2
   l4_not_applicable: 4

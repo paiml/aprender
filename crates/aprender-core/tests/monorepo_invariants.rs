@@ -1363,3 +1363,43 @@ fn falsify_no_git_wrap_gate_row_without_approval() {
         "ci/explicit-test-commands.d/899-git-wrap.cmd makes the git-wrap table a merge gate without operator approval (C324, #8004)"
     );
 }
+
+/// `make bench`, `make run-bench` and `make profile` bench packages that have a benchmark.
+/// A bare `cargo bench` runs those of the root facade, and there are none.
+#[test]
+fn bench_targets_name_packages_with_benchmarks() {
+    let read = |path: &str| {
+        std::fs::read_to_string(workspace_root().join(path))
+            .unwrap_or_else(|e| panic!("{path}: {e}"))
+    };
+    let (makefile, script) = (read("Makefile"), read("scripts/bench.sh"));
+
+    let mut commands = 0;
+    for line in makefile.lines().chain(script.lines()) {
+        if line.trim_start().starts_with('#') || !line.contains("cargo bench") {
+            continue;
+        }
+        commands += 1;
+        let names_packages = line.contains("$(BENCH_PACKAGES:%=-p %)")
+            || line.contains("\"${PACKAGE_ARGS[@]}\"")
+            || line.contains(" -p ");
+        assert!(names_packages, "benches the root facade alone: {line}");
+    }
+    assert!(
+        commands >= 5,
+        "only {commands} `cargo bench` commands found"
+    );
+
+    let defaults = makefile
+        .lines()
+        .find_map(|line| line.strip_prefix("BENCH_PACKAGES ?= "))
+        .expect("BENCH_PACKAGES in the Makefile");
+    assert!(
+        script.contains(&format!("${{BENCH_PACKAGES:-{defaults}}}")),
+        "scripts/bench.sh has other defaults than the Makefile"
+    );
+    for package in defaults.split_whitespace() {
+        let manifest = read(&format!("crates/{package}/Cargo.toml"));
+        assert!(manifest.contains("[[bench]]"), "{package} has no benchmark");
+    }
+}

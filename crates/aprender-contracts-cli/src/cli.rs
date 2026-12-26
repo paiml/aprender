@@ -648,6 +648,10 @@ pub enum DischargeAction {
         /// Challenge file, or zero rows from one start, declines; with several starts, one with no row rejects (#4201)
         #[arg(long, conflicts_with = "no_lake")]
         comparator: bool,
+        /// Run the Lean steps even when `<lean-dir>/.lake/pv-discharge-cache` holds a clean accept of the same inputs,
+        /// and store nothing. `--leanchecker` implies it
+        #[arg(long)]
+        no_cache: bool,
         /// Wall-clock limit on Axioms.lean, and one on all comparator starts together, seconds. What exceeds it is
         /// killed with its process group and rejects: a hang is RED, not a wait (#4239)
         #[arg(long, default_value_t = crate::commands::discharge::LAKE_TIMEOUT_S)]
@@ -683,6 +687,20 @@ pub enum DischargeAction {
         /// Wall-clock limit on each `lake env` call outside the leanchecker arm (the comparator's starts share one), seconds; a timeout rejects (#4239)
         #[arg(long, default_value_t = crate::commands::discharge::LAKE_TIMEOUT_S)]
         lake_timeout: u64,
+    },
+    /// Judge the contracts of the three areas (inference, compute, training) against the merge base with `--base`:
+    /// a changed contract has no open proof obligation, no area has more open ones than contracts/proof-areas.json
+    /// records, nothing disappears unrecorded. Without a common commit the ref itself is the base. Starts no Lean. Exit
+    /// 0 accept, 1 reject, 2 no such ref, 3 error
+    Gate {
+        #[arg(default_value = "contracts")]
+        contracts: PathBuf,
+        /// The branch this change goes to
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+        /// Write the measured numbers into proof-areas.json where they are lower; compares with no base
+        #[arg(long, conflicts_with = "base")]
+        lower: bool,
     },
     /// `make label-ratchet`: rewrite <lean-dir>/unresolved-labels.json DOWNWARD (it never gains a label; a missing
     /// file is seeded). `check` never writes it.

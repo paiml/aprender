@@ -3891,7 +3891,7 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
     // Pin ? error propagation AND atomic no-mutation of self.ple in restore_state_for_step.
     assert!(r.ple.is_some());
     assert!(
-        r.restore_state_for_step(RunnerSnapshot::Full(Box::new(st_bad_hc.clone()), None))
+        r.restore_state_for_step(RunnerSnapshot::Full(Box::new(st_bad_hc.step_marks()), None))
             .is_err(),
         "restore_state_for_step(Full) must propagate state.restore() Err"
     );
@@ -3908,6 +3908,39 @@ fn gpu_lite_snapshot_skips_gdn_recurrent_restores_cpu_fields_and_fails_closed() 
         r.ple.is_some(),
         "restore_state_for_step(Lite) Err must leave self.ple unchanged"
     );
+}
+
+/// A CPU step that fails after its layers ran leaves no trace: the state is the one before the
+/// step, and the tokens after it get the logits of a runner that never failed.
+#[test]
+fn failed_cpu_step_after_a_prefix_is_undone() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("tiny_undo.gguf");
+    write_tiny_qwen4_gguf(&path, true);
+    let mut clean = Qwen4CpuRunner::open(&path, 8).expect("open");
+    let mut r = Qwen4CpuRunner::open(&path, 8).expect("open");
+    let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+    for token in [1, 0, 1, 1] {
+        let before = format!("{:?}", r.snapshot_state());
+        let bad = (
+            "output_hc_down.weight".into(),
+            crate::gguf::GGUF_TYPE_F32,
+            vec![1, 1],
+            std::sync::Arc::from(0.0f32.to_le_bytes().to_vec()),
+        );
+        let key = "output_hc_down.weight".to_string();
+        let good = r.raw_cache.lock().unwrap().1.insert(key.clone(), bad);
+        assert!(r.forward_token(token).is_err());
+        assert_eq!(format!("{:?}", r.snapshot_state()), before);
+        match good {
+            Some(good) => r.raw_cache.lock().unwrap().1.insert(key, good),
+            None => r.raw_cache.lock().unwrap().1.remove(&key),
+        };
+        assert_eq!(
+            bits(r.forward_token(token).expect("retry")),
+            bits(clean.forward_token(token).expect("clean"))
+        );
+    }
 }
 
 /// Routed experts read one at a time give the MoE output of the whole stacked tensors, bit for

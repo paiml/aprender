@@ -270,6 +270,35 @@ impl MultiHeadAttention {
         }
     }
 
+    /// A layer whose projections hold no weights yet (`Linear::placeholder`).
+    ///
+    /// For loaders that set every projection right after construction: `new` would
+    /// draw four random matrices only for them to be replaced. `forward` panics until
+    /// the weights are set.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `embed_dim` is not divisible by `num_heads`, as `new` does.
+    #[must_use]
+    pub(crate) fn placeholder(embed_dim: usize, num_heads: usize) -> Self {
+        assert!(
+            embed_dim.is_multiple_of(num_heads),
+            "embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})"
+        );
+        Self {
+            embed_dim,
+            num_heads,
+            head_dim: embed_dim / num_heads,
+            dropout_p: 0.0,
+            q_proj: Linear::placeholder(embed_dim, embed_dim),
+            k_proj: Linear::placeholder(embed_dim, embed_dim),
+            v_proj: Linear::placeholder(embed_dim, embed_dim),
+            out_proj: Linear::placeholder(embed_dim, embed_dim),
+            attention_dropout_masks: None,
+            training: true,
+        }
+    }
+
     /// Set dropout probability.
     #[must_use]
     pub fn with_dropout(mut self, dropout_p: f32) -> Self {

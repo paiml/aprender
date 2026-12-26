@@ -42,6 +42,65 @@ impl TensorIndexEntry {
         file.get(start..end)
     }
 
+    /// Check that the stored byte count is the one this dtype and shape need.
+    ///
+    /// The shape and the size are separate fields of the file, so a damaged or crafted
+    /// index can claim any shape for the bytes it has. The readers do not call this: such
+    /// a file can still be listed. Whoever turns the bytes into values must.
+    ///
+    /// # Errors
+    /// [`V2FormatError::InvalidTensorIndex`], naming the tensor, when they disagree.
+    pub fn check_size(&self) -> Result<(), V2FormatError> {
+        let needed = self.needed_sizes();
+        if needed.is_some_and(|sizes| sizes.contains(&self.size)) {
+            return Ok(());
+        }
+        let needs = needed.map_or_else(
+            || "more bytes than a u64 can count".to_string(),
+            |[size, _]| format!("{size} bytes"),
+        );
+        Err(V2FormatError::InvalidTensorIndex(format!(
+            "tensor '{}' has {} bytes, but {} with shape {:?} needs {needs}",
+            self.name, self.size, self.dtype, self.shape
+        )))
+    }
+
+    /// The byte counts that fit the dtype and shape, `None` when they overflow. The two
+    /// differ only for a matrix of K-quant blocks: blocks run over the whole buffer in a
+    /// tensor taken from GGUF, and start anew in every row in one quantized here.
+    fn needed_sizes(&self) -> Option<[u64; 2]> {
+        let elements = self
+            .shape
+            .iter()
+            .try_fold(1u64, |n, &dim| n.checked_mul(dim as u64))?;
+        let block_bytes: u64 = match self.dtype {
+            TensorDType::AprQ4 => {
+                let size = elements.div_ceil(32).checked_mul(18)?;
+                return Some([size, size]);
+            }
+            TensorDType::AprQ8 => {
+                let scale = if elements == 0 { 0 } else { 4 };
+                let size = elements.checked_add(scale)?;
+                return Some([size, size]);
+            }
+            TensorDType::Q4K => 144,
+            TensorDType::Q6K => 210,
+            dense => {
+                let size = elements.checked_mul(dense.bytes_per_element() as u64)?;
+                return Some([size, size]);
+            }
+        };
+        let whole = elements.div_ceil(256).checked_mul(block_bytes)?;
+        let by_row = match self.shape[..] {
+            [rows, cols] => (cols as u64)
+                .div_ceil(256)
+                .checked_mul(rows as u64)?
+                .checked_mul(block_bytes)?,
+            _ => whole,
+        };
+        Some([whole, by_row])
+    }
+
     /// Serialize to bytes
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -362,6 +421,73 @@ mod bytes_in_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod check_size_tests {
+    use super::{TensorDType, TensorIndexEntry};
+    use crate::v2::{AprV2Metadata, AprV2ReaderRef, AprV2Writer};
+
+    #[test]
+    fn a_shape_the_stored_bytes_cannot_hold_is_refused() {
+        let fits = |dtype, shape: &[usize], size| {
+            TensorIndexEntry::new("t", dtype, shape.to_vec(), 0, size).check_size()
+        };
+        for (dtype, shape, size) in [
+            (TensorDType::F32, &[300, 256][..], 307_200),
+            (TensorDType::F32, &[], 4),
+            (TensorDType::F32, &[0, 8], 0),
+            (TensorDType::BF16, &[3], 6),
+            (TensorDType::I64, &[3], 24),
+            (TensorDType::U8, &[3], 3),
+            (TensorDType::AprQ8, &[10], 14),
+            (TensorDType::AprQ8, &[0], 0),
+            (TensorDType::AprQ4, &[33], 36),
+            // 4 x 300 values: 5 blocks over the buffer, or 2 blocks in each of 4 rows.
+            (TensorDType::Q4K, &[4, 300], 5 * 144),
+            (TensorDType::Q4K, &[4, 300], 8 * 144),
+            (TensorDType::Q6K, &[2, 256], 2 * 210),
+            (TensorDType::Q6K, &[2, 2, 256], 4 * 210),
+        ] {
+            assert_eq!(fits(dtype, shape, size), Ok(()), "{dtype} {shape:?} {size}");
+            for wrong in [size + 1, size + 144, size.wrapping_sub(1)] {
+                assert!(
+                    fits(dtype, shape, wrong).is_err(),
+                    "{dtype} {shape:?} {wrong}"
+                );
+            }
+        }
+        let err = fits(TensorDType::F32, &[2_000_000, 256], 307_200).expect_err("too small");
+        assert!(
+            err.to_string().contains("tensor 't' has 307200 bytes"),
+            "{err}"
+        );
+        assert!(
+            fits(TensorDType::F32, &[usize::MAX, 2], 8).is_err(),
+            "overflow"
+        );
+        assert!(
+            fits(TensorDType::Q4K, &[usize::MAX, 1], 144).is_err(),
+            "overflow"
+        );
+    }
+
+    #[test]
+    fn every_writer_method_stores_the_size_its_shape_needs() {
+        let data: Vec<f32> = (0..2 * 300).map(|i| (i as f32 * 0.37).sin()).collect();
+        let shape = || vec![2, 300];
+        let mut writer = AprV2Writer::new(AprV2Metadata::new("test"));
+        writer.add_f32_tensor("f32", shape(), &data);
+        writer.add_f16_tensor("f16", shape(), &data);
+        writer.add_q8_tensor("q8", shape(), &data);
+        writer.add_q4_tensor("q4", shape(), &data);
+        let bytes = writer.write().expect("write");
+        let reader = AprV2ReaderRef::from_bytes(&bytes).expect("read");
+        assert_eq!(reader.tensor_index().len(), 4);
+        for entry in reader.tensor_index() {
+            assert_eq!(entry.check_size(), Ok(()));
         }
     }
 }

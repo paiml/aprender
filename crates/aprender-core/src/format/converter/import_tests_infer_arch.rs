@@ -85,7 +85,7 @@
         tensors.insert("blk.0.attn_q.weight".to_string(), (vec![1.0], vec![1]));
         tensors.insert("token_embd.weight".to_string(), (vec![2.0], vec![1]));
 
-        let mapped = map_tensor_names(&tensors, Architecture::Qwen2);
+        let mapped = map_tensor_names(tensors.clone(), Architecture::Qwen2);
 
         assert!(mapped.contains_key("model.layers.0.self_attn.q_proj.weight"));
         assert!(mapped.contains_key("model.embed_tokens.weight"));
@@ -97,7 +97,7 @@
         let mut tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = BTreeMap::new();
         tensors.insert("model.layers.0.weight".to_string(), (vec![1.0], vec![1]));
 
-        let mapped = map_tensor_names(&tensors, Architecture::Auto);
+        let mapped = map_tensor_names(tensors.clone(), Architecture::Auto);
 
         assert!(mapped.contains_key("model.layers.0.weight"));
     }
