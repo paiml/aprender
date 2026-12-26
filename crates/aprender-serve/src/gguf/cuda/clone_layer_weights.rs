@@ -293,11 +293,6 @@ impl OwnedQuantizedModelCuda {
     /// - FFN up projection (hidden_dim x 4*hidden_dim)
     /// - FFN down projection (4*hidden_dim x hidden_dim)
     /// - LM head projection (hidden_dim x vocab_size)
-    ///
-    /// # Performance Target
-    ///
-    /// - CPU SIMD path: ~5 tok/s
-    /// - Full GPU path: ~200 tok/s (matching Ollama)
     pub fn forward_single_full_cuda_with_cache(
         &mut self,
         token_id: u32,

@@ -68,9 +68,12 @@ fn start_apr_server_gpu(
         .green()
     );
 
-    let cfg = quantized.config();
     let (model_source, offload) = apr_gpu_provenance(
-        model_path, config, Some(cfg.architecture.as_str()), Some(cfg.context_length), Some(quantized.layers().len()),
+        model_path,
+        config,
+        Some(quantized.config().architecture.as_str()),
+        Some(quantized.config().context_length),
+        Some(quantized.layers().len()),
     )?;
     quantized.materialize_aprq8_lm_head_for_gpu();
     if quantized.first_gpu_unsupported_quant().is_some() {
@@ -78,7 +81,8 @@ fn start_apr_server_gpu(
     }
     let (vocab, merges, eos_id) = AppState::load_apr_serve_tokenizer(model_path, Some(&mapped.metadata), true)
         .ok_or_else(|| no_vocabulary("the APR file (no embedded vocabulary, no sibling tokenizer.json)"))?;
-    let vocab = AppState::align_serve_vocab(vocab, cfg.vocab_size).map_err(|e| CliError::InferenceFailed(e.to_string()))?;
+    let vocab = AppState::align_serve_vocab(vocab, quantized.config().vocab_size)
+        .map_err(|e| CliError::InferenceFailed(e.to_string()))?;
 
     println!("{}", "Enabling fused CUDA acceleration (GH-87)...".cyan());
 

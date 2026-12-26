@@ -102,7 +102,12 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
         let shape = entry.shape.clone();
         if tied_lm_head_name.as_deref() == Some(name.as_str()) {
             writer
-                .add_tensor(name.clone(), crate::format::v2::TensorDType::F32, shape, &[])
+                .add_tensor(
+                    name.clone(),
+                    crate::format::v2::TensorDType::F32,
+                    shape,
+                    &[],
+                )
                 .map_err(|e| AprenderError::FormatError {
                     message: format!("write tied placeholder '{name}' failed: {e:?}"),
                 })?;
