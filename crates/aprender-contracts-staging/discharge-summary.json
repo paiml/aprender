@@ -1,5 +1,5 @@
 {
-  "tree_sha": "2cde11757414039a362008253339ec57c290ca24",
+  "tree_sha": "3fa0f8497082ee4912eb82975ea73d12cc7c3a9b",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "288/288",
+  "challenges_closed": "294/294",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "c2b3ae3f0c797d1545887e2c717dfdbab8ad0d92692ffb390bc869d1c403146a",
+      "blake3": "21bfd547f632f03aa30215326e3b3eccd7d88838b18ed4de34c29a49372bb463",
       "theorems": []
     },
     {
@@ -341,6 +341,18 @@
         "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.smo_step_preserves_box_and_equality",
         "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.second_index_ne_i",
         "ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.svc_rbf_smo_refactor_sound"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Clustering/KMeansAssignEquiv.lean",
+      "blake3": "57d9648445b1f5bdf17c695907c12f88aa806cdffbe93eb31311770bbe6ec3bc",
+      "theorems": [
+        "ProvableContracts.Theorems.Clustering.KMeansAssignEquiv.blocked_tile_covers_all",
+        "ProvableContracts.Theorems.Clustering.KMeansAssignEquiv.feature_major_index_inj",
+        "ProvableContracts.Theorems.Clustering.KMeansAssignEquiv.feature_loop_eq_row_loop",
+        "ProvableContracts.Theorems.Clustering.KMeansAssignEquiv.assign_labels_equiv",
+        "ProvableContracts.Theorems.Clustering.KMeansAssignEquiv.lloyd_iter_equiv",
+        "ProvableContracts.Theorems.Clustering.KMeansAssignEquiv.kmeans_assign_equiv_sound"
       ]
     },
     {
@@ -809,12 +821,39 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Mining/AprioriSingleItemSkip.lean",
+      "blake3": "985c46b7e1d5e5647a60e6eee1eb3405ac0699c276203e77cd6e934e1f7b0779",
+      "theorems": [
+        "ProvableContracts.Theorems.Mining.AprioriSingleItemSkip.bsearch_correct",
+        "ProvableContracts.Theorems.Mining.AprioriSingleItemSkip.apriori_single_item_skip_sound"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/QR/Orthogonality.lean",
       "blake3": "f01be66835968ae2cb8e856fa1d4e1b69325b0a8e24bf6342c275eac27e48eac",
       "theorems": [
         "ProvableContracts.QR.orthogonal_left_inverse",
         "ProvableContracts.QR.orthogonal_transpose",
         "ProvableContracts.QR.orthogonal_columns"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Quantization/GgufKQuantSize.lean",
+      "blake3": "7015c6b3cc5f159c28561c19fecc1d195c1defc5383d075de0f62c527344b8da",
+      "theorems": [
+        "ProvableContracts.Theorems.Quantization.GgufKQuantSize.kquant_block_bytes_exact",
+        "ProvableContracts.Theorems.Quantization.GgufKQuantSize.q4k_q5k_exact_dyadic",
+        "ProvableContracts.Theorems.Quantization.GgufKQuantSize.tensor_bytes_exact_multiple"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Quantization/QuantizeRoundtrip.lean",
+      "blake3": "0c609ee457f6785e97dbd4b96782a7a365a5836264537114601d46719f4d34cc",
+      "theorems": [
+        "ProvableContracts.QuantizeRoundtrip.nf4_codebook_bijectivity",
+        "ProvableContracts.QuantizeRoundtrip.nf4_lut_strictly_increasing",
+        "ProvableContracts.QuantizeRoundtrip.nf4_lut_distinct",
+        "ProvableContracts.QuantizeRoundtrip.nf4_lut_boundaries"
       ]
     },
     {

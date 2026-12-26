@@ -301,6 +301,29 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `crates/aprender-serve/src/quantize/fp8_block128.rs`. Test: none is tied to this proof yet.
 - Not proved: the rounding of 32-bit floats, and sizes too large for the integer type.
 
+**`ProvableContracts.Theorems.Quantization.GgufKQuantSize`**
+- Proved: for the 8 modeled GGML quantization types `{Q4_0, Q8_0, Q2_K..Q8_K}` (codes 2, 8,
+  10–15), the exact `ggml-common.h` super-block byte sizes (`Q2_K=84`, `Q3_K=110`, `Q4_K=144`,
+  `Q5_K=176`, `Q6_K=210`, `Q8_K=292`, `Q4_0=18`, `Q8_0=34`), exact dyadic `block_bytes/256` ratios
+  (`Q4_K = 9/16`, `Q5_K = 11/16`), strict K-quant ordering and sub-F32 compression, the `4.0` F32
+  fallback on genuinely unassigned/removed GGML IDs (`{4,5,31..33,36..38} ∪ [43, ∞)`), exact floor
+  byte count for `k` full super-blocks (`256` elements of `Q2_K` = `84` B, `Q8_K` = `292` B), and
+  ceiling-block coverage and monotonicity.
+- Code: `ggml_dtype_element_size` in `crates/aprender-core/src/format/safetensors.rs` (included into `format::tensors`).
+- Test: `test_kquant_element_size_exact_block_ratio_pmat869`.
+- Not proved: the 27 other live `trueno_quant::GgmlType` dtypes (`F16`, `BF16`, `F64`, `I8..I64`,
+  `IQ*`, `TQ*`, `MXFP4`, `NVFP4`), non-multiple element counts or `num_elements > 2^53` `f64` cast
+  rounding, and `u64` overflow.
+
+**`ProvableContracts.Theorems.Quantization.QuantizeRoundtrip`**
+- Proved: the 16-entry NF4 codebook `NF4_LUT` is strictly increasing with distinct entries anchored
+  at `-1`, `0`, `1`, and the 15-threshold binary search tree `quantize_nf4` recovers the exact 4-bit
+  index `quantize_nf4(NF4_LUT[i]) = i` for every `i : Fin 16` under exact `2^-28`-scaled `f32`
+  literals.
+- Code: `quantize_nf4` in `crates/aprender-compute/src/brick/quant_ops/nf4.rs`.
+- Test: `test_nf4_roundtrip_exhaustive`.
+- Not proved: quantization error on inputs outside `NF4_LUT`, NaN/Inf inputs, or AVX2 SIMD parity.
+
 ## Kernels
 
 **`ProvableContracts.Theorems.GEMV.TiledMatvec`**
@@ -412,6 +435,27 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Code: `fit` in `crates/aprender-core/src/classification/discriminant_analysis.rs`.
 - Test: `falsify_da_constant_007_constant_column_changes_nothing`.
 - Not proved: columns that are only nearly constant.
+
+**`ProvableContracts.Theorems.Clustering.KMeansAssignEquiv`**
+- Proved: centroid feature-major indexing `j * K + k` is injective over `[0, K) × [0, D)`, `16×16`
+  blocked tiling covers every `(k, j)` centroid entry exactly once, the feature-major and row-major
+  assignment loops produce identical accumulated distances and nearest-centroid labels for any fixed
+  step function (without requiring associativity, including `D = 0` and `K = 0`), and thresholded
+  serial vs. parallel-chunk Lloyd iterations produce identical cluster assignments.
+- Code: `KMeans` in `crates/aprender-core/src/cluster/kmeans.rs` and `crates/aprender-core/src/cluster/kmeans_impl.rs`.
+- Test: `both_assignment_loops_match_the_reference` and `parallel_assignment_matches_the_reference`.
+- Not proved: SIMD/FMA contraction or reassociation changing the accumulation step, NaN/Inf
+  tie-breaking, that `centroids_by_feature` produces the exact transpose, centroid initialization,
+  or convergence.
+
+**`ProvableContracts.Theorems.Mining.AprioriSingleItemSkip`**
+- Proved: when fewer than 2 frequent 1-itemsets exist, pair generation is empty, no non-empty
+  disjoint association rule can exist, the fast path matches the full pipeline while clearing prior
+  `Apriori` state on refit, and binary search on `Array Nat` is unconditionally sound on hits and
+  misses (including empty arrays and absent items) and complete and unique on strictly sorted arrays.
+- Code: `Apriori::fit` in `crates/aprender-core/src/mining/mod.rs`.
+- Test: `refit_with_one_or_no_frequent_item_drops_old_results`.
+- Not proved: multi-item candidate pruning (`|L1| >= 2`), confidence thresholds, or `f64` division.
 
 **`ProvableContracts.Theorems.GPU.CacheKeyParity`** (`ProvableContracts.Theorems.GPU.CacheKeyParity.cacheKey_injective`)
 - Proved: `renderKey` is strictly injective across all 8 weight roles, layer indices, `lm_head`, and
