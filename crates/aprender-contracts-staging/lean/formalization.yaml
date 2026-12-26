@@ -494,3 +494,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip
       evidence: FALSIFY-SEC-001 (contracts/apr-model-security-v1.yaml), verifies AEAD encrypt/decrypt byte-exact roundtrip (companion tamper and manifest tests live in crypto.rs and publish_tests.rs)
+  - module: ProvableContracts/Theorems/Attention/ScaledScoreGuarantees.lean
+    model_of: aprender::nn::transformer::scaled_dot_product_attention_seeded
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/transformer/tests_attention_scaling_contract.rs::falsify_ascl_006_shape_correctness
+      evidence: FALSIFY-ASCL-006 (contracts/attention-scaling-v1.yaml), verifies the [batch, heads, q_len, kv_len] shape of the attention weights; the variance, bound and saturation theorems are over the reals and have no test of the same strength

@@ -83,39 +83,131 @@ proof_obligations:
   property: Score shape correctness
   formal: shape(Q @ K^T / √d_k) = [n, m]
   applies_to: all
+  lean_theorem: ProvableContracts.Attention.ScaledScoreGuarantees.scaled_scores_shape
+  lean:
+    theorem: Attention.ScaledScoreGuarantees.scaled_scores_shape
+    module: ProvableContracts.Theorems.Attention.ScaledScoreGuarantees
+    status: proved
+    mathlib_imports:
+    - Mathlib.Algebra.BigOperators.Group.Finset.Basic
+    notes: >-
+      The rows that matrix product and scaling write: n rows, each of m values, n * m values in all, and
+      value (i, j) is q_i · k_j / √d_k. One batch and one head. Over the reals; float rounding not
+      covered.
 - id: ASCL-INV-002
   type: invariant
   property: Variance preservation
   formal: Var(score_ij) ≈ 1 for unit-variance inputs
   tolerance: 0.5
   applies_to: all
+  lean_theorem: ProvableContracts.Attention.ScaledScoreGuarantees.unit_variance_score
+  lean:
+    theorem: Attention.ScaledScoreGuarantees.unit_variance_score
+    module: ProvableContracts.Theorems.Attention.ScaledScoreGuarantees
+    status: proved
+    depends_on:
+    - Attention.ScaledScoreGuarantees.memLp_two_mul_of_indep
+    - Attention.ScaledScoreGuarantees.variance_mul_of_indep
+    mathlib_imports:
+    - Mathlib.Probability.Moments.Variance
+    - Mathlib.Probability.Independence.Integration
+    notes: >-
+      Assumes: the 2 d_k entries of the query and the key are independent, square-integrable, with mean 0
+      and variance 1, and d_k > 0; standard normal entries are one case. Then the unscaled score has
+      variance d_k and the scaled score has variance exactly 1. Trained projections need not meet this.
+      Over the reals; float rounding not covered.
 - id: ASCL-BND-003
   type: bound
   property: Score bound with QK-norm
   formal: '|score_ij| <= √d_k after QK-norm and scaling'
   applies_to: all
+  lean_theorem: ProvableContracts.Attention.ScaledScoreGuarantees.qk_normed_score_bound
+  lean:
+    theorem: Attention.ScaledScoreGuarantees.qk_normed_score_bound
+    module: ProvableContracts.Theorems.Attention.ScaledScoreGuarantees
+    status: proved
+    depends_on:
+    - Attention.ScaledScoreGuarantees.sqNorm_rmsnorm_le
+    - Attention.ScaledScoreGuarantees.weighted_score_bound
+    mathlib_imports:
+    - Mathlib.Data.Real.Sqrt
+    notes: >-
+      Assumes: ε > 0 and learned QK-norm weights of absolute value at most 1; the weight 1 of the initial
+      layer is one case. For weights of at most A and B the bound is A B √d_k (weighted_score_bound), so a
+      trained weight above 1 can exceed √d_k. RMSNorm makes the root mean square of a head 1, so its
+      Euclidean norm is up to √d_k, not 1 as the equation text says. Over the reals; float rounding not
+      covered.
 - id: ASCL-BND-004
   type: bound
   property: Attention entropy non-negative
   formal: '∀i: H(attn_i) >= 0'
   applies_to: all
+  lean_theorem: ProvableContracts.AttentionScaling.attention_entropy_nonneg
+  lean:
+    theorem: AttentionScaling.attention_entropy_nonneg
+    module: ProvableContracts.Theorems.Attention.Scaling
+    status: proved
+    depends_on:
+    - AttentionScaling.softmax_le_one
+    mathlib_imports:
+    - Mathlib.Analysis.SpecialFunctions.Log.NegMulLog
+    notes: >-
+      For any row of scores with at least one key. Over the reals; float rounding not covered.
 - id: ASCL-BND-005
   type: bound
   property: Attention entropy upper bound
   formal: '∀i: H(attn_i) <= log(m)'
   applies_to: all
+  lean_theorem: ProvableContracts.AttentionScaling.attention_entropy_le_log_card
+  lean:
+    theorem: AttentionScaling.attention_entropy_le_log_card
+    module: ProvableContracts.Theorems.Attention.Scaling
+    status: proved
+    mathlib_imports:
+    - Mathlib.Analysis.Convex.SpecificFunctions.Basic
+    - Mathlib.Analysis.Convex.Jensen
+    notes: >-
+      For any row of m = n + 1 scores. Over the reals; float rounding not covered.
 - id: ASCL-INV-006
   type: invariant
   property: Max-subtraction equivalence
   formal: softmax(x - max(x)) = softmax(x)
   tolerance: 1.0e-07
   applies_to: all
+  lean_theorem: ProvableContracts.AttentionScaling.softmax_max_subtraction_invariant
+  lean:
+    theorem: AttentionScaling.softmax_max_subtraction_invariant
+    module: ProvableContracts.Theorems.Attention.Scaling
+    status: proved
+    depends_on:
+    - Softmax.shift_invariance
+    mathlib_imports:
+    - Mathlib.Analysis.SpecialFunctions.ExpDeriv
+    notes: >-
+      For every M, so also for M = max(x). Over the reals the two sides are equal; float rounding not
+      covered.
 - id: ASCL-EQ-007
   type: equivalence
   property: Scaling prevents saturation
   formal: H(softmax(QK^T/√d_k)) > H(softmax(QK^T)) for large d_k
   tolerance: 0.01
   applies_to: all
+  lean_theorem: ProvableContracts.Attention.ScaledScoreGuarantees.scaling_raises_entropy
+  lean:
+    theorem: Attention.ScaledScoreGuarantees.scaling_raises_entropy
+    module: ProvableContracts.Theorems.Attention.ScaledScoreGuarantees
+    status: proved
+    depends_on:
+    - Attention.ScaledScoreGuarantees.entropy_softmax_eq
+    - Attention.ScaledScoreGuarantees.gibbs_softmax
+    - Attention.ScaledScoreGuarantees.softmax_scaled_ne
+    mathlib_imports:
+    - Mathlib.Analysis.SpecialFunctions.Log.NegMulLog
+    notes: >-
+      Assumes: the scores of the row are not all equal; for equal scores both distributions are uniform
+      and the entropies are the same. Holds for every d_k > 1, not only for large d_k. By Gibbs'
+      inequality in both directions. No size of the gain is stated. Over the reals; float rounding not
+      covered.
 falsification_tests:
 - id: FALSIFY-ASCL-001
   rule: Scaling factor
@@ -218,14 +310,8 @@ verification_summary:
   total_obligations: 7
   l2_property_tested: 7
   l3_kani_proved: 0
-  l4_lean_proved: 6
+  l4_lean_proved: 7
   l4_sorry_count: 0
   l4_not_applicable: 0
-  # Honest ceiling: 6/7 analytic obligations discharged in verified Lean
-  # (crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Attention/Scaling.lean,
-  # zero `sorry`). The 7th obligation, "Scaling prevents saturation"
-  # (H(softmax(QKᵀ/√d_k)) > H(softmax(QKᵀ)) for large d_k), is a genuine analytic
-  # claim (strict monotonicity of softmax entropy in temperature, dH/dT>0) that is
-  # left UNCOVERED (analytic-unproven), NOT marked N/A. Because
-  # l4_lean_proved(6) + l4_not_applicable(0) < total(7), the contract honestly
-  # remains L3 — a truthful L3, not a manufactured L4.
+  # Theorems/Attention/Scaling.lean and Theorems/Attention/ScaledScoreGuarantees.lean, over the reals.
+  # The assumptions are in the notes of each obligation: ASCL-INV-002, ASCL-BND-003 and ASCL-EQ-007 have some.
