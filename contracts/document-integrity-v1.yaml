@@ -68,7 +68,7 @@ equations:
     - input is valid UTF-8
     postconditions:
     - result.iter().all(|v| !v.url.is_empty())
-    lean_theorem: Theorems.LinkWellformedness
+    lean_theorem: ProvableContracts.Theorems.Document.DocumentIntegrityB.link_wellformedness
 
   code_fence_language:
     formula: |
@@ -81,7 +81,7 @@ equations:
     - input is valid UTF-8
     postconditions:
     - result == true implies no untagged code fences
-    lean_theorem: Theorems.CodeFenceLanguage
+    lean_theorem: ProvableContracts.Theorems.Document.DocumentIntegrityB.code_fence_language
 
   table_column_parity:
     formula: |
@@ -109,7 +109,7 @@ equations:
     - contracts.len() > 0
     postconditions:
     - result.stale == false implies actual == generated
-    lean_theorem: Theorems.ReadmeDrift
+    lean_theorem: ProvableContracts.Theorems.Document.DocumentIntegrityB.readme_drift_sound_complete
 
   svg_structural_safety:
     formula: |
@@ -410,10 +410,7 @@ falsification_tests:
 - id: FALSIFY-DOC-007
   rule: README drift
   prediction: Modified README detected as stale
-  test: |
-    let actual = "# Old content\n";
-    let generated = "# New content\n";
-    assert!(detect_drift(actual, generated).stale);
+  test: cargo test -p aprender-contracts --lib falsify_doc_007_readme_drift
   if_fails: Stale README not detected
 - id: FALSIFY-DOC-008
   rule: SVG structural safety
