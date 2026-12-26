@@ -1,5 +1,5 @@
 {
-  "tree_sha": "7d7731c97d3ae48bc89f35b8227b15fcb1b450ef",
+  "tree_sha": "45e42457ebb6b04174e778a26517d6237d81ca63",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -171,22 +171,8 @@
     },
     {
       "path": "ProvableContracts/Tactics.lean",
-      "blake3": "23c4fc44aacf21d7c7aa657afc987cceccfdd220c710029ad88de6cf232897c6",
-      "theorems": [
-        "ProvableContracts.Tactics.clamp_le",
-        "ProvableContracts.Tactics.clamp_ge",
-        "ProvableContracts.Tactics.clamp_mem",
-        "ProvableContracts.Tactics.div_nonneg_of_nonneg_pos",
-        "ProvableContracts.Tactics.ratio_le_one",
-        "ProvableContracts.Tactics.mul_le_self_of_nonneg_le_one",
-        "ProvableContracts.Tactics.weighted_avg_bounds",
-        "ProvableContracts.Tactics.rvec_sum_nonneg",
-        "ProvableContracts.Tactics.rvec_sum_le_sum",
-        "ProvableContracts.Tactics.rvec_sum_const",
-        "ProvableContracts.Tactics.nat_ceil_div_mul_ge",
-        "ProvableContracts.Tactics.nat_ceil_div_mono",
-        "ProvableContracts.Tactics.nat_sub_add_cancel_of_ge"
-      ]
+      "blake3": "2526ad641f2a6b3bb55c165c710de1f97f1e86adb03ddfbcfcd3ceb5658b4258",
+      "theorems": []
     },
     {
       "path": "ProvableContracts/Theorems/AbsolutePosition/Core.lean",
