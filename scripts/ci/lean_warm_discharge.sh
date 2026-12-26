@@ -6,7 +6,7 @@
 set -euo pipefail
 
 die() { printf 'lean_warm_discharge: error: %s\n' "$*" >&2; exit 1; }
-sh_quote() { local s="$1"; printf "'%s'" "${s//\'/\'\\\'\'}"; }
+sh_quote() { local s="$1" sq="'"; printf "'%s'" "${s//$sq/$sq\\$sq$sq}"; }
 
 _SELF_TEST_TMP=""
 BUNDLE=""
@@ -55,7 +55,7 @@ validate_summary() {
     length == 1 and (.[0] |
       type == "object" and .tree_sha == $want and .build_exit == 0 and .lake_exit == 0 and
       .leanchecker_exit == 0 and .axioms_ok == true and .escapes_ok == true and
-      (.challenges_closed | type == "string" and test("^[1-9][0-9]*/[1-9][0-9]*$") and (split("/") | .[0] == .[1]))
+      (.challenges_closed | type == "string" and test("\\A[1-9][0-9]*/[1-9][0-9]*\\z") and (split("/") | length == 2 and .[0] == .[1]))
     )
   ' "$f" >/dev/null 2>&1 || die "discharge-summary.json failed invariant check (want tree_sha=$want_tree): $f"
   jq -n -e --stream '
@@ -77,7 +77,7 @@ mk_fake_pv() {
 }
 
 run_self_test() {
-  local wt rem sym pv_ok pv_bad pv_stale pv_dup pv_mdup pv_udup pv_mdoc pv_trunc pv_zero sha1 sha2 args_log fl_ready
+  local wt rem sym pv_ok pv_bad pv_stale pv_dup pv_mdup pv_udup pv_mdoc pv_trunc pv_zero pv_nl sha1 sha2 args_log fl_ready q_in q_out
   unset LEAN_DISCHARGE_HOST LEAN_DISCHARGE_DIR LEAN_DISCHARGE_PV LEAN_DISCHARGE_LOCK LEAN_DISCHARGE_MEM_MAX LEAN_DISCHARGE_CPU_QUOTA
   _SELF_TEST_TMP="$(mktemp -d)"; [ -n "$_SELF_TEST_TMP" ] && [ "$_SELF_TEST_TMP" != "/" ] || die "mktemp failed"
   wt="$_SELF_TEST_TMP/wt"; rem="$_SELF_TEST_TMP/rem"; sym="$_SELF_TEST_TMP/sym"
@@ -93,7 +93,7 @@ run_self_test() {
 
   pv_ok="$_SELF_TEST_TMP/pv-ok"; pv_bad="$_SELF_TEST_TMP/pv-bad"; pv_stale="$_SELF_TEST_TMP/pv-stale"
   pv_dup="$_SELF_TEST_TMP/pv-dup"; pv_mdup="$_SELF_TEST_TMP/pv-mdup"; pv_udup="$_SELF_TEST_TMP/pv-udup"
-  pv_mdoc="$_SELF_TEST_TMP/pv-mdoc"; pv_trunc="$_SELF_TEST_TMP/pv-trunc"; pv_zero="$_SELF_TEST_TMP/pv-zero"
+  pv_mdoc="$_SELF_TEST_TMP/pv-mdoc"; pv_trunc="$_SELF_TEST_TMP/pv-trunc"; pv_zero="$_SELF_TEST_TMP/pv-zero"; pv_nl="$_SELF_TEST_TMP/pv-nl"
   mk_fake_pv "$pv_ok" "printf '%s\n' \"\$*\" > '$args_log'; printf '{\"tree_sha\":\"%s\",\"build_exit\":0,\"lake_exit\":0,\"leanchecker_exit\":0,\"axioms_ok\":true,\"escapes_ok\":true,\"challenges_closed\":\"3/3\",\"notes\":\"\\\\\"build_exit\\\\\":0\",\"modules\":[{\"build_exit\":1}]}\n' \"\$tsha\" > crates/aprender-contracts-staging/discharge-summary.json"
   mk_fake_pv "$pv_bad" 'printf '\''{"tree_sha":"%s","build_exit":0,"lake_exit":0,"leanchecker_exit":1,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"3/3"}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
   mk_fake_pv "$pv_stale" 'printf '\''{"tree_sha":"0000000000000000000000000000000000000000","build_exit":0,"lake_exit":0,"leanchecker_exit":0,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"3/3"}\n'\'' > crates/aprender-contracts-staging/discharge-summary.json'
@@ -103,6 +103,7 @@ run_self_test() {
   mk_fake_pv "$pv_mdoc" 'printf '\''{"error":"fail"}\n{"tree_sha":"%s","build_exit":0,"lake_exit":0,"leanchecker_exit":0,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"3/3"}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
   mk_fake_pv "$pv_trunc" 'printf '\''{"tree_sha":"%s","build_exit":0,"meta":{"ok":1}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
   mk_fake_pv "$pv_zero" 'printf '\''{"tree_sha":"%s","build_exit":0,"lake_exit":0,"leanchecker_exit":0,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"0/0"}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
+  mk_fake_pv "$pv_nl" 'printf '\''{"tree_sha":"%s","build_exit":0,"lake_exit":0,"leanchecker_exit":0,"axioms_ok":true,"escapes_ok":true,"challenges_closed":"3/3\\nevil"}\n'\'' "$tsha" > crates/aprender-contracts-staging/discharge-summary.json'
 
   printf 'dirty\n' > "$wt/untracked"
   assert_fail "worktree is dirty" bash "$0" --worktree "$wt" --local --remote-dir "$rem" --pv "$pv_ok" --lock "$_SELF_TEST_TMP/l.lock" --unscoped
@@ -122,6 +123,10 @@ run_self_test() {
   assert_fail "failed invariant check" bash "$0" --worktree "$wt" --local --remote-dir "$rem" --pv "$pv_mdoc" --lock "$_SELF_TEST_TMP/l.lock" --unscoped
   assert_fail "failed invariant check" bash "$0" --worktree "$wt" --local --remote-dir "$rem" --pv "$pv_trunc" --lock "$_SELF_TEST_TMP/l.lock" --unscoped
   assert_fail "failed invariant check" bash "$0" --worktree "$wt" --local --remote-dir "$rem" --pv "$pv_zero" --lock "$_SELF_TEST_TMP/l.lock" --unscoped
+  assert_fail "failed invariant check" bash "$0" --worktree "$wt" --local --remote-dir "$rem" --pv "$pv_nl" --lock "$_SELF_TEST_TMP/l.lock" --unscoped
+  q_in="a'b;\$(echo pwn)"
+  q_out="$(sh -c "printf '%s' $(sh_quote "$q_in")")"
+  [ "$q_out" = "$q_in" ] || die "self-test: sh_quote broke on single quote: got $q_out"
   flock "$_SELF_TEST_TMP/busy.lock" bash -c 'touch "$1"; sleep 2' _ "$fl_ready" &
   while [ ! -f "$fl_ready" ]; do sleep 0.05; done
   if bash "$0" --worktree "$wt" --local --remote-dir "$rem" --pv "$pv_ok" --lock "$_SELF_TEST_TMP/busy.lock" --unscoped >/dev/null 2>&1; then die "self-test: flock contention not refused"; fi
@@ -141,7 +146,7 @@ run_self_test() {
   bash "$0" --worktree "$wt" --local --remote-dir "$rem" --pv "$pv_ok" --lock "$_SELF_TEST_TMP/l.lock" --unscoped >/dev/null
   [ -f "$rem/crates/aprender-contracts-staging/lean/.lake/sentinel" ] || die "self-test: .lake/sentinel lost on run 2"
   validate_summary "$wt/crates/aprender-contracts-staging/discharge-summary.json" "$sha2"
-  printf 'lean_warm_discharge: self-test ok (21 checks passed)\n'
+  printf 'lean_warm_discharge: self-test ok (23 checks passed)\n'
 }
 
 WORKTREE="." HOST="${LEAN_DISCHARGE_HOST:-}" LOCAL_MODE=0 REMOTE_DIR="${LEAN_DISCHARGE_DIR:-}" D_ABS=""
