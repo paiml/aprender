@@ -266,3 +266,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/classification/tests_svc_smo_reference.rs::fit_matches_the_repeating_solver
       evidence: FALSIFY-SVC-RBF-009 (contracts/svc-rbf-v1.yaml), verifies bit-for-bit parity of split SVCRbf::fit helpers against the reference SMO solver across 384 fits
+  - module: ProvableContracts/Theorems/Inference/Wasm32InferenceParity.lean
+    model_of: entrenar_common::wasm_budget::validate_wasm_runtime_budget
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-common/src/wasm_budget_tests.rs::p10_weights_kv_reserve_over_limit_refused
+      evidence: FALSIFY-UMA-WASM-003 (contracts/wasm-and-jetson-uma-budget-v1.yaml), verifies weights+KV+reserve limit with exact deficit (paired with p10_8gib_caller_limit_refused for the 4 GiB ceiling, FALSIFY-UMA-WASM-004 for forced-WebGPU refusal & binding splits, and contract_gate::test_dequant_verdict_refuses_over_80_percent)

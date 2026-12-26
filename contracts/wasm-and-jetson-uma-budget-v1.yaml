@@ -46,6 +46,7 @@ equations:
     - "limit_bytes > 0"
     postconditions:
     - "result.is_ok() => binding_count <= max_bindings_per_dispatch"
+    lean_theorem: ProvableContracts.Theorems.Inference.Wasm32InferenceParity.wasm32_uma_budget_and_dequant_sound
 
   wasm_presentation_and_yield_budget:
     formula: >-
@@ -75,12 +76,12 @@ falsification_tests:
   - id: FALSIFY-UMA-WASM-003
     rule: validate_wasm_memory and validate_wasm_runtime_budget enforce MAX_WASM32_LINEAR_MEM_BYTES (4 GiB) and combined weights + kv_cache + reserve <= limit_bytes.
     prediction: An 8 GiB caller limit returns InvalidLinearMemoryLimit and combined budget overrun returns exact deficit_bytes.
-    test: crates/aprender-train-common/src/wasm_budget.rs
+    test: "cargo test -p aprender-train-common --lib p10_8gib_caller_limit_refused && cargo test -p aprender-train-common --lib p10_weights_kv_reserve_over_limit_refused"
     if_fails: Check MAX_WASM32_LINEAR_MEM_BYTES and validate_wasm_runtime_budget in wasm_budget.rs.
   - id: FALSIFY-UMA-WASM-004
     rule: Forced WebGPU when unavailable returns ForcedWebGpuUnavailable; 256 MiB tensor on 128 MiB binding splits across 2 bindings and stays WebGPU.
     prediction: Forced unavailable WebGPU never silently falls back to CPU; select_wasm_backend_with_split keeps WebGpu with binding_count == 2.
-    test: crates/aprender-train-common/src/wasm_budget.rs
+    test: "cargo test -p aprender-train-common --lib p10_forced_webgpu_unavailable_names_unavailable && cargo test -p aprender-train-common --lib p10_over_binding_tensor_split_keeps_webgpu"
     if_fails: Check select_wasm_backend_with_split and plan_webgpu_tensor_bindings in wasm_budget.rs.
   - id: FALSIFY-UMA-WASM-005
     rule: validate_wasm_yield enforces <= 16.0 ms main-thread slice and evaluate_wasm_brick_budget enforces MAX_BRICK_WASM_GZ_BYTES and MAX_RODATA_RATIO.
