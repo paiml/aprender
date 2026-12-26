@@ -855,6 +855,69 @@ date and no theorem counts.
 - Test: `crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip` (`FALSIFY-SEC-001`, roundtrip; companion tamper/manifest tests live in `crypto.rs` and `publish_tests.rs`).
 - Not proved: `AMS-DET-004` unconditional salt-injectivity into 32-byte keys (remains `sorry`; false by pigeonhole on unbounded `Bytes`), cryptographic IND-CCA2/MAC/SHA-256/Argon2id collision resistance, nonce uniqueness across calls, constant-time tag verification / timing side-channel resistance, distinct-key ciphertext inequality (`encrypt(m, k1) ≠ encrypt(m, k2)`), tensor-name keying in manifests (modeled positionally as `List Bytes`), canonical JSON serialization, and cryptographic manifest signing.
 
+## Contracts With No Open Proof
+
+Every promise of the contracts in this section is proved, or is closed by a named Rust test because it
+is about float rounding or about the running program. The proofs of this section are over the reals, so
+float rounding is not covered, except where an entry says that the values may be of any type.
+
+**`ProvableContracts.Theorems.Attention.ScaledScoreGuarantees`** (`contracts/attention-scaling-v1.yaml`)
+- Proved: scores have shape n × m; independent entries with mean 0 and variance 1 give a score of
+  variance 1; with QK-norm weights of at most 1 a score is at most √d_k; division by √d_k raises the
+  entropy of the softmax for every row whose scores are not all equal.
+- Code: `scaled_dot_product_attention_seeded` in `crates/aprender-core/src/nn/transformer/`.
+- Test: `falsify_ascl_006_shape_correctness` (the shape only).
+- Not proved: that trained projections have unit variance. A trained weight above 1 can exceed √d_k.
+
+**`ProvableContracts.Theorems.RMSNorm.QkHeadNorm`** (`contracts/qk-norm-v1.yaml`)
+- Proved: a head whose mean square is at least 5 ε gets an RMS between 0.9 and 1; the output is bounded;
+  a second pass changes little; a zero head stays zero; heads do not affect each other.
+- Code: `apply_per_head_rms_norm` in `crates/aprender-serve/src/gguf/ops.rs`.
+- Test: `pmat799_qk_norm_matches_independent_reference` (one head).
+- Not proved: the GPU kernel. That the AVX2 norm is within 8 ULP of the scalar one is tested, by
+  `test_rmsnorm_simd_within_8_ulp_of_scalar_at_head_widths`. For heads small against √ε the RMS is not
+  near 1.
+
+**`ProvableContracts.Theorems.MatMul.KernelLoops`** (`contracts/matmul-kernel-v1.yaml`)
+- Proved: the loops write rows × columns values, each the sum it should be; the product is associative
+  and distributes over sums; the error of the 8-bit dot product is bounded by the scales.
+- Code: `matmul_scalar` in `crates/aprender-contracts/src/kernels/matmul.rs`, and
+  `fused_q8_0_q8_0_dot_scalar` in `aprender-serve`.
+- Test: `test_matmul_non_square`.
+- Not proved: the AVX2 loop. It is **not** within 4 ULP of the scalar one when terms cancel;
+  `falsify_mm_003_avx2_within_4_ulp_of_scalar` tests what does hold and shows the exception.
+
+**`ProvableContracts.Theorems.BLAS.FusedDotKernel`** (`contracts/avx2-fma-dot-v1.yaml`)
+- Proved, with a rounding after every step: the order of the two arguments does not matter; a dot
+  product with itself is not negative; empty input gives zero.
+- Code: `Avx2Backend::dot` in `crates/aprender-compute/src/backends/avx2/ops/reductions.rs`.
+- Test: `falsify_dot_004_avx2_dot_is_symmetric_and_self_dot_non_negative`.
+- Not proved: infinities and NaN, and the distance to the scalar loop, which has the same exception as
+  above and is tested by `falsify_dot_001_avx2_within_4_ulp_of_the_terms`.
+
+**`ProvableContracts.Theorems.Transpose.BlockedKernel`** (`contracts/transpose-kernel-v1.yaml`)
+- Proved, for values of any type: the AVX2 transpose leaves the same buffer as the scalar one, and moves
+  every element exactly once.
+- Code: `transpose_avx2` in `crates/aprender-contracts/src/kernels/transpose.rs` and
+  `transpose_avx2_impl` in `crates/aprender-compute/src/blis/transpose.rs`.
+- Test: `falsify_tp_004_avx2_scalar_parity`.
+- Not proved: the parallel path, and that the processor follows the lane rules of the four intrinsics.
+
+**`ProvableContracts.Theorems.Training.DropoutLayer`** (`contracts/dropout-v1.yaml`)
+- Proved: evaluation gives back the input; training keeps the shape and has the input as its mean, if
+  the draws are independent and uniform; the constructor takes exactly the p in [0, 1).
+- Code: `Dropout` in `crates/aprender-core/src/nn/dropout/`.
+- Test: `falsify_do_002_unbiased_expectation`.
+- Not proved: the quality of the generator. The free function `nn::functional::dropout` does not check p.
+
+**`ProvableContracts.Theorems.Training.LossFunctions`** (`contracts/loss-functions-v1.yaml`)
+- Proved: all losses are non-negative on their domains; a perfect prediction gives zero; BCE grows as
+  predictions move away from their labels; the Huber loss is smooth at ±δ; L1 is symmetric.
+- Code: the losses in `crates/aprender-core/src/nn/loss.rs` and `crates/aprender-core/src/loss/`.
+- Test: `falsify_lf_007_bce_pos_weight_pytorch_parity`.
+- Not proved: a negative `pos_weight`, which the code accepts and which can give a negative loss. The
+  stored L1 gradient and the agreement with PyTorch are tested.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

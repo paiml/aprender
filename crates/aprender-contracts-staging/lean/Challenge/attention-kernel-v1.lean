@@ -37,7 +37,7 @@ namespace ProvableContracts.Attention.ScaledScoreGuarantees
 open Finset MeasureTheory ProbabilityTheory
 open ProvableContracts ProvableContracts.Softmax ProvableContracts.AttentionScaling
 section Variance
-variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω} [IsProbabilityMeasure μ]
+variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
 theorem _root_.PvlChallenge.ProvableContracts.Attention.ScaledScoreGuarantees.memLp_two_mul_of_indep {X Y : Ω → ℝ} (hX : MemLp X 2 μ) (hY : MemLp Y 2 μ) (h : IndepFun X Y μ) : MemLp (X * Y) 2 μ := sorry
 end Variance
 end ProvableContracts.Attention.ScaledScoreGuarantees
@@ -88,7 +88,8 @@ namespace ProvableContracts.Attention.ScaledScoreGuarantees
 open Finset MeasureTheory ProbabilityTheory
 open ProvableContracts ProvableContracts.Softmax ProvableContracts.AttentionScaling
 section Variance
-variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω} [IsProbabilityMeasure μ]
+variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
+variable [IsProbabilityMeasure μ]
 theorem _root_.PvlChallenge.ProvableContracts.Attention.ScaledScoreGuarantees.unit_variance_score {d : ℕ} (hd : 0 < d) (q k : Fin d → Ω → ℝ) (hind : iIndepFun (Sum.elim q k) μ) (hq : ∀ l, MemLp (q l) 2 μ) (hk : ∀ l, MemLp (k l) 2 μ) (hq0 : ∀ l, μ[q l] = 0) (hk0 : ∀ l, μ[k l] = 0) (hq1 : ∀ l, Var[q l; μ] = 1) (hk1 : ∀ l, Var[k l; μ] = 1) : Var[fun ω => ∑ l, q l ω * k l ω; μ] = d ∧ Var[fun ω => (∑ l, q l ω * k l ω) / Real.sqrt d; μ] = 1 := sorry
 end Variance
 end ProvableContracts.Attention.ScaledScoreGuarantees
@@ -99,7 +100,8 @@ namespace ProvableContracts.Attention.ScaledScoreGuarantees
 open Finset MeasureTheory ProbabilityTheory
 open ProvableContracts ProvableContracts.Softmax ProvableContracts.AttentionScaling
 section Variance
-variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω} [IsProbabilityMeasure μ]
+variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
+variable [IsProbabilityMeasure μ]
 theorem _root_.PvlChallenge.ProvableContracts.Attention.ScaledScoreGuarantees.variance_mul_of_indep {X Y : Ω → ℝ} (hX : MemLp X 2 μ) (hY : MemLp Y 2 μ) (h : IndepFun X Y μ) (hX0 : μ[X] = 0) (hY0 : μ[Y] = 0) (hX1 : Var[X; μ] = 1) (hY1 : Var[Y; μ] = 1) : Var[X * Y; μ] = 1 := sorry
 end Variance
 end ProvableContracts.Attention.ScaledScoreGuarantees
