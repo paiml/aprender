@@ -7,6 +7,14 @@ section
 namespace ProvableContracts.Metrics.RankingScores
 open Finset
 variable {α : Type*} [DecidableEq α] {n : ℕ}
+theorem _root_.PvlChallenge.ProvableContracts.Metrics.RankingScores.exponential_gain_in_unit (r : Fin n → ℝ) (k : ℕ) : ndcgExpAt r k = ndcgAt (gainOf r) k ∧ ((∀ i, 0 ≤ r i) → 0 ≤ ndcgExpAt r k ∧ ndcgExpAt r k ≤ 1) := sorry
+end ProvableContracts.Metrics.RankingScores
+end
+
+section
+namespace ProvableContracts.Metrics.RankingScores
+open Finset
+variable {α : Type*} [DecidableEq α] {n : ℕ}
 theorem _root_.PvlChallenge.ProvableContracts.Metrics.RankingScores.hit_is_zero_or_one (ranked : List α) (target : α) (k : ℕ) : hitAt ranked target k = 0 ∨ hitAt ranked target k = 1 := sorry
 end ProvableContracts.Metrics.RankingScores
 end

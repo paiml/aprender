@@ -6,7 +6,21 @@ import ProvableContracts.Theorems.Rope.ScaledFrequencies
 section
 namespace ProvableContracts.Rope.ScaledFrequencies
 open Real Matrix
+theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.accepted_scalings_have_a_value (dim : ℕ) (B : ℝ) (hB : 0 < B) (sc : Scaling) (h : accepts dim sc) : 0 < scaledBase dim B sc ∧ (∀ i, 0 < invFreq dim (scaledBase dim B sc) i) ∧ (∀ s, sc = .linear s → 0 < s) ∧ ∀ o t fast slow, sc = .yarn o t fast slow → 0 < t / o ∧ (∀ i, 0 ≤ yarnRamp dim B o fast slow i ∧ yarnRamp dim B o fast slow i ≤ 1) ∧ ∀ w, ¬w < o / fast → ¬o / slow < w → 0 < o / slow - o / fast := sorry
+end ProvableContracts.Rope.ScaledFrequencies
+end
+
+section
+namespace ProvableContracts.Rope.ScaledFrequencies
+open Real Matrix
 theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.blocks_are_rotations (dim : ℕ) (B : ℝ) (sc : Scaling) (p : ℝ) (i : ℕ) : (rotation (angle dim B sc p i))ᵀ * rotation (angle dim B sc p i) = 1 ∧ (rotation (angle dim B sc p i)).det = 1 := sorry
+end ProvableContracts.Rope.ScaledFrequencies
+end
+
+section
+namespace ProvableContracts.Rope.ScaledFrequencies
+open Real Matrix
+theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.default_factor_is_positive (o t : ℕ) (ho : 2 ≤ o) (ht : 1 ≤ t) : defaultFactor o t = √(Real.log t / Real.log o) ∧ (0 < defaultFactor o t ↔ 2 ≤ t) ∧ Real.log ((1 : ℕ) : ℝ) = 0 := sorry
 end ProvableContracts.Rope.ScaledFrequencies
 end
 
@@ -41,7 +55,7 @@ end
 section
 namespace ProvableContracts.Rope.ScaledFrequencies
 open Real Matrix
-theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.ntk_refuses_dimension_two (dim : ℕ) (sc : Scaling) : (sc.isNtk → (accepts dim sc ↔ dim % 2 = 0 ∧ 2 < dim)) ∧ (sc.isNtk → accepts dim sc → 0 < (dim : ℝ) - 2) ∧ ((2 : ℕ) : ℝ) - 2 = 0 ∧ (¬sc.isNtk → accepts 2 sc) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.ntk_refuses_dimension_two (dim : ℕ) (sc : Scaling) : (sc.isNtk → (accepts dim sc ↔ dim % 2 = 0 ∧ 2 < dim ∧ sc.checked)) ∧ (sc.isNtk → accepts dim sc → 0 < (dim : ℝ) - 2) ∧ ((2 : ℕ) : ℝ) - 2 = 0 ∧ (¬sc.isNtk → (accepts 2 sc ↔ sc.checked)) := sorry
 end ProvableContracts.Rope.ScaledFrequencies
 end
 
@@ -55,14 +69,14 @@ end
 section
 namespace ProvableContracts.Rope.ScaledFrequencies
 open Real Matrix
-theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.ramp_in_unit_interval (high low w : ℝ) (h : high < low) : 0 ≤ ramp high low w ∧ ramp high low w ≤ 1 := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.ramp_in_unit_interval (high low w : ℝ) (h : high ≠ low) : 0 ≤ ramp high low w ∧ ramp high low w ≤ 1 := sorry
 end ProvableContracts.Rope.ScaledFrequencies
 end
 
 section
 namespace ProvableContracts.Rope.ScaledFrequencies
 open Real Matrix
-theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.ramp_never_falls (high low : ℝ) (h : high < low) : Monotone (ramp high low) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Rope.ScaledFrequencies.ramp_never_falls (high low : ℝ) (h : high ≠ low) : Monotone (ramp high low) := sorry
 end ProvableContracts.Rope.ScaledFrequencies
 end
 

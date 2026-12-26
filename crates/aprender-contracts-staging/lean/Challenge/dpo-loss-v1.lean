@@ -20,7 +20,14 @@ end
 section
 namespace ProvableContracts.Training.PreferenceLoss
 open Real
-theorem _root_.PvlChallenge.ProvableContracts.Training.PreferenceLoss.gradient_at_reference {β : ℝ} (hβ : 0 < β) {w l : ℝ → ℝ} {w' l' θ : ℝ} (hw : HasDerivAt w w' θ) (hl : HasDerivAt l l' θ) (hw0 : w θ = 0) (hl0 : l θ = 0) : dpoGrad β (w θ) (l θ) = (-(β / 2), β / 2) ∧ HasDerivAt (fun t => dpo β 0 (w t) (l t)) (β / 2 * (l' - w')) θ ∧ (β / 2 * (l' - w') = 0 ↔ w' = l') := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Training.PreferenceLoss.gradient_at_reference {β : ℝ} (hβ : 0 < β) {w l : ℝ → ℝ} {w' l' θ : ℝ} (hw : HasDerivAt w w' θ) (hl : HasDerivAt l l' θ) (hw0 : w θ = 0) (hl0 : l θ = 0) : dpoGrad β 0 (w θ) (l θ) = (-(β / 2), β / 2) ∧ HasDerivAt (fun t => dpo β 0 (w t) (l t)) (β / 2 * (l' - w')) θ ∧ (β / 2 * (l' - w') = 0 ↔ w' = l') := sorry
+end ProvableContracts.Training.PreferenceLoss
+end
+
+section
+namespace ProvableContracts.Training.PreferenceLoss
+open Real
+theorem _root_.PvlChallenge.ProvableContracts.Training.PreferenceLoss.gradient_with_label_smoothing {ε : ℝ} (hε : 0 ≤ ε) (β w l : ℝ) : HasDerivAt (fun t => dpo β ε t l) (dpoGrad β ε w l).1 w ∧ HasDerivAt (fun t => dpo β ε w t) (dpoGrad β ε w l).2 l ∧ (0 < β → (dpoGrad β ε w l = (0, 0) ↔ sigm (β * (w - l)) = 1 - ε)) ∧ dpoGrad β ε 0 0 = (-(β / 2 * (1 - 2 * ε)), β / 2 * (1 - 2 * ε)) := sorry
 end ProvableContracts.Training.PreferenceLoss
 end
 
@@ -34,6 +41,13 @@ end
 section
 namespace ProvableContracts.Training.PreferenceLoss
 open Real
-theorem _root_.PvlChallenge.ProvableContracts.Training.PreferenceLoss.loss_falls_with_preferred_ratio {β : ℝ} (hβ : 0 < β) (l : ℝ) : (∀ w, HasDerivAt (fun t => dpo β 0 t l) (dpoGrad β w l).1 w ∧ (dpoGrad β w l).1 < 0) ∧ StrictAnti fun w => dpo β 0 w l := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Training.PreferenceLoss.loss_falls_with_preferred_ratio {β : ℝ} (hβ : 0 < β) (l : ℝ) : (∀ w, HasDerivAt (fun t => dpo β 0 t l) (dpoGrad β 0 w l).1 w ∧ (dpoGrad β 0 w l).1 < 0) ∧ StrictAnti fun w => dpo β 0 w l := sorry
+end ProvableContracts.Training.PreferenceLoss
+end
+
+section
+namespace ProvableContracts.Training.PreferenceLoss
+open Real
+theorem _root_.PvlChallenge.ProvableContracts.Training.PreferenceLoss.ranked_right_iff_loss_below_log_two {β : ℝ} (hβ : 0 < β) (w l : ℝ) : l < w ↔ dpo β 0 w l < log 2 := sorry
 end ProvableContracts.Training.PreferenceLoss
 end

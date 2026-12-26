@@ -126,7 +126,7 @@ end
 section
 namespace ProvableContracts.Attention.SlidingWindowMasks
 open Finset
-theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.context_grows_with_position (n W : ℕ) : Monotone (fun i => effectiveContext W i n) ∧ (∀ i, effectiveContext W i n = min (min (i + 1) n) W) ∧ ∀ i, effectiveContext W i n = seen n (causalWindow n W i) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.context_grows_with_position (n W : ℕ) : (∀ i j, i ≤ j → j < n → effectiveContext W i n ≤ effectiveContext W j n) ∧ (∀ i, i < n → effectiveContext W i n = min (i + 1) W) ∧ ∀ i, effectiveContext W i n = seen n (causalWindow n W i) := sorry
 end ProvableContracts.Attention.SlidingWindowMasks
 end
 
@@ -141,6 +141,13 @@ section
 namespace ProvableContracts.Attention.SlidingWindowMasks
 open Finset
 theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.masks_and_diagonal (n W : ℕ) (hW : 0 < W) (i j : ℕ) (hi : i < n) (hj : j < n) : (Sees (causalWindow n W i) j ↔ j ≤ i ∧ i - j < W) ∧ (Sees (symmetricWindow n W i) j ↔ i - j ≤ W / 2 ∧ j - i ≤ W / 2) ∧ (Sees (symmetricWindow n W i) j ↔ Sees (symmetricWindow n W j) i) ∧ Sees (causalWindow n W i) i ∧ Sees (symmetricWindow n W i) i := sorry
+end ProvableContracts.Attention.SlidingWindowMasks
+end
+
+section
+namespace ProvableContracts.Attention.SlidingWindowMasks
+open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Attention.SlidingWindowMasks.queries_past_the_last_key (n W i : ℕ) : (∀ j, j < n → (Sees (causalWindow n W i) j ↔ j ≤ i ∧ i - j < W)) ∧ (∀ j, j < n → (Sees (symmetricWindow n W i) j ↔ i - j ≤ W / 2 ∧ j - i ≤ W / 2)) ∧ seen n (causalWindow n W i) ≤ W ∧ (n ≤ i → seen n (causalWindow n W i) = n - (i + 1 - W)) ∧ (n + W ≤ i + 1 → ∀ j, ¬Sees (causalWindow n W i) j) := sorry
 end ProvableContracts.Attention.SlidingWindowMasks
 end
 
