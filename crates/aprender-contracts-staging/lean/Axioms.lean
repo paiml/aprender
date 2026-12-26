@@ -217,7 +217,7 @@ pvl_axioms_subset
   ProvableContracts.MatMul.matmul_identity_right
   ProvableContracts.Quantization.ClampThenRound.clamp_then_round
   ProvableContracts.Quantization.FiveBitCodes.decode_encode
-  ProvableContracts.Quantization.PaddedRows.read_write
+  ProvableContracts.Quantization.PaddedRows.padded_roundtrip
   ProvableContracts.Quantization.RowGroups.squared_matvec_eq
   ProvableContracts.Quantization.roundtrip_bound
   ProvableContracts.QuantizeRoundtrip.nf4_codebook_bijectivity

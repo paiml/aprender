@@ -187,8 +187,9 @@ fn surely_lexes_is_never_wrong_on_pieces_put_together() {
 #[test]
 fn surely_lexes_is_never_wrong_on_real_sources() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    super::super::gates_extended::list_rs_files(&src, &mut files);
+    let (mut files, mut errors) = (Vec::new(), Vec::new());
+    super::super::vacuous_macros_gate::collect_src_rs(&src, true, &mut files, &mut errors);
+    assert_eq!(errors, Vec::<String>::new());
     files.sort();
     assert!(files.len() > 200);
     let (mut sure, mut patched_n) = (0, 0);

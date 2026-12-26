@@ -17,7 +17,12 @@ fn unwrap_entry<T>(r: std::io::Result<T>, dir: &Path, errs: &mut Vec<String>) ->
         .ok()
 }
 
-fn collect_src_rs(dir: &Path, in_src: bool, out: &mut Vec<PathBuf>, errs: &mut Vec<String>) {
+pub(super) fn collect_src_rs(
+    dir: &Path,
+    in_src: bool,
+    out: &mut Vec<PathBuf>,
+    errs: &mut Vec<String>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         if in_src || dir.exists() {
             errs.push(format!("unreadable dir {}", dir.display()));

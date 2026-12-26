@@ -1898,6 +1898,10 @@
       "label": "Theorems.Output"
     },
     {
+      "contract": "gated-delta-net-v1",
+      "label": "Theorems.Read"
+    },
+    {
       "contract": "gbm-v1",
       "label": "Theorems.Gradient_Boost"
     },
@@ -1968,14 +1972,6 @@
     {
       "contract": "gguf-format-safety-v1",
       "label": "Theorems.Version_Compatibility"
-    },
-    {
-      "contract": "gguf-kquant-element-size-v1",
-      "label": "Theorems.KQuant_Element_Size"
-    },
-    {
-      "contract": "gguf-kquant-element-size-v1",
-      "label": "Theorems.Total_Tensor_Bytes"
     },
     {
       "contract": "glm-v1",
@@ -2336,6 +2332,10 @@
     {
       "contract": "kmeans-kernel-v1",
       "label": "Theorems.Objective"
+    },
+    {
+      "contract": "kmeans-kernel-v1",
+      "label": "Theorems.Update"
     },
     {
       "contract": "kv-cache-equivalence-v1",
@@ -3292,10 +3292,6 @@
     {
       "contract": "quantization-ordering-v1",
       "label": "Theorems.Size_Ordering"
-    },
-    {
-      "contract": "quantize-dequant-roundtrip-v1",
-      "label": "Theorems.Nf4CodebookBijectivity"
     },
     {
       "contract": "quantize-dequant-roundtrip-v1",
