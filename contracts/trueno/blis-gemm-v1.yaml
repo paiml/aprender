@@ -36,7 +36,7 @@ equations:
     - result.len() == m * n
     - result.iter().all(|v| v.is_finite())
     tolerance: 1.0e-4
-    lean_theorem: Theorems.GemmCorrectness
+    lean_theorem: ProvableContracts.BLAS.BlisGemm.gemm_correctness
 
   elementwise_parity:
     formula: |
@@ -53,7 +53,7 @@ equations:
     postconditions:
     - result.iter().all(|v| v.is_finite())
     - result.len() == a.len()
-    lean_theorem: Theorems.ElementwiseParity
+    lean_theorem: ProvableContracts.BLAS.BlisGemm.silu_avx2_parity
 
   norm_correctness:
     formula: |
@@ -79,6 +79,7 @@ falsification_tests:
 - id: FALSIFY-BLIS-002
   rule: gemm_correctness
   prediction: Non-aligned dimensions (e.g., 7x13x5) produce correct output
+  test: cargo test -p aprender-compute --lib test_gemm_blis_edge_m_not_divisible_by_mr
   if_fails: BLIS kernel handles non-aligned tail elements incorrectly
 - id: FALSIFY-BLIS-003
   rule: elementwise_parity
@@ -165,8 +166,9 @@ proof_obligations:
   tolerance: 1.0e-4
   applies_to: gemm_correctness
   lean:
-    theorem: Theorems.GemmCorrectness
-    status: sorry
+    theorem: ProvableContracts.BLAS.BlisGemm.gemm_correctness
+    module: ProvableContracts.Theorems.BLAS.BlisGemm
+    status: proved
 - id: BG-INV-002
   type: invariant
   property: Elementwise parity
@@ -174,8 +176,9 @@ proof_obligations:
   tolerance: 1.0e-5
   applies_to: elementwise_parity
   lean:
-    theorem: Theorems.ElementwiseParity
-    status: sorry
+    theorem: ProvableContracts.BLAS.BlisGemm.silu_avx2_parity
+    module: ProvableContracts.Theorems.BLAS.BlisGemm
+    status: proved
 kani_harnesses:
 - id: KANI-BLIS-001
   obligation: GEMM numerical correctness
