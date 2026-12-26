@@ -109,8 +109,32 @@ impl RegistryDb {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let conn = Connection::open(path)?;
         let db = Self { conn };
+        db.enable_wal()?;
         db.init_schema()?;
         Ok(db)
+    }
+
+    /// Enable SQLite write-ahead logging (WAL) so point-in-time `VACUUM INTO`
+    /// snapshots and concurrent writers never block each other.
+    ///
+    /// Checks the current journal mode first (read-only) so reopening an
+    /// already-WAL database takes no write lock. Read-only pre-WAL files
+    /// (such as `chmod 0444` snapshots) cannot update the database header
+    /// and are left readable in their existing journal mode.
+    fn enable_wal(&self) -> Result<()> {
+        let mode: String = self.conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if mode.eq_ignore_ascii_case("wal") || mode.eq_ignore_ascii_case("memory") {
+            return Ok(());
+        }
+        match self.conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::ReadOnly =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// HELIX-IDEA-007 — atomic point-in-time snapshot via SQLite
@@ -804,5 +828,102 @@ mod tests {
 
         let retrieved = db.get_recipe("test-recipe", &RecipeVersion::new(1, 0, 0)).unwrap();
         assert_eq!(retrieved.id, recipe.id);
+    }
+
+    fn make_test_model(name: &str) -> Model {
+        Model {
+            id: ModelId::new(),
+            name: name.to_string(),
+            version: ModelVersion::new(1, 0, 0),
+            content_address: ContentAddress::from_bytes(name.as_bytes()),
+            card: ModelCard::new(name),
+            stage: ModelStage::Development,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    /// Opening a file-backed registry enables WAL mode so readers (`VACUUM INTO`)
+    /// and concurrent writers do not mutually block.
+    #[test]
+    fn open_enables_wal_journal_mode() {
+        let (_dir, db) = setup();
+        let mode: String = db
+            .conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .expect("query journal_mode");
+        assert_eq!(mode.to_lowercase(), "wal");
+    }
+
+    /// With `busy_timeout(0)` on both connections (no retry masking), an active
+    /// write transaction does not block `vacuum_into` and an active read snapshot
+    /// does not block concurrent `insert_model`.
+    #[test]
+    fn snapshot_and_concurrent_writers_do_not_block_each_other() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("registry.db");
+        let writer = RegistryDb::open(&db_path).unwrap();
+        let reader = RegistryDb::open(&db_path).unwrap();
+
+        writer.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        reader.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+        writer.insert_model(&make_test_model("committed-0")).unwrap();
+
+        // Active uncommitted write transaction must not block VACUUM INTO.
+        writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        writer.insert_model(&make_test_model("uncommitted-1")).unwrap();
+
+        let snap_dir = TempDir::new().unwrap();
+        let snap_path = snap_dir.path().join("snapshot.db");
+        reader.vacuum_into(&snap_path).expect("VACUUM INTO must not block on an active WAL writer");
+
+        assert!(snap_path.is_file(), "snapshot file must exist");
+        assert!(
+            !snap_dir.path().join("snapshot.db-wal").exists()
+                && !snap_dir.path().join("snapshot.db-shm").exists(),
+            "VACUUM INTO snapshot must be a self-contained single file"
+        );
+        let snap = RegistryDb::open(&snap_path).unwrap();
+        assert_eq!(
+            snap.count_models().unwrap(),
+            1,
+            "snapshot must capture committed state before uncommitted write"
+        );
+        drop(snap);
+
+        writer.conn.execute_batch("COMMIT").unwrap();
+
+        // Active read snapshot must not block concurrent writers.
+        reader.conn.execute_batch("BEGIN DEFERRED").unwrap();
+        assert_eq!(reader.count_models().unwrap(), 2);
+        writer
+            .insert_model(&make_test_model("concurrent-2"))
+            .expect("concurrent writer must not block on active WAL read snapshot");
+        reader.conn.execute_batch("COMMIT").unwrap();
+        assert_eq!(reader.count_models().unwrap(), 3);
+    }
+
+    /// Opening a read-only (`0444`) pre-WAL snapshot file succeeds without needing
+    /// to mutate its database header to WAL.
+    #[cfg(unix)]
+    #[test]
+    fn opening_readonly_snapshot_succeeds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, db) = setup();
+        db.insert_model(&make_test_model("snap-model")).unwrap();
+
+        let snap_dir = TempDir::new().unwrap();
+        let snap_path = snap_dir.path().join("readonly.db");
+        db.vacuum_into(&snap_path).unwrap();
+
+        std::fs::set_permissions(&snap_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let opened = RegistryDb::open(&snap_path);
+        // Restore write permission before TempDir drops so cleanup never fails.
+        let _ = std::fs::set_permissions(&snap_path, std::fs::Permissions::from_mode(0o644));
+
+        let snap = opened.expect("opening a read-only snapshot must succeed");
+        assert_eq!(snap.count_models().unwrap(), 1);
     }
 }
