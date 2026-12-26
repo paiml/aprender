@@ -555,9 +555,6 @@ impl AprTransformer {
         // `token_embd.weight`). Probe presence only — do NOT materialize a copy.
         if !lookup.has_tensor("model.embed_tokens.weight")
             && !lookup.has_tensor("token_embd.weight")
-            && !lookup.has_tensor("tok_embeddings.weight")
-            && !lookup.has_tensor("transformer.wte.weight")
-            && !lookup.has_tensor("wte.weight")
         {
             return Err(RealizarError::FormatError {
                 reason: "FATAL: No lm_head tensor found and no embedding for weight tying. \
@@ -707,7 +704,9 @@ impl AprTransformer {
             Self::load_apr_lm_head(
                 &lookup, &tensors, config.vocab_size, config.hidden_dim, debug_enabled,
             )?;
-        if !lm_head_tied {
+        if !lm_head_tied
+            || !Self::is_tied_lm_head_placeholder(&tensors, config.vocab_size, config.hidden_dim)
+        {
             Self::validate_vocab_tensor_shape(
                 &tensors, &["lm_head.weight", "output.weight"], lm_head_weight.len(),
                 (config.vocab_size, config.hidden_dim), "LM head", true,
