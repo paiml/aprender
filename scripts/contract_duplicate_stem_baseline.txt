@@ -50,7 +50,6 @@ lora-target-selection-v1
 memory-safety-v1
 mqs-scoring-v1
 nf4-backward-tensor-core-gemm-v1
-pagerank-kernel-v1
 parser-soundness-v1
 pipeline-cache-v1
 qlora-hyperparameters-v1
