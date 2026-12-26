@@ -80,6 +80,17 @@ pub struct SamplePeek {
     pub token_match_percent: f32,
 }
 
+/// JSON has no NaN and no infinity: serde_json writes both as `null`. A failed run must stay readable.
+fn null_as_nan<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    Ok(Option::<f32>::deserialize(d)?.unwrap_or(f32::NAN))
+}
+
+/// [`null_as_nan`] for each value of a list.
+fn nulls_as_nan<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<f32>, D::Error> {
+    let values = Vec::<Option<f32>>::deserialize(d)?;
+    Ok(values.into_iter().map(|v| v.unwrap_or(f32::NAN)).collect())
+}
+
 /// Complete training state snapshot
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrainingSnapshot {
@@ -94,8 +105,10 @@ pub struct TrainingSnapshot {
     /// Total steps per epoch
     pub steps_per_epoch: usize,
     /// Current loss value
+    #[serde(deserialize_with = "null_as_nan")]
     pub loss: f32,
     /// Loss history (last N values for sparkline)
+    #[serde(deserialize_with = "nulls_as_nan")]
     pub loss_history: Vec<f32>,
     /// Current learning rate
     pub learning_rate: f32,
@@ -103,6 +116,7 @@ pub struct TrainingSnapshot {
     #[serde(default)]
     pub lr_history: Vec<f32>,
     /// Gradient norm
+    #[serde(deserialize_with = "null_as_nan")]
     pub gradient_norm: f32,
     /// Training accuracy (0.0 to 1.0)
     #[serde(default)]

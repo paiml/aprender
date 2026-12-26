@@ -55,7 +55,7 @@
 //! - F-CLASS-001: Logit shape == num_classes
 //! - F-CLASS-002: Label index < num_classes
 //! - F-CLASS-004: Classifier weight shape validated
-//! - F-CLASS-005: Loss is always finite
+//! - F-CLASS-005: Loss is finite for finite logits
 //!
 //! # References
 //!

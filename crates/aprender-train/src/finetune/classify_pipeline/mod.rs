@@ -15,8 +15,8 @@
 //! See `aprender/contracts/classification-finetune-v1.yaml`
 
 use super::classification::{
-    load_multi_label_corpus, load_safety_corpus, ClassificationHead, MultiLabelSafetySample,
-    SafetySample, TokenizedSample,
+    bce_with_logits_mean, load_multi_label_corpus, load_safety_corpus, weighted_cross_entropy,
+    ClassificationHead, MultiLabelSafetySample, SafetySample, TokenizedSample,
 };
 use crate::autograd::matmul;
 use crate::lora::LoRAConfig;
@@ -1013,6 +1013,14 @@ impl ClassifyPipeline {
 
         #[cfg(not(feature = "gpu"))]
         let (total_loss, correct) = self.train_batch_per_sample_tokenized(samples);
+
+        // A loss or a gradient that is not finite must not reach the weights.
+        if self.has_non_finite_gradient() {
+            let grad_norm = self.compute_grad_norm();
+            self.discard_gradients();
+            let avg_loss = total_loss / batch_size as f32;
+            return BatchResult { avg_loss, correct, total: batch_size, grad_norm };
+        }
 
         // ── 3. Normalize gradients by batch size ───────────────────────
         self.scale_all_gradients(1.0 / batch_size as f32);

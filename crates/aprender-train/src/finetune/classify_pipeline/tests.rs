@@ -2250,3 +2250,179 @@ fn test_cov4_zero_grads_then_check() {
     let norm = p.compute_grad_norm();
     assert!(norm.abs() < 1e-6, "After zero_all_gradients, norm should be ~0, got {norm}");
 }
+
+// =========================================================================
+// contracts/classification-loss-v1.yaml: a batch that is not finite changes nothing
+// =========================================================================
+
+fn pipeline_with_clip(gradient_clip_norm: Option<f32>) -> ClassifyPipeline {
+    let config = ClassifyConfig {
+        num_classes: 3,
+        lora_rank: 4,
+        lora_alpha: 4.0,
+        gradient_clip_norm,
+        ..ClassifyConfig::default()
+    };
+    ClassifyPipeline::new(&tiny_config(), config)
+}
+
+fn weight_bits(p: &mut ClassifyPipeline) -> Vec<u32> {
+    p.trainable_parameters_mut()
+        .iter()
+        .flat_map(|t| t.data().iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+        .collect()
+}
+
+fn no_gradient_left(p: &mut ClassifyPipeline) -> bool {
+    p.trainable_parameters_mut().iter().all(|t| t.grad().is_none())
+}
+
+/// Checks that `step` gives a loss that is not finite, and changes neither weights nor optimizer nor
+/// leaves a gradient. Two things break the loss: a bias that is not finite, for all samples, and a class
+/// weight that is not finite, for the one sample with the label 1.
+///
+/// The hidden states cannot be the broken part here: debug builds panic in `contract_post_rmsnorm`.
+fn assert_step_is_refused(name: &str, step: impl Fn(&mut ClassifyPipeline) -> f32) {
+    for clip in [None, Some(1.0)] {
+        for value in [f32::NAN, f32::INFINITY] {
+            for broken_bias in [true, false] {
+                if name.starts_with("multi_label") && !broken_bias {
+                    continue; // has no class weights
+                }
+                let mut p = pipeline_with_clip(clip);
+                // One good step first, so that the optimizer has moments that could move the weights.
+                assert!(p.train_step(&[1, 2, 3], 0).is_finite());
+                let good_bias = p.classifier.bias.data().to_vec();
+                if broken_bias {
+                    p.classifier.bias.data_mut().fill(value);
+                } else {
+                    p.config.class_weights = Some(vec![1.0, value, 1.0]);
+                }
+                let (before, steps) = (weight_bits(&mut p), p.optimizer.step_count());
+                let loss = step(&mut p);
+                assert!(!loss.is_finite(), "FALSIFIED CLOSS-003: {name} hides a bad loss: {loss}");
+                assert!(before == weight_bits(&mut p), "FALSIFIED CLOSS-003: {name} moved weights");
+                assert_eq!(steps, p.optimizer.step_count(), "FALSIFIED CLOSS-003: {name}");
+                assert!(no_gradient_left(&mut p), "FALSIFIED CLOSS-003: {name} left a gradient");
+
+                // Training goes on with the next good batch.
+                p.classifier.bias.data_mut().assign(&ndarray::Array1::from(good_bias));
+                p.config.class_weights = None;
+                assert!(p.train_batch(&make_samples()).avg_loss.is_finite());
+                assert!(before != weight_bits(&mut p));
+            }
+        }
+    }
+}
+
+#[test]
+fn falsify_closs_003_train_step_refuses_a_bad_loss() {
+    assert_step_is_refused("train_step", |p| p.train_step(&[1, 2, 3], 1));
+}
+
+#[test]
+fn falsify_closs_003_multi_label_train_step_refuses_a_bad_loss() {
+    assert_step_is_refused("multi_label_train_step", |p| {
+        p.multi_label_train_step(&[1, 2, 3], &[1.0, 0.0, 1.0])
+    });
+}
+
+#[test]
+fn falsify_closs_003_train_batch_refuses_a_bad_loss() {
+    assert_step_is_refused("train_batch", |p| {
+        let r = p.train_batch(&make_samples());
+        assert!(!r.grad_norm.is_finite(), "FALSIFIED CLOSS-003: norm {}", r.grad_norm);
+        r.avg_loss
+    });
+}
+
+#[test]
+fn falsify_closs_003_train_batch_tokenized_refuses_a_bad_loss() {
+    assert_step_is_refused("train_batch_tokenized", |p| {
+        let tokens = p.pre_tokenize(&make_samples());
+        let r = p.train_batch_tokenized(&tokens);
+        assert!(!r.grad_norm.is_finite(), "FALSIFIED CLOSS-003: norm {}", r.grad_norm);
+        r.avg_loss
+    });
+}
+
+/// One bad micro-batch spoils the whole cycle, whether it comes first or last.
+#[test]
+fn falsify_closs_003_accumulation_refuses_a_bad_loss() {
+    for order in [[0, 1], [1, 0]] {
+        assert_step_is_refused("accumulate_gradients", |p| {
+            p.zero_all_gradients();
+            let samples = make_samples();
+            let loss =
+                order.iter().map(|&i| p.accumulate_gradients(&samples[i..=i]).avg_loss).sum();
+            p.apply_accumulated_gradients(2);
+            loss
+        });
+        assert_step_is_refused("accumulate_gradients_tokenized", |p| {
+            p.zero_all_gradients();
+            let samples = p.pre_tokenize(&make_samples());
+            let loss = order
+                .iter()
+                .map(|&i| p.accumulate_gradients_tokenized(&samples[i..=i]).avg_loss)
+                .sum();
+            p.apply_accumulated_gradients(2);
+            loss
+        });
+    }
+}
+
+/// Averaged gradients from the coordinator go through the same check.
+#[test]
+fn falsify_closs_003_apply_lora_gradients_refuses_a_bad_gradient() {
+    assert_step_is_refused("apply_lora_gradients", |p| {
+        let mut grads = vec![0.1; p.num_trainable_parameters()];
+        grads[7] = f32::NAN;
+        p.apply_lora_gradients(&grads);
+        f32::NAN
+    });
+}
+
+/// FALSIFY-CLOSS-004: gradients that overflow in the sum over the batch do not reach the weights either,
+/// though the loss of the batch is finite.
+#[test]
+fn falsify_closs_004_an_infinite_gradient_changes_nothing() {
+    for tokenized in [false, true] {
+        let mut p = pipeline_with_clip(None);
+        p.classifier.weight.data_mut().fill(0.0);
+        // Scale the hidden states so that the largest one is 4 after pooling. The loss of a sample is
+        // then w * log 3, and its largest gradient w * 2/3 * 4.
+        let samples = vec![make_samples()[0].clone(), make_samples()[0].clone()];
+        let ids = p.tokenize(&samples[0].input);
+        let hidden = p.forward_hidden_dispatch(&ids);
+        let pooled = p.classifier.mean_pool(&hidden, ids.len());
+        let largest = pooled.data().iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+        p.model.norm.weight.data_mut().mapv_inplace(|v| v * 4.0 / largest);
+        p.config.class_weights = Some(vec![1e38; 3]);
+
+        let before = weight_bits(&mut p);
+        let r = if tokenized {
+            let tokens = p.pre_tokenize(&samples);
+            p.train_batch_tokenized(&tokens)
+        } else {
+            p.train_batch(&samples)
+        };
+        assert!(r.avg_loss.is_finite(), "loss {}", r.avg_loss);
+        assert!(!r.grad_norm.is_finite(), "FALSIFIED CLOSS-004: norm {}", r.grad_norm);
+        assert!(before == weight_bits(&mut p), "FALSIFIED CLOSS-004: tokenized {tokenized}");
+        assert!(no_gradient_left(&mut p), "FALSIFIED CLOSS-004: a gradient is left");
+    }
+}
+
+/// FALSIFY-CLOSS-002, for the evaluation passes.
+#[test]
+fn falsify_closs_002_evaluation_shows_a_bad_loss() {
+    for value in [f32::NAN, f32::INFINITY] {
+        let mut p = pipeline_with_clip(None);
+        assert!(p.forward_only(&[1, 2, 3], 1).0.is_finite());
+        p.classifier.bias.data_mut().fill(value);
+        let (loss, _) = p.forward_only(&[1, 2, 3], 1);
+        assert!(!loss.is_finite(), "FALSIFIED CLOSS-002: forward_only gives {loss}");
+        let (loss, _, _) = p.forward_only_with_probs(&[1, 2, 3], 1);
+        assert!(!loss.is_finite(), "FALSIFIED CLOSS-002: forward_only_with_probs gives {loss}");
+    }
+}

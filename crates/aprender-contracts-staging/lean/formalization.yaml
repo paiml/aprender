@@ -740,3 +740,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/format/model_arithmetic_tests.rs::falsify_kv_001_memory_breakdown_kv_term
       evidence: FALSIFY-KV-001 (contracts/kv-cache-sizing-v1.yaml), the KV term for three shapes, two precisions and five lengths (the companions falsify_kv_003, falsify_kv_004 and falsify_kv_005b check the hybrid schedule, the bias weights and Linear)
+  - module: ProvableContracts/Theorems/Training/ClassificationLosses.lean
+    model_of: entrenar::finetune::cross_entropy_loss
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/train/loss/bce_with_logits.rs::falsify_closs_007_classification_losses_stay_in_their_bounds
+      evidence: FALSIFY-CLOSS-007 (contracts/classification-loss-v1.yaml), the three losses against their bounds for seeded logits (the falsify_closs_003 tests in finetune/classify_pipeline/tests.rs check the skipped batch)
