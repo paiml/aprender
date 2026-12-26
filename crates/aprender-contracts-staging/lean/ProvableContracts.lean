@@ -198,3 +198,4 @@ import ProvableContracts.Theorems.Training.DropoutLayer
 import ProvableContracts.Theorems.Training.LossFunctions
 import ProvableContracts.Theorems.Transpose.BlockedKernel
 import ProvableContracts.Theorems.Clustering.LloydIteration
+import ProvableContracts.Theorems.Training.PlateauScheduler

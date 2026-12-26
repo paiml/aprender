@@ -913,6 +913,15 @@ float rounding is not covered, except where an entry says that the values may be
   grow: by up to 1 % in one round, in a run at 100000 with spread 1. That the AVX2 entry point gives the scalar labels is tested, by
   `falsify_km_005_avx2_labels_equal_scalar`.
 
+**`ProvableContracts.Theorems.Training.PlateauScheduler`** (`contracts/reduce-lr-plateau-v1.yaml`)
+- Proved: with patience N, N bad epochs in a row keep the learning rate, and the next one multiplies it
+  by the factor, down to `min_lr`. While the metric improves, the rate stays. All but the size of the
+  new rate holds for values of any type.
+- Code: `ReduceLROnPlateau` in `crates/aprender-core/src/nn/scheduler/improvement.rs`.
+- Test: `test_reduce_on_plateau_patience_strictly_greater`.
+- Not proved: a metric that is NaN, and a call of `step`, which takes no metric, before the first
+  `step_with_metric`. After such a call the scheduler never reads the rate and never lowers it.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
