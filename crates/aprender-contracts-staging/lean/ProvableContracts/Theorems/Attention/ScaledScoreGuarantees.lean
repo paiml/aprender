@@ -54,9 +54,8 @@ theorem scaled_scores_shape (n m d : ℕ) (Q K : ℕ → ℕ → ℝ) :
 
 section Variance
 
-variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω} [IsProbabilityMeasure μ]
+variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
 
-omit [IsProbabilityMeasure μ] in
 /-- A product of two independent square-integrable variables is square-integrable. -/
 theorem memLp_two_mul_of_indep {X Y : Ω → ℝ} (hX : MemLp X 2 μ) (hY : MemLp Y 2 μ)
     (h : IndepFun X Y μ) : MemLp (X * Y) 2 μ := by
@@ -66,6 +65,8 @@ theorem memLp_two_mul_of_indep {X Y : Ω → ℝ} (hX : MemLp X 2 μ) (hY : MemL
   have := hsq.integrable_mul hX.integrable_sq hY.integrable_sq
   refine this.congr (Filter.Eventually.of_forall fun ω => ?_)
   simp [mul_pow]
+
+variable [IsProbabilityMeasure μ]
 
 /-- A product of two independent variables of mean 0 and variance 1 has variance 1. -/
 theorem variance_mul_of_indep {X Y : Ω → ℝ} (hX : MemLp X 2 μ) (hY : MemLp Y 2 μ)
