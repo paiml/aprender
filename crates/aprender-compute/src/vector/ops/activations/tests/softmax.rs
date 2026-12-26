@@ -136,3 +136,18 @@ fn test_log_softmax_scalar_backend() {
         assert!(val <= 0.0);
     }
 }
+
+/// One rounding per element adds up over a long row if the sum is kept in f32.
+#[test]
+fn test_softmax_of_a_long_row_sums_to_one() {
+    let row = Vector::from_slice(&[0.1f32; 100_000]);
+    let sum: f64 = row.softmax().unwrap().as_slice().iter().map(|&p| f64::from(p)).sum();
+    assert!((sum - 1.0).abs() < 1e-6, "softmax sums to {sum}");
+    let peak: Vec<f32> = (0..4096).map(|i| if i == 0 { 6.0 } else { 0.0 }).collect();
+    let row = Vector::from_slice(&peak);
+    let sum: f64 = row.softmax().unwrap().as_slice().iter().map(|&p| f64::from(p)).sum();
+    assert!((sum - 1.0).abs() < 1e-6, "softmax sums to {sum}");
+    let logs = row.log_softmax().unwrap();
+    let sum: f64 = logs.as_slice().iter().map(|&p| f64::from(p).exp()).sum();
+    assert!((sum - 1.0).abs() < 1e-6, "log_softmax sums to {sum}");
+}

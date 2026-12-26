@@ -303,6 +303,97 @@ fn test_online_softmax_tile_size_zero() {
     assert!((sum - 1.0).abs() < 1e-6);
 }
 
+// === online-softmax-v1 ===
+
+/// FALSIFY-OSM-001, 002 and 003: for up to 4096 scores every f32 weight is within 2^-22 of the softmax in
+/// f64, and so is their sum, taken in f64, of 1. A score at most 87 below the largest gets a positive
+/// weight.
+#[test]
+fn falsify_osm_001_online_softmax_in_f32() {
+    let model = create_test_model_with_config(&test_config());
+    let mut state = 7u64;
+    let mut random = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 40) as f32 / (1u64 << 24) as f32
+    };
+    for n in [1usize, 2, 6, 17, 64, 448, 1500, 4096] {
+        for spread in [0.0f32, 0.1, 3.0, 20.0, 200.0] {
+            for slope in [0.0f32, 1.0, -1.0] {
+                let mut scores: Vec<f32> = (0..n)
+                    .map(|i| random() * spread + slope * spread * i as f32 / n as f32)
+                    .collect();
+                scores[n / 2] += 6.0;
+                let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let exps: Vec<f64> = scores
+                    .iter()
+                    .map(|&s| (f64::from(s) - f64::from(max)).exp())
+                    .collect();
+                let total: f64 = exps.iter().sum();
+                for tile in [1, 7, 64, 5000] {
+                    let online = model.online_softmax(&scores, tile).expect("test");
+                    assert_eq!(online.len(), n);
+                    let sum: f64 = online.iter().map(|&w| f64::from(w)).sum();
+                    let bound = 2f64.powi(-22);
+                    assert!((sum - 1.0).abs() <= bound, "n {n}, tile {tile}: {sum}");
+                    for ((&s, &w), &want) in scores.iter().zip(&online).zip(&exps) {
+                        let off = (f64::from(w) - want / total).abs();
+                        assert!(off <= bound, "n {n}, tile {tile}: {w} is off by {off}");
+                        assert!(w >= 0.0 && (w > 0.0 || max - s > 87.0), "{s} of {max}: {w}");
+                    }
+                }
+            }
+        }
+    }
+    // Why the weight is not positive for every score: exp(-200) is zero in f32.
+    let far = model.online_softmax(&[0.0, -200.0], 1).expect("test");
+    assert_eq!(far, vec![1.0, 0.0]);
+}
+
+/// FALSIFY-OSM-011: many small terms after a large one do not drift. With an f32 sum the weights below
+/// added up to 1 + 3.4e-5 for the first input.
+#[test]
+fn falsify_osm_011_long_sums_do_not_drift() {
+    let model = create_test_model_with_config(&test_config());
+    let mut first = vec![0.0f32; 4096];
+    first[0] = 6.0;
+    let mut last = vec![0.0f32; 1_000_000];
+    last[999_999] = 10.0;
+    let mut drift = Vec::new();
+    for scores in [first, last] {
+        for tile in [1, 64, 5000] {
+            let online = model.online_softmax(&scores, tile).expect("test");
+            let sum: f64 = online.iter().map(|&w| f64::from(w)).sum();
+            let n = scores.len();
+            if (sum - 1.0).abs() > 2f64.powi(-22) {
+                drift.push((n, tile, sum));
+            }
+        }
+    }
+    assert!(drift.is_empty(), "{drift:?}");
+}
+
+/// FALSIFY-OSM-004 and 006: a shift that f32 adds exactly changes no bit, and one score has weight 1.
+#[test]
+fn falsify_osm_004_exact_shift_changes_nothing() {
+    let model = create_test_model_with_config(&test_config());
+    let scores: Vec<f32> = (0..200).map(|i| ((i * 37) % 101) as f32 * 0.25).collect();
+    for shift in [-1000.0f32, -3.5, 0.25, 512.0, 1000.0] {
+        let moved: Vec<f32> = scores.iter().map(|s| s + shift).collect();
+        for tile in [1, 16] {
+            let (a, b) = (
+                model.online_softmax(&scores, tile),
+                model.online_softmax(&moved, tile),
+            );
+            assert_eq!(a.expect("test"), b.expect("test"), "shift {shift}");
+        }
+    }
+    for x in [0.0f32, -1e30, 3.4e38, 1e-40] {
+        assert_eq!(model.online_softmax(&[x], 4).expect("test"), vec![1.0]);
+    }
+}
+
 // ============================================================================
 // standard_single_head_attention tests
 // ============================================================================

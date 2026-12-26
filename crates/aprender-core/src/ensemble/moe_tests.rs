@@ -455,3 +455,147 @@ fn test_moe_load_balance_minimized_under_uniform_routing() {
         "uniform-routing aux loss must equal alpha={alpha}, got {loss}"
     );
 }
+
+/// A router that takes the row itself as the probabilities, so that a test can choose them.
+#[derive(Debug, Clone)]
+struct GivenProbabilities(usize);
+
+impl GatingNetwork for GivenProbabilities {
+    fn forward(&self, x: &[f32]) -> Vec<f32> {
+        x.to_vec()
+    }
+
+    fn n_features(&self) -> usize {
+        self.0
+    }
+
+    fn n_experts(&self) -> usize {
+        self.0
+    }
+}
+
+fn moe_with(
+    config: MoeConfig,
+    n_experts: usize,
+) -> Result<MixtureOfExperts<LinearRegression, GivenProbabilities>> {
+    let mut builder = MixtureOfExperts::builder().gating(GivenProbabilities(n_experts));
+    for _ in 0..n_experts {
+        builder = builder.expert(LinearRegression::new());
+    }
+    builder.config(config).build()
+}
+
+/// FT-MOE-LB-006: balanced shares or balanced mean probabilities give the loss alpha, but alpha is not
+/// the least value; for n tokens and k experts per token the loss is between alpha / n and alpha N / k.
+#[test]
+fn falsify_moe_lb_006_loss_bounds_and_a_loss_below_alpha() {
+    let alpha = 0.01_f32;
+    let loss = |k: usize, n_experts: usize, rows: &[f32]| {
+        let moe = moe_with(
+            MoeConfig::default()
+                .with_top_k(k)
+                .with_load_balance_weight(alpha),
+            n_experts,
+        )
+        .expect("build moe");
+        let n = rows.len() / n_experts;
+        let inputs = Matrix::from_vec(n, n_experts, rows.to_vec()).expect("inputs");
+        let loss = moe.compute_load_balance_loss(&inputs);
+        assert!(
+            loss >= alpha / n as f32 * (1.0 - 1e-5)
+                && loss <= alpha * n_experts as f32 / k as f32 * (1.0 + 1e-5),
+            "FALSIFIED MOE-LB-006: loss {loss} for {rows:?}"
+        );
+        loss
+    };
+
+    // Shares 1/3 and 2/3 against mean probabilities 0.66 and 0.34: 2 * 0.4466 * alpha.
+    let below = loss(1, 2, &[1.0, 0.0, 0.49, 0.51, 0.49, 0.51]);
+    assert!(
+        (below - 0.008_933).abs() < 1e-5,
+        "FALSIFIED MOE-LB-006: {below}"
+    );
+    // Balanced shares only, and balanced mean probabilities only.
+    for rows in [[1.0, 0.0, 0.4, 0.6], [0.5, 0.5, 0.5, 0.5]] {
+        let balanced = loss(1, 2, &rows);
+        assert!(
+            (balanced - alpha).abs() < 1e-7,
+            "FALSIFIED MOE-LB-006: {balanced} for {rows:?}"
+        );
+    }
+    // One expert gets everything: the upper bound.
+    let collapsed = loss(1, 3, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    assert!(
+        (collapsed - 0.03).abs() < 1e-7,
+        "FALSIFIED MOE-LB-006: {collapsed}"
+    );
+    // More experts per token, from flat to steep.
+    for p in 0..=20 {
+        let p = 0.05 * p as f32;
+        let q = (1.0 - p) / 2.0;
+        let _ = loss(2, 3, &[p, q, q, q, p, q, q, q, p, 0.2, 0.3, 0.5]);
+    }
+}
+
+/// FT-MOE-LB-007: the builder refuses top_k = 0, with which nothing is routed and every loss is 0, and a
+/// weight that is negative, NaN or infinite. A top_k above the number of experts counts as that number.
+#[test]
+fn falsify_moe_lb_007_builder_refuses_bad_hyperparameters() {
+    let refused = |config: MoeConfig, param: &str| {
+        let message = match moe_with(config, 2) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("FALSIFIED MOE-LB-007: a bad {param} was accepted"),
+        };
+        assert!(message.contains(param), "FALSIFIED MOE-LB-007: {message}");
+    };
+    refused(MoeConfig::default().with_top_k(0), "top_k");
+    for weight in [-0.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        refused(
+            MoeConfig::default().with_load_balance_weight(weight),
+            "load_balance_weight",
+        );
+    }
+    assert!(moe_with(MoeConfig::default().with_load_balance_weight(0.0), 2).is_ok());
+
+    let inputs = Matrix::from_vec(2, 2, vec![0.9, 0.1, 0.3, 0.7]).expect("inputs");
+    let loss = |k| {
+        moe_with(MoeConfig::default().with_top_k(k), 2)
+            .expect("build moe")
+            .compute_load_balance_loss(&inputs)
+    };
+    assert_eq!(loss(5).to_bits(), loss(2).to_bits(), "FALSIFIED MOE-LB-007");
+
+    // Without rows, or without experts, there is nothing to balance.
+    let empty = Matrix::from_vec(0, 2, vec![]).expect("inputs");
+    let moe = |n_experts| moe_with(MoeConfig::default(), n_experts).expect("build moe");
+    assert_eq!(moe(2).compute_load_balance_loss(&empty), 0.0);
+    assert_eq!(moe(0).compute_load_balance_loss(&inputs), 0.0);
+}
+
+/// FT-MOE-LB-008: loading a file checks what the builder checks.
+#[test]
+fn falsify_moe_lb_008_load_refuses_bad_hyperparameters() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("moe.bin");
+    let load_with = |config: MoeConfig| {
+        let moe = MixtureOfExperts {
+            experts: vec![crate::linear_model::LinearRegression::new()],
+            gating: SoftmaxGating::new(2, 1),
+            config,
+        };
+        moe.save(&path).expect("save");
+        MixtureOfExperts::<crate::linear_model::LinearRegression, SoftmaxGating>::load(&path)
+    };
+    let refused = |config: MoeConfig, param: &str| match load_with(config) {
+        Err(e) => assert!(e.to_string().contains(param), "FALSIFIED MOE-LB-008: {e}"),
+        Ok(_) => panic!("FALSIFIED MOE-LB-008: a file with a bad {param} was loaded"),
+    };
+    refused(MoeConfig::default().with_top_k(0), "top_k");
+    for weight in [-0.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        refused(
+            MoeConfig::default().with_load_balance_weight(weight),
+            "load_balance_weight",
+        );
+    }
+    assert!(load_with(MoeConfig::default()).is_ok());
+}

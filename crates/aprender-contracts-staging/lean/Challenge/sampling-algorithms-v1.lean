@@ -1,5 +1,6 @@
 import ProvableContracts.Theorems.Sampling.BlockArgmax
 import ProvableContracts.Theorems.Sampling.NanDropped
+import ProvableContracts.Theorems.Sampling.RepeatWindow
 import ProvableContracts.Theorems.Sampling.SeededDraw
 import ProvableContracts.Theorems.Sampling.TinyTemperature
 import ProvableContracts.Theorems.Sampling.TopKSelect
@@ -12,6 +13,41 @@ namespace ProvableContracts.Sampling.BlockArgmax
 variable {α : Type*} [LinearOrder α]
 theorem _root_.PvlChallenge.ProvableContracts.Sampling.BlockArgmax.block_search_eq_walk (skipped rest : List α) (v : α) (k : ℕ) (hskip : ∀ w ∈ skipped, w < v) (hrest : ∀ w ∈ rest, w ≤ v) (hk : rest[k]? = some v) (hfirst : ∀ j < k, rest[j]? ≠ some v) : skipped.length + k = (walk (skipped ++ rest)).1 := sorry
 end ProvableContracts.Sampling.BlockArgmax
+end
+
+section
+namespace ProvableContracts.Sampling.RepeatWindow
+open ProvableContracts.Sampling.SeededDraw
+theorem _root_.PvlChallenge.ProvableContracts.Sampling.RepeatWindow.lowers_the_window_once (ρ : ℝ) (v : ℕ) (recent : List ℕ) (n : ℕ) (l : ℕ → ℝ) (i : ℕ) : penalize ρ v recent n l i = if i < v ∧ i ∈ window recent n then lower ρ (l i) else l i := sorry
+end ProvableContracts.Sampling.RepeatWindow
+end
+
+section
+namespace ProvableContracts.Sampling.RepeatWindow
+open ProvableContracts.Sampling.SeededDraw
+theorem _root_.PvlChallenge.ProvableContracts.Sampling.RepeatWindow.neutral_settings_keep_all {T p : ℝ} {k : ℕ} {xs : Tokens} (hk : k = 0 ∨ xs.length ≤ k) (hp : p ≤ 0 ∨ 1 ≤ p) : kept T k p xs = xs ∧ ∀ r, draw T k p r xs = draw T 0 1 r xs := sorry
+end ProvableContracts.Sampling.RepeatWindow
+end
+
+section
+namespace ProvableContracts.Sampling.RepeatWindow
+open ProvableContracts.Sampling.SeededDraw
+theorem _root_.PvlChallenge.ProvableContracts.Sampling.RepeatWindow.no_penalty_changes_nothing (ρ : ℝ) (v : ℕ) (recent : List ℕ) (n : ℕ) (l : ℕ → ℝ) (h : ρ = 1 ∨ n = 0 ∨ recent = []) : penalize ρ v recent n l = l := sorry
+end ProvableContracts.Sampling.RepeatWindow
+end
+
+section
+namespace ProvableContracts.Sampling.RepeatWindow
+open ProvableContracts.Sampling.SeededDraw
+theorem _root_.PvlChallenge.ProvableContracts.Sampling.RepeatWindow.repeated_token_falls_behind {ρ : ℝ} {v : ℕ} {recent : List ℕ} {n : ℕ} {l : ℕ → ℝ} {t u : ℕ} (ht : t < v) (hw : t ∈ window recent n) (hu : u ∉ window recent n) (h0 : 0 < l t) (h : l t / ρ < l u) : penalize ρ v recent n l t < penalize ρ v recent n l u := sorry
+end ProvableContracts.Sampling.RepeatWindow
+end
+
+section
+namespace ProvableContracts.Sampling.RepeatWindow
+open ProvableContracts.Sampling.SeededDraw
+theorem _root_.PvlChallenge.ProvableContracts.Sampling.RepeatWindow.temperature_one (xs : Tokens) : probs 1 xs = xs.map fun x => (x.1, Real.exp x.2 / (xs.map fun y => Real.exp y.2).sum) := sorry
+end ProvableContracts.Sampling.RepeatWindow
 end
 
 section
@@ -39,6 +75,13 @@ section
 namespace ProvableContracts.Sampling.SeededDraw
 open MeasureTheory
 theorem _root_.PvlChallenge.ProvableContracts.Sampling.SeededDraw.drawn_iff_in_its_part {T p r : ℝ} {k : ℕ} {xs pre post : Tokens} {x : ℕ × ℝ} (hn : (xs.map Prod.fst).Nodup) (hx : probs T (kept T k p xs) = pre ++ x :: post) (h0 : 0 < r) (h1 : r ≤ 1) : draw T k p r xs = x.1 ↔ (pre.map Prod.snd).sum < r ∧ r ≤ (pre.map Prod.snd).sum + x.2 := sorry
+end ProvableContracts.Sampling.SeededDraw
+end
+
+section
+namespace ProvableContracts.Sampling.SeededDraw
+open MeasureTheory
+theorem _root_.PvlChallenge.ProvableContracts.Sampling.SeededDraw.kept_is_a_leading_part (T p : ℝ) (k : ℕ) (xs : Tokens) : kept T k p xs <+: xs ∧ (0 < k → (kept T k p xs).length ≤ k) := sorry
 end ProvableContracts.Sampling.SeededDraw
 end
 

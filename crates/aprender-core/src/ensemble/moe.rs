@@ -44,6 +44,26 @@ impl Default for MoeConfig {
 }
 
 impl MoeConfig {
+    /// Refuses a `top_k` of 0 and a `load_balance_weight` that is negative or not finite.
+    fn validate(&self) -> Result<()> {
+        if self.top_k == 0 {
+            return Err(crate::AprenderError::InvalidHyperparameter {
+                param: "top_k".into(),
+                value: "0".into(),
+                constraint: ">= 1".into(),
+            });
+        }
+        let weight = self.load_balance_weight;
+        if !weight.is_finite() || weight < 0.0 {
+            return Err(crate::AprenderError::InvalidHyperparameter {
+                param: "load_balance_weight".into(),
+                value: weight.to_string(),
+                constraint: "finite and >= 0".into(),
+            });
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn with_top_k(mut self, k: usize) -> Self {
         self.top_k = k;
@@ -319,6 +339,12 @@ where
         Ok(())
     }
 
+    /// Load a mixture written by [`save`](Self::save).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read or decoded, or if it holds hyperparameters that
+    /// [`MoeBuilder::build`] refuses.
     pub fn load<P: AsRef<std::path::Path>>(path: P) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(crate::AprenderError::Io)?;
         let data: DeserializableMoe<E, G> =
@@ -327,6 +353,7 @@ where
                     message: format!("MoE deserialization failed: {e}"),
                 }
             })?;
+        data.config.validate()?;
         Ok(Self {
             experts: data.experts,
             gating: data.gating,
@@ -410,6 +437,12 @@ impl<E: Estimator, G: GatingNetwork> MoeBuilder<E, G> {
         self
     }
 
+    /// Build the mixture.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no gating network, if `top_k` is 0, or if `load_balance_weight` is
+    /// negative or not finite.
     pub fn build(self) -> Result<MixtureOfExperts<E, G>> {
         let gating = self
             .gating
@@ -418,6 +451,7 @@ impl<E: Estimator, G: GatingNetwork> MoeBuilder<E, G> {
                 value: "None".into(),
                 constraint: "GatingNetwork required".into(),
             })?;
+        self.config.validate()?;
         Ok(MixtureOfExperts {
             experts: self.experts,
             gating,

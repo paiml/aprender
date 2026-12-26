@@ -308,3 +308,159 @@ fn falsify_dpo_003_reward_ordering() {
         r_rejected
     );
 }
+
+/// A pair with the given log ratios, against a reference with log-probabilities 0.
+fn pair_with_ratios(chosen: f64, rejected: f64) -> PreferencePair {
+    PreferencePair {
+        chosen_logprob: chosen,
+        rejected_logprob: rejected,
+        ref_chosen_logprob: 0.0,
+        ref_rejected_logprob: 0.0,
+    }
+}
+
+fn loss_with_beta(beta: f64) -> DpoLoss {
+    DpoLoss::new(DpoConfig {
+        beta,
+        ..DpoConfig::default()
+    })
+}
+
+/// FALSIFY-DPO-003 (contracts/dpo-loss-v1.yaml): the loss falls when the log ratio of the chosen answer
+/// grows. Steps of 1e-3 over the whole range, and of 1e-10 around -20, where the code once changed to an
+/// approximation that is 2e-9 too small.
+#[test]
+fn falsify_dpo_003_loss_falls_with_the_chosen_ratio() {
+    let loss = loss_with_beta(1.0);
+    let at = |chosen: f64| loss.compute(&pair_with_ratios(chosen, 0.0));
+    let coarse = (-40_000..=30_000).map(|i| f64::from(i) * 1e-3);
+    let fine = (-50..=50).map(|i| -20.0 + f64::from(i) * 1e-10);
+    for points in [coarse.collect::<Vec<f64>>(), fine.collect()] {
+        for w in points.windows(2) {
+            assert!(
+                at(w[1]) < at(w[0]),
+                "FALSIFIED DPO-003: loss {} at {} and {} at {}",
+                at(w[0]),
+                w[0],
+                at(w[1]),
+                w[1]
+            );
+        }
+    }
+}
+
+/// FALSIFY-DPO-002 (contracts/dpo-loss-v1.yaml): at the reference policy the loss is log 2, for any beta
+/// and label smoothing.
+#[test]
+fn falsify_dpo_002_loss_at_the_reference_is_log_two() {
+    for beta in [0.01, 0.1, 1.0, 10.0] {
+        for label_smoothing in [0.0, 0.1, 0.5] {
+            let loss = DpoLoss::new(DpoConfig {
+                beta,
+                label_smoothing,
+                ..DpoConfig::default()
+            });
+            let l = loss.compute(&pair_with_ratios(0.0, 0.0));
+            assert!(
+                (l - std::f64::consts::LN_2).abs() < 1e-6,
+                "FALSIFIED DPO-002: {l}"
+            );
+        }
+    }
+}
+
+/// FALSIFY-DPO-006: at the reference policy the gradient is `(-beta/2, beta/2)`, not zero, and that is
+/// the slope of the loss.
+#[test]
+fn falsify_dpo_006_gradient_at_the_reference_is_half_beta() {
+    for beta in [0.01, 0.1, 1.0, 10.0] {
+        let loss = loss_with_beta(beta);
+        let (chosen, rejected) = loss.gradient(&pair_with_ratios(0.0, 0.0));
+        assert_eq!((chosen, rejected), (-beta / 2.0, beta / 2.0));
+
+        let h = 1e-5;
+        let slope = |up: PreferencePair, down: PreferencePair| {
+            (loss.compute(&up) - loss.compute(&down)) / (2.0 * h)
+        };
+        let by_chosen = slope(pair_with_ratios(h, 0.0), pair_with_ratios(-h, 0.0));
+        let by_rejected = slope(pair_with_ratios(0.0, h), pair_with_ratios(0.0, -h));
+        assert!((by_chosen - chosen).abs() < 1e-7 * beta.max(1.0));
+        assert!((by_rejected - rejected).abs() < 1e-7 * beta.max(1.0));
+        // Raising both answers alike changes nothing.
+        assert_eq!(
+            loss.compute(&pair_with_ratios(0.3, 0.3)),
+            loss.compute(&pair_with_ratios(0.0, 0.0))
+        );
+    }
+}
+
+/// FALSIFY-DPO-007: `gradient` is the slope of `compute` for every label smoothing, with and without a
+/// reference.
+#[test]
+fn falsify_dpo_007_gradient_is_the_slope_with_label_smoothing() {
+    for label_smoothing in [0.0, 0.1, 0.3, 0.5, 0.9] {
+        for use_reference in [true, false] {
+            let loss = DpoLoss::new(DpoConfig {
+                beta: 0.7,
+                label_smoothing,
+                use_reference,
+                ..DpoConfig::default()
+            });
+            for (w, l) in [(0.0, 0.0), (3.0, -2.0), (-4.0, 1.5), (30.0, -30.0)] {
+                let pair = |dw: f64, dl: f64| PreferencePair {
+                    chosen_logprob: w + dw,
+                    rejected_logprob: l + dl,
+                    ref_chosen_logprob: 0.4,
+                    ref_rejected_logprob: -0.2,
+                };
+                let h = 1e-5;
+                let slope = |up: &PreferencePair, down: &PreferencePair| {
+                    (loss.compute(up) - loss.compute(down)) / (2.0 * h)
+                };
+                let (chosen, rejected) = loss.gradient(&pair(0.0, 0.0));
+                let by_chosen = slope(&pair(h, 0.0), &pair(-h, 0.0));
+                let by_rejected = slope(&pair(0.0, h), &pair(0.0, -h));
+                assert!(
+                    (by_chosen - chosen).abs() < 1e-8 && (by_rejected - rejected).abs() < 1e-8,
+                    "FALSIFIED DPO-007: ({chosen}, {rejected}) but slopes ({by_chosen}, \
+                     {by_rejected}), smoothing {label_smoothing}, reference {use_reference}"
+                );
+            }
+        }
+    }
+}
+
+/// FALSIFY-DPO-008: a pair counts as ranked right exactly if its loss without smoothing is below log 2,
+/// with a reference and without one, and the metrics use the same reward.
+#[test]
+fn falsify_dpo_008_accuracy_ranks_as_the_loss_does() {
+    // The policy prefers the chosen answer, but less than the reference does.
+    let pair = PreferencePair {
+        chosen_logprob: -1.0,
+        rejected_logprob: -2.0,
+        ref_chosen_logprob: -1.0,
+        ref_rejected_logprob: -5.0,
+    };
+    for (use_reference, right) in [(true, 0.0), (false, 1.0)] {
+        let loss = DpoLoss::new(DpoConfig {
+            use_reference,
+            ..DpoConfig::default()
+        });
+        let pairs = [pair.clone()];
+        let below = loss.compute(&pair) < std::f64::consts::LN_2;
+        assert_eq!(below, right == 1.0);
+        assert_eq!(
+            loss.accuracy(&pairs),
+            right,
+            "FALSIFIED DPO-008: reference {use_reference}"
+        );
+        let metrics = DpoMetrics::from_batch(&loss, &pairs);
+        assert_eq!(metrics.accuracy, right);
+        assert_eq!(
+            metrics.reward_margin > 0.0,
+            right == 1.0,
+            "FALSIFIED DPO-008: margin {}, reference {use_reference}",
+            metrics.reward_margin
+        );
+    }
+}

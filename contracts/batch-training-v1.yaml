@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-25'
   author: PAIML Engineering
   description: Mini-batch training with gradient accumulation for classification
@@ -39,8 +39,9 @@ training_invariants:
     critical: true
     tolerance: 1e-5
   - id: F-BATCH-002
-    name: Loss finite
-    description: Average batch loss is finite (no NaN, no Inf) for all batches
+    name: Loss bounded, or the batch is refused
+    description: The mean loss is in [0, w * ln(1e10)] for finite logits and class weights of at
+      most w; a batch with a loss or gradient that is not finite takes no optimizer step
     severity: P0
     critical: true
   - id: F-BATCH-003
@@ -76,8 +77,8 @@ equations:
       '
     domain: K >= 1, each micro-batch has B/K samples
     invariants:
-    - Equivalent to single batch of B samples (within FP tolerance)
-    - Division by K normalizes gradient magnitude
+    - Equal to the gradient of a single batch of all samples (over the reals)
+    - The averaged gradient is no longer than the longest gradient of a sample
     preconditions:
     - learning_rate > 0.0
     - params.len() > 0
@@ -100,7 +101,8 @@ equations:
       '
     domain: B >= 1
     invariants:
-    - L_batch is finite for all valid inputs
+    - L_batch is in [0, M] if the loss of each sample is
+    - A batch with a loss or gradient that is not finite takes no optimizer step
     - L_batch >= 0 (cross-entropy is non-negative)
     preconditions:
     - predicted.len() == target.len()
@@ -114,75 +116,44 @@ kernel_structure:
   - name: execute
     description: Forward pass, accumulate gradients, clip, and optimizer step
   - name: verify_output
-    description: Verify loss is finite, gradients bounded, optimizer stepped once
+    description: Refuse a loss or gradient that is not finite; else gradients bounded, optimizer stepped once
 
 falsification_tests:
 - id: FALSIFY-BATCH-001
-  rule: F-BATCH-001 (Gradient equivalence)
-  prediction: Accumulated micro-batch gradients match single large-batch gradients
-  test: "#[test]\nfn falsify_batch_001_gradient_equivalence() {\n    let samples = create_test_samples(8);\n\n    // Single\
-    \ large batch\n    let mut pipeline_a = create_test_pipeline();\n    let result_a = pipeline_a.train_batch(&samples);\n\
-    \    let grads_a = pipeline_a.collect_gradients();\n\n    // 4 micro-batches of 2\n    let mut pipeline_b = create_test_pipeline();\
-    \  // same init weights\n    for chunk in samples.chunks(2) {\n        pipeline_b.accumulate_gradients(chunk);\n    }\n\
-    \    pipeline_b.apply_accumulated_gradients(4);  // divide by 4\n    let grads_b = pipeline_b.collect_gradients();\n\n\
-    \    for (ga, gb) in grads_a.iter().zip(grads_b.iter()) {\n        assert!((ga - gb).abs() < 1e-5,\n                \"\
-    Gradient mismatch: {} vs {}\", ga, gb);\n    }\n}\n"
-  if_fails: Gradient accumulation not equivalent to large-batch — normalization error
+  rule: F-BATCH-001 (Gradient equivalence), F-BATCH-005, F-BATCH-007
+  prediction: "micro-batches of 1, 2, 3 or 7 samples give the weights of one batch of 7, bit for bit, in one optimizer step"
+  test: cargo test -p aprender-train --lib falsify_batch_001_micro_batches_make_the_step_of_the_whole_batch
+  if_fails: "Gradient accumulation divides by the wrong number, or steps once per micro-batch."
 - id: FALSIFY-BATCH-002
-  rule: F-BATCH-002 (Loss finite)
-  prediction: Batch loss is always finite
-  test: "proptest! {\n    #[test]\n    fn falsify_batch_002_loss_finite(\n        batch_size in 1usize..=32,\n        num_samples\
-    \ in 1usize..=100,\n    ) {\n        let samples = create_random_samples(num_samples);\n        let mut pipeline = create_test_pipeline();\n\
-    \        let bs = batch_size.min(num_samples);\n        let result = pipeline.train_batch(&samples[..bs]);\n        prop_assert!(result.loss.is_finite(),\n\
-    \                     \"Batch loss is not finite: {}\", result.loss);\n        prop_assert!(result.loss >= 0.0,\n    \
-    \                 \"Batch loss is negative: {}\", result.loss);\n    }\n}\n"
-  if_fails: Loss computation produces NaN/Inf for some input combination
+  rule: F-BATCH-002 (Loss bounded)
+  prediction: "the batch loss is the mean of the losses of its samples and in [0, w * ln(1e10)], also for a logit of 1e30"
+  test: cargo test -p aprender-train --lib falsify_batch_002_batch_loss_is_the_bounded_mean
+  if_fails: "The loss is summed instead of averaged, or its floor is missing."
 - id: FALSIFY-BATCH-003
   rule: F-BATCH-003 (Gradient norm bounded)
-  prediction: Post-clipping gradient norm <= clip_norm
-  test: "#[test]\nfn falsify_batch_003_gradient_clipping() {\n    let samples = create_test_samples(16);\n    let mut pipeline\
-    \ = create_test_pipeline_with_clip(1.0);\n    pipeline.train_batch(&samples);\n    let grad_norm = pipeline.gradient_norm();\n\
-    \    assert!(grad_norm <= 1.0 + 1e-6,\n            \"Gradient norm {} exceeds clip_norm 1.0\", grad_norm);\n}\n"
-  if_fails: Gradient clipping not applied or applied incorrectly
+  prediction: "the clipped gradient has the norm min(norm, clip_norm) and the direction it had"
+  test: cargo test -p aprender-train --lib falsify_batch_003_clipping_bounds_the_norm_and_keeps_the_direction
+  if_fails: "Gradient clipping not applied, or applied to each parameter on its own."
 - id: FALSIFY-BATCH-004
-  rule: F-BATCH-005 (Single optimizer step)
-  prediction: Optimizer called exactly once per batch
-  test: "#[test]\nfn falsify_batch_004_single_optimizer_step() {\n    let samples = create_test_samples(8);\n    let mut pipeline\
-    \ = create_test_pipeline();\n\n    let params_before = pipeline.collect_params();\n    pipeline.train_batch(&samples);\n\
-    \    let params_after = pipeline.collect_params();\n\n    // Params should have changed (optimizer stepped)\n    let changed\
-    \ = params_before.iter().zip(params_after.iter())\n        .any(|(a, b)| (a - b).abs() > 1e-10);\n    assert!(changed,\
-    \ \"No parameter update — optimizer not called\");\n}\n"
-  if_fails: Optimizer step not wired to batch completion
+  rule: F-BATCH-002 (Batch refused)
+  prediction: "after a batch with one bad sample the weights have the same bits and the optimizer the same step count"
+  test: cargo test -p aprender-train --lib falsify_closs_003_train_batch_refuses_a_bad_loss
+  if_fails: "The optimizer steps on NaN."
 - id: FALSIFY-BATCH-005
   rule: F-BATCH-006 (Gradient zeroing)
-  prediction: No stale gradients between batches
-  test: "#[test]\nfn falsify_batch_005_no_stale_gradients() {\n    let samples_a = create_test_samples(4);\n    let samples_b\
-    \ = create_test_samples(4);\n    let mut pipeline = create_test_pipeline();\n\n    // Train two batches\n    pipeline.train_batch(&samples_a);\n\
-    \    let grads_after_a = pipeline.collect_gradients();\n\n    pipeline.train_batch(&samples_b);\n    let grads_after_b\
-    \ = pipeline.collect_gradients();\n\n    // Gradients should be different (if same, stale from batch A)\n    let all_same\
-    \ = grads_after_a.iter().zip(grads_after_b.iter())\n        .all(|(a, b)| (a - b).abs() < 1e-10);\n    assert!(!all_same,\
-    \ \"Gradients identical between batches — not zeroed\");\n}\n"
-  if_fails: Gradient zeroing not called before each batch
+  prediction: "gradients left from before do not change the step of the next batch"
+  test: cargo test -p aprender-train --lib falsify_batch_005_no_stale_gradients
+  if_fails: "Gradient zeroing not called before each batch."
 - id: FALSIFY-BATCH-006
-  rule: F-BATCH-007 (Gradient scaling)
-  prediction: Accumulated gradients divided by K before optimizer step
-  test: |
-    #[test]
-    fn falsify_batch_006_gradient_scaling() {
-        let samples = create_test_samples(8);
-        let mut pipeline_accum = create_test_pipeline();
-        for chunk in samples.chunks(2) {
-            pipeline_accum.accumulate_gradients(chunk);
-        }
-        pipeline_accum.apply_accumulated_gradients(4);
-        let grads_accum = pipeline_accum.collect_gradients();
-
-        // Gradients should be roughly 1/4 of un-normalized
-        for &g in &grads_accum {
-            assert!(g.is_finite(), "Gradient not finite after scaling");
-        }
-    }
-  if_fails: Gradient not divided by accumulation_steps before optimizer step
+  rule: one bad shard stops all replicas
+  prediction: "with a NaN loss in the shard of either of two replicas, the weights and optimizers of both stay as they were, and the caller gets the NaN"
+  test: cargo test -p aprender-train --lib no_replica_steps_when_one_shard_is_not_finite
+  if_fails: "Each replica steps on its own shard, so the good one trains on half a batch."
+- id: FALSIFY-BATCH-007
+  rule: the coordinator stops
+  prediction: "a validation loss of NaN ends the distributed training after the epoch"
+  test: cargo test -p aprender-train --lib coordinator_stops_on_a_non_finite_validation_loss
+  if_fails: "Only train() stops, not train_as_coordinator()."
 toyota_way_principles:
   jidoka: '"Automation with a human touch" — training halts immediately when loss becomes
 
@@ -212,54 +183,108 @@ qa_gate:
   description: Mini-batch training with gradient accumulation quality gate
   checks:
   - gradient_equivalence
-  - loss_finite
+  - loss_bounded
   - gradient_norm_bounded
   - single_optimizer_step
   - gradient_zeroing
-  pass_criteria: All 6 falsification tests pass
+  pass_criteria: All 7 falsification tests pass
   falsification: Remove gradient division by accumulation_steps to break equivalence
 proof_obligations:
 - id: BT-INV-001
   type: invariant
-  property: Equivalent to single batch of B samples (within FP tolerance)
-  formal: Equivalent to single batch of B samples (within FP tolerance)
-  tolerance: 1e-6
+  property: "The accumulated gradient of the micro-batches equals the gradient of one batch of all their samples"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.MicroBatchStep.accumulated_is_the_whole_batch
+  lean:
+    theorem: Training.MicroBatchStep.accumulated_is_the_whole_batch
+    module: ProvableContracts.Theorems.Training.MicroBatchStep
+    status: proved
+    notes: >-
+      Over the reals, for micro-batches of any sizes. For K of the same size it is the average of
+      their mean gradients, as in the equation. The test compares the f32 weights after the step bit
+      for bit.
 - id: BT-INV-002
   type: invariant
-  property: Division by K normalizes gradient magnitude
-  formal: Division by K normalizes gradient magnitude
+  property: "The averaged gradient is no longer than the longest gradient of a sample"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.MicroBatchStep.accumulated_norm_le
+  lean:
+    theorem: Training.MicroBatchStep.accumulated_norm_le
+    module: ProvableContracts.Theorems.Training.MicroBatchStep
+    status: proved
+    notes: >-
+      Over the reals. The division is by the number of samples.
 - id: BT-INV-003
   type: invariant
-  property: 'Post-clipping: ||g|| <= clip_norm'
-  formal: 'Post-clipping: ||g|| <= clip_norm'
+  property: "Post-clipping: ||g|| <= clip_norm"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.MicroBatchStep.clip_norm_eq_min
+  lean:
+    theorem: Training.MicroBatchStep.clip_norm_eq_min
+    module: ProvableContracts.Theorems.Training.MicroBatchStep
+    status: proved
+    notes: >-
+      Over the reals: the norm is the smaller of the old norm and clip_norm. In f32 it can exceed
+      clip_norm by rounding.
 - id: BT-INV-004
   type: invariant
-  property: 'Direction preserved: g_clipped / ||g_clipped|| == g / ||g||'
-  formal: 'Direction preserved: g_clipped / ||g_clipped|| == g / ||g||'
+  property: "Direction preserved: g_clipped / ||g_clipped|| == g / ||g||"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.MicroBatchStep.clip_keeps_direction
+  lean:
+    theorem: Training.MicroBatchStep.clip_keeps_direction
+    module: ProvableContracts.Theorems.Training.MicroBatchStep
+    status: proved
+    notes: >-
+      Over the reals, for clip_norm > 0. With clip_norm = 0 the gradient becomes zero and has no
+      direction.
 - id: BT-INV-005
   type: invariant
-  property: L_batch is finite for all valid inputs
-  formal: L_batch is finite for all valid inputs
+  property: "L_batch is at most M if the loss of every sample is in [0, M]"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.MicroBatchStep.batch_mean_loss_mem
+  lean:
+    theorem: Training.MicroBatchStep.batch_mean_loss_mem
+    module: ProvableContracts.Theorems.Training.MicroBatchStep
+    status: proved
+    notes: >-
+      Over the reals. For finite logits M is the class weight times ln(1e10), by CLOSS-BND-002 of
+      classification-loss-v1. The old promise, a finite loss for all inputs, is false for logits
+      that are NaN or infinite: their loss is reported as it is, and BT-INV-007 holds.
 - id: BT-INV-006
   type: invariant
-  property: L_batch >= 0 (cross-entropy is non-negative)
-  formal: L_batch >= 0 (cross-entropy is non-negative)
+  property: "L_batch >= 0 (cross-entropy is non-negative)"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.MicroBatchStep.batch_mean_loss_mem
+  lean:
+    theorem: Training.MicroBatchStep.batch_mean_loss_mem
+    module: ProvableContracts.Theorems.Training.MicroBatchStep
+    status: proved
+    notes: >-
+      The first half of the theorem. Each term is non-negative by CLOSS-BND-002, for class weights
+      that are not negative.
+- id: BT-INV-007
+  type: invariant
+  property: "if the loss or gradient of one shard is not finite, no replica of train_batch_parallel steps; else all replicas end with the same weights"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.MicroBatchStep.replicas_step_together
+  lean:
+    theorem: Training.MicroBatchStep.replicas_step_together
+    module: ProvableContracts.Theorems.Training.MicroBatchStep
+    status: proved
+    notes: >-
+      The model has a missing gradient for a shard that is not finite. That the code finds such a
+      shard is tested; gradients that stay on a CUDA device are not checked.
 kani_harnesses:
 - id: KANI-BATCH-001
-  obligation: Equivalent to single batch of B samples (within FP tolerance)
-  property: Accumulated gradients over K micro-batches equal single-batch gradients within FP tolerance
+  obligation: The accumulated gradient of the micro-batches equals the gradient of one batch of all their samples
+  property: Accumulated gradients over K micro-batches equal single-batch gradients
   bound: 8
   strategy: exhaustive
   harness: verify_gradient_accumulation_equivalence
 - id: KANI-BATCH-002
-  obligation: Division by K normalizes gradient magnitude
-  property: Gradient magnitude normalized by accumulation_steps
+  obligation: The averaged gradient is no longer than the longest gradient of a sample
+  property: Averaged gradient no longer than the longest one
   bound: 8
   strategy: exhaustive
   harness: verify_gradient_normalization
@@ -276,8 +301,8 @@ kani_harnesses:
   strategy: exhaustive
   harness: verify_gradient_direction_preserved
 - id: KANI-BATCH-005
-  obligation: L_batch is finite for all valid inputs
-  property: Batch loss is always finite
+  obligation: L_batch is at most M if the loss of every sample is in [0, M]
+  property: Batch loss is at most the largest loss of a sample
   bound: 16
   strategy: bounded_int
   harness: verify_loss_finite

@@ -1,36 +1,37 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-03-09'
   author: PAIML Engineering
   description: INT8 symmetric per-row weight quantization for transformer inference — absmax scaling with integer accumulation
   references:
   - 'Dettmers et al. (2022) LLM.int8(): 8-bit Matrix Multiplication for Transformers at Scale'
+  - 'crates/aprender-train/src/quant/granularity: calibrate_per_channel (Symmetric, 8 bits), quantize_with_params, dequantize_with_params'
   - 'Yao et al. (2022) ZeroQuant: Efficient and Affordable Post-Training Quantization for Large-Scale Transformers'
   depends_on:
   - matmul-kernel-v1.yaml
 equations:
   per_row_scale:
-    formula: scale[r] = max(|W[r,:]|) / 127
+    formula: scale[r] = max(|W[r,:]|, 1e-8) / 127
     domain: W ∈ ℝ^{R x C}, R rows, C columns
-    codomain: scale ∈ ℝ^R, scale[r] >= 0
+    codomain: scale ∈ ℝ^R, scale[r] > 0
     invariants:
-    - scale[r] > 0 for all rows r where W[r,:] is not identically zero
-    - scale[r] = 0 if and only if W[r,:] = 0
+    - scale[r] > 0 for all rows r, also where W[r,:] = 0 or so small that max(|W[r,:]|) / 127 rounds to 0
+    - scale[r] = 1e-8 / 127 if |W[r,i]| <= 1e-8 for all i
     preconditions:
     - scale > 0.0
     - input.len() > 0
-    lean_theorem: Theorems.Per_Row_Scale
+    lean_theorem: ProvableContracts.Quantization.Int8PerRow.scale_is_positive
   quantize:
     formula: W_q[r,i] = clamp(round(W[r,i] / scale[r]), -127, 127)
     domain: W ∈ ℝ^{R x C}, scale ∈ ℝ^R
     codomain: W_q ∈ {-127, ..., 127}^{R x C}
     invariants:
     - -127 <= W_q[r,i] <= 127 for all r,i
-    - W_q[r,i] = 0 for all i when scale[r] = 0 (zero-row preservation)
+    - W_q[r,i] = 0 for all i when W[r,:] = 0 (zero-row preservation)
     preconditions:
     - scale > 0.0
     - input.len() > 0
-    lean_theorem: Theorems.Quantize
+    lean_theorem: ProvableContracts.Quantization.Int8PerRow.integers_within_127
   dequant_dot:
     formula: "Dequantized matrix-vector product:\n  output[r] = (Sigma dequant(W_q[r,i]) * x[i]) + bias[r]\n  where dequant(w)\
       \ = w * scale[r]\nEquivalent integer-accumulate form:\n  output[r] = scale[r] * (Sigma W_q[r,i] * x[i]) + bias[r]\n\
@@ -44,39 +45,74 @@ equations:
     preconditions:
     - a.len() > 0
     - b.len() > 0
-    lean_theorem: Theorems.Dequant_Dot
+    lean_theorem: ProvableContracts.Quantization.Int8PerRow.int8_matvec_error
 proof_obligations:
 - id: ISQ-EQ-001
   type: equivalence
-  property: INT8 matvec approximates fp16 matvec
-  formal: '|int8_matvec(W, x) - fp16_matvec(W, x)| < tolerance element-wise'
-  tolerance: 0.05
+  property: 'INT8 matvec approximates fp16 matvec: for all x and bias, |int8_matvec(W, x)[r] - matvec(W, x)[r]| <= (1/2 + 2^-15) * scale[r] * sum_i |x[i]|, for the sum over the dequantized weights and for scale[r] * sum_i W_q[r,i] * x[i]; each weight is off by at most (1/2 + 2^-15) * scale[r]'
   applies_to: all
+  lean_theorem: ProvableContracts.Quantization.Int8PerRow.int8_matvec_error
+  lean:
+    theorem: Quantization.Int8PerRow.int8_matvec_error
+    module: ProvableContracts.Theorems.Quantization.Int8PerRow
+    status: proved
+    notes: >-
+      Covers the f32 rounding of the code, tiny values included. Assumes: finite weights up to 2^127, as
+      all fp16 weights are; the f32 value of 1e-8 is at least 2^-27; f32::round gives a nearest integer.
+      The sums over i are exact: the rounding of the accumulation is not covered, and no function here does
+      this product with a scale per row.
 - id: ISQ-INV-002
   type: invariant
-  property: 'Compression ratio: 1 byte per weight'
-  formal: storage(W_q) = R * C bytes (vs 2 * R * C bytes for fp16)
+  property: 'Compression ratio: 1 byte per weight: W_q takes R * C bytes, fp16 takes 2 * R * C; with the scales the tensor takes R * C + 4 * R bytes'
   applies_to: all
+  lean_theorem: ProvableContracts.Quantization.Int8PerRow.one_byte_per_weight
+  lean:
+    theorem: Quantization.Int8PerRow.one_byte_per_weight
+    module: ProvableContracts.Theorems.Quantization.Int8PerRow
+    status: proved
+    notes: >-
+      Exact. Assumes: an i8 takes a byte and an f32 four.
 - id: ISQ-INV-003
   type: invariant
-  property: Scale positivity for non-zero rows
-  formal: W[r,:] != 0 implies scale[r] > 0
+  property: 'Scale positivity: scale[r] >= 2^-35 for every row, and scale[r] = max(|W[r,:]|, 1e-8) / 127 up to a relative error of 2^-23'
   applies_to: all
+  lean_theorem: ProvableContracts.Quantization.Int8PerRow.scale_is_positive
+  lean:
+    theorem: Quantization.Int8PerRow.scale_is_positive
+    module: ProvableContracts.Theorems.Quantization.Int8PerRow
+    status: proved
+    notes: >-
+      Covers the f32 rounding of the code, tiny values included. Assumes: finite weights up to 2^127, as
+      all fp16 weights are; the f32 value of 1e-8 is at least 2^-27; f32::round gives a nearest integer.
 - id: ISQ-INV-004
   type: invariant
-  property: Quantized range
-  formal: -127 <= W_q[r,i] <= 127 for all r,i
+  property: 'Quantized range: -127 <= W_q[r,i] <= 127 for all r,i'
   applies_to: all
+  lean_theorem: ProvableContracts.Quantization.Int8PerRow.integers_within_127
+  lean:
+    theorem: Quantization.Int8PerRow.integers_within_127
+    module: ProvableContracts.Theorems.Quantization.Int8PerRow
+    status: proved
+    notes: >-
+      Covers the f32 rounding of the code, tiny values included. Assumes: finite weights up to 2^127, as
+      all fp16 weights are; the f32 value of 1e-8 is at least 2^-27; f32::round gives a nearest integer.
 - id: ISQ-INV-005
   type: invariant
-  property: Zero-row invariant
-  formal: W[r,:] = 0 implies scale[r] = 0 and output[r] = bias[r]
+  property: 'Zero-row invariant: W[r,:] = 0 implies W_q[r,:] = 0, scale[r] = 1e-8 / 127 and output[r] = bias[r]'
   applies_to: all
+  lean_theorem: ProvableContracts.Quantization.Int8PerRow.zero_row_gives_bias
+  lean:
+    theorem: Quantization.Int8PerRow.zero_row_gives_bias
+    module: ProvableContracts.Theorems.Quantization.Int8PerRow
+    status: proved
+    notes: >-
+      Covers the f32 rounding of the code, tiny values included. Assumes: finite weights up to 2^127, as
+      all fp16 weights are; the f32 value of 1e-8 is at least 2^-27; f32::round gives a nearest integer.
 kernel_structure:
   phases:
   - name: compute_scales
-    description: 'Per-row absmax: scan each row to find max absolute value, divide by 127'
-    invariant: scale[r] = max(|W[r,:]|) / 127; scale[r] = 0 iff row is all-zero
+    description: 'Per-row absmax: scan each row to find max absolute value, at least 1e-8, divide by 127'
+    invariant: scale[r] = max(|W[r,:]|, 1e-8) / 127; scale[r] > 0
   - name: quantize_weights
     description: Divide each weight by its row scale, round to nearest integer, clamp to [-127, 127]
     invariant: W_q[r,i] = clamp(round(W[r,i] / scale[r]), -127, 127); W_q stored as int8
@@ -85,52 +121,57 @@ kernel_structure:
     invariant: output[r] = scale[r] * (Sigma_i W_q[r,i] * x[i]) + bias[r]
 falsification_tests:
 - id: FALSIFY-I8Q-001
-  rule: Equivalence to fp16 for Whisper dimensions
-  prediction: '|int8_matvec(W, x) - fp16_matvec(W, x)| < 0.05 element-wise'
-  test: proptest with random fp16 weights W in R^{384x1536} and R^{1536x384}, x ~ N(0,1)
-  if_fails: Quantization error exceeds tolerance — scale granularity insufficient or clamp distortion
+  rule: 'Equivalence to fp16'
+  prediction: >-
+    On 1200 rows from 1e-45 to 2^127, uniform, heavy-tailed, two-valued, with an outlier and sparse, both forms stay within the bound of ISQ-EQ-001, and so does each weight.
+  test: cargo test -p aprender-train --lib falsify_i8q_001_matvec_error_is_within_the_row_bound
+  if_fails: Rounding or clamping introduces an error beyond half a step
 - id: FALSIFY-I8Q-002
-  rule: Round-trip accuracy (quantize then dequantize)
-  prediction: '|dequant(quant(W)) - W| <= scale[r] / 2 element-wise (half-LSB bound)'
-  test: proptest with random fp16 weight matrices, verify per-element error within half-step
-  if_fails: Rounding mode or clamping introduces error beyond theoretical half-LSB bound
+  rule: 'One byte per weight'
+  prediction: >-
+    The integers take R * C bytes, the tensor R * C + 4 * R.
+  test: cargo test -p aprender-train --lib falsify_i8q_002_one_byte_per_weight
+  if_fails: The storage type has changed
 - id: FALSIFY-I8Q-003
-  rule: 'Edge case: near-zero weights'
-  prediction: Weights with |W[r,i]| < scale[r]/254 quantize to 0; scale remains valid
-  test: matrices with rows where max is 1e-6, verify scale > 0 and no division by zero
-  if_fails: Subnormal or near-zero scale causes NaN or Inf in quantization
+  rule: 'Edge case, near-zero weights'
+  prediction: >-
+    A row with the maximum 1e-45, which divided by 127 is 0 in f32, and a zero row get the scale 1e-8 / 127.
+  test: cargo test -p aprender-train --lib falsify_i8q_003_scale_is_positive_for_every_row
+  if_fails: A zero scale causes NaN or Inf in quantization
 - id: FALSIFY-I8Q-004
-  rule: Uniform distribution stress test
-  prediction: Equivalence holds for adversarial weight distributions (uniform, bimodal, heavy-tail)
-  test: proptest with W ~ Uniform(-1,1), W ~ Laplace(0,0.1), W ~ Cauchy(0,1) clipped to fp16 range
-  if_fails: Distribution shape causes systematic quantization bias exceeding tolerance
+  rule: 'Quantized range'
+  prediction: >-
+    No integer is -128, and both -127 and 127 occur.
+  test: cargo test -p aprender-train --lib falsify_i8q_004_integers_are_within_127
+  if_fails: The scale is too small for the largest weight of its row
 - id: FALSIFY-I8Q-005
-  rule: Zero-row invariant
-  prediction: Property holds under boundary conditions
-  test: Exercise boundary values for last obligation
-  if_fails: Edge case violation in Zero-row invariant
+  rule: 'Zero-row invariant'
+  prediction: >-
+    A zero row beside another one gives integers 0 and the bias.
+  test: cargo test -p aprender-train --lib falsify_i8q_005_zero_row_gives_the_bias
+  if_fails: A row uses the scale or the weights of another one
 kani_harnesses:
 - id: int8-symmetric-quant-v1-kani-001
-  obligation: INT8 matvec approximates fp16 matvec
+  obligation: ISQ-EQ-001
   bound: 8
   strategy: bounded_int
 - id: KANI-INT8_S-002
-  obligation: 'Compression ratio: 1 byte per weight'
+  obligation: ISQ-INV-002
   property: 'Compression ratio: 1 byte per weight'
   bound: 8
   strategy: exhaustive
 - id: KANI-INT8_S-003
-  obligation: Scale positivity for non-zero rows
-  property: Scale positivity for non-zero rows
+  obligation: ISQ-INV-003
+  property: Scale positivity for every row
   bound: 8
   strategy: exhaustive
 - id: KANI-INT8_S-004
-  obligation: Quantized range
+  obligation: ISQ-INV-004
   property: Quantized range
   bound: 8
   strategy: exhaustive
 - id: KANI-INT8_S-005
-  obligation: Zero-row invariant
+  obligation: ISQ-INV-005
   property: Zero-row invariant
   bound: 8
   strategy: exhaustive

@@ -860,13 +860,15 @@ fn parse_max_steps() -> Option<u64> {
 /// values: `1`, `true`, `yes`, `on` (case-insensitive). Anything else
 /// (unset, empty, `0`, `false`) → per-row mode (no behavior change).
 fn parse_per_position() -> bool {
-    std::env::var("APR_DISTILL_PER_POSITION")
-        .ok()
-        .map(|v| {
-            let v = v.trim().to_ascii_lowercase();
-            matches!(v.as_str(), "1" | "true" | "yes" | "on")
-        })
-        .unwrap_or(false)
+    parse_per_position_value(std::env::var("APR_DISTILL_PER_POSITION").ok().as_deref())
+}
+
+/// The pure part of [`parse_per_position`].
+fn parse_per_position_value(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| {
+        let v = v.trim().to_ascii_lowercase();
+        matches!(v.as_str(), "1" | "true" | "yes" | "on")
+    })
 }
 
 /// PMAT-706: projected-wall-time target for the smoke summary. Defaults to
@@ -1443,6 +1445,74 @@ mod tests {
             r_row.metrics.initial_loss,
             r_row.metrics.final_loss
         );
+    }
+
+    /// FT-PERPOS-006 (contract distill-per-position-kd-v1): the switch is off unless it is set to a true
+    /// value. Unset or off, the pipeline takes the per-row loop with the same metrics, bit for bit; on,
+    /// it gives other metrics. The loss falls either way.
+    #[test]
+    fn falsify_perpos_006_off_is_the_per_row_path() {
+        for on in ["1", "true", "YES", " on "] {
+            assert!(parse_per_position_value(Some(on)), "{on:?}");
+        }
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("off"),
+            Some("2"),
+        ] {
+            assert!(!parse_per_position_value(off), "{off:?}");
+        }
+
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        for name in ["teacher", "student"] {
+            write_dummy_model(&tmp.path().join(format!("{name}.safetensors")));
+        }
+        let run = |name: &str, per_position: Option<bool>| {
+            let mut config = DistillConfig::minimal(
+                tmp.path()
+                    .join("teacher.safetensors")
+                    .to_str()
+                    .expect("path"),
+                tmp.path()
+                    .join("student.safetensors")
+                    .to_str()
+                    .expect("path"),
+            );
+            config.output.dir = tmp.path().join(name);
+            config.training.epochs = 3;
+            config.training.batch_size = 4;
+            let mut pipeline = Pipeline::new(&config);
+            if let Some(on) = per_position {
+                pipeline = pipeline.with_per_position(on);
+            } else {
+                pipeline.per_position = parse_per_position_value(None);
+            }
+            let m = pipeline.execute().expect("pipeline must run").metrics;
+            assert!(
+                m.final_loss < m.initial_loss,
+                "{name}: the loss did not fall"
+            );
+            (
+                m.initial_loss.to_bits(),
+                m.final_loss.to_bits(),
+                m.steps_completed,
+            )
+        };
+        let unset = run("unset", None);
+        assert_eq!(unset, run("off", Some(false)));
+        assert_ne!(unset, run("on", Some(true)));
+    }
+
+    fn write_dummy_model(path: &std::path::Path) {
+        use safetensors::tensor::{Dtype, TensorView};
+        let data: Vec<f32> = (0..32).map(|i| i as f32 * 0.01).collect();
+        let bytes: Vec<u8> = bytemuck::cast_slice(&data).to_vec();
+        let view = TensorView::new(Dtype::F32, vec![8, 4], &bytes).expect("view");
+        let file = safetensors::serialize(vec![("layer.weight", view)], None).expect("serialize");
+        std::fs::write(path, file).expect("write");
     }
 
     /// Falsification: does training actually reduce loss?

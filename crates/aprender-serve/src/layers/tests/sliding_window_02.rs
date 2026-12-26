@@ -82,6 +82,177 @@ fn falsify_bdw_001_window_is_the_near_keys() {
     }
 }
 
+/// The weights that each of `n` queries gives to the `n` keys: the values are the unit vectors.
+fn window_weights(swa: &SlidingWindowAttention, scores: &Tensor<f32>, causal: bool) -> Vec<f32> {
+    let n = swa.head_dim();
+    let mut unit = vec![0.0; n * n];
+    unit.iter_mut().step_by(n + 1).for_each(|x| *x = 1.0);
+    let unit = Tensor::from_vec(vec![n, n], unit).expect("test");
+    let output = swa.forward_with_mask(scores, &unit, &unit, causal);
+    output.expect("test").data().to_vec()
+}
+
+/// FALSIFY-SWA-001 to 004 and 007: which keys a query sees, in both modes; how many; and when the mask
+/// is dense.
+#[test]
+fn falsify_swa_001_who_sees_whom() {
+    for n in 1..=9usize {
+        let zeros = Tensor::from_vec(vec![n, n], vec![0.0; n * n]).expect("test");
+        for window in 1..=20usize {
+            let swa = SlidingWindowAttention::new(n, window).expect("test");
+            for causal in [true, false] {
+                let weights = window_weights(&swa, &zeros, causal);
+                let seen = |i: usize, j: usize| weights[i * n + j] > 0.0;
+                let mut total = 0;
+                for i in 0..n {
+                    let count = (0..n).filter(|&j| seen(i, j)).count();
+                    total += count;
+                    assert!(seen(i, i));
+                    for j in 0..n {
+                        let want = if causal {
+                            j <= i && i - j < window
+                        } else {
+                            i.abs_diff(j) <= window / 2
+                        };
+                        assert_eq!(seen(i, j), want, "n {n}, window {window}: {i} {j}");
+                    }
+                    if causal {
+                        assert_eq!(count, (i + 1).min(window));
+                        assert_eq!(count, swa.effective_context(i, n));
+                    } else {
+                        assert!(count <= 2 * (window / 2) + 1);
+                    }
+                }
+                if causal {
+                    assert_eq!(total == n * (n + 1) / 2, window >= n);
+                } else {
+                    assert_eq!(total == n * n, window / 2 + 1 >= n);
+                }
+            }
+        }
+    }
+    // An even window of 2 centered on the query covers 3 keys.
+    let swa = SlidingWindowAttention::new(3, 2).expect("test");
+    let zeros = Tensor::from_vec(vec![3, 3], vec![0.0; 9]).expect("test");
+    let weights = window_weights(&swa, &zeros, false);
+    assert!(weights[3..6].iter().all(|&w| w > 0.0));
+}
+
+/// FALSIFY-SWA-005: after `L` causal layers a query sees exactly the last `1 + L * (W - 1)` positions.
+#[test]
+fn falsify_swa_005_receptive_field_of_layers() {
+    let n = 16;
+    for window in 1..=4usize {
+        let swa = SlidingWindowAttention::new(n, window).expect("test");
+        let zeros = Tensor::from_vec(vec![n, n], vec![0.0; n * n]).expect("test");
+        let mut unit = vec![0.0; n * n];
+        unit.iter_mut().step_by(n + 1).for_each(|x| *x = 1.0);
+        let mut state = Tensor::from_vec(vec![n, n], unit).expect("test");
+        for layers in 1..=5usize {
+            state = swa.forward(&zeros, &zeros, &state).expect("test");
+            for i in 0..n {
+                for j in 0..n {
+                    let want = j <= i && i - j < 1 + layers * (window - 1);
+                    let got = state.data()[i * n + j] > 0.0;
+                    assert_eq!(got, want, "window {window}, {layers} layers: {i} {j}");
+                }
+            }
+        }
+    }
+}
+
+/// FALSIFY-SWA-006: the weights of a query add up, in f64, to 1 within 2^-22, however long the window.
+#[test]
+fn falsify_swa_006_window_weights_sum_to_one() {
+    let bound = f64::from(2.0f32.powi(-22));
+    let n = 64;
+    let mut state = 3u64;
+    for spread in [0.0f32, 1.0, 20.0, 300.0] {
+        let scores = (0..n * n)
+            .map(|_| {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(11);
+                (state >> 40) as f32 / (1u64 << 24) as f32 * spread
+            })
+            .collect();
+        let scores = Tensor::from_vec(vec![n, n], scores).expect("test");
+        for window in [1, 2, 7, 32, 64, 200] {
+            let swa = SlidingWindowAttention::new(n, window).expect("test");
+            for causal in [true, false] {
+                for (i, row) in window_weights(&swa, &scores, causal).chunks(n).enumerate() {
+                    let sum: f64 = row.iter().map(|&w| f64::from(w)).sum();
+                    assert!((sum - 1.0).abs() <= bound, "window {window}, query {i}: {sum}");
+                }
+            }
+        }
+    }
+}
+
+/// FALSIFY-SWA-009: as FALSIFY-SWA-006, for windows of thousands of keys: one key with the score 6 before
+/// many with 0, which an f32 running sum adds up wrongly.
+#[test]
+fn falsify_swa_009_weights_of_long_windows_sum_to_one() {
+    let bound = f64::from(2.0f32.powi(-22));
+    // Causal, 512 positions.
+    let n = 512;
+    let mut scores = vec![0.0; n * n];
+    let peak = 6.0 * (n as f32).sqrt();
+    scores.iter_mut().step_by(n).for_each(|x| *x = peak);
+    let scores = Tensor::from_vec(vec![n, n], scores).expect("test");
+    let swa = SlidingWindowAttention::new(n, n).expect("test");
+    let mut worst = 0.0f64;
+    for row in window_weights(&swa, &scores, true).chunks(n) {
+        worst = worst.max((row.iter().map(|&w| f64::from(w)).sum::<f64>() - 1.0).abs());
+    }
+    assert!(worst <= bound, "causal: {worst}");
+
+    // Symmetric, one query and 4096 keys. Every call reads the weights of `dim` keys.
+    let (dim, keys) = (64, 4096);
+    let swa = SlidingWindowAttention::new(dim, 2 * keys).expect("test");
+    let mut query = vec![0.0; dim];
+    query[0] = 1.0;
+    let query = Tensor::from_vec(vec![1, dim], query).expect("test");
+    let mut key = vec![0.0; keys * dim];
+    key[0] = 48.0;
+    let key = Tensor::from_vec(vec![keys, dim], key).expect("test");
+    let mut sum = 0.0f64;
+    for block in 0..keys / dim {
+        let mut value = vec![0.0; keys * dim];
+        for d in 0..dim {
+            value[(block * dim + d) * dim + d] = 1.0;
+        }
+        let value = Tensor::from_vec(vec![keys, dim], value).expect("test");
+        let weights = swa.forward_with_mask(&query, &key, &value, false).expect("test");
+        sum += weights.data().iter().map(|&w| f64::from(w)).sum::<f64>();
+    }
+    assert!((sum - 1.0).abs() <= bound, "symmetric: {sum}");
+}
+
+/// FALSIFY-SWA-010: with more queries than keys a causal query still sees only the keys at the positions
+/// `[i - W + 1, i]`. Past the last key fewer are left, then none, and the output is 0.
+#[test]
+fn falsify_swa_010_causal_queries_past_the_last_key() {
+    for keys in 1..=5usize {
+        for window in 1..=7usize {
+            let swa = SlidingWindowAttention::new(keys, window).expect("test");
+            let queries = 14;
+            let q = Tensor::from_vec(vec![queries, keys], vec![0.0; queries * keys]).expect("test");
+            let k = Tensor::from_vec(vec![keys, keys], vec![0.0; keys * keys]).expect("test");
+            let mut unit = vec![0.0; keys * keys];
+            unit.iter_mut().step_by(keys + 1).for_each(|x| *x = 1.0);
+            let v = Tensor::from_vec(vec![keys, keys], unit).expect("test");
+            let output = swa.forward(&q, &k, &v).expect("test");
+            for (i, row) in output.data().chunks(keys).enumerate() {
+                for (j, &weight) in row.iter().enumerate() {
+                    let want = j <= i && i - j < window;
+                    assert_eq!(weight > 0.0, want, "{keys} keys, window {window}: {i} {j}");
+                }
+                let seen = row.iter().filter(|&&w| w > 0.0).count();
+                assert_eq!(seen, swa.effective_context(i, keys));
+            }
+        }
+    }
+}
+
 #[test]
 fn test_sliding_window_bidirectional_long_sequence() {
     let swa = SlidingWindowAttention::new(4, 3).expect("test");

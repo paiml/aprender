@@ -15,6 +15,11 @@ A panic is `none`. Not covered: NaN payloads that Rust leaves unspecified, the S
 elements and up (untouched), the bias-corrected learning rate, which is an input here, the buffers
 left behind after a panic, and arrays with a stride. The new code panics on a strided gradient or
 parameter (`as_slice().expect(..)`), where the old small path accepted one.
+
+`Adam` and `AdamW` reach `apply` through `apply_finite`, which calls it whenever no input exceeds
+the bound below which no value of the step can overflow. Otherwise `apply_finite` computes each
+element with the same f32 expressions and redoes an overflowing one in f64. That path is not
+modelled here; the Rust test `apply_finite_keeps_the_bits_of_apply` compares it with `apply`.
 -/
 
 namespace ProvableContracts.Refinement.SmallAdam

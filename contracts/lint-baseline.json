@@ -6,7 +6,7 @@
   "claude_md": {"verified_commands":["bash scripts/check_package_includes.sh"],"withdrawn":[]},
   "contracts_without_valid_under": 386,
   "command": "make lint-ratchet",
-  "unpaired_theorem_modules": 129,
+  "unpaired_theorem_modules": 128,
   "contracts_without_depends_on": 277,
   "underived_proved_claims": 95,
   "dead_references": 47,

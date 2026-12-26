@@ -442,13 +442,14 @@ impl OwnedQuantizedModel {
             }
 
             // Compute softmax for causal positions only
-            let mut exp_sum = 0.0f32;
+            let mut exp_sum = 0.0f64;
             for j in 0..=i {
                 let idx = i * seq_len + j;
                 let exp_val = (scores[idx] - max_score).exp();
                 weights[idx] = exp_val;
-                exp_sum += exp_val;
+                exp_sum += f64::from(exp_val);
             }
+            let exp_sum = exp_sum as f32;
 
             // Normalize
             for j in 0..=i {

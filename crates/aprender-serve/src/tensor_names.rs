@@ -1,10 +1,7 @@
 #![allow(dead_code)]
-// GH-311: Generated from tensor-names-v1.yaml by build.rs.
-// The include! pulls in the generated enums, normalize_architecture(),
-// and name/template lookup functions.
-//
-// Fallback: if build.rs can't find the YAML (CI/crates.io), it uses
-// tensor_names_fallback.rs instead.
+// GH-311: the enums, normalize_architecture() and the name/template lookup functions are in
+// tensor_names_fallback.rs, which build.rs copies to OUT_DIR. That file is written by hand; the
+// tests in tensor_names_contract_tests.rs compare it with contracts/tensor-names-v1.yaml.
 include!(concat!(env!("OUT_DIR"), "/tensor_names_generated.rs"));
 
 use crate::error::{RealizarError, Result};
@@ -265,6 +262,10 @@ pub(crate) fn resolve_fused<S: TensorSource>(
 
     None
 }
+
+#[cfg(test)]
+#[path = "tensor_names_contract_tests.rs"]
+mod contract_tests;
 
 #[cfg(test)]
 mod tests {

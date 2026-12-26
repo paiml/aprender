@@ -1,6 +1,7 @@
 use crate::primitives::Vector;
 
 use super::Adam;
+use crate::nn::optim::finite_step;
 use crate::optim::Optimizer;
 
 impl Adam {
@@ -182,18 +183,30 @@ impl Adam {
         let lr_t =
             self.learning_rate * (1.0 - self.beta2.powf(t)).sqrt() / (1.0 - self.beta1.powf(t));
 
-        for i in 0..n {
-            let g = gradients[i];
-
+        let (beta1, beta2, epsilon) = (self.beta1, self.beta2, self.epsilon);
+        let step = move |g: f32, m: f32, v: f32, p: f32| {
             // Update biased first moment estimate
-            m[i] = self.beta1 * m[i] + (1.0 - self.beta1) * g;
-
+            let m = beta1 * m + (1.0 - beta1) * g;
             // Update biased second raw moment estimate
-            v[i] = self.beta2 * v[i] + (1.0 - self.beta2) * g * g;
-
+            let v = beta2 * v + (1.0 - beta2) * g * g;
             // Update parameters
-            params[i] -= lr_t * m[i] / (v[i].sqrt() + self.epsilon);
-        }
+            [m, v, p - lr_t * m / (v.sqrt() + epsilon), v]
+        };
+        let [b1, b2, lr64, eps64] = [beta1, beta2, lr_t, epsilon].map(f64::from);
+        let wide = move |g: f64, m: f64, v: f64, p: f64| {
+            let m = b1 * m + (1.0 - b1) * g;
+            let v = b2 * v + (1.0 - b2) * g * g;
+            [m, v, p - lr64 * m / (v.sqrt() + eps64)]
+        };
+        // A step that overflows f32 (|g| from about 6e20 on) is redone in f64.
+        finite_step::update(
+            gradients.as_slice(),
+            m,
+            v,
+            params.as_mut_slice(),
+            step,
+            wide,
+        );
     }
 
     /// Resets the optimizer state (moment estimates and step counter).

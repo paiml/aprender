@@ -164,3 +164,44 @@ fn falsify_sa_014_the_selection_gives_the_rows_of_the_lean_table() {
         "only {selected} rows go through the selection"
     );
 }
+
+/// 100000 equal logits: the token drawn at `r` is the one whose share of the row holds `r`, and
+/// top-p keeps its share of them. An f32 running sum drifts by many tokens over such a row.
+#[test]
+fn falsify_sa_017_a_draw_from_a_long_row_lands_where_r_says() {
+    const N: u32 = 100_000;
+    let logits = vec![0.1f32; N as usize];
+    for r in [0.25f32, 0.5, 0.9, 0.99] {
+        let expected = (f64::from(r) * f64::from(N)).ceil() as u32 - 1;
+        let drawn = draw(&logits, 1.0, 0, 1.0, r);
+        assert!(
+            drawn.abs_diff(expected) <= 1,
+            "r {r}: {drawn}, not {expected}"
+        );
+        // r next to 1: the last token top-p keeps
+        let last = draw(&logits, 1.0, 0, r, 1.0 - f32::EPSILON);
+        assert!(
+            last.abs_diff(expected) <= 1,
+            "top_p {r}: {last}, not {expected}"
+        );
+    }
+}
+
+/// FALSIFY-SA-007: with top-k and top-p off the draw is that of the temperature alone.
+#[test]
+fn falsify_sa_007_neutral_settings_change_no_draw() {
+    let logits: Vec<f32> = (0..300).map(|i| ((i * 7919) % 300) as f32 * 0.02).collect();
+    let n = logits.len();
+    for temperature in [0.3_f32, 1.0, 2.5] {
+        for step in 0..100 {
+            let r = step as f32 / 100.0;
+            let alone = draw(&logits, temperature, 0, 1.0, r);
+            for top_k in [0, n, n + 1, usize::MAX] {
+                for top_p in [0.0_f32, -1.0, 1.0, 1.5] {
+                    let got = draw(&logits, temperature, top_k, top_p, r);
+                    assert_eq!(got, alone, "FALSIFIED SA-007: k {top_k}, p {top_p}, r {r}");
+                }
+            }
+        }
+    }
+}

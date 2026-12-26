@@ -419,6 +419,28 @@ mod tests {
         assert!(loss.item() > 0.0);
     }
 
+    /// FALSIFY-LF-008: a negative, NaN or infinite pos_weight is refused. With -3 the loss of a missed
+    /// positive was negative, so that training would have made it worse.
+    #[test]
+    fn falsify_lf_008_bad_pos_weight_is_refused() {
+        for weight in [
+            -3.0,
+            -f32::MIN_POSITIVE,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let built = std::panic::catch_unwind(|| BCEWithLogitsLoss::with_pos_weight(weight));
+            assert!(
+                built.is_err(),
+                "FALSIFIED LF-008: pos_weight {weight} was accepted"
+            );
+        }
+        for weight in [0.0, 0.5, f32::MAX] {
+            let _ = BCEWithLogitsLoss::with_pos_weight(weight);
+        }
+    }
+
     #[test]
     fn test_bce_with_logits_default() {
         let loss = BCEWithLogitsLoss::default();

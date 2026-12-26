@@ -311,4 +311,44 @@ mod tests {
         assert!((logits[1] - 4.0).abs() < 1e-6, "token 1 outside window");
         assert!((logits[2] - 2.0).abs() < 1e-6, "token 2 inside window penalized");
     }
+
+    /// FALSIFY-SA-018 (contracts/sampling-algorithms-v1.yaml): the loop gives the formula proved in
+    /// `ProvableContracts/Theorems/Sampling/RepeatWindow.lean`: a token of the window is lowered once,
+    /// any other keeps its bits.
+    #[test]
+    fn falsify_sa_018_the_window_is_lowered_once() {
+        let mut state = 7_u64;
+        let mut next = |n: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(11);
+            (state >> 33) % n
+        };
+        for _ in 0..2000 {
+            let vocab = 1 + next(12) as usize;
+            let logits: Vec<f32> = (0..vocab).map(|_| next(17) as f32 * 0.7 - 5.6).collect();
+            // Some tokens are past the end of the vocabulary.
+            let recent: Vec<u32> = (0..next(20)).map(|_| next(vocab as u64 + 2) as u32).collect();
+            let last_n = next(24) as usize;
+            let penalty = [1.0_f32, 1.1, 2.0, 0.5][next(4) as usize];
+            let window = &recent[recent.len().saturating_sub(last_n)..];
+            let expected: Vec<u32> = (0..vocab)
+                .map(|i| match logits[i] {
+                    x if !window.contains(&(i as u32)) => x,
+                    x if x <= 0.0 => x * penalty,
+                    x => x / penalty,
+                })
+                .map(f32::to_bits)
+                .collect();
+            let mut got = logits.clone();
+            OwnedQuantizedModel::apply_repeat_penalty(&mut got, &recent, penalty, last_n);
+            let got: Vec<u32> = got.into_iter().map(f32::to_bits).collect();
+            assert_eq!(
+                got, expected,
+                "FALSIFIED SA-018: {logits:?}, {recent:?}, {penalty}, {last_n}"
+            );
+        }
+        // Both tokens repeated: 4 and 3 become 2 and 1.5, and token 0 stays the largest.
+        let mut both = [4.0_f32, 3.0];
+        OwnedQuantizedModel::apply_repeat_penalty(&mut both, &[0, 1], 2.0, 2);
+        assert_eq!(both, [2.0, 1.5]);
+    }
 }

@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-19'
   author: PAIML Engineering
   description: |
@@ -23,7 +23,7 @@ metadata:
   - 'torch.nn.Softmax(dim): https://pytorch.org/docs/stable/generated/torch.nn.Softmax.html'
 
 name: nn-softmax-dim
-version: 1.0.0
+version: 1.0.1
 scope: aprender-core nn::Softmax module (Module::forward dim-awareness)
 
 equations:
@@ -51,6 +51,14 @@ proof_obligations:
     For a 2D tensor x with shape [R, C], Softmax::new(0).forward(x) satisfies
     ∀ c: |Σ_r output[r][c] - 1.0| < 1e-5.
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.ChosenAxis.columns_sum_to_one
+  lean:
+    theorem: Softmax.ChosenAxis.columns_sum_to_one
+    module: ProvableContracts.Theorems.Softmax.ChosenAxis
+    status: proved
+    notes: >-
+      Each column is the row kernel applied to that column, so its sum is as far from 1 as that of the
+      kernel: less than 1e-6 by softmax-kernel-v1, SM54B5-INV-004.
 - id: NSD-CLS-002
   type: classification
   property: dim is honored (not silently last-axis)
@@ -58,6 +66,13 @@ proof_obligations:
     For x = [[1,2],[3,4]], Softmax::new(0).forward(x)[0][0] ≈ 0.1192
     (column softmax) and NOT 0.2689 (the dim-ignored row-softmax value).
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.ChosenAxis.the_axis_is_told_apart
+  lean:
+    theorem: Softmax.ChosenAxis.the_axis_is_told_apart
+    module: ProvableContracts.Theorems.Softmax.ChosenAxis
+    status: proved
+    notes: >-
+      To within 0.0001. Over the reals; float rounding not covered.
 - id: NSD-INV-003
   type: invariant
   property: last-dim path unchanged
@@ -65,6 +80,14 @@ proof_obligations:
     Softmax::new(-1).forward(x) and Softmax::new(ndim-1).forward(x) equal the
     canonical last-dim softmax: each row sums to 1.0 (row[0] ≈ [0.2689, 0.7311]).
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.ChosenAxis.last_axis_is_the_row_kernel
+  lean:
+    theorem: Softmax.ChosenAxis.last_axis_is_the_row_kernel
+    module: ProvableContracts.Theorems.Softmax.ChosenAxis
+    status: proved
+    notes: >-
+      The axis for any number of dimensions, the result for a matrix. The two numbers are in
+      the_axis_is_told_apart.
 - id: NSD-FRM-004
   type: frame
   property: forward remains differentiable
@@ -73,6 +96,13 @@ proof_obligations:
     has a gradient w.r.t. x of the right shape (numel == x.numel()), ≈ 0
     (since Σ softmax is constant in x).
   applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      Whether the running program records the graph and finds a gradient of the right shape. Only a run
+      shows that.
+    test: crates/aprender-core/src/nn/activation.rs::test_softmax_dim0_preserves_gradients_pmat867
 
 falsification_tests:
 - id: FT-SMDIM-001
@@ -81,22 +111,22 @@ falsification_tests:
     Softmax::new(0).forward([[1,2],[3,4]])[0][0] ≈ 0.1192 and each column sums
     to 1.0. RED (dim-ignored bug): [0][0] == 0.2689 (row softmax). GREEN: 0.1192.
   if_fails: 'forward reverted to dim-ignoring input.softmax() (hardcoded last axis).'
-  evidence: cargo test -p aprender-core --lib nn::activation::tests::test_softmax_dim0_column_pmat867
+  test: cargo test -p aprender-core --lib test_softmax_dim0_column_pmat867
 - id: FT-SMDIM-002
   rule: Softmax::new(1) and new(-1) stay row softmax (last-dim unchanged)
   prediction: 'Softmax::new(1)/new(-1) on [[1,2],[3,4]] gives row[0] ≈ [0.2689, 0.7311], rows sum to 1.'
   if_fails: 'the dim-resolution / fast-path broke the last-dim case.'
-  evidence: cargo test -p aprender-core --lib nn::activation::tests::test_softmax_dim1_and_neg1_row_unchanged_pmat867
+  test: cargo test -p aprender-core --lib test_softmax_dim1_and_neg1_row_unchanged_pmat867
 - id: FT-SMDIM-003
   rule: dim-aware forward keeps gradients flowing
   prediction: 'sum(Softmax::new(0).forward(x)).backward() yields a grad of numel 4, all ≈ 0.'
   if_fails: 'the transpose/softmax composition dropped the autograd graph.'
-  evidence: cargo test -p aprender-core --lib nn::activation::tests::test_softmax_dim0_preserves_gradients_pmat867
+  test: cargo test -p aprender-core --lib test_softmax_dim0_preserves_gradients_pmat867
 - id: FT-SMDIM-004
   rule: Default Softmax (dim=-1) still normalizes the last axis
   prediction: 'Softmax::default().forward([[1,2,3]]) sums to 1.0 along the last axis.'
   if_fails: 'Default::default() no longer resolves -1 to the last axis.'
-  evidence: cargo test -p aprender-core --lib nn::activation::tests::test_softmax_default
+  test: cargo test -p aprender-core --lib test_softmax_default
 
 kani_harnesses:
 - id: KANI-SMDIM-001

@@ -172,6 +172,126 @@ fn falsify_bn_007_training_updates_running_stats() {
     }
 }
 
+/// One feature: the batch mean and the unbiased variance in f64, and the largest size of a value.
+fn batch_stats(x: &[f32]) -> (f64, f64, f64) {
+    let values = || x.iter().map(|&v| f64::from(v));
+    let mean = values().sum::<f64>() / x.len() as f64;
+    let var = values().map(|v| (v - mean).powi(2)).sum::<f64>() / (x.len() as f64 - 1.0);
+    (mean, var, values().fold(0.0, |a, v| a.max(v.abs())))
+}
+
+const BATCHES: [&[f32]; 6] = [
+    &[100.0, 200.0, 300.0, 400.0],
+    &[-3.0, -1.0, -2.5],
+    &[1e7, 1.000_001e7, 1.000_002e7],
+    &[1e-6, 2e-6],
+    &[-1.0, 0.0, 1.0],
+    &[0.5, 0.5, 0.5, 0.5, 2.5],
+];
+
+/// FALSIFY-BRS-002: after K passes over one batch the running mean is `mu (1 - (1 - m)^K)`, up to the
+/// rounding of f32, relative to the largest value.
+#[test]
+fn falsify_brs_002_running_mean_has_the_closed_form() {
+    for momentum in [0.01_f32, 0.1, 0.5, 0.9] {
+        for x in BATCHES {
+            let norm = BatchNorm1d::new(1).with_momentum(momentum);
+            let (mean, _, largest) = batch_stats(x);
+            let m = f64::from(momentum);
+            let limit = (8.0 / m + x.len() as f64) * 2.0_f64.powi(-24) * largest;
+            for step in 1..=100 {
+                let _ = norm.forward(&Tensor::new(x, &[x.len(), 1]));
+                let expected = mean * (1.0 - (1.0 - m).powi(step));
+                let got = f64::from(norm.running_mean()[0]);
+                assert!(
+                    (got - expected).abs() <= limit,
+                    "FALSIFIED BRS-002: m={momentum}, {x:?}, step {step}: {got} and not {expected}"
+                );
+            }
+        }
+    }
+}
+
+/// FALSIFY-BRS-003: the running variance is `1 + (v - 1)(1 - (1 - m)^K)` for the unbiased variance `v`.
+/// So it leaves 1 for `v != 1`, and it stays there for the batch -1, 0, 1, which has `v = 1`.
+#[test]
+fn falsify_brs_003_running_var_has_the_closed_form() {
+    for momentum in [0.01_f32, 0.1, 0.5, 0.9] {
+        // Not the batch around 1e7: its variance is lost in the rounding of its mean.
+        for x in BATCHES.into_iter().filter(|x| x[0] < 1e6) {
+            let norm = BatchNorm1d::new(1).with_momentum(momentum);
+            let (_, var, _) = batch_stats(x);
+            let m = f64::from(momentum);
+            let limit = (8.0 / m + 16.0) * 2.0_f64.powi(-24) * var.max(1.0);
+            for step in 1..=100 {
+                let _ = norm.forward(&Tensor::new(x, &[x.len(), 1]));
+                let expected = 1.0 + (var - 1.0) * (1.0 - (1.0 - m).powi(step));
+                let got = f64::from(norm.running_var()[0]);
+                assert!(
+                    (got - expected).abs() <= limit,
+                    "FALSIFIED BRS-003: m={momentum}, {x:?}, step {step}: {got} and not {expected}"
+                );
+                assert_eq!(
+                    (got - 1.0).abs() > limit,
+                    var != 1.0,
+                    "FALSIFIED BRS-003: m={momentum}, {x:?}, step {step}: {got}"
+                );
+            }
+        }
+    }
+}
+
+/// FALSIFY-BRS-004: the running variance is never negative, whatever batches follow each other, also
+/// batches with one value, which leave it as it is.
+#[test]
+fn falsify_brs_004_running_var_is_never_negative() {
+    let norm = BatchNorm1d::new(1).with_momentum(1.0);
+    for x in BATCHES
+        .into_iter()
+        .chain([&[7.0_f32][..], &[3.0, 3.0], &[-9.0]])
+    {
+        let before = norm.running_var();
+        let _ = norm.forward(&Tensor::new(x, &[x.len(), 1]));
+        let after = norm.running_var();
+        assert!(after[0] >= 0.0, "FALSIFIED BRS-004: {after:?} after {x:?}");
+        if x.len() == 1 {
+            assert_eq!(
+                before, after,
+                "FALSIFIED BRS-004: one value changed the variance"
+            );
+        }
+    }
+}
+
+/// FALSIFY-BRS-005: eval mode leaves the buffers as they are, bit for bit, and its output at a value does
+/// not depend on the rest of the batch.
+#[test]
+fn falsify_brs_005_eval_uses_and_keeps_the_buffers() {
+    let mut norm = BatchNorm1d::new(1);
+    let _ = norm.forward(&Tensor::new(&[1.0, 2.0, 6.0], &[3, 1]));
+    norm.eval();
+    let buffers = (norm.running_mean(), norm.running_var());
+    let alone = norm.forward(&Tensor::new(&[5.0], &[1, 1])).data()[0];
+    for x in [[5.0, 5.0, 5.0], [5.0, -1e6, 3.0], [5.0, 0.0, 1e20]] {
+        let y = norm.forward(&Tensor::new(&x, &[3, 1]));
+        assert_eq!(
+            y.data()[0].to_bits(),
+            alone.to_bits(),
+            "FALSIFIED BRS-005: {x:?}"
+        );
+        assert_eq!(
+            buffers,
+            (norm.running_mean(), norm.running_var()),
+            "FALSIFIED BRS-005: {x:?}"
+        );
+    }
+    let expected = (5.0 - buffers.0[0]) / (buffers.1[0] + 1e-5).sqrt();
+    assert!(
+        (alone - expected).abs() < 1e-5,
+        "FALSIFIED BRS-005: {alone} and not {expected}"
+    );
+}
+
 /// FALSIFY-BN-006: Boundary batch_size=1 — zero variance yields beta
 ///
 /// With N=1, variance is 0, so output = gamma * 0 + beta = beta (= 0 by default).
@@ -252,5 +372,28 @@ mod bn_proptest_falsify {
                 );
             }
         }
+    }
+}
+
+/// FALSIFY-BN-RUNSTAT-006: a momentum outside [0, 1] is refused; both ends are accepted.
+#[test]
+fn falsify_brs_006_bad_momentum_is_refused() {
+    for bad in [
+        -0.1_f32,
+        -1e-40,
+        1.000_000_1,
+        2.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        let got = std::panic::catch_unwind(|| BatchNorm1d::new(1).with_momentum(bad));
+        assert!(
+            got.is_err(),
+            "FALSIFIED BRS-006: momentum {bad} was accepted"
+        );
+    }
+    for good in [0.0_f32, 0.1, 1.0] {
+        let _ = BatchNorm1d::new(1).with_momentum(good);
     }
 }

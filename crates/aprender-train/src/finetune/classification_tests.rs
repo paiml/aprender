@@ -776,12 +776,12 @@ fn test_compute_class_weights_mismatched_classes() {
 
 #[test]
 fn test_bce_with_logits_loss_inf_input() {
-    // Inf logits should trigger the finite fallback (loss = 100.0)
+    // The loss of infinite logits is not finite, and the caller must see that.
     let logits = Tensor::from_vec(vec![f32::INFINITY, f32::NEG_INFINITY, 0.0], false);
     let targets = [1.0, 0.0, 0.5];
     let loss = bce_with_logits_loss(&logits, &targets, 3);
     let val = loss.data()[0];
-    assert!(val.is_finite(), "F-CLASS-005: loss must be finite even with Inf input");
+    assert!(!val.is_finite(), "F-CLASS-005: Inf logits must not give the finite loss {val}");
 }
 
 #[test]
@@ -790,8 +790,7 @@ fn test_bce_with_logits_loss_nan_input() {
     let targets = [0.0, 0.0, 0.0];
     let loss = bce_with_logits_loss(&logits, &targets, 3);
     let val = loss.data()[0];
-    // NaN in logits should trigger the finite check → clamp to 100.0
-    assert!(val.is_finite(), "F-CLASS-005: loss must be finite even with NaN input");
+    assert!(val.is_nan(), "F-CLASS-005: NaN logits must not give the loss {val}");
 }
 
 #[test]

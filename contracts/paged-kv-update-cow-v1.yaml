@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   kind: pattern
   created: '2026-12-26'
   author: PAIML Engineering
@@ -15,7 +15,7 @@ metadata:
   - 'Kwon et al. (2023) Efficient Memory Management for LLM Serving with PagedAttention, section 4.4 (copy-on-write)'
 
 name: paged-kv-update-cow
-version: 1.0.0
+version: 1.0.1
 
 equations:
   page_counts:
@@ -38,7 +38,7 @@ proof_obligations:
     module: ProvableContracts.Theorems.Serving.SharedPageUpdate
     status: proved
     notes: >-
-      Assumes: the cache is valid before, so ref_count counts the holders, a free page is in no sequence, and no sequence holds a page twice. That the other methods keep this is not proved.
+      Assumes: the cache is valid before, so ref_count counts the holders, a free page is in no sequence, and no sequence holds a page twice. ProvableContracts.Serving.PagePool proves this for every cache that the methods of PagedKvCache give.
 - id: PKU-POST-002
   type: postcondition
   property: 'the count read back is the count set: get_sequence_tokens(s) = min(num, pages * B), and the data of s is unchanged'

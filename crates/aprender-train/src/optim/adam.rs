@@ -1,5 +1,6 @@
 //! Adam optimizer
 
+use super::finite_step::beta_power;
 use super::small_tensor::SmallAdamStep;
 use super::Optimizer;
 use crate::Tensor;
@@ -27,11 +28,21 @@ impl Adam {
         Self::new(lr, 0.9, 0.999, 1e-8)
     }
 
-    /// Initialize moments if needed
-    fn ensure_moments(&mut self, params: &[Tensor]) {
-        if self.m.is_empty() {
-            self.m = params.iter().map(|_| None).collect();
-            self.v = params.iter().map(|_| None).collect();
+    /// One step of every parameter, for `step` and `step_refs`.
+    fn step_all<'a>(&mut self, params: impl ExactSizeIterator<Item = &'a mut Tensor>) {
+        if self.m.len() < params.len() {
+            self.m.resize(params.len(), None);
+            self.v.resize(params.len(), None);
+        }
+        self.t += 1;
+
+        // Bias adjust factors
+        let lr_t = self.lr
+            * ((1.0 - beta_power(self.beta2, self.t)).sqrt()
+                / (1.0 - beta_power(self.beta1, self.t)));
+
+        for (i, param) in params.enumerate() {
+            self.update_param(i, param, lr_t);
         }
     }
 
@@ -77,23 +88,17 @@ impl Adam {
             epsilon: self.epsilon,
             param_factor: 1.0,
         };
-        step.apply(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
+        step.apply_finite(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
     }
 }
 
 impl Optimizer for Adam {
     fn step(&mut self, params: &mut [Tensor]) {
-        self.ensure_moments(params);
-        self.t += 1;
+        self.step_all(params.iter_mut());
+    }
 
-        // Bias adjust factors
-        let lr_t = self.lr
-            * ((1.0 - self.beta2.powi(self.t as i32)).sqrt()
-                / (1.0 - self.beta1.powi(self.t as i32)));
-
-        for (i, param) in params.iter_mut().enumerate() {
-            self.update_param(i, param, lr_t);
-        }
+    fn step_refs(&mut self, params: &mut [&mut Tensor]) {
+        self.step_all(params.iter_mut().map(|p| &mut **p));
     }
 
     fn lr(&self) -> f32 {
@@ -130,3 +135,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "adam_overflow_tests.rs"]
+mod overflow_tests;

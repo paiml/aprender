@@ -208,12 +208,13 @@ pub fn attention_forward(
                     max_score = attn_weights[aw_off + ki];
                 }
             }
-            let mut sum_exp = 0.0f32;
+            let mut sum_exp = 0.0f64;
             for ki in 0..s {
                 attn_weights[aw_off + ki] =
                     if ki > qi { 0.0 } else { (attn_weights[aw_off + ki] - max_score).exp() };
-                sum_exp += attn_weights[aw_off + ki];
+                sum_exp += f64::from(attn_weights[aw_off + ki]);
             }
+            let sum_exp = sum_exp as f32;
             if sum_exp > 0.0 {
                 for ki in 0..s {
                     attn_weights[aw_off + ki] /= sum_exp;

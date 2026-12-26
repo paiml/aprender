@@ -1,5 +1,5 @@
 {
-  "build_identity": "bf5bd0fb2840ee0aee0f5429979f4a090005924d",
+  "build_identity": "7114af00bb8346df3a2dc35f1c80d6af4f449a38",
   "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
@@ -7,10 +7,10 @@
     "driver": "none",
     "oracle": "f64_definition:swiglu:g/(1+exp(-g))*u,|g|<8",
     "row_sha256": "1be4077565f5e7beed1050fd28f233c22c83675fab47a627db262f835a8b12ee",
-    "source_sha256": "be187a56ae2f9bc36ff70551292ac9a93dfa6f9f34476cd7b598a10a3bef0b91",
+    "source_sha256": "c781719fc64c860c1c78c2fe6dc7d3e0bb0b548424e92ae5386483e859ce7956",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "ceb1e13b6565acd3785f903ca797a568b3fac57b293d17f0f18980d1632fc304",
+  "input_set_hash": "a978ba56f63a4d3732da9e60dd5b4bf72c528742c3681e50e1092108a5508333",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -38,7 +38,7 @@
   },
   "source_fn": "swiglu_gate_into",
   "tolerance_rel": 3e-7,
-  "ts": "2026-12-25T04:34:13Z",
+  "ts": "2026-12-26T17:35:37Z",
   "workload": {
     "n": 896,
     "seed": 1161367296,

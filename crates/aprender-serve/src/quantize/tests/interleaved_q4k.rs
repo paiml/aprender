@@ -530,5 +530,116 @@ fn test_pmat856_q4k_scale_min_decode_is_ggml_get_scale_min_k4() {
     }
 }
 
+/// `blocks` random super-blocks and as many activations. A `d` or `dmin` that is given is used
+/// for every block.
+fn qism_random_case(
+    blocks: usize,
+    seed: u64,
+    d: Option<f32>,
+    dmin: Option<f32>,
+) -> (Vec<u8>, Vec<f32>) {
+    let mut state = seed;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut data = Vec::new();
+    for _ in 0..blocks {
+        for given in [d, dmin] {
+            let random = (next() % 4001) as f32 / 1000.0 - 2.0;
+            data.extend(half::f16::from_f32(given.unwrap_or(random)).to_le_bytes());
+        }
+        data.extend((0..140).map(|_| (next() >> 32) as u8));
+    }
+    let act = (0..blocks * 256)
+        .map(|_| (next() % 20_001) as f32 / 1000.0 - 10.0)
+        .collect();
+    (data, act)
+}
+
+/// QISM-BND-005: both loops against the f64 sum over the dequantized weights.
+#[test]
+fn falsify_qism_005_dot_is_within_its_rounding_bound() {
+    for seed in 1..=200 {
+        for blocks in [1, 2, 5] {
+            let (data, act) = qism_random_case(blocks, seed, None, None);
+            let weights = dequantize_q4_k(&data).expect("whole super-blocks");
+            let iq = InterleavedQ4K::from_q4k(&data).expect("whole super-blocks");
+            let (mut want, mut size) = (0.0f64, 0.0f64);
+            for (k, (w, a)) in weights.iter().zip(&act).enumerate() {
+                want += f64::from(*w) * f64::from(*a);
+                let (sb, r) = (k / 256, k % 256);
+                let scales = iq.scales[sb * 12..][..12].try_into().expect("12 bytes");
+                let (scale, min) = extract_scale_min(scales, r / 32);
+                let byte = iq.qs[sb * 128 + r / 64 * 32 + r % 32];
+                let q = if r % 64 < 32 { byte & 15 } else { byte >> 4 };
+                let parts = (iq.d[sb] * scale * f32::from(q)).abs() + (iq.dmin[sb] * min).abs();
+                size += f64::from(parts) * f64::from(a.abs());
+            }
+            let bound = (act.len() + 8) as f64 * 2f64.powi(-23) * size;
+            for got in [iq.dot(&act), iq.dot_scalar(&act)] {
+                let got = f64::from(got.expect("right length"));
+                assert!((got - want).abs() <= bound, "{got} {want} {bound}");
+            }
+        }
+    }
+}
+
+/// QISM-INV-003: without a scale the minimum part remains, as in `dequantize_q4_k`.
+#[test]
+fn falsify_qism_003_zero_scale_leaves_the_minimum_part() {
+    // d = 0, dmin = 1, and minimum 1 in the first four sub-blocks: -1 for 128 weights.
+    let mut data = vec![0xFFu8; 144];
+    data[0..2].copy_from_slice(&0x0000u16.to_le_bytes());
+    data[2..4].copy_from_slice(&0x3C00u16.to_le_bytes());
+    data[4..16].copy_from_slice(&[0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0]);
+    let iq = InterleavedQ4K::from_q4k(&data).expect("one super-block");
+    assert_eq!(iq.dot(&[1.0; 256]).expect("right length"), -128.0);
+    assert_eq!(iq.dot_scalar(&[1.0; 256]).expect("right length"), -128.0);
+
+    for seed in 1..=100 {
+        let (data, act) = qism_random_case(2, seed, Some(0.0), None);
+        let iq = InterleavedQ4K::from_q4k(&data).expect("two super-blocks");
+        let (mut want, mut size) = (0.0f64, 0.0f64);
+        for (sub, act) in act.chunks(32).enumerate() {
+            let scales = iq.scales[sub / 8 * 12..][..12].try_into().expect("12 bytes");
+            let min = f64::from(iq.dmin[sub / 8]) * f64::from(extract_scale_min(scales, sub % 8).1);
+            want -= min * act.iter().map(|&a| f64::from(a)).sum::<f64>();
+            size += min.abs() * act.iter().map(|&a| f64::from(a.abs())).sum::<f64>();
+        }
+        for got in [iq.dot(&act), iq.dot_scalar(&act)] {
+            let got = f64::from(got.expect("right length"));
+            assert!((got - want).abs() <= 520.0 * 2f64.powi(-23) * size, "{got} {want}");
+        }
+
+        let (data, act) = qism_random_case(2, seed, Some(0.0), Some(0.0));
+        let iq = InterleavedQ4K::from_q4k(&data).expect("two super-blocks");
+        assert_eq!(iq.dot(&act).expect("right length"), 0.0);
+        assert_eq!(iq.dot_scalar(&act).expect("right length"), 0.0);
+    }
+}
+
+/// QISM-INV-002: what the encoder packs, the decoder returns, for every 6-bit value.
+#[test]
+fn falsify_qism_002_decode_undoes_the_packing_of_the_encoder() {
+    for a in 0..64u8 {
+        let ls: [u8; 8] = std::array::from_fn(|j| (a + 9 * j as u8) % 64);
+        let lm: [u8; 8] = std::array::from_fn(|j| (63 - a + 13 * j as u8) % 64);
+        // write_kquant_header in crates/aprender-quant/src/quantize.rs
+        let mut packed = [0u8; 12];
+        for i in 0..4 {
+            packed[i] = ls[i] | ((ls[i + 4] & 0x30) << 2);
+            packed[i + 4] = lm[i] | ((lm[i + 4] & 0x30) << 2);
+            packed[i + 8] = (ls[i + 4] & 0x0F) | ((lm[i + 4] & 0x0F) << 4);
+        }
+        for j in 0..8 {
+            let want = (f32::from(ls[j]), f32::from(lm[j]));
+            assert_eq!(extract_scale_min(&packed, j), want, "sub-block {j}");
+        }
+    }
+}
+
 include!("quantize_activations_03.rs");
 include!("q4_1_matmul.rs");

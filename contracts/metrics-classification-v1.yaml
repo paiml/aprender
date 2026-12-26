@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-02-19'
   author: PAIML Engineering
   description: Classification metrics — evaluation measures for discrete predictions
@@ -74,41 +74,110 @@ proof_obligations:
   property: Accuracy bounded
   formal: accuracy ∈ [0, 1] for all y, ŷ
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.ClassificationCounts.accuracy_in_unit
+  lean:
+    theorem: Metrics.ClassificationCounts.accuracy_in_unit
+    module: ProvableContracts.Theorems.Metrics.ClassificationCounts
+    status: proved
+    notes: >-
+      The count is exact and the fraction is a real number. MC-BND-009 covers f32.
 - id: MC-BND-002
   type: bound
-  property: Precision bounded
+  property: Precision bounded as an exact fraction, for all three averages
   formal: precision ∈ [0, 1] for all y, ŷ
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.ClassificationCounts.precision_in_unit
+  lean:
+    theorem: Metrics.ClassificationCounts.precision_in_unit
+    module: ProvableContracts.Theorems.Metrics.ClassificationCounts
+    status: proved
+    notes: >-
+      For Macro, Micro and Weighted, over the reals. f32 rounding can lift a Weighted average above 1;
+      MC-BND-009 bounds by how much.
 - id: MC-BND-003
   type: bound
-  property: Recall bounded
+  property: Recall bounded as an exact fraction, for all three averages
   formal: recall ∈ [0, 1] for all y, ŷ
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.ClassificationCounts.recall_in_unit
+  lean:
+    theorem: Metrics.ClassificationCounts.recall_in_unit
+    module: ProvableContracts.Theorems.Metrics.ClassificationCounts
+    status: proved
+    notes: >-
+      For Macro, Micro and Weighted, over the reals; MC-BND-009 covers f32.
 - id: MC-BND-004
   type: bound
-  property: F1 bounded
+  property: F1 bounded as an exact fraction, for all three averages
   formal: F1 ∈ [0, 1]
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.ClassificationCounts.f1_in_unit
+  lean:
+    theorem: Metrics.ClassificationCounts.f1_in_unit
+    module: ProvableContracts.Theorems.Metrics.ClassificationCounts
+    status: proved
+    notes: >-
+      For Macro, Micro and Weighted, over the reals; MC-BND-009 covers f32.
 - id: MC-INV-005
   type: invariant
-  property: F1 harmonic mean property
+  property: F1 harmonic mean property of the exact fractions, for all three averages
   formal: F1 ≤ max(precision, recall)
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.ClassificationCounts.f1_le_max_precision_recall
+  lean:
+    theorem: Metrics.ClassificationCounts.f1_le_max_precision_recall
+    module: ProvableContracts.Theorems.Metrics.ClassificationCounts
+    status: proved
+    notes: >-
+      For Macro, Micro and Weighted, over the reals. In f32, F1 can be above by one rounding step also
+      when precision and recall are equal; MC-BND-009 covers that.
 - id: MC-INV-006
   type: invariant
   property: Confusion matrix row sums
   formal: Σᵢⱼ CM[i,j] = n
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.ClassificationCounts.confusion_counts_every_sample
+  lean:
+    theorem: Metrics.ClassificationCounts.confusion_counts_every_sample
+    module: ProvableContracts.Theorems.Metrics.ClassificationCounts
+    status: proved
+    notes: >-
+      Whole numbers, so nothing is rounded. Also proved: row i sums to the number of samples of class i.
 - id: MC-EQ-007
   type: equivalence
-  property: Perfect classification identity
+  property: Perfect classification identity of the exact fractions, for all three averages
   formal: accuracy = 1, precision = 1, recall = 1, F1 = 1 when ŷ = y
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.ClassificationCounts.perfect_predictions_score_one
+  lean:
+    theorem: Metrics.ClassificationCounts.perfect_predictions_score_one
+    module: ProvableContracts.Theorems.Metrics.ClassificationCounts
+    status: proved
+    notes: >-
+      For Macro, Micro and Weighted, over the reals, with at least one sample, which the code asserts.
+      MC-BND-009 covers f32.
 - id: MC-INV-008
   type: invariant
   property: Micro-average identity
   formal: micro_precision = micro_recall = accuracy
   applies_to: all
+  lean_theorem: ProvableContracts.Metrics.ClassificationCounts.micro_precision_recall_accuracy
+  lean:
+    theorem: Metrics.ClassificationCounts.micro_precision_recall_accuracy
+    module: ProvableContracts.Theorems.Metrics.ClassificationCounts
+    status: proved
+    notes: >-
+      The proof shows that the code divides the same two counts in all three, so f32 changes nothing.
+- id: MC-BND-009
+  type: bound
+  property: "f32 results are within (C + 6) * 2^-24 of the exact fractions for C classes and at most 2^24 samples; accuracy and the Macro and Micro averages also stay in [0, 1]"
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about the rounding of f32, which the Lean model over the reals does not have.
+    test: crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_cm_009_f32_metrics_are_close_to_the_exact_fractions
 falsification_tests:
 - id: FALSIFY-CM-001
   rule: Accuracy bounded
@@ -117,13 +186,13 @@ falsification_tests:
   if_fails: Division by zero or count error
 - id: FALSIFY-CM-002
   rule: Precision bounded
-  prediction: precision ∈ [0, 1] for all averaging modes
+  prediction: precision ∈ [0, 1] for all averaging modes, in f32 up to the margin of FALSIFY-CM-009
   test: proptest testing Macro, Micro, Weighted modes
   if_fails: TP/FP counting error or division error
 - id: FALSIFY-CM-003
   rule: F1 harmonic mean
-  prediction: F1 ≤ max(precision, recall) for all inputs
-  test: proptest comparing F1 with precision and recall
+  prediction: F1 ≤ max(precision, recall) as exact fractions, and in f32 up to the margin of FALSIFY-CM-009 on each side
+  test: proptest comparing F1 with precision and recall, margin 1e-6
   if_fails: Harmonic mean formula incorrect
 - id: FALSIFY-CM-004
   rule: Confusion matrix conservation
@@ -132,7 +201,7 @@ falsification_tests:
   if_fails: Sample missed or double-counted
 - id: FALSIFY-CM-005
   rule: Perfect classification
-  prediction: accuracy = precision = recall = F1 = 1 when ŷ = y
+  prediction: accuracy = precision = recall = F1 = 1 when ŷ = y, in f32 up to the margin of FALSIFY-CM-009
   test: proptest with identical prediction and truth vectors
   if_fails: Edge case in perfect prediction handling
 - id: FALSIFY-CM-006
@@ -142,14 +211,19 @@ falsification_tests:
   if_fails: Micro-averaging aggregation error
 - id: FALSIFY-CM-007
   rule: Recall bounded
-  prediction: recall ∈ [0, 1] for all averaging modes
+  prediction: recall ∈ [0, 1] for all averaging modes, in f32 up to the margin of FALSIFY-CM-009
   test: proptest testing Macro, Micro, Weighted modes with random class vectors, C=2..10, n=4..128
   if_fails: TP/FN counting error or division error
 - id: FALSIFY-CM-008
   rule: F1 bounded
-  prediction: F1 ∈ [0, 1] for arbitrary precision and recall inputs
+  prediction: F1 ∈ [0, 1] for arbitrary precision and recall inputs, in f32 up to the margin of FALSIFY-CM-009
   test: proptest with random class vectors verifying F1 stays in [0, 1] across all averaging modes
   if_fails: Harmonic mean overflow or division by zero in F1 computation
+- id: FALSIFY-CM-009
+  rule: f32 is close to the exact fractions
+  prediction: over 3000 seeded inputs with 2 to 12 classes, every metric and average is within (C + 6) * 2^-24 of the value worked out in f64, and only Weighted averages leave [0, 1]
+  test: cargo test -p aprender-core --lib falsify_cm_009_f32_metrics_are_close_to_the_exact_fractions
+  if_fails: A formula differs from the definition, or a sum loses more than its rounding
 kani_harnesses:
 - id: KANI-CM-001
   obligation: '1'
@@ -219,5 +293,5 @@ qa_gate:
   - confusion_matrix_conservation
   - perfect_classification
   - micro_average_identity
-  pass_criteria: All 8 falsification tests pass
+  pass_criteria: All 9 falsification tests pass
   falsification: Swap TP and FP in precision formula

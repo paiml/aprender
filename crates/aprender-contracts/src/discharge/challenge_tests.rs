@@ -1,7 +1,7 @@
 use super::*;
 
 fn st(src: &str, line: usize, kw: &str) -> Option<(String, String)> {
-    statement(&lex::blank(src), line, kw)
+    statement(&Source::read(src), line, kw)
 }
 
 #[test]
@@ -529,4 +529,53 @@ fn brackets_names_and_a_block_without_a_let_read_as_before() {
         |s| Some(s.to_string()),
     );
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A literal is part of the statement: it is written as it stands, spaces, `:=` and all.
+#[test]
+fn falsify_pv_challenge_keeps_the_literals_of_a_statement() {
+    let wrong = misread(
+        &[
+            r#": f "llama" = g "a  b" 'c'"#,
+            r#": "x := by -- no /- comment" ≠ "\" y""#,
+            r#": (∀ s, s ∈ m → s ≠ "é") ∧ (("Q", "q") ∈ m)"#,
+        ],
+        |s| Some(s.to_string()),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Comments and literals with chars of several bytes stand before it.
+    let src = "/- ∀ é -/ def s := \"∑\"\ntheorem foo -- ∑\n  : s = \"∑\" := rfl\n";
+    assert_eq!(
+        st(src, 2, "theorem").map(|s| s.1),
+        Some(": s = \"∑\"".to_string())
+    );
+}
+
+/// A `let` inside brackets that only its line break closes keeps the break.
+#[test]
+fn falsify_pv_challenge_keeps_the_lines_of_a_let_in_brackets() {
+    let src = "theorem foo : p ∧\n    (let a := 1\n     let b := 2\n     a < b) := by\n  decide\n";
+    assert_eq!(
+        st(src, 1, "theorem").map(|s| s.1),
+        Some(format!(
+            "\n{}: p ∧\n    (let a := 1\n     let b := 2\n     a < b)",
+            " ".repeat(12)
+        ))
+    );
+}
+
+/// `include` puts a hypothesis into a statement that does not name it, `omit` takes an instance out: without them the
+/// challenge pins another statement.
+#[test]
+fn falsify_pv_challenge_keeps_what_include_and_omit_change() {
+    let src = "variable {f : Nat → Nat} (h : f 0 = 0)\ninclude h\nomit [Nonempty Nat]\ntheorem t : True := trivial\n";
+    let scope = bounded(|| preamble(src, 4));
+    assert_eq!(
+        scope.top,
+        vec![
+            "variable {f : Nat → Nat} (h : f 0 = 0)",
+            "include h",
+            "omit [Nonempty Nat]"
+        ]
+    );
 }

@@ -43,10 +43,7 @@ impl GGUFTransformer {
         // Load token embedding
         let token_embedding = model.get_tensor_f32("token_embd.weight", file_data)?;
         // GH-278: Position embedding — standard GGUF name + aprender export fallback
-        let position_embedding = model
-            .get_tensor_f32("token_pos_embd.weight", file_data)
-            .or_else(|_| model.get_tensor_f32("model.position_embedding.weight", file_data))
-            .ok();
+        let position_embedding = super::position_table::from_gguf(model, file_data, &config)?;
 
         // Load layers
         let mut layers = Vec::with_capacity(config.num_layers);

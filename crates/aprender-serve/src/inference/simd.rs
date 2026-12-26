@@ -214,11 +214,12 @@ pub fn simd_softmax(data: &mut [f32]) {
     let max_val = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
 
     // Compute exp(x - max) and sum
-    let mut sum = 0.0;
+    let mut sum = 0.0f64;
     for x in data.iter_mut() {
         *x = (*x - max_val).exp();
-        sum += *x;
+        sum += f64::from(*x);
     }
+    let sum = sum as f32;
 
     // Normalize
     if sum > 0.0 {

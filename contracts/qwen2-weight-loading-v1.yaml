@@ -208,10 +208,7 @@ falsification_tests:
 - id: FALSIFY-WGT-006
   rule: F-WGT-008 (GQA ratio)
   prediction: KV heads divide attention heads evenly
-  test: "#[test]\nfn falsify_wgt_006_gqa_ratio() {\n    let config = TransformerConfig::qwen2_0_5b();\n\
-    \    assert_eq!(config.num_attention_heads % config.num_kv_heads, 0,\n       \
-    \        \"GQA ratio not integer\");\n    assert_eq!(config.num_attention_heads\
-    \ / config.num_kv_heads, 7);\n}\n"
+  test: cargo test -p aprender-train --lib falsify_wgt_009_qwen2_projection_sizes
   if_fails: Config constants wrong for Qwen2.5-Coder-0.5B
 - id: FALSIFY-WGT-007
   rule: F-WGT-009 (KV smaller than Q)
@@ -223,6 +220,16 @@ falsification_tests:
     \ k_rows, q_rows);\n    assert_eq!(k_rows, 128);\n    assert_eq!(q_rows, 896);\n\
     }\n"
   if_fails: GQA not correctly implemented — K/V should be compressed
+- id: FALSIFY-WGT-008
+  rule: QWL-INV-003 and QWL-INV-004 (FFN weight shapes)
+  prediction: gate and up are read as 4864 rows of 896 values, down as 896 rows of 4864
+  test: cargo test -p aprender-train --lib falsify_wgt_008_qwen2_ffn_weights_are_rows_of_inputs
+  if_fails: The forward pass reads an FFN weight transposed; the size check of the loader cannot see it
+- id: FALSIFY-WGT-009
+  rule: QWL-INV-001 and QWL-INV-002 (Q projection square, GQA ratio 7)
+  prediction: q_dim equals hidden_size (896), the K and V weights have 128 rows, 14 / 2 = 7
+  test: cargo test -p aprender-train --lib falsify_wgt_009_qwen2_projection_sizes
+  if_fails: Config constants or head_dim / q_dim wrong for Qwen2.5-Coder-0.5B
 equations:
   q_projection:
     formula: '[n_h * d_k, hidden] = [14*64, 896] = [896, 896]'
@@ -307,7 +314,7 @@ qa_gate:
   - layer_count
   - gqa_ratio
   - kv_compression
-  pass_criteria: All 7 falsification tests pass
+  pass_criteria: All 9 falsification tests pass
   falsification: Swap Q and K tensor names in mapping to break shape validation
 proof_obligations:
 - id: QWL-INV-001
@@ -316,21 +323,70 @@ proof_obligations:
   formal: Q projection is square for this config
   tolerance: 1e-6
   applies_to: all
+  lean_theorem: ProvableContracts.Training.Qwen2WeightShapes.qwen2_q_projection_square
+  lean:
+    theorem: Training.Qwen2WeightShapes.qwen2_q_projection_square
+    module: ProvableContracts.Theorems.Training.Qwen2WeightShapes
+    status: proved
+    depends_on:
+    - Training.Qwen2WeightShapes.q_square_iff
+    mathlib_imports:
+    - Mathlib.Algebra.Group.Nat.Defs
+    - Mathlib.Tactic.Ring
+    notes: >-
+      Rows heads * head_dim, columns hidden, as TransformerConfig::q_dim computes them. Without a
+      head_dim override the Q weight is square exactly if the heads divide the hidden size. The
+      sizes are those of TransformerConfig::qwen2_0_5b, compared with the code by
+      falsify_wgt_009_qwen2_projection_sizes.
 - id: QWL-INV-002
   type: invariant
   property: 'GQA ratio: n_h / n_kv = 7'
   formal: 'GQA ratio: n_h / n_kv = 7'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.Qwen2WeightShapes.qwen2_gqa_ratio_seven
+  lean:
+    theorem: Training.Qwen2WeightShapes.qwen2_gqa_ratio_seven
+    module: ProvableContracts.Theorems.Training.Qwen2WeightShapes
+    status: proved
+    mathlib_imports:
+    - Mathlib.Algebra.Group.Nat.Defs
+    - Mathlib.Tactic.Ring
+    notes: >-
+      14 / 2 = 7 with remainder 0, and the K and V weights have 128 rows, a seventh of the Q weight.
+      Compared with the code by falsify_wgt_009_qwen2_projection_sizes.
 - id: QWL-INV-003
   type: invariant
   property: 'gate_proj and up_proj: [4864, 896]'
   formal: 'gate_proj and up_proj: [4864, 896]'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.Qwen2WeightShapes.qwen2_gate_up_shape
+  lean:
+    theorem: Training.Qwen2WeightShapes.qwen2_gate_up_shape
+    module: ProvableContracts.Theorems.Training.Qwen2WeightShapes
+    status: proved
+    mathlib_imports:
+    - Mathlib.Algebra.Group.Nat.Defs
+    - Mathlib.Tactic.Ring
+    notes: >-
+      The shape is the one in which matmul_nt reads the flat weight, rows of inputs, in
+      FeedForward::forward; falsify_wgt_008_qwen2_ffn_weights_are_rows_of_inputs checks that on the
+      real sizes. The loader compares the number of values only, so it cannot tell a gate weight
+      from a down weight (loader_blind_to_transpose).
 - id: QWL-INV-004
   type: invariant
   property: 'down_proj: [896, 4864]'
   formal: 'down_proj: [896, 4864]'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.Qwen2WeightShapes.qwen2_down_shape
+  lean:
+    theorem: Training.Qwen2WeightShapes.qwen2_down_shape
+    module: ProvableContracts.Theorems.Training.Qwen2WeightShapes
+    status: proved
+    mathlib_imports:
+    - Mathlib.Algebra.Group.Nat.Defs
+    - Mathlib.Tactic.Ring
+    notes: >-
+      As for gate_proj and up_proj, with inputs and outputs exchanged.
 kani_harnesses:
 - id: KANI-WGT-001
   obligation: Q projection is square for this config

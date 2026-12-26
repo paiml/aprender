@@ -3907,3 +3907,48 @@ fn check_counts_partitions_every_preflight_check() {
     );
     assert!(!p.pre_flight.is_empty(), "the fixture must actually run checks");
 }
+
+// ── Trials whose loss is not finite ─────────────────────────────────
+
+fn train_result(losses: &[(f32, f32)], stopped_early: bool) -> crate::finetune::TrainResult {
+    use crate::finetune::classify_trainer::EpochMetrics;
+    let metric = |(epoch, &(train_loss, val_loss)): (usize, &(f32, f32))| EpochMetrics {
+        epoch,
+        train_loss,
+        train_accuracy: 0.5,
+        val_loss,
+        val_accuracy: 0.5,
+        learning_rate: 1e-3,
+        epoch_time_ms: 1,
+        samples_per_sec: 1.0,
+    };
+    let mut best = (0, f32::INFINITY);
+    for (i, l) in losses.iter().enumerate() {
+        if l.1 < best.1 {
+            best = (i, l.1);
+        }
+    }
+    crate::finetune::TrainResult {
+        epoch_metrics: losses.iter().enumerate().map(metric).collect(),
+        best_epoch: best.0,
+        best_val_loss: best.1,
+        stopped_early,
+        total_time_ms: 1,
+    }
+}
+
+/// A run that diverged is a failed trial, also when an earlier epoch had the lowest loss of all.
+#[test]
+fn a_diverged_trial_is_failed_and_scores_infinity() {
+    let n = f32::NAN;
+    for losses in [&[(n, n)][..], &[(1.0, 0.1), (1.0, n)], &[(1.0, 0.1), (f32::INFINITY, 0.05)]] {
+        for pruned in [false, true] {
+            let result = train_result(losses, true);
+            let s = summarize_trial(3, &result, pruned, 1, Default::default());
+            assert_eq!(s.status, "failed", "{losses:?}");
+            assert_eq!(s.search_score(), f64::INFINITY, "{losses:?}");
+        }
+    }
+    let s = summarize_trial(3, &train_result(&[(1.0, 0.5)], true), false, 1, Default::default());
+    assert_eq!((s.status.as_str(), s.search_score()), ("stopped_early", 0.5));
+}

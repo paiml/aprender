@@ -100,6 +100,63 @@ mod tests {
         assert_eq!(tpe.n_trials(), 0);
     }
 
+    /// A trial whose loss is NaN or infinite is never the best and never a good example; it
+    /// stays among the bad ones, so the search keeps away from its configuration.
+    #[test]
+    fn non_finite_scores_are_only_ever_bad_examples() {
+        let mut space = HyperparameterSpace::new();
+        space.add("lr", ParameterDomain::Continuous { low: 0.0, high: 1.0, log_scale: false });
+        let mut tpe = TPEOptimizer::new(space).with_startup(1).with_gamma(0.5);
+        for i in 0..40usize {
+            let score = match i % 4 {
+                0 => f64::NAN,
+                1 => f64::INFINITY,
+                2 => f64::NEG_INFINITY,
+                _ => 100.0 - i as f64,
+            };
+            let trial = tpe.suggest().expect("suggest");
+            tpe.record(trial, score, 1);
+        }
+        let best = tpe.best_trial().expect("ten trials are finite");
+        assert_eq!((best.id, best.score), (39, 61.0));
+        assert_eq!(tpe.n_trials(), 10, "only finite trials end the random start");
+        let (good, bad) = tpe.split_good_bad();
+        let good: Vec<usize> = good.iter().map(|t| t.id).collect();
+        assert_eq!(good, [39, 35, 31, 27, 23]);
+        assert_eq!(bad.len(), 35);
+        assert!(bad.iter().all(|t| !t.score.is_nan()));
+        tpe.suggest().expect("the search goes on");
+    }
+
+    /// When every trial diverged there is no best one, and the search stays random.
+    #[test]
+    fn only_non_finite_scores_give_no_best_trial() {
+        let mut space = HyperparameterSpace::new();
+        space.add("lr", ParameterDomain::Continuous { low: 0.0, high: 1.0, log_scale: false });
+        let mut tpe = TPEOptimizer::new(space).with_startup(2);
+        for _ in 0..5 {
+            let trial = tpe.suggest().expect("suggest");
+            tpe.record(trial, f64::NAN, 1);
+        }
+        assert!(tpe.best_trial().is_none());
+        assert_eq!(tpe.n_trials(), 0);
+    }
+
+    /// One finite trial among failed ones is the good example.
+    #[test]
+    fn a_single_finite_trial_is_the_good_example() {
+        let mut space = HyperparameterSpace::new();
+        space.add("lr", ParameterDomain::Continuous { low: 0.0, high: 1.0, log_scale: false });
+        let mut tpe = TPEOptimizer::new(space).with_startup(1);
+        for score in [f64::NAN, 2.0, f64::NAN] {
+            let trial = tpe.suggest().expect("suggest");
+            tpe.record(trial, score, 1);
+        }
+        let (good, bad) = tpe.split_good_bad();
+        assert_eq!(good.iter().map(|t| t.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(bad.len(), 2);
+    }
+
     #[test]
     fn test_tpe_tpe_sampling_with_trials() {
         let mut space = HyperparameterSpace::new();

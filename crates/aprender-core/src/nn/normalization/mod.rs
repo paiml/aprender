@@ -271,8 +271,17 @@ impl BatchNorm1d {
     }
 
     /// Set momentum for running statistics update.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `momentum` is not in `[0, 1]`, which includes NaN: outside it the running variance can
+    /// become negative.
     #[must_use]
     pub fn with_momentum(mut self, momentum: f32) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&momentum),
+            "momentum must be in [0, 1], got {momentum}"
+        );
         self.momentum = momentum;
         self
     }

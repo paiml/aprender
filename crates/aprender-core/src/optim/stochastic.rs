@@ -308,6 +308,10 @@ pub struct Adam {
 mod parameter;
 
 #[cfg(test)]
+#[path = "adam_overflow_tests.rs"]
+mod adam_overflow_tests;
+
+#[cfg(test)]
 #[path = "sgd_tests.rs"]
 mod sgd_tests;
 

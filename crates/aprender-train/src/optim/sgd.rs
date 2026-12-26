@@ -17,10 +17,13 @@ impl SGD {
         Self { lr, momentum, velocities: Vec::new() }
     }
 
-    /// Initialize velocities if needed
-    fn ensure_velocities(&mut self, params: &[Tensor]) {
-        if self.velocities.is_empty() {
-            self.velocities = params.iter().map(|_| None).collect();
+    /// One step of every parameter, for `step` and `step_refs`.
+    fn step_all<'a>(&mut self, params: impl ExactSizeIterator<Item = &'a mut Tensor>) {
+        if self.velocities.len() < params.len() {
+            self.velocities.resize(params.len(), None);
+        }
+        for (i, param) in params.enumerate() {
+            self.update_param(i, param);
         }
     }
 
@@ -111,11 +114,11 @@ fn sub_scaled(param: &mut Array1<f32>, x: &Array1<f32>, lr: f32) {
 
 impl Optimizer for SGD {
     fn step(&mut self, params: &mut [Tensor]) {
-        self.ensure_velocities(params);
+        self.step_all(params.iter_mut());
+    }
 
-        for (i, param) in params.iter_mut().enumerate() {
-            self.update_param(i, param);
-        }
+    fn step_refs(&mut self, params: &mut [&mut Tensor]) {
+        self.step_all(params.iter_mut().map(|p| &mut **p));
     }
 
     fn lr(&self) -> f32 {

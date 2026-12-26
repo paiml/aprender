@@ -214,8 +214,8 @@ pub fn adamw_step_cuda(
     let config = LaunchConfig { grid: (n.div_ceil(256), 1, 1), block: (256, 1, 1), shared_mem: 0 };
 
     // Pre-compute bias adjust factors
-    let bias_adjust1 = 1.0 / (1.0 - beta1.powi(step as i32));
-    let bias_adjust2 = 1.0 / (1.0 - beta2.powi(step as i32));
+    let bias_adjust1 = 1.0 / (1.0 - crate::optim::finite_step::beta_power(beta1, u64::from(step)));
+    let bias_adjust2 = 1.0 / (1.0 - crate::optim::finite_step::beta_power(beta2, u64::from(step)));
 
     let params_ptr = params.as_ptr();
     let grads_ptr = grads.as_ptr();
@@ -283,8 +283,8 @@ pub fn adam_step_cuda(
     let config = LaunchConfig { grid: (n.div_ceil(256), 1, 1), block: (256, 1, 1), shared_mem: 0 };
 
     // Pre-compute bias adjust factors
-    let bias_adjust1 = 1.0 / (1.0 - beta1.powi(step as i32));
-    let bias_adjust2 = 1.0 / (1.0 - beta2.powi(step as i32));
+    let bias_adjust1 = 1.0 / (1.0 - crate::optim::finite_step::beta_power(beta1, u64::from(step)));
+    let bias_adjust2 = 1.0 / (1.0 - crate::optim::finite_step::beta_power(beta2, u64::from(step)));
 
     let params_ptr = params.as_ptr();
     let grads_ptr = grads.as_ptr();

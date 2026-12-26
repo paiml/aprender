@@ -450,27 +450,44 @@ fn parse_multi_label_line(
 /// Total: `L = mean(L_i)`
 ///
 /// # Contract (F-CLASS-005)
-/// Output is finite (no NaN/Inf).
+/// Finite for finite logits and targets in [0, 1]. A NaN or infinite logit gives a loss that is not
+/// finite, so that the caller can see it.
 pub fn bce_with_logits_loss(logits: &Tensor, targets: &[f32], num_classes: usize) -> Tensor {
     let data = logits.data();
     let slice = data.as_slice().expect("contiguous logits");
     assert_eq!(slice.len(), num_classes, "F-CLASS-001: logit shape mismatch");
     assert_eq!(targets.len(), num_classes, "F-CLASS-001: target shape mismatch");
 
-    let total_loss: f32 = slice
-        .iter()
-        .zip(targets.iter())
-        .map(|(&x, &t)| {
-            let relu = x.max(0.0);
-            relu - x * t + (1.0 + (-x.abs()).exp()).ln()
-        })
-        .sum::<f32>()
-        / num_classes as f32;
-
-    // F-CLASS-005: finite check
-    let total_loss = if total_loss.is_finite() { total_loss } else { 100.0 };
+    let total_loss = bce_with_logits_mean(slice, targets);
 
     Tensor::from_vec(vec![total_loss], logits.requires_grad())
+}
+
+/// Mean of `max(x, 0) - x * t + log(1 + exp(-|x|))`, summed in f64 so that large logits do not overflow.
+pub(crate) fn bce_with_logits_mean(logits: &[f32], targets: &[f32]) -> f32 {
+    let total: f64 = logits
+        .iter()
+        .zip(targets)
+        .map(|(&x, &t)| f64::from(x.max(0.0) - x * t + (1.0 + (-x.abs()).exp()).ln()))
+        .sum();
+    (total / logits.len() as f64) as f32
+}
+
+/// Cross-entropy `-weight * ln(p[label])` of one sample, and the softmax probabilities `p`.
+///
+/// # Contract (F-CLASS-005)
+/// For finite logits the probability counts as at least 1e-10, so the loss is in `[0, weight * ln(1e10)]`.
+/// If a logit is NaN or infinite the loss is not raised to that floor: it is the true value, which is not
+/// finite unless a class other than `label` has the logit `-inf`.
+pub(crate) fn weighted_cross_entropy(logits: &[f32], label: usize, weight: f32) -> (f32, Vec<f32>) {
+    let max_val = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let exp_vals: Vec<f32> = logits.iter().map(|&v| (v - max_val).exp()).collect();
+    let sum_exp: f32 = exp_vals.iter().sum();
+    let probs: Vec<f32> = exp_vals.iter().map(|&e| e / sum_exp).collect();
+
+    let p = probs[label];
+    let p = if p < 1e-10 && logits[label].is_finite() { 1e-10 } else { p };
+    (-weight * p.ln(), probs)
 }
 
 /// Class weight computation strategy for imbalanced datasets.
@@ -573,7 +590,9 @@ pub fn compute_class_weights(
 /// Scalar loss value (as single-element Tensor)
 ///
 /// # Contract (F-CLASS-005)
-/// Output is finite (no NaN/Inf).
+/// Finite for finite logits, as long as the largest one minus `logits[target]` fits into f32: the loss is at
+/// least that gap, and `|logit| <= f32::MAX / 2` is enough. A loss that is NaN or infinite is returned as it
+/// is, so that the caller can see it.
 pub fn cross_entropy_loss(logits: &Tensor, target: usize, num_classes: usize) -> Tensor {
     let data = logits.data();
     let slice = data.as_slice().expect("contiguous logits");
@@ -584,9 +603,6 @@ pub fn cross_entropy_loss(logits: &Tensor, target: usize, num_classes: usize) ->
     let max_val = slice.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let log_sum_exp: f32 = slice.iter().map(|&v| (v - max_val).exp()).sum::<f32>().ln() + max_val;
     let loss = -(slice[target] - log_sum_exp);
-
-    // F-CLASS-005: finite check
-    let loss = if loss.is_finite() { loss } else { 100.0 };
 
     Tensor::from_vec(vec![loss], logits.requires_grad())
 }

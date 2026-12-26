@@ -2,6 +2,7 @@
 //!
 //! This module provides token embedding layers for transformer models.
 
+use crate::error::{Error, Result};
 use crate::Tensor;
 use std::collections::HashMap;
 
@@ -106,7 +107,7 @@ impl Embedding {
 ///
 /// # Contract (ENC-003)
 /// - Output shape: seq_len × hidden_size (same as token embedding)
-/// - Positions beyond max_position_embeddings are clamped to max-1
+/// - A sequence longer than max_position_embeddings is an error
 /// - Output is added element-wise to token embeddings
 pub struct LearnedPositionEmbedding {
     /// Position embedding weight (max_positions × hidden_size)
@@ -156,24 +157,21 @@ impl LearnedPositionEmbedding {
     /// Forward pass: return position embeddings for positions 0..seq_len
     ///
     /// Output is (seq_len × hidden_size, flattened) — add element-wise to token embeddings.
-    pub fn forward(&self, seq_len: usize) -> Tensor {
-        let clamped_len = seq_len.min(self.max_positions);
-        let weight_slice = &self.weight.data().as_slice().expect("position weight contiguous")
-            [..clamped_len * self.hidden_size];
-        // For positions beyond max, repeat the last position embedding
-        if seq_len <= self.max_positions {
-            Tensor::from_vec(weight_slice.to_vec(), true)
-        } else {
-            let mut output = weight_slice.to_vec();
-            let last_start = (self.max_positions - 1) * self.hidden_size;
-            let last_end = last_start + self.hidden_size;
-            let last_pos = &self.weight.data().as_slice().expect("position weight contiguous")
-                [last_start..last_end];
-            for _ in self.max_positions..seq_len {
-                output.extend_from_slice(last_pos);
-            }
-            Tensor::from_vec(output, true)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `seq_len` exceeds `max_positions`: the table has no row for the rest.
+    pub fn forward(&self, seq_len: usize) -> Result<Tensor> {
+        if seq_len > self.max_positions {
+            return Err(Error::InvalidParameter(format!(
+                "sequence of {seq_len} tokens, but the model has embeddings for {} positions only",
+                self.max_positions
+            )));
         }
+        let weight = self.weight.data();
+        let rows =
+            &weight.as_slice().expect("position weight contiguous")[..seq_len * self.hidden_size];
+        Ok(Tensor::from_vec(rows.to_vec(), true))
     }
 
     /// Get maximum positions
@@ -261,7 +259,7 @@ mod tests {
         let pos_embed = LearnedPositionEmbedding::new(514, 768);
         assert_eq!(pos_embed.max_positions(), 514);
         assert_eq!(pos_embed.hidden_size(), 768);
-        let output = pos_embed.forward(10);
+        let output = pos_embed.forward(10).expect("within the table");
         assert_eq!(output.len(), 10 * 768);
     }
 
@@ -272,27 +270,21 @@ mod tests {
         let _seed_guard = crate::transformer::init::lock_init_seed(42);
         let pe1 = LearnedPositionEmbedding::new(128, 32);
         let pe2 = LearnedPositionEmbedding::new(128, 32);
-        let o1 = pe1.forward(10);
-        let o2 = pe2.forward(10);
+        let o1 = pe1.forward(10).expect("within the table");
+        let o2 = pe2.forward(10).expect("within the table");
         assert_eq!(
             o1.data().as_slice().expect("contiguous"),
             o2.data().as_slice().expect("contiguous"),
         );
     }
 
+    /// FALSIFY-POS-001: the table has 4 rows, so 4 tokens pass and 5 do not.
     #[test]
-    fn enc_003_learned_position_embedding_clamp_beyond_max() {
+    fn falsify_pos_001_a_sequence_past_the_table_is_an_error() {
         let pe = LearnedPositionEmbedding::new(4, 8);
-        let output = pe.forward(6); // 6 > max_positions=4
-        assert_eq!(output.len(), 6 * 8);
-        // Positions 4 and 5 should equal position 3 (clamped)
-        let data = output.data();
-        let slice = data.as_slice().expect("contiguous");
-        let pos3 = &slice[3 * 8..4 * 8];
-        let pos4 = &slice[4 * 8..5 * 8];
-        let pos5 = &slice[5 * 8..6 * 8];
-        assert_eq!(pos3, pos4);
-        assert_eq!(pos3, pos5);
+        assert_eq!(pe.forward(4).expect("all rows").len(), 4 * 8);
+        let error = pe.forward(5).expect_err("no fifth row").to_string();
+        assert!(error.contains("5 tokens") && error.contains("4 positions"), "{error}");
     }
 
     #[test]

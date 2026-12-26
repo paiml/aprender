@@ -60,6 +60,7 @@ mod model;
 mod owned;
 #[cfg(feature = "cuda")]
 pub mod parity;
+pub(crate) mod position_table;
 mod quantized;
 pub mod qwen35_load;
 pub mod qwen35moe_load;

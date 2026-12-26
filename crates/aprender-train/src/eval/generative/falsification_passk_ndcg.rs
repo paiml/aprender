@@ -224,3 +224,21 @@ proptest! {
         );
     }
 }
+
+/// FALSIFY-RANK-008 (contracts/metrics-ranking-v1.yaml): relevance that is negative or not finite is refused,
+/// also past position k and for k = 0.
+#[test]
+fn falsify_rank_008_bad_relevance_is_refused() {
+    for bad in [-1.0, -1e-300, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for place in 0..3 {
+            for k in [0, 1, 3] {
+                let mut scores = vec![2.0, 1.0, 0.0];
+                scores[place] = bad;
+                let got = std::panic::catch_unwind(|| ndcg_at_k(&scores, k));
+                assert!(got.is_err(), "FALSIFIED RANK-008: {bad} at {place}, k {k}: {got:?}");
+            }
+        }
+    }
+    assert_eq!(ndcg_at_k(&[0.0, -0.0], 2), 0.0);
+    assert_eq!(ndcg_at_k(&[], 2), 0.0);
+}

@@ -1,5 +1,5 @@
 {
-  "build_identity": "0aa68b796359d787a29be9826d8b968f5520b1d9",
+  "build_identity": "7114af00bb8346df3a2dc35f1c80d6af4f449a38",
   "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
@@ -7,10 +7,10 @@
     "driver": "none",
     "oracle": "f64_definition:argmax:[max(x),min{i:x_i=max(x)}]",
     "row_sha256": "ed05f3a8cd0f705e7102687d3dd5e484109e772c48aa945c0d7b9c4d3bc5ee34",
-    "source_sha256": "8606b7fe9adb664f0e574336872716f1e335f1f35d617106ac11afd158eced04",
+    "source_sha256": "ed66e2d53e4df50b5c73a138af6a52e944e8254b67a889e27fdbeee76da9e607",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "b1b6b2d3933e176b6b319386791652b362bf6fdcb9090bc530f9f3569683ca2b",
+  "input_set_hash": "e8ed8b7db106a01c7c74568048460bd1a6014b2adae2e78b984d183510f4250a",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -38,7 +38,7 @@
   },
   "source_fn": "argmax",
   "tolerance_rel": 2.9999999999999997e-308,
-  "ts": "2026-12-25T18:30:28Z",
+  "ts": "2026-12-26T17:35:36Z",
   "workload": {
     "n": 896,
     "seed": 1161367296,

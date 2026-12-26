@@ -200,6 +200,10 @@ pub fn kd_logit_gradient(
 /// Returned for logging / telemetry only — the gradient that goes back
 /// through the model is `kd_logit_gradient`, not the symbolic derivative
 /// of this scalar.
+///
+/// # Panics
+///
+/// Panics if the logit lengths differ.
 pub fn kd_loss(
     student_logits: &[f32],
     teacher_logits: &[f32],
@@ -207,6 +211,11 @@ pub fn kd_loss(
     temperature: f32,
     alpha: f32,
 ) -> f32 {
+    assert_eq!(
+        student_logits.len(),
+        teacher_logits.len(),
+        "kd_loss: student and teacher logits must have the same vocab size"
+    );
     let ce = ce_loss(&softmax(student_logits), label);
 
     if alpha >= 1.0 {
@@ -763,5 +772,227 @@ mod tests {
             kd_step_per_position(&mut teacher, &inputs, &labels, 4.0, 0.5, student)
                 .expect("ragged step must not panic");
         assert_eq!(grads[0].len(), 2, "min(4 teacher, 3 student, 2 labels) = 2");
+    }
+
+    // ===== contract kd-loss-forward-kl-v1 =====
+
+    /// `T² · KL(teacher ‖ student)` worked out in f64 without a floor.
+    fn exact_soft_loss(s: &[f32], t: &[f32], temperature: f64) -> f64 {
+        let log_softmax = |z: &[f32]| -> Vec<f64> {
+            let z: Vec<f64> = z.iter().map(|&v| f64::from(v) / temperature).collect();
+            let m = z.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let total = z.iter().map(|v| (v - m).exp()).sum::<f64>().ln();
+            z.iter().map(|v| v - m - total).collect()
+        };
+        let (ls, lt) = (log_softmax(s), log_softmax(t));
+        let kl: f64 = lt
+            .iter()
+            .zip(&ls)
+            .map(|(lt, ls)| lt.exp() * (lt - ls))
+            .sum();
+        temperature * temperature * kl
+    }
+
+    /// Logits of `size` at most, from a seed.
+    fn seeded_logits(seed: &mut u32, vocab: usize, size: f32) -> Vec<f32> {
+        (0..vocab)
+            .map(|_| {
+                *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (*seed >> 8) as f32 / (1 << 23) as f32 * size - size
+            })
+            .collect()
+    }
+
+    /// F-KD-FORWARD-KL-007: all three functions refuse logits of different lengths, whichever is longer
+    /// and whatever alpha is. A temperature below 1e-6, also 0 and NaN, counts as 1e-6.
+    #[test]
+    fn falsify_kd_007_bad_input_is_refused_or_lifted() {
+        for (s, t) in [
+            (vec![0.1_f32; 3], vec![0.2_f32; 2]),
+            (vec![0.1; 2], vec![0.2; 3]),
+        ] {
+            for alpha in [0.0, 0.5, 1.0] {
+                let refused = |f: &(dyn Fn() + std::panic::RefUnwindSafe)| {
+                    std::panic::catch_unwind(f).is_err()
+                };
+                let case = format!("{} and {} logits, alpha {alpha}", s.len(), t.len());
+                assert!(
+                    refused(&|| drop(kd_loss(&s, &t, 0, 1.0, alpha))),
+                    "kd_loss took {case}"
+                );
+                assert!(
+                    refused(&|| drop(kd_logit_gradient(&s, &t, 0, 1.0, alpha))),
+                    "{case}"
+                );
+                assert!(
+                    refused(&|| drop(kd_loss_and_grad(&s, &t, 0, 1.0, alpha))),
+                    "{case}"
+                );
+            }
+        }
+        let (s, t) = ([1e-6_f32, 0.0, 2e-6], [0.0_f32, 1e-6, 1e-6]);
+        let lifted = kd_loss_and_grad(&s, &t, 0, 1e-6, 0.25);
+        for temperature in [0.0, -3.0, 1e-9, f32::NAN] {
+            assert_eq!(
+                kd_loss_and_grad(&s, &t, 0, temperature, 0.25),
+                lifted,
+                "T {temperature}"
+            );
+        }
+    }
+
+    /// F-KD-FORWARD-KL-002 and -008: while no probability is below 1e-9 the soft term is T² times the
+    /// forward KL. In every case it is at least -V · 1e-9 · T² and at most the exact value plus as much.
+    /// Below 1e-9 the code no longer looks at a student probability. All up to the rounding of f32.
+    #[test]
+    fn falsify_kd_008_soft_term_is_forward_kl_above_the_floor() {
+        let mut seed = 7;
+        let (mut floored, mut above) = (0, 0);
+        for vocab in [1, 2, 5, 32, 300] {
+            for size in [0.5_f32, 4.0, 12.0, 60.0] {
+                for temperature in [0.7_f32, 1.0, 4.0] {
+                    for _ in 0..20 {
+                        let s = seeded_logits(&mut seed, vocab, size);
+                        let t = seeded_logits(&mut seed, vocab, size);
+                        let got = f64::from(kd_loss(&s, &t, 0, temperature, 0.0));
+                        let exact = exact_soft_loss(&s, &t, f64::from(temperature));
+                        let t2 = f64::from(temperature) * f64::from(temperature);
+                        let rounding = t2 * (32 * vocab + 256) as f64 * 2.0_f64.powi(-24);
+                        let floor = t2 * vocab as f64 * 1e-9;
+                        let case =
+                            format!("V {vocab}, size {size}, T {temperature}: {got}, {exact}");
+                        assert!(got >= -floor - rounding, "FALSIFIED KD-008: {case}");
+                        assert!(got <= exact + floor + rounding, "FALSIFIED KD-008: {case}");
+                        let scaled = SoftTargets::new(&s, &t, temperature);
+                        if scaled
+                            .student
+                            .iter()
+                            .chain(&scaled.teacher)
+                            .all(|&p| p > 1.001e-9)
+                        {
+                            assert!((got - exact).abs() <= rounding, "FALSIFIED KD-008: {case}");
+                            above += 1;
+                        } else {
+                            floored += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            floored > 100 && above > 100,
+            "{floored} floored, {above} above"
+        );
+
+        // A student probability of e^-30 and one of e^-40 give the same loss; the exact ones differ.
+        let teacher = [0.0_f32, 0.0];
+        let (a, b) = ([0.0_f32, -30.0], [0.0_f32, -40.0]);
+        assert_eq!(
+            kd_loss(&a, &teacher, 0, 1.0, 0.0),
+            kd_loss(&b, &teacher, 0, 1.0, 0.0)
+        );
+        let gap = exact_soft_loss(&b, &teacher, 1.0) - exact_soft_loss(&a, &teacher, 1.0);
+        assert!((gap - 5.0).abs() < 1e-6, "{gap}");
+    }
+
+    /// F-KD-FORWARD-KL-009: the gradient of the KD term is the slope of T² times the exact KL, for flat
+    /// and for steep logits.
+    #[test]
+    fn falsify_kd_009_gradient_is_the_slope_of_the_exact_loss() {
+        let mut seed = 21;
+        for vocab in [2, 5, 9] {
+            for size in [1.0_f32, 8.0, 40.0] {
+                for temperature in [0.5_f32, 1.0, 3.0] {
+                    let s = seeded_logits(&mut seed, vocab, size);
+                    let t = seeded_logits(&mut seed, vocab, size);
+                    let grad = kd_logit_gradient(&s, &t, 0, temperature, 0.0);
+                    let h = 2.0_f32.powi(-9);
+                    for j in 0..vocab {
+                        let at = |d: f32| {
+                            let mut s = s.clone();
+                            s[j] += d;
+                            (
+                                f64::from(s[j]),
+                                exact_soft_loss(&s, &t, f64::from(temperature)),
+                            )
+                        };
+                        let ((x1, up), (x0, down)) = (at(h), at(-h));
+                        let slope = (up - down) / (x1 - x0);
+                        assert!(
+                            (slope - f64::from(grad[j])).abs() < 1e-4,
+                            "FALSIFIED KD-009: {slope} and {} at {j}, V {vocab}, size {size}, T {temperature}",
+                            grad[j]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// F-KD-FORWARD-KL-010: the inputs keep their bits, and the same call gives the same bits again.
+    #[test]
+    fn falsify_kd_010_inputs_are_not_changed() {
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let (s, t) = (
+            vec![1.0_f32, -0.0, 7.5],
+            vec![0.25_f32, 3.0, f32::NEG_INFINITY],
+        );
+        let before = (bits(&s), bits(&t));
+        let first = kd_loss(&s, &t, 1, 2.0, 0.5);
+        let second = kd_loss(&s, &t, 1, 2.0, 0.5);
+        assert_eq!(first.to_bits(), second.to_bits());
+        assert_eq!(before, (bits(&s), bits(&t)));
+    }
+
+    /// FT-PERPOS-003 (contract distill-per-position-kd-v1): equal logits and alpha 0 give a loss and
+    /// gradients of exactly 0 in f32, for logits up to 1e32 and temperatures up to 1e19.
+    #[test]
+    fn falsify_perpos_003_agreement_is_exactly_zero() {
+        let vocab = 5;
+        let labels = vec![vec![0_usize, 4, 9]];
+        let mut seed = 3;
+        for size in [0.0_f32, 1.0, 50.0, 1e6, 1e32] {
+            for temperature in [0.0_f32, 1e-3, 1.0, 4.0, 1e19] {
+                let logits: Vec<_> = (0..3)
+                    .map(|_| seeded_logits(&mut seed, vocab, size))
+                    .collect();
+                let mut teacher = GivenTeacher(logits.clone());
+                let (loss, grads) = kd_step_per_position(
+                    &mut teacher,
+                    &[vec![1, 2, 3]],
+                    &labels,
+                    temperature,
+                    0.0,
+                    |_| logits.clone(),
+                )
+                .expect("per-position step");
+                assert_eq!(
+                    loss, 0.0,
+                    "FALSIFIED PERPOS-003: size {size}, T {temperature}"
+                );
+                assert_eq!(grads[0].len(), 3);
+                assert!(
+                    grads[0].iter().flatten().all(|&g| g == 0.0),
+                    "FALSIFIED PERPOS-003: size {size}, T {temperature}: {grads:?}"
+                );
+            }
+        }
+    }
+
+    /// A teacher that returns the given logits for the positions of its only row.
+    struct GivenTeacher(Vec<Vec<f32>>);
+
+    impl TeacherLogitsProvider for GivenTeacher {
+        fn vocab_size(&self) -> usize {
+            self.0[0].len()
+        }
+
+        fn logits_for_batch(&mut self, _input_ids: &[Vec<u32>]) -> Result<Vec<Vec<f32>>> {
+            Ok(vec![self.0[0].clone()])
+        }
+
+        fn logits_per_position(&mut self, _input_ids: &[Vec<u32>]) -> Result<Vec<Vec<Vec<f32>>>> {
+            Ok(vec![self.0.clone()])
+        }
     }
 }

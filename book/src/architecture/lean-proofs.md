@@ -290,6 +290,15 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Not proved: the rounding of 32-bit sums, how evenly the random numbers are spread, and logits that
   are not finite.
 
+**`ProvableContracts.Theorems.Sampling.RepeatWindow`**
+- Proved: the repeat penalty lowers each token of its window once and touches no other; a penalty of 1 or
+  an empty window changes nothing. A repeated token falls behind a token outside the window that the
+  penalty takes it below. With both in the window it can stay ahead: the contract had promised otherwise.
+  With top-k and top-p off every token is kept, and at temperature 1 the softmax is that of the logits.
+- Code: `OwnedQuantizedModel::apply_repeat_penalty`, and `draw` in `crates/aprender-serve/src/sampling.rs`.
+- Tests: `falsify_sa_018_the_window_is_lowered_once` and `falsify_sa_007_neutral_settings_change_no_draw`.
+- Not proved: rounding, and logits that are not finite.
+
 **`ProvableContracts.Theorems.Sampling.TopKSelect`**
 - Proved: finding the best `k` tokens first and sorting only those gives the same tokens in the same
   order as sorting all of them and cutting. Equal logits at the edge stay in the order of the tokens.
@@ -919,19 +928,20 @@ float rounding is not covered, except where an entry says that the values may be
   the draws are independent and uniform; the constructor takes exactly the p in [0, 1).
 - Code: `Dropout` in `crates/aprender-core/src/nn/dropout/`.
 - Test: `falsify_do_002_unbiased_expectation`.
-- Not proved: the quality of the generator. The free function `nn::functional::dropout` does not check p.
+- Not proved: the quality of the generator. That the free function and the attention layers check p too is
+  tested, by `falsify_do_005_every_entry_refuses_a_bad_probability`.
 
 **`ProvableContracts.Theorems.Training.LossFunctions`** (`contracts/loss-functions-v1.yaml`)
 - Proved: all losses are non-negative on their domains; a perfect prediction gives zero; BCE grows as
   predictions move away from their labels; the Huber loss is smooth at ±δ; L1 is symmetric.
 - Code: the losses in `crates/aprender-core/src/nn/loss.rs` and `crates/aprender-core/src/loss/`.
 - Test: `falsify_lf_007_bce_pos_weight_pytorch_parity`.
-- Not proved: a negative `pos_weight`, which the code accepts and which can give a negative loss. The
-  stored L1 gradient and the agreement with PyTorch are tested.
+- Not proved: the stored L1 gradient, the agreement with PyTorch, and that `with_pos_weight` refuses a
+  weight that is negative or not finite; these are tested.
 
 **`ProvableContracts.Theorems.Clustering.LloydIteration`** (`contracts/kmeans-kernel-v1.yaml`)
 - Proved: each point gets a nearest centroid; the objective is non-negative and never grows from round
-  to round, whatever centroid an empty cluster gets; the code gives it zero. For values of any type:
+  to round; a cluster with points gets their mean, and an empty one keeps its centroid. For values of any type:
   labels are below K, and the loops by feature and in parallel give the labels of the loop by row.
 - Code: `kmeans_assign_scalar` and `kmeans_update_scalar` in
   `crates/aprender-contracts/src/kernels/kmeans.rs`, and `KMeans` in
@@ -948,6 +958,16 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `ReduceLROnPlateau` in `crates/aprender-core/src/nn/scheduler/improvement.rs`.
 - Test: `test_reduce_on_plateau_patience_strictly_greater`.
 - Not proved: a metric that is NaN.
+**`ProvableContracts.Theorems.Training.Qwen2WeightShapes`** (`contracts/qwen2-weight-loading-v1.yaml`)
+- Proved: for the config of Qwen2.5-Coder-0.5B, the Q weight is 896 × 896, seven query heads share one
+  key/value head, gate and up are 4864 × 896 and down is 896 × 4864. Q is square exactly if the heads
+  divide the hidden size.
+- Code: `TransformerConfig::qwen2_0_5b` in `crates/aprender-train/src/transformer/config.rs` and
+  `FeedForward` in `crates/aprender-train/src/transformer/feedforward.rs`.
+- Test: `falsify_wgt_009_qwen2_projection_sizes`, and `falsify_wgt_008_qwen2_ffn_weights_are_rows_of_inputs`
+  for the feed-forward weights.
+- Not proved: that a real file loads. The loader compares only the number of values, so it cannot see a
+  gate weight in the place of a down weight.
 
 **`ProvableContracts.Theorems.Tokenizer.SpecialTokenRegistry`** (`contracts/special-tokens-registry-v1.yaml`)
 - Proved: every special token id of the nine families is below the vocabulary size of its family; every
@@ -1024,8 +1044,7 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `PagedKvCache::update_tokens` and `get_page_mut` in
   `crates/aprender-serve/src/paged_kv/mod_paged.rs`.
 - Test: `falsify_pku_001_update_leaves_other_sequences_alone`.
-- Not proved: that the other methods keep the cache valid, which the proof assumes at the start.
-  `allocate_blocks` hands out pages that belong to no sequence.
+- Assumed: that the cache is valid at the start. `PagePool` below proves it.
 
 **`ProvableContracts.Theorems.Serving.TensorRange`** (`contracts/gguf-tensor-range-v1.yaml`)
 - Proved: a tensor gets a byte range exactly if its true bytes lie in the file, whatever size and offset
@@ -1035,6 +1054,266 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_gtr_002_range_ends_with_the_file`.
 - Not proved: the other readers of tensor bytes.
 
+**`ProvableContracts.Theorems.Softmax.RoundedSum`** (`contracts/softmax-kernel-v1.yaml`)
+- Proved: for a row of up to 2^31 entries the sum of the rounded output is off from one by less than
+  10^-6, if the exponentials are added up one by one in f64. No output is negative or above 1 + 10^-6.
+  In exact arithmetic every output lies above 0 and is at most 1, and the sum is one.
+- Code: `softmax` in `crates/aprender-core/src/nn/functional.rs`, `softmax_scalar` in
+  `crates/aprender-compute/src/blis/softmax.rs`, and the softmax functions of the serving code.
+- Test: `falsify_sm_010_long_rows_sum_to_one`.
+- Not proved: that rounding on the machine keeps to the error bounds of IEEE 754; the error of `exp`
+  itself, which the sum does not depend on. The AVX2 path adds in blocks of 256 values, and is tested.
+
+**`ProvableContracts.Theorems.Softmax.ChosenAxis`** (`contracts/nn-softmax-dim-v1.yaml`)
+- Proved: for axis 0 of a matrix each column of the result is the row kernel applied to that column, so
+  it sums to one as closely as the kernel does; `-1` and `ndim - 1` give the last axis, for any number of
+  axes. For `[[1, 2], [3, 4]]` the two axes give 0.1192 and 0.2689 in the first place, to 0.0001.
+- Code: `Softmax` in `crates/aprender-core/src/nn/activation.rs`.
+- Test: `test_softmax_dim0_column_pmat867`.
+- Not proved: that the gradient gets through, which is tested. Other axes panic.
+
+**`ProvableContracts.Theorems.Training.LearnedPositions`** (`contracts/learned-position-embedding-v1.yaml`)
+- Proved: there is a result exactly when every position has a row in the table; position `pos` gets row
+  `pos`, for any length and start; the output holds one row for each position. For values of any type.
+  A model with absolute positions loads exactly when its file has a table of whole rows.
+- Code: `position_table::checked` in `crates/aprender-serve/src/gguf/position_table.rs`,
+  `LearnedPositionEmbedding` in `crates/aprender-train/src/transformer/embedding.rs` and
+  `add_learned_positions` in `crates/aprender-serve/src/gguf/ops.rs`.
+- Test: `falsify_pos_001_a_sequence_past_the_table_is_an_error`.
+- Not proved: that every forward pass calls the function. One model is tested as a whole.
+**`ProvableContracts.Theorems.Training.AdamWStepRange`** (`contracts/adamw-kernel-v1.yaml`)
+- Proved, with rounding: a step runs exactly if its hyperparameters are valid and its inputs finite. Then
+  the new weight and both moments are finite, whatever the size of the gradient, and the second moment is
+  never negative, after any number of steps. The f64 step that replaces an overflowing one cannot
+  overflow. The f32 bias factors lie between 1 and 2^24.
+- Proved without rounding: the moments are moving averages, and weight decay reaches the weight only.
+- Code: `adamw_step_scalar` and `StepCoeffs` in `crates/aprender-contracts/src/kernels/adamw.rs`.
+- Test: `falsify_aw_004_finite_inputs_give_finite_weights_and_moments`.
+- Not proved: the AVX2 and PTX versions, which tests compare with the scalar one, and the size of the
+  rounding error. The PTX text was run by an interpreter in the test, not on a GPU. The AdamW optimizers
+  of `aprender-core` and `aprender-train` are other code.
+
+**`ProvableContracts.Theorems.Sparse.PageRankAndReach`** (`contracts/trueno-graph/graph-pagerank-bfs-v1.yaml`)
+- Proved for every graph, tolerance and number of iterations: without rounding the PageRank scores sum to
+  1. In f32 the sum is within `7 (K + 3) 2^-24` of 1, where `K` counts the edges into a node plus the
+  dangling nodes, and no score is negative.
+- Proved: `bfs` returns exactly the nodes that can be reached from the source, and an error for a source
+  that is no node.
+- Code: `pagerank` in `crates/aprender-graph/src/algorithms/pagerank.rs` and `bfs` in
+  `crates/aprender-graph/src/algorithms/traversal.rs`.
+- Test: `falsify_tg_001_scores_sum_to_one` and `falsify_tg_004_bfs_returns_exactly_the_reachable_nodes`.
+- Not proved: that the scores converge to the PageRank vector, and the GPU versions. Assumed: every f32
+  operation has a relative error of at most `2^-24`, and `K + 3 <= 2^16`.
+
+**`ProvableContracts.Theorems.Quantization.InterleavedQ4kDot`** (`contracts/q4k-interleaved-scale-min-v1.yaml`)
+- Proved over the reals: the dot product of `InterleavedQ4K` is that of the weights `dequantize_q4_k`
+  gives. With `d = 0` the minimum part `-dmin * min` remains, so the result is 0 only if `dmin = 0` too. A
+  wrong number of activations is refused.
+- Proved exactly: the decoder of the 12 scale bytes undoes the packing of the encoder for all values.
+- Code: `InterleavedQ4K` in `crates/aprender-serve/src/quantize/product.rs` and `extract_scale_min` in
+  `crates/aprender-serve/src/quantize/simd.rs`.
+- Test: `falsify_qism_003_zero_scale_leaves_the_minimum_part`.
+- Not proved: the float rounding, which `falsify_qism_005_dot_is_within_its_rounding_bound` checks against a
+  bound for the scalar and the AVX2 loop.
+
+**`ProvableContracts.Theorems.Tensor.TensorNameSearch`** (`contracts/tensor-names-v1.yaml`)
+- Proved for every table of names: a tensor is looked up under the names of the architecture, then the
+  fallbacks, then the names without `model.`, and the first one there wins. If there is none, the error
+  lists all of them.
+- Proved: an architecture that is no key counts as `llama`, also if it differs from a key only in upper and
+  lower case.
+- Code: `resolve_global`, `resolve_layer` and `resolve_fused` in `crates/aprender-serve/src/tensor_names.rs`,
+  `normalize_architecture` in `crates/aprender-serve/src/tensor_names_fallback.rs`.
+- Test: `falsify_tname_008_names_are_tried_in_order`.
+- Not proved: that the Rust tables are those of the contract, which
+  `falsify_tname_001_yaml_and_rust_state_the_same_names` compares, and that real models use these names.
+
+**`ProvableContracts.Theorems.Quantization.Int8PerRow`** (`contracts/int8-symmetric-quant-v1.yaml`)
+- Proved with the f32 rounding of the code: quantizing to INT8 with a scale per row moves each weight by at
+  most `(1/2 + 2^-15) * scale`. So row `r` of a matrix-vector product moves by at most that times the sum
+  of `|x|`. The scale is positive for every row, the integers lie in -127 to 127, and a zero row gives the
+  bias.
+- Code: `calibrate_per_channel`, `quantize_with_params` and `dequantize_with_params` in
+  `crates/aprender-train/src/quant/granularity/`.
+- Test: `falsify_i8q_001_matvec_error_is_within_the_row_bound`.
+- Not proved: the rounding of the sum over a row, and the block formats `Q8_0`, which use a scale per 32
+  values. Assumed: finite weights up to `2^127`; beyond that a dequantized weight can overflow.
+**`ProvableContracts.Theorems.Metrics.ClassificationCounts`** (`contracts/metrics-classification-v1.yaml`)
+- Proved: accuracy, precision, recall and F1 lie in [0, 1] for all three averages, F1 is at most the
+  larger of precision and recall, perfect predictions score 1, the confusion matrix counts every sample
+  once, and the Micro averages are the accuracy.
+- Code: `crates/aprender-core/src/metrics/classification.rs`.
+- Test: `falsify_cm_009_f32_metrics_are_close_to_the_exact_fractions`.
+- Not proved: float rounding. In f32 a Weighted average can be a rounding step above 1; the test bounds
+  by how much.
+
+**`ProvableContracts.Theorems.Metrics.RegressionScores`** (`contracts/metrics-regression-v1.yaml`)
+- Proved: R² is at most 1, MSE, MAE and RMSE are not negative, MAE is at most RMSE, MSE is symmetric, and a
+  perfect prediction has errors of 0 and, if the targets vary, R² = 1. The two sums of R² are at most
+  4 n M² for values up to M, so they fit f64 for all f32 values.
+- Code: `r_squared`, `mse`, `mae` and `rmse` in `crates/aprender-core/src/metrics/mod.rs`.
+- Test: `falsify_rm_008_r_squared_holds_for_every_size_of_target`.
+- Not proved: float rounding. The sums are in f64; the result of `mse` is f32 and overflows for errors above
+  about 1e19, that of `rmse` does not.
+
+**`ProvableContracts.Theorems.Metrics.RankingScores`** (`contracts/metrics-ranking-v1.yaml`)
+- Proved: Hit@K is 0 or 1; the reciprocal rank and MRR lie in [0, 1]; NDCG@K lies in [0, 1] if no
+  relevance is negative, and is 1 for items in order of decreasing relevance with a positive one. With the
+  gain 2^rel - 1 it lies in [0, 1] too.
+- Code: `crates/aprender-core/src/metrics/ranking.rs`, and `ndcg_at_k` in
+  `crates/aprender-train/src/eval/generative/retrieval.rs`.
+- Test: `falsify_rank_005_ndcg_stays_in_the_unit_interval_up_to_rounding`.
+- Not proved: float rounding, which can lift NDCG just above 1; the test bounds by how much.
+
+**`ProvableContracts.Theorems.Training.PreferenceLoss`** (`contracts/dpo-loss-v1.yaml`)
+- Proved: the DPO loss is not negative, is log 2 at the reference policy, and falls strictly as the log
+  ratio of the preferred answer grows. At the reference the gradient in the two log ratios is
+  (-beta/2, beta/2), not 0. `gradient` is the derivative of `compute` for every label smoothing.
+  `accuracy` counts the pairs with a loss below log 2. A log ratio is bounded if the token probabilities
+  are.
+- Code: `DpoLoss::compute`, `DpoLoss::gradient`, `DpoLoss::accuracy` and `log_sigmoid` in
+  `crates/aprender-core/src/online/dpo.rs`.
+- Test: `falsify_dpo_003_loss_falls_with_the_chosen_ratio`.
+- Not proved: float rounding.
+
+**`ProvableContracts.Theorems.Training.SoftTargetKl`** (`contracts/kd-loss-forward-kl-v1.yaml`)
+- Proved: the forward divergence is not negative, and 0 exactly for equal distributions. The code, which
+  takes no logarithm below 1e-9, computes it exactly while no probability is below that, and never more
+  than V * 1e-9 beside it on the wrong side of 0 or above it. The slope of T² times the divergence in a
+  student logit is the KD term of `kd_logit_gradient`; the logged loss has it above the floor.
+- Code: `kd_loss`, `kd_logit_gradient` and `kd_loss_and_grad` in
+  `crates/aprender-train-distill/src/kd_step.rs`.
+- Test: `falsify_kd_008_soft_term_is_forward_kl_above_the_floor`.
+- Not proved: float rounding. A student that gives a token less than 1e-9 has a logged loss below the
+  divergence that it is trained on.
+
+**`ProvableContracts.Theorems.Training.SgdMomentum`** (`contracts/sgd-momentum-lrsched-v1.yaml`)
+- Proved: each step takes its own learning rate times the sum of the gradients so far, an older one weighted
+  by a higher power of the momentum. The scalar and the SIMD step agree over every run. While the rate does
+  not change, the old rule with the rate in the buffer gives the same weights.
+- Code: `SGD` in `crates/aprender-train/src/optim/sgd.rs`.
+- Tests: `falsify_sgd_momentum_lrsched_scalar`, `falsify_sgd_momentum_lrsched_simd` and
+  `falsify_sgd_step_refs_is_step`.
+- Not proved: rounding.
+
+**`ProvableContracts.Theorems.Training.PerPositionStep`** (`contracts/distill-per-position-kd-v1.yaml`)
+- Proved: a row trains on exactly the smallest of the numbers of teacher positions, student positions and
+  labels, and no read is past the end; so B rows of L positions give B * L gradients. Equal logits with
+  alpha = 0 give a loss and gradients of 0.
+- Code: `kd_step_per_position` in `crates/aprender-train-distill/src/kd_step.rs`.
+- Test: `falsify_perpos_003_agreement_is_exactly_zero`.
+- Not proved: float overflow. In f32 a temperature of 1e20 gives NaN.
+
+**`ProvableContracts.Theorems.Training.PeftLayoutMerge`** (`contracts/lora-merge-peft-layout-v1.yaml`)
+- Proved: `merge` adds the scale times `B A` with `A` as rank x d_in and `B` as d_out x rank; the merged
+  weights act as the base with the unmerged factors on every input. For numbers of any type `merge` and
+  `QLoRALayer::merge_to_f32` give the same values.
+- Code: `MergeEngine::merge` in `crates/aprender-train-lora/src/merge.rs` and
+  `QLoRALayer::merge_to_f32` in `crates/aprender-train/src/lora/qlora.rs`.
+- Test: `falsify_lmpl_005_merge_agrees_with_the_qlora_twin`.
+- Not proved: float rounding; `falsify_lmpl_004_forward_error_is_relative_to_the_terms` bounds it.
+
+**`ProvableContracts.Theorems.Training.UniformBiasInit`** (`contracts/linear-bias-init-v1.yaml`)
+- Proved: every entry of the first bias is at most 1 / sqrt(in_features) in size. An entry is 0 exactly
+  for the middle one of the 2^23 draws, so exactly one of all draws gives a bias of zeros.
+- Code: `Linear::with_seed` in `crates/aprender-core/src/nn/linear.rs` and `uniform` in
+  `crates/aprender-core/src/nn/init.rs`.
+- Test: `falsify_lp_bias_878_zero_only_for_the_middle_draw`.
+- Not proved: that the generator draws uniformly.
+
+**`ProvableContracts.Theorems.BatchNorm.RunningBuffers`** (`contracts/batchnorm-running-stats-v1.yaml`)
+- Proved: after K training passes over one batch the running mean is mu (1 - (1-m)^K) and the running
+  variance 1 + (v - 1)(1 - (1-m)^K) for the unbiased variance v, so it leaves 1 exactly if v is not 1.
+  The variance is never negative. Eval mode uses the buffers and keeps them.
+- Code: `BatchNorm1d::forward` in `crates/aprender-core/src/nn/normalization/mod.rs`.
+- Test: `falsify_brs_002_running_mean_has_the_closed_form`.
+- Not proved: float rounding, which the tests bound.
+
+**`ProvableContracts.Theorems.Training.RouterBalance`** (`contracts/moe-load-balance-loss-v1.yaml`)
+- Proved: the code computes alpha N sum f_i P_i with the full softmax in P_i; the f_i and the P_i sum to
+  1. Balanced shares, or balanced mean probabilities, give the loss alpha, which is not the least value:
+  the loss lies between alpha / n and alpha N / k. The old sum over the routed tokens was too small.
+- Code: `MixtureOfExperts::compute_load_balance_loss` in `crates/aprender-core/src/ensemble/moe.rs`.
+- Test: `falsify_moe_lb_006_loss_bounds_and_a_loss_below_alpha`.
+- Not proved: float rounding. A model loaded from a file does not go through the checks of the builder.
+**`ProvableContracts.Theorems.Serving.PagePool`** (`contracts/paged-kv-cache-v1.yaml` and
+`contracts/paged-attention-v1.yaml`)
+- Proved, for every cache that the methods of `PagedKvCache` can give: a page is free or held, not both,
+  and the two add up to the pool; `ref_count` counts the sequences that hold a page; no sequence holds a
+  page twice; two positions have one slot only in a page that a fork shares; `get_page_mut` gives a page
+  that no other sequence holds. The blocks of `allocate_blocks` come back when their sequence is freed.
+  Before December 2026 they belonged to no sequence and were lost.
+- Code: `crates/aprender-serve/src/paged_kv/mod_paged.rs` and `contiguous.rs` beside it.
+- Test: `falsify_pkv_005_pool_stays_sound_in_mixed_runs`.
+- Not proved: attention over pages, for no attention code reads a page table yet. `QuantizedPagedKvCache`
+  is not modelled.
+
+**`ProvableContracts.Theorems.Rope.ScaledFrequencies`** (`contracts/rope-extrapolation-v1.yaml`)
+- Proved, over the reals: base frequencies fall from 1 for a base above 1; the NTK base is the base at the
+  trained length and grows with the target; linear scaling keeps the ratios; the YaRN ramp stays in
+  `[0, 1]` and never falls, and mixes each frequency with its scaled value; every block is a rotation,
+  and the identity at position 0; `new` takes an NTK scaling only for more than two dimensions,
+  and only scales, lengths and YaRN factors for which every divisor is positive. Before December 2026 it
+  took them all, and the base or the angles could be infinite.
+- Code: `crates/aprender-serve/src/layers/scaled_rope.rs`.
+- Test: `falsify_rext_004_effective_frequencies`.
+- Not proved: rounding. `falsify_rext_005_blocks_are_rotations` checks the blocks in f32 to 2^-22.
+
+**`ProvableContracts.Theorems.Rope.YarnOriginalBase`** (`contracts/yarn-rope-original-base-v1.yaml`)
+- Proved, over the reals: YaRN keeps the original base; past the first pair its frequencies differ from
+  the NTK ones exactly if the scale is not 1; only the two NTK scalings change the base.
+- Code: `crates/aprender-serve/src/layers/scaled_rope.rs`.
+- Test: `falsify_yrob_001_yarn_keeps_the_original_base`.
+- Not proved: rounding.
+
+**`ProvableContracts.Theorems.Softmax.OnlineScan`** (`contracts/online-softmax-v1.yaml`)
+- Proved, over the reals and for every tile size: after each tile the state is the largest score seen and
+  the sum of the exponentials taken from it; the scan ends; the result is the standard softmax, so its
+  weights are positive, sum to 1, keep the order and do not change with a shift. Each score is read
+  three times.
+- Code: `online_softmax` in `crates/aprender-serve/src/gguf/inference/forward/attention.rs`.
+- Test: `falsify_osm_001_online_softmax_in_f32`.
+- Not proved: rounding. The test checks the bounds for f32. There a weight can be 0. Before December
+  2026 the running sum was f32, and drifted on long inputs.
+
+**`ProvableContracts.Theorems.Attention.SlidingWindowMasks`** (`contracts/sliding-window-attention-v1.yaml`)
+- Proved: which keys a query sees in the causal and the symmetric mode, and how many: up to `W` and up to
+  `2 (W / 2) + 1`; the same with more queries than keys; the effective context; the sparsity of wide windows; the reach of `L` causal layers;
+  over the reals, that the weights of a query sum to 1.
+- Code: `crates/aprender-serve/src/layers/sliding_window.rs`.
+- Test: `falsify_swa_001_who_sees_whom`.
+- Not proved: rounding. `falsify_swa_009_weights_of_long_windows_sum_to_one` checks the sums in f32 to 2^-22.
+
+**`ProvableContracts.Theorems.Serving.KvCacheBytes`** (`contracts/kv-cache-sizing-v1.yaml`)
+- Proved: the bytes of a KV cache per position and layer, and that a longer sequence takes more, up to
+  `u64::MAX`; a hybrid model has `L / interval` attention layers; an architecture without bias requires
+  no bias weight; a projection gives its bias on a zero input.
+- Code: `crates/aprender-core/src/format/model_arithmetic.rs`, and in `crates/aprender-serve/src/`
+  `gpu/streaming_kv.rs`, `arch_requirements.rs` and `layers/linear.rs`.
+- Test: `falsify_kv_001_memory_breakdown_kv_term`.
+- Not proved: quantized caches, and overflow of `usize` in the streaming caches.
+- Not proved: float rounding.
+
+**`ProvableContracts.Theorems.Training.ClassificationLosses`** (`contracts/classification-loss-v1.yaml`)
+- Proved: the cross-entropy lies between the gap from the target logit to the largest one and that gap plus
+  log K; with the floor of 1e-10 under the probability it is at most log(1e10) times the class weight; the
+  BCE loss is at most log 2 above the largest logit. A batch with one bad sample leaves the weights as they
+  were. In a sorted leaderboard the trials that failed or diverged stand after all others.
+- Code: `cross_entropy_loss`, `weighted_cross_entropy` and `bce_with_logits_loss` in
+  `crates/aprender-train/src/finetune/classification.rs`, and the steps in `classify_pipeline/training.rs`.
+- Test: `falsify_closs_007_classification_losses_stay_in_their_bounds`.
+- Not proved: that the code finds every loss and gradient that is not finite, which is tested. Gradients that
+  stay on a CUDA device are not checked.
+
+**`ProvableContracts.Theorems.Training.MicroBatchStep`** (`contracts/batch-training-v1.yaml`)
+- Proved: micro-batches of any sizes give the gradient of the whole batch, no longer than the longest gradient
+  of a sample; clipping gives the norm min(norm, limit) and keeps the direction; the mean loss lies in the
+  range of the losses. If one shard is not finite no replica steps, else all end with the same weights.
+- Code: `accumulate_gradients`, `apply_accumulated_gradients` and `train_batch` in
+  `crates/aprender-train/src/finetune/classify_pipeline/training.rs`, `clip_grad_norm_refs` in
+  `crates/aprender-train/src/optim/clip.rs`, `train_batch_parallel` in `finetune/data_parallel.rs`.
+- Test: `falsify_batch_003_clipping_bounds_the_norm_and_keeps_the_direction`.
+- Not proved: rounding, and that the code finds every gradient that is not finite.
 **`ProvableContracts.Theorems.Inference.HybridLayerDispatch`** (`contracts/hybrid-layer-dispatch-v1.yaml`)
 - Proved: every valid layer index partitions exclusively into `attention` or `linear`; matrix multiplication is associative over exact reals; linear attention differs from softmax attention on a concrete `1x1` witness; asymmetric K/V head shapes are realizable while `oProj` + residual addition preserve `hiddenDim`; head grouping `nV % nK = 0` holds iff `nV = nK * g` for positive `g`; causal 1D convolution preserves sequence length; and lane-blocked SIMD linear attention (`B` blocks × `W` lanes) equals scalar `linearAttn` exactly.
 - Code: `LayerStateKind`, `Qwen4RequestState`, and causal Conv1D state in `crates/aprender-serve/src/qwen4_p1_state.rs`.

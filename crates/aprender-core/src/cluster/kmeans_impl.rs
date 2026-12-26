@@ -318,8 +318,14 @@ impl KMeans {
         labels
     }
 
-    /// Updates centroids as the mean of assigned samples.
-    fn update_centroids(&self, x: &Matrix<f32>, labels: &[usize]) -> Matrix<f32> {
+    /// Updates centroids as the mean of assigned samples. A cluster without samples keeps
+    /// its centroid from `old`.
+    fn update_centroids(
+        &self,
+        x: &Matrix<f32>,
+        labels: &[usize],
+        old: &Matrix<f32>,
+    ) -> Matrix<f32> {
         let (_, n_features) = x.shape();
         let mut new_centroids = vec![0.0; self.n_clusters * n_features];
         let mut counts = vec![0usize; self.n_clusters];
@@ -337,6 +343,10 @@ impl KMeans {
             if counts[k] > 0 {
                 for j in 0..n_features {
                     new_centroids[k * n_features + j] /= counts[k] as f32;
+                }
+            } else {
+                for j in 0..n_features {
+                    new_centroids[k * n_features + j] = old.get(k, j);
                 }
             }
         }
@@ -396,7 +406,7 @@ impl UnsupervisedEstimator for KMeans {
             labels = self.assign_labels(x, &centroids);
 
             // Update centroids
-            let new_centroids = self.update_centroids(x, &labels);
+            let new_centroids = self.update_centroids(x, &labels, &centroids);
 
             // Check convergence
             if self.centroids_converged(&centroids, &new_centroids) {

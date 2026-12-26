@@ -32,6 +32,13 @@ end
 section
 namespace ProvableContracts.Clustering.LloydIteration
 open Finset
+theorem _root_.PvlChallenge.ProvableContracts.Clustering.LloydIteration.new_centroid_is_mean_or_old (n : ℕ) (x : ℕ → ℕ → ℝ) (label : ℕ → ℕ) (c : ℕ → ℕ → ℝ) (k j : ℕ) : ((∃ i < n, label i = k) → meanStep n x label c k j = (∑ i ∈ range n with label i = k, x i j) / #{i ∈ range n | label i = k}) ∧ ((∀ i < n, label i ≠ k) → meanStep n x label c k j = c k j) := sorry
+end ProvableContracts.Clustering.LloydIteration
+end
+
+section
+namespace ProvableContracts.Clustering.LloydIteration
+open Finset
 theorem _root_.PvlChallenge.ProvableContracts.Clustering.LloydIteration.objective_is_nonneg (n D : ℕ) (x c : ℕ → ℕ → ℝ) (label : ℕ → ℕ) : 0 ≤ objective n D x c label := sorry
 end ProvableContracts.Clustering.LloydIteration
 end
@@ -39,7 +46,7 @@ end
 section
 namespace ProvableContracts.Clustering.LloydIteration
 open Finset
-theorem _root_.PvlChallenge.ProvableContracts.Clustering.LloydIteration.objective_mean_le (n D : ℕ) (x c c' : ℕ → ℕ → ℝ) (label : ℕ → ℕ) (hc' : ∀ k, (∃ i < n, label i = k) → c' k = meanStep n x label k) : objective n D x c' label ≤ objective n D x c label := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Clustering.LloydIteration.objective_mean_le (n D : ℕ) (x c c' : ℕ → ℕ → ℝ) (label : ℕ → ℕ) (hc' : ∀ k, (∃ i < n, label i = k) → c' k = meanStep n x label c k) : objective n D x c' label ≤ objective n D x c label := sorry
 end ProvableContracts.Clustering.LloydIteration
 end
 
@@ -51,10 +58,10 @@ theorem _root_.PvlChallenge.ProvableContracts.Clustering.LloydIteration.objectiv
     let J := fun c => objective n D x c (labelOf top K D x c)
     let inRange := fun c : ℕ → ℕ → ℝ =>
       top = ⊤ ∨ ∀ i < n, ∃ k < K, ((sqDist D (x i) (c k) : ℝ) : WithTop ℝ) < top
-    (∀ c, inRange (meanStep n x (labelOf top K D x c)) →
-      J (meanStep n x (labelOf top K D x c)) ≤ J c) ∧
+    (∀ c, inRange (meanStep n x (labelOf top K D x c) c) →
+      J (meanStep n x (labelOf top K D x c) c) ≤ J c) ∧
     (∀ c c' : ℕ → ℕ → ℝ, inRange c' →
-      (∀ k, (∃ i < n, labelOf top K D x c i = k) → c' k = meanStep n x (labelOf top K D x c) k) →
+      (∀ k, (∃ i < n, labelOf top K D x c i = k) → c' k = meanStep n x (labelOf top K D x c) c k) →
       J c' ≤ J c) ∧
     (∀ c₀ t, inRange (centroidsAfter top n K D x c₀ (t + 1)) →
       J (centroidsAfter top n K D x c₀ (t + 1)) ≤ J (centroidsAfter top n K D x c₀ t)) := sorry

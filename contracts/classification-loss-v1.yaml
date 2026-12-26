@@ -1,0 +1,207 @@
+metadata:
+  version: 1.0.1
+  kind: pattern
+  created: '2026-12-26'
+  author: PAIML Engineering
+  description: |
+    The losses of the classification fine-tuning in aprender-train, and what happens to a batch whose
+    loss or gradient is not finite.
+
+    The code before this contract returned 100.0, or 23.03, for a loss that was NaN or infinite. Training
+    went on, the gradient spoiled the weights, and the check of the monitor never saw the NaN.
+  references:
+  - 'crates/aprender-train/src/finetune/classification.rs (cross_entropy_loss, weighted_cross_entropy, bce_with_logits_loss)'
+  - 'crates/aprender-train/src/finetune/classify_pipeline/training.rs'
+
+name: classification-loss
+version: 1.0.1
+
+equations:
+  cross_entropy:
+    formula: 'L(x, t) = log(sum_j exp(x_j)) - x_t'
+    domain: K logits x, class t < K
+    codomain: '[0, inf)'
+    invariants:
+    - 'max(x) - x_t <= L <= max(x) - x_t + log K'
+    lean_theorem: ProvableContracts.Training.ClassificationLosses.cross_entropy_between_gap_and_gap_plus_log
+  weighted_cross_entropy:
+    formula: 'L(x, t) = -w * log(max(softmax(x)_t, 1e-10)) for finite logits'
+    domain: K finite logits x, class t < K, class weight w >= 0
+    codomain: '[0, w * log(1e10)]'
+    invariants:
+    - '0 <= L <= w * log(1e10)'
+    lean_theorem: ProvableContracts.Training.ClassificationLosses.floored_cross_entropy_bounded
+  bce_with_logits:
+    formula: 'L(x, y) = (1/K) * sum_i (max(x_i, 0) - x_i * y_i + log(1 + exp(-|x_i|)))'
+    domain: K logits x, targets y in [0, 1]
+    codomain: '[0, max |x_i| + log 2]'
+    invariants:
+    - '0 <= L <= max |x_i| + log 2'
+    lean_theorem: ProvableContracts.Training.ClassificationLosses.bce_mean_bounded
+  guarded_step:
+    formula: 'step(w, batch) = opt(w, sum of the gradients) if every loss and gradient is finite, else w'
+    domain: weights with optimizer state w, a batch of samples
+    codomain: weights with optimizer state
+    invariants:
+    - 'one bad sample leaves w as it was'
+    lean_theorem: ProvableContracts.Training.ClassificationLosses.bad_batch_is_skipped
+
+proof_obligations:
+- id: CLOSS-BND-001
+  type: bound
+  property: "the cross-entropy lies between g and g + log K, where g >= 0 is the largest logit minus the logit of the target"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.ClassificationLosses.cross_entropy_between_gap_and_gap_plus_log
+  lean:
+    theorem: Training.ClassificationLosses.cross_entropy_between_gap_and_gap_plus_log
+    module: ProvableContracts.Theorems.Training.ClassificationLosses
+    status: proved
+    notes: >-
+      Over the reals. So the loss fits into f32 if g does, for example for logits up to half of
+      f32::MAX in size, and cannot fit if g does not.
+- id: CLOSS-BND-002
+  type: bound
+  property: "the weighted cross-entropy of the training loop is in [0, w * log(1e10)] for all logits, and is w times the cross-entropy where the probability is at least 1e-10"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.ClassificationLosses.floored_cross_entropy_bounded
+  lean:
+    theorem: Training.ClassificationLosses.floored_cross_entropy_bounded
+    module: ProvableContracts.Theorems.Training.ClassificationLosses
+    status: proved
+    notes: >-
+      Over the reals, for a class weight w that is not negative. The gradient is that of the loss
+      without the floor.
+- id: CLOSS-BND-003
+  type: bound
+  property: "the BCE loss is in [0, M + log 2] for logits of size at most M and targets in [0, 1]"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.ClassificationLosses.bce_mean_bounded
+  lean:
+    theorem: Training.ClassificationLosses.bce_mean_bounded
+    module: ProvableContracts.Theorems.Training.ClassificationLosses
+    status: proved
+    notes: >-
+      Over the reals. The code sums in f64, so the mean fits into f32 for all f32 logits.
+- id: CLOSS-INV-004
+  type: invariant
+  property: "a batch with one bad sample at any place leaves the weights and the optimizer as they were, and the next batch gives what it would have given without the bad one"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.ClassificationLosses.bad_batch_is_skipped
+  lean:
+    theorem: Training.ClassificationLosses.bad_batch_is_skipped
+    module: ProvableContracts.Theorems.Training.ClassificationLosses
+    status: proved
+    notes: >-
+      A sample is bad if its loss or gradient is not finite. The proof is about a model of the step
+      in which a bad sample has no gradient; that the code finds the bad samples is tested.
+      Gradients that stay on a CUDA device are not checked.
+- id: CLOSS-INV-005
+  type: invariant
+  property: "a NaN or infinite logit gives a loss that is not finite, unless it is -inf and belongs to another class than the target of the cross-entropy"
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about NaN and infinity, which the real numbers of Lean do not have.
+    test: crates/aprender-train/src/classification_loss_tests.rs::falsify_closs_002_non_finite_logits_are_not_hidden
+- id: CLOSS-BND-006
+  type: bound
+  property: "in f32 the BCE loss is finite for all finite logits, and the cross-entropy exactly when the gap of CLOSS-BND-001 fits into f32"
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about the largest number of f32 and about rounding, which the Lean model over
+      the reals does not have.
+    test: crates/aprender-train/src/classification_loss_tests.rs::falsify_closs_001_finite_logits_give_a_finite_loss
+- id: CLOSS-INV-007
+  type: invariant
+  property: "a loss that is not finite stops the training after the epoch, and the state file of the monitor says Failed and can be read"
+  applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about a file, and about NaN in it, which JSON writes as null; the Lean model
+      has neither.
+    test: crates/aprender-train/src/classification_loss_tests.rs::falsify_closs_005_nan_loss_stops_training_and_reaches_the_monitor
+- id: CLOSS-INV-008
+  type: invariant
+  property: "on the leaderboard of the tuner the trials with finite losses come first, the lowest validation loss at the top, and a trial that failed or diverged stands after all of them"
+  applies_to: all
+  lean_theorem: ProvableContracts.Training.ClassificationLosses.failed_trials_sort_last
+  lean:
+    theorem: Training.ClassificationLosses.failed_trials_sort_last
+    module: ProvableContracts.Theorems.Training.ClassificationLosses
+    status: proved
+    notes: >-
+      The proof is about a sorted list in which such a trial counts as infinite, which is the score
+      that TrialSummary::search_score gives it. That a trial with a NaN in any epoch is marked as
+      failed, and that the search and the schedulers never take it for a good one, is tested.
+
+falsification_tests:
+- id: FALSIFY-CLOSS-001
+  rule: finite logits give a finite loss
+  prediction: "BCE is finite for logits up to f32::MAX; the cross-entropy of two logits is finite exactly when their gap is"
+  test: cargo test -p aprender-train --lib falsify_closs_001_finite_logits_give_a_finite_loss
+  if_fails: "A sum overflows, or an infinite loss is replaced by a number."
+- id: FALSIFY-CLOSS-002
+  rule: bad logits are not hidden
+  prediction: "NaN and both infinities at every place give a loss that is not finite, but for -inf at another class than the target"
+  test: cargo test -p aprender-train --lib falsify_closs_002_non_finite_logits_are_not_hidden
+  if_fails: "A loss is replaced by 100, or NaN is lost in a maximum."
+- id: FALSIFY-CLOSS-003
+  rule: a bad batch changes nothing
+  prediction: "after train_batch with one bad sample the weights have the same bits, the optimizer the same step count, and no gradient is left"
+  test: cargo test -p aprender-train --lib falsify_closs_003_train_batch_refuses_a_bad_loss
+  if_fails: "The optimizer steps on NaN, or the gradient of the good samples stays."
+- id: FALSIFY-CLOSS-004
+  rule: an infinite gradient changes nothing
+  prediction: "a batch with a finite loss whose gradients overflow in their sum leaves the weights as they were"
+  test: cargo test -p aprender-train --lib falsify_closs_004_an_infinite_gradient_changes_nothing
+  if_fails: "Only the loss is checked, not the gradient."
+- id: FALSIFY-CLOSS-005
+  rule: a NaN loss stops the training
+  prediction: "a trainer with a NaN bias stops after one of three epochs, and the state file reads as Failed with a NaN loss"
+  test: cargo test -p aprender-train --lib falsify_closs_005_nan_loss_stops_training_and_reaches_the_monitor
+  if_fails: "The loss is hidden from the monitor, or the reader fails on null."
+- id: FALSIFY-CLOSS-006
+  rule: the coordinator halts on a NaN loss
+  prediction: "a worker that sends zeros as gradients and a NaN loss makes collect_and_reduce return an error"
+  test: cargo test -p aprender-train --lib falsify_closs_006_server_halts_on_a_nan_loss
+  if_fails: "A refused batch is averaged as a gradient of zero."
+- id: FALSIFY-CLOSS-007
+  rule: the losses stay in their bounds
+  prediction: "for seeded logits of 1 to 7 classes the three losses are in the bounds of CLOSS-BND-001 to 003, up to rounding"
+  test: cargo test -p aprender-train --lib falsify_closs_007_classification_losses_stay_in_their_bounds
+  if_fails: "A term of a loss is missing, or the floor is applied to a probability above it."
+- id: FALSIFY-CLOSS-008
+  rule: a diverged trial never wins
+  prediction: "NaN, both infinities and a failed status sort last for every order of arrival, and without a finite trial there is no best one"
+  test: cargo test -p aprender-train --lib a_trial_with_a_non_finite_loss_sorts_last_and_never_wins
+  if_fails: "NaN compares as equal, so it stays at the top of the leaderboard."
+- id: FALSIFY-CLOSS-009
+  rule: a trial that diverged late has failed too
+  prediction: "a low loss in an epoch before the NaN gives the status failed and the score infinity"
+  test: cargo test -p aprender-train --lib a_diverged_trial_is_failed_and_scores_infinity
+  if_fails: "Only the best epoch of the trial is looked at."
+- id: FALSIFY-CLOSS-010
+  rule: a bad score does not steer the search
+  prediction: "TPE puts NaN and infinite scores among the bad examples, never among the good ones, and does not count them for the random start"
+  test: cargo test -p aprender-train --lib non_finite_scores_are_only_ever_bad_examples
+  if_fails: "The sort by score puts NaN anywhere, or panics."
+- id: FALSIFY-CLOSS-011
+  rule: a bad micro-batch spoils its cycle
+  prediction: "the same holds for accumulated gradients, with the bad micro-batch first or last"
+  test: cargo test -p aprender-train --lib falsify_closs_003_accumulation_refuses_a_bad_loss
+  if_fails: "The cycle steps on the good micro-batches alone."
+
+qa_gate:
+  id: F-CLOSS-001
+  name: classification-loss-v1 Contract
+  description: a loss that is not finite is shown, and its batch does not reach the weights.
+  checks:
+  - validation
+  - falsification

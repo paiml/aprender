@@ -223,7 +223,7 @@ fn gqa_attention_with_kv(
             // Softmax
             let max_score = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let exp_scores: Vec<f32> = scores.iter().map(|&s| (s - max_score).exp()).collect();
-            let sum: f32 = exp_scores.iter().sum();
+            let sum = exp_scores.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
             let weights: Vec<f32> = exp_scores.iter().map(|&e| e / sum).collect();
 
             // Weighted sum of values
@@ -282,7 +282,7 @@ fn gqa_incremental_attention(
         // Softmax
         let max_score = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let exp_scores: Vec<f32> = scores.iter().map(|&s| (s - max_score).exp()).collect();
-        let sum: f32 = exp_scores.iter().sum();
+        let sum = exp_scores.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
         let weights: Vec<f32> = exp_scores.iter().map(|&e| e / sum).collect();
 
         // Weighted sum

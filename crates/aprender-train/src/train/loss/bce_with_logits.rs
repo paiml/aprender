@@ -320,4 +320,54 @@ mod tests {
         assert!(loss.data()[0].is_finite());
         assert!(loss.data()[0] > 0.0);
     }
+
+    /// FALSIFY-CLOSS-007 (contracts/classification-loss-v1.yaml): the losses of the classification
+    /// fine-tuning stay in the bounds proved in Lean, `Training.ClassificationLosses`.
+    #[test]
+    fn falsify_closs_007_classification_losses_stay_in_their_bounds() {
+        use crate::finetune::classification::weighted_cross_entropy;
+        use crate::finetune::{bce_with_logits_loss, cross_entropy_loss};
+
+        let mut seed = 11_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 40) as f32 / 16_777_216.0
+        };
+        for round in 0..5_000_usize {
+            let k = 1 + round % 7;
+            let size = 10_f32.powi((round % 9) as i32 - 2);
+            let x: Vec<f32> = (0..k).map(|_| size * (2.0 * next() - 1.0)).collect();
+            let y: Vec<f32> = (0..k).map(|_| next()).collect();
+            let (t, w) = (round % k, 3.0 * next());
+            let largest = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let margin = 1e-5 * (1.0 + size);
+
+            let tensor = Tensor::from_vec(x.clone(), false);
+            let xent = cross_entropy_loss(&tensor, t, k).data()[0];
+            let gap = largest - x[t];
+            assert!(
+                xent >= 0.0 && xent >= gap - margin && xent <= gap + (k as f32).ln() + margin,
+                "FALSIFIED CLOSS-007: cross-entropy {xent}, gap {gap}, {k} classes"
+            );
+
+            let (floored, probs) = weighted_cross_entropy(&x, t, w);
+            assert!(
+                floored >= 0.0 && floored <= w * 1e10_f32.ln() * (1.0 + 1e-6),
+                "FALSIFIED CLOSS-007: weighted {floored}, weight {w}"
+            );
+            if probs[t] >= 1e-10 {
+                assert!(
+                    (floored - w * xent).abs() <= 3.0 * margin,
+                    "FALSIFIED CLOSS-007: weighted {floored}, {w} times {xent}"
+                );
+            }
+
+            let bce = bce_with_logits_loss(&tensor, &y, k).data()[0];
+            let most = x.iter().fold(0.0_f32, |m, v| m.max(v.abs())) + std::f32::consts::LN_2;
+            assert!(
+                bce >= 0.0 && bce <= most + margin,
+                "FALSIFIED CLOSS-007: BCE {bce}, at most {most}"
+            );
+        }
+    }
 }

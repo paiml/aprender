@@ -49,7 +49,7 @@ fn extract_embeddings(
     for i in 0..total {
         let token_ids: Vec<u32> =
             if i < num_safe { vec![1, 2, 3, 4] } else { vec![50, 60, 70, 80] };
-        let cls = encoder.cls_embedding(&token_ids);
+        let cls = encoder.cls_embedding(&token_ids).expect("forward");
         let data = cls.data();
         embeddings.push(data.as_slice().expect("contiguous").to_vec());
         labels.push(usize::from(i >= num_safe));

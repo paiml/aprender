@@ -208,7 +208,7 @@ impl AprTransformer {
                     let max_score = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
                     let exp_scores: Vec<f32> =
                         scores.iter().map(|s| (s - max_score).exp()).collect();
-                    let sum_exp: f32 = exp_scores.iter().sum();
+                    let sum_exp = exp_scores.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
                     let probs: Vec<f32> = exp_scores.iter().map(|e| e / sum_exp).collect();
 
                     // Capture post-softmax probabilities into the same

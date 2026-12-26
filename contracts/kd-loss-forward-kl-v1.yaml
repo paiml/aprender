@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-19'
   author: PAIML Engineering
   description: >-
@@ -14,7 +14,7 @@ metadata:
   - 'In-tree sibling impls: crates/aprender-train/src/hf_pipeline/distillation/loss.rs and crates/aprender-train/src/distill/loss.rs both use KL(teacher || student)'
 equations:
   forward_kl_soft_target:
-    formula: KL_soft = sum_i p_t[i] * (ln p_t[i] - ln p_s[i]), with p_t = softmax(t/T), p_s = softmax(s/T)
+    formula: KL_soft = sum_i p_t[i] * (ln p_t[i] - ln p_s[i]), with p_t = softmax(t/T), p_s = softmax(s/T); the code takes ln max(p, 1e-9)
     domain: s in R^V, t in R^V, T > 0 (vocab size V)
     codomain: KL_soft in R_>=0
     invariants:
@@ -41,7 +41,7 @@ equations:
     codomain: gradient in R^V
     invariants:
     - The T^2-scaled forward KL is the antiderivative of kd_logit_gradient's KD term T*(p_s - p_t)
-    - Logged kd_loss is consistent with the gradient kd_logit_gradient that updates the model
+    - Logged kd_loss has the gradient kd_logit_gradient while every p_s[j] > 1e-9; below, the logged loss is flat in p_s[j] and the gradient is still that of the exact KL
     - Reverse KL(p_s || p_t) does NOT have this gradient — using it makes loss and gradient inconsistent
     preconditions:
     - temperature > 0.0
@@ -49,32 +49,76 @@ equations:
 proof_obligations:
 - id: KD-PRE-001
   type: precondition
-  property: Temperature positive, matching finite logit vectors of equal nonzero length
-  formal: 'T > 0 ∧ |s| = |t| ∧ |s| > 0 ∧ ∀i: isFinite(s_i) ∧ isFinite(t_i)'
+  property: "kd_loss, kd_logit_gradient and kd_loss_and_grad refuse logits of different lengths, and a temperature below 1e-6 counts as 1e-6; finite logits and |s| > 0 are the duty of the caller"
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      What the functions do with bad input is a panic, or an f32 maximum that also replaces NaN. The
+      Lean model has equal lengths by its type and real numbers without NaN.
+    test: crates/aprender-train-distill/src/kd_step.rs::falsify_kd_007_bad_input_is_refused_or_lifted
 - id: KD-POST-002
   type: postcondition
-  property: Soft-target KL term is non-negative and uses the teacher distribution as the outer measure
-  formal: 'KL_soft ≥ 0 ∧ KL_soft = Σ_i p_t_i·(ln p_t_i − ln p_s_i)'
+  property: "While no probability is below 1e-9, KL_soft = sum_i p_t[i] * (ln p_t[i] - ln p_s[i]) >= 0; in every case -V * 1e-9 <= KL_soft <= that sum + V * 1e-9"
   requires: KD-PRE-001
+  lean_theorem: ProvableContracts.Training.SoftTargetKl.code_kl_is_forward_kl
+  lean:
+    theorem: Training.SoftTargetKl.code_kl_is_forward_kl
+    module: ProvableContracts.Theorems.Training.SoftTargetKl
+    status: proved
+    notes: >-
+      The code takes the logarithm of max(p, 1e-9), so a student that gives a token less than 1e-9
+      has a smaller logged loss than the formula. For V tokens, over the reals; f32 rounding can add
+      a little on both sides, and F-KD-FORWARD-KL-008 bounds it.
 - id: KD-BND-003
   type: bound
   property: Forward KL is a non-negative divergence (Gibbs inequality)
   formal: 'Σ_i p_t_i·(ln p_t_i − ln p_s_i) ≥ 0'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.SoftTargetKl.forward_kl_not_negative
+  lean:
+    theorem: Training.SoftTargetKl.forward_kl_not_negative
+    module: ProvableContracts.Theorems.Training.SoftTargetKl
+    status: proved
+    notes: >-
+      For the exact divergence of any two distributions with positive entries, over the reals.
 - id: KD-INV-004
   type: invariant
   property: Zero soft-target loss exactly when student equals teacher
   formal: 'p_s = p_t ⟹ KL_soft = 0'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.SoftTargetKl.forward_kl_zero_iff
+  lean:
+    theorem: Training.SoftTargetKl.forward_kl_zero_iff
+    module: ProvableContracts.Theorems.Training.SoftTargetKl
+    status: proved
+    notes: >-
+      Both ways for the exact divergence, and what the code computes is 0 for equal distributions
+      also below its floor. Equal logits give exactly 0 in f32, since each term is p * (x - x).
 - id: KD-INV-005
   type: invariant
-  property: Loss / gradient consistency — the logged loss is the antiderivative of the training gradient
-  formal: '∂/∂s_j [ T²·KL(p_t ‖ p_s) ] = T·(p_s_j − p_t_j) = kd_logit_gradient KD term'
+  property: "d/ds_j [T^2 * KL(p_t || p_s)] = T * (p_s[j] - p_t[j]) = kd_logit_gradient KD term for all logits, and the logged loss has this slope where every p_s[i] > 1e-9"
   applies_to: all
+  lean_theorem: ProvableContracts.Training.SoftTargetKl.gradient_of_soft_term
+  lean:
+    theorem: Training.SoftTargetKl.gradient_of_soft_term
+    module: ProvableContracts.Theorems.Training.SoftTargetKl
+    status: proved
+    notes: >-
+      T is the temperature after the code has lifted it to at least 1e-6. The slope is the partial
+      derivative in one logit, over the reals. The gradient trains on the exact divergence; only the
+      logged loss has the floor.
 - id: KD-FRM-006
   type: frame
   property: kd_loss reads logits/label/T/alpha and returns a scalar; it mutates no inputs
   formal: modifies(∅) ∧ preserves(s, t, label, T, alpha)
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      That a Rust function does not write to its inputs follows from the shared references in its
+      signature. A Lean function has no memory to change.
+    test: crates/aprender-train-distill/src/kd_step.rs::falsify_kd_010_inputs_are_not_changed
 enforcement:
   forward_kl_direction:
     description: Soft-target term must be forward KL(teacher || student), not reverse KL(student || teacher)
@@ -94,10 +138,10 @@ falsification_tests:
   if_fails: KL direction is reversed (mode-seeking reverse KL instead of mean-seeking forward KL)
 - id: F-KD-FORWARD-KL-002
   rule: Forward KL is non-negative
-  prediction: kd_loss(s, t, label, T, 0.0) >= 0 for all finite s, t and T > 0
-  test: 'cargo test -p aprender-train-distill --lib pmat_868_kd_loss_soft_term_is_forward_kl'
+  prediction: kd_loss(s, t, label, T, 0.0) >= -T^2 * (V * 1e-9 + (32V + 256) * 2^-24) for seeded logits up to 60 in size, V up to 300
+  test: 'cargo test -p aprender-train-distill --lib falsify_kd_008_soft_term_is_forward_kl_above_the_floor'
   red_state: A reversed or mis-signed KL could produce a spurious value but the divergence itself is always >= 0
-  green_state: kd_loss soft term >= 0 (asserted in the falsifier)
+  green_state: kd_loss soft term >= 0 up to the floor and the rounding of f32
   if_fails: Sign error or log-domain underflow in the KL accumulation
 - id: F-KD-FORWARD-KL-003
   rule: Zero soft-target loss when student equals teacher
@@ -109,7 +153,7 @@ falsification_tests:
 - id: F-KD-FORWARD-KL-004
   rule: Loss / gradient consistency
   prediction: The T^2-scaled forward KL is the antiderivative of kd_logit_gradient's KD term T*(p_s - p_t)
-  test: 'cargo test -p aprender-train-distill --lib kd_step::'
+  test: 'cargo test -p aprender-train-distill --lib falsify_kd_009_gradient_is_the_slope_of_the_exact_loss'
   red_state: 'Pre-fix: logged loss (reverse KL) is NOT the antiderivative of the gradient (forward-KL gradient) — telemetry contradicts training'
   green_state: 'Post-fix: logged loss (forward KL) IS the antiderivative of kd_logit_gradient — telemetry matches training'
   if_fails: Loss and gradient disagree on KL direction, so logged loss misrepresents the optimization objective
@@ -127,17 +171,45 @@ falsification_tests:
   red_state: Missing or wrong T scaling (e.g. T instead of T^2) yields a value off by a factor of T
   green_state: 'Falsifier asserts loss == T^2 * forward_kl exactly on the fixture'
   if_fails: Temperature scaling on the soft-target term is incorrect (Hinton T^2 factor dropped)
+- id: F-KD-FORWARD-KL-007
+  rule: Bad input is refused or lifted
+  prediction: all three functions panic for logits of different lengths, for every alpha; temperatures 0, -3, 1e-9 and NaN give the bits of 1e-6
+  test: 'cargo test -p aprender-train-distill --lib falsify_kd_007_bad_input_is_refused_or_lifted'
+  red_state: kd_loss left out the extra student logits, or read past the end of the shorter student
+  green_state: kd_loss refuses them as kd_logit_gradient does
+  if_fails: A length check or the lower limit of the temperature is missing
+- id: F-KD-FORWARD-KL-008
+  rule: The soft term is T^2 times the forward KL above the floor
+  prediction: within T^2 * (32V + 256) * 2^-24 of the f64 value while no probability is below 1e-9, and never more than V * 1e-9 * T^2 above it
+  test: 'cargo test -p aprender-train-distill --lib falsify_kd_008_soft_term_is_forward_kl_above_the_floor'
+  red_state: Student logits [0, -30] and [0, -40] against the teacher [0, 0] would differ in the logged loss
+  green_state: Both give the same logged loss, as the floor at 1e-9 makes them
+  if_fails: The floor or the direction of the KL has changed
+- id: F-KD-FORWARD-KL-009
+  rule: The gradient is the slope of the exact loss
+  prediction: kd_logit_gradient at alpha 0 is within 1e-4 of the f64 difference quotient of T^2 * KL, for logits up to 40 in size
+  test: 'cargo test -p aprender-train-distill --lib falsify_kd_009_gradient_is_the_slope_of_the_exact_loss'
+  red_state: The gradient is that of the reverse KL, or lacks a factor T
+  green_state: The gradient is T * (p_s - p_t)
+  if_fails: Loss and gradient belong to different objectives
+- id: F-KD-FORWARD-KL-010
+  rule: Inputs are not changed
+  prediction: the logits keep their bits, and a second call returns the same bits
+  test: 'cargo test -p aprender-train-distill --lib falsify_kd_010_inputs_are_not_changed'
+  red_state: A call changes its inputs or keeps state
+  green_state: kd_loss is a function of its arguments
+  if_fails: kd_loss works in place or caches
 kani_harnesses:
 - id: KANI-KD-001
   obligation: KD-PRE-001
-  property: Temperature positive, matching finite logit vectors of equal nonzero length
+  property: Logits of different lengths are refused, and a temperature below 1e-6 counts as 1e-6
   bound: 4
   strategy: stub_float
   solver: cadical
   harness: verify_kd_loss_preconditions
 - id: KANI-KD-002
   obligation: KD-POST-001
-  property: Soft-target KL term is non-negative and uses the teacher distribution as the outer measure
+  property: Soft-target KL term is at least -V * 1e-9 and uses the teacher distribution as the outer measure
   bound: 4
   strategy: stub_float
   solver: cadical
@@ -158,7 +230,7 @@ kani_harnesses:
   harness: verify_kd_zero_when_equal
 - id: KANI-KD-005
   obligation: KD-INV-002
-  property: Loss is the antiderivative of the training gradient
+  property: Loss is the antiderivative of the training gradient while every student probability is above 1e-9
   bound: 4
   strategy: stub_float
   solver: cadical
@@ -177,5 +249,5 @@ qa_gate:
   checks:
   - forward_kl_direction
   - loss_gradient_consistency
-  pass_criteria: All 6 falsification tests pass; pmat_868_kd_loss_soft_term_is_forward_kl is GREEN
+  pass_criteria: All 10 falsification tests pass; pmat_868_kd_loss_soft_term_is_forward_kl is GREEN
   falsification: Reverse the KL direction to KL(student || teacher) — falsifier F-KD-FORWARD-KL-001 goes RED

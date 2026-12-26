@@ -452,6 +452,8 @@ pub mod scheduler;
 #[cfg(feature = "aprender-serve")]
 pub mod serve;
 pub mod session;
+#[cfg(test)]
+mod softmax_long_row_tests;
 /// Speculative decoding for LLM inference acceleration
 ///
 /// Per spec §8.3: Implements speculative decoding based on SGLang/DeepMind research.

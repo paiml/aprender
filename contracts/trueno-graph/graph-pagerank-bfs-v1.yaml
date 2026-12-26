@@ -1,0 +1,151 @@
+metadata:
+  version: 1.0.1
+  created: '2026-04-03'
+  author: PAIML Engineering
+  description: Trueno-Graph PageRank and BFS — graph algorithm correctness invariants
+  references:
+  - 'Page et al. (1999) The PageRank Citation Ranking: Bringing Order to the Web'
+  - 'Cormen et al. (2009) Introduction to Algorithms, Ch. 22 BFS'
+equations:
+  pagerank:
+    formula: PR(v) = (1-d)/N + d * sum(PR(u)/out_degree(u) for u in in_neighbors(v))
+    domain: G = (V, E), damping d = 0.85, a tolerance and a maximum number of iterations
+    codomain: Vec<f32> with one score per node; a dangling node hands its score to all nodes in equal parts
+    invariants:
+    - 'Probability distribution: sum(PR(v) for v in V) = 1, up to f32 rounding, whatever the tolerance'
+    - All PageRank values are non-negative
+    - At most max_iterations iterations; the tolerance only stops them earlier
+    preconditions:
+    - G has at least 1 node
+    lean_theorem: ProvableContracts.Sparse.PageRankAndReach.scores_sum_to_one
+  bfs:
+    formula: BFS(G, source) = {v for v ∈ reachable(source)}
+    domain: G = (V, E), source ∈ V
+    codomain: Vec<u32>, the reachable nodes, each once, in no fixed order; no distances
+    invariants:
+    - The source is reachable
+    - The result is closed under edges
+    - All reachable nodes are visited exactly once
+    preconditions:
+    - source ∈ V
+    lean_theorem: ProvableContracts.Sparse.PageRankAndReach.bfs_returns_reachable
+proof_obligations:
+- id: PK-INV-001
+  type: invariant
+  property: 'PageRank is a probability distribution. The scores sum to 1 exactly without rounding; the f32 scores sum to 1 within 7 * (K + 3) * 2^-24, where K is the largest number of additions into one score, that is the edges into the node plus the dangling nodes'
+  formal: '∀ G, tol, iters: |sum(pagerank(G, iters, tol)) - 1.0| <= 7 · (K + 3) · 2^-24'
+  applies_to: pagerank
+  lean_theorem: ProvableContracts.Sparse.PageRankAndReach.scores_sum_to_one
+  lean:
+    theorem: Sparse.PageRankAndReach.scores_sum_to_one
+    module: ProvableContracts.Theorems.Sparse.PageRankAndReach
+    status: proved
+    notes: >-
+      For every graph with a node, every tolerance and every number of iterations. The sum meant is the exact
+      sum of the returned scores. Assumes: K + 3 <= 2^16, and a relative error of at most 2^-24 for each f32
+      operation, which holds here as no value comes near the smallest f32.
+- id: PK-INV-002
+  type: invariant
+  property: 'PageRank values are non-negative'
+  formal: '∀ v ∈ V: pagerank(G, iters, tol)[v] >= 0.0'
+  applies_to: pagerank
+  lean_theorem: ProvableContracts.Sparse.PageRankAndReach.scores_nonneg
+  lean:
+    theorem: Sparse.PageRankAndReach.scores_nonneg
+    module: ProvableContracts.Theorems.Sparse.PageRankAndReach
+    status: proved
+    notes: >-
+      With f32 rounding, under the same assumption on the relative error.
+- id: PK-INV-003
+  type: invariant
+  property: 'BFS returns the source, and an error for a source that is no node of the graph'
+  formal: '∀ G, s ∈ V: s ∈ bfs(G, s)'
+  applies_to: bfs
+  lean_theorem: ProvableContracts.Sparse.PageRankAndReach.source_is_returned
+  lean:
+    theorem: Sparse.PageRankAndReach.source_is_returned
+    module: ProvableContracts.Theorems.Sparse.PageRankAndReach
+    status: proved
+    notes: >-
+      Everything in it is exact.
+- id: PK-INV-004
+  type: invariant
+  property: 'BFS returns exactly the nodes that a path of edges reaches from the source, each once. So the result is closed under edges'
+  formal: '∀ v: v ∈ bfs(G, s) ⟺ reachable(s, v) ∧ ∀ edge (u, v): u ∈ bfs(G, s) ⟹ v ∈ bfs(G, s)'
+  applies_to: bfs
+  lean_theorem: ProvableContracts.Sparse.PageRankAndReach.bfs_returns_reachable
+  lean:
+    theorem: Sparse.PageRankAndReach.bfs_returns_reachable
+    module: ProvableContracts.Theorems.Sparse.PageRankAndReach
+    status: proved
+    notes: >-
+      The model keeps the queue and the set of seen nodes. The code turns a HashSet into a Vec, which is why
+      each node is there once. The order is not fixed, and bfs gives no distances.
+enforcement:
+  probability_distribution:
+    description: PageRank values must sum to approximately 1.0
+    check: contract_tests::FALSIFY-TG-001
+    severity: ERROR
+  non_negative_rank:
+    description: All PageRank values must be non-negative
+    check: contract_tests::FALSIFY-TG-002
+    severity: ERROR
+  bfs_source_found:
+    description: BFS must return the source
+    check: contract_tests::FALSIFY-TG-003
+    severity: ERROR
+  bfs_reachable:
+    description: BFS must return exactly the reachable nodes
+    check: contract_tests::FALSIFY-TG-004
+    severity: ERROR
+falsification_tests:
+- id: FALSIFY-TG-001
+  rule: Probability distribution
+  prediction: the sum of the scores is within 7 * (K + 3) * 2^-24 of 1.0
+  test: cargo test -p aprender-graph --lib falsify_tg_001_scores_sum_to_one
+  if_fails: Dangling node handling missing or normalization step omitted
+- id: FALSIFY-TG-002
+  rule: Non-negative rank
+  prediction: All PageRank values >= 0.0 for any graph
+  test: cargo test -p aprender-graph --lib falsify_tg_002_scores_are_not_negative
+  if_fails: Negative initial values or subtraction overflow in iteration
+- id: FALSIFY-TG-003
+  rule: BFS source
+  prediction: bfs(G, source) contains the source, and gives an error for a source that is no node
+  test: cargo test -p aprender-graph --lib falsify_tg_003_the_source_is_returned_or_refused
+  if_fails: Source node not marked as seen before traversal
+- id: FALSIFY-TG-004
+  rule: BFS returns the reachable nodes
+  prediction: bfs(G, s) is the row of s in the transitive closure, for every s in 200 random graphs
+  test: cargo test -p aprender-graph --lib falsify_tg_004_bfs_returns_exactly_the_reachable_nodes
+  if_fails: BFS loses a node from its queue, or returns a node that no path reaches
+kani_harnesses:
+- id: KANI-TG-001
+  obligation: Probability distribution
+  property: PageRank sum ≈ 1.0
+  bound: 8
+  strategy: exhaustive
+  harness: verify_pagerank_sum
+- id: KANI-TG-002
+  obligation: Non-negative rank
+  property: All PR values >= 0.0
+  bound: 8
+  strategy: exhaustive
+  harness: verify_pagerank_nonneg
+- id: KANI-TG-003
+  obligation: BFS source
+  property: Source is returned
+  bound: 8
+  strategy: exhaustive
+  harness: verify_bfs_source_zero
+qa_gate:
+  id: F-TG-001
+  name: Trueno-Graph Algorithm Contract
+  description: Graph algorithm correctness quality gate
+  checks:
+  - probability_distribution
+  - non_negative_rank
+  - bfs_source_found
+  - bfs_reachable
+  pass_criteria: All 4 falsification tests pass
+  falsification: Remove dangling node normalization to trigger FALSIFY-TG-001

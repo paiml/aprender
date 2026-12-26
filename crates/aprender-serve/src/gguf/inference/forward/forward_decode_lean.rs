@@ -24,15 +24,7 @@ impl OwnedQuantizedModel {
         // 1. Embed single token
         let mut hidden = self.embed(token_ids);
 
-        if self.config.constraints.uses_absolute_positions() {
-            if let Some(ref pos_emb) = self.position_embedding {
-                for i in 0..hidden_dim {
-                    if i < pos_emb.len() {
-                        hidden[i] += pos_emb[i];
-                    }
-                }
-            }
-        }
+        self.add_position_embedding(&mut hidden, 0)?;
 
         // 2. Process layers with workspace buffers
         for layer in &self.layers {

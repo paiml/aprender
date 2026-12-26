@@ -23,15 +23,27 @@ fn cpu_adamw(
     wd: f32,
     step: u32,
 ) {
-    let bc1 = 1.0 / (1.0 - beta1.powi(step as i32));
-    let bc2 = 1.0 / (1.0 - beta2.powi(step as i32));
-    for i in 0..params.len() {
-        m[i] = beta1 * m[i] + (1.0 - beta1) * grad[i];
-        v[i] = beta2 * v[i] + (1.0 - beta2) * grad[i] * grad[i];
-        let m_hat = m[i] * bc1;
-        let v_hat = v[i] * bc2;
-        params[i] -= lr * (m_hat / (v_hat.sqrt() + eps) + wd * params[i]);
-    }
+    use crate::optim::finite_step::{beta_power, update};
+    let bc1 = 1.0 / (1.0 - beta_power(beta1, u64::from(step)));
+    let bc2 = 1.0 / (1.0 - beta_power(beta2, u64::from(step)));
+    let (c1, c2) = (1.0 - beta1, 1.0 - beta2);
+    let narrow = move |g: f32, m: f32, v: f32, p: f32| {
+        let m = beta1 * m + c1 * g;
+        let v = beta2 * v + c2 * g * g;
+        let m_hat = m * bc1;
+        let v_hat = v * bc2;
+        [m, v, p - lr * (m_hat / (v_hat.sqrt() + eps) + wd * p), v_hat]
+    };
+    let [b1, b2, w1, w2, lr64, eps64, wd64] = [beta1, beta2, c1, c2, lr, eps, wd].map(f64::from);
+    let [f1, f2] = [bc1, bc2].map(f64::from);
+    let wide = move |g: f64, m: f64, v: f64, p: f64| {
+        let m = b1 * m + w1 * g;
+        let v = b2 * v + w2 * g * g;
+        [m, v, p - lr64 * (m * f1 / ((v * f2).sqrt() + eps64) + wd64 * p)]
+    };
+    // The old loop ran over `params` and indexed the other buffers with it
+    let n = params.len();
+    update(&grad[..n], &mut m[..n], &mut v[..n], params, narrow, wide);
 }
 
 /// Per-layer forward activations cached for backward pass

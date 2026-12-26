@@ -169,10 +169,11 @@ impl GradientServer {
     ///
     /// # Contract: F-DP-003
     ///
-    /// If any gradient contains NaN/Inf, returns an error (Jidoka halt).
+    /// If any gradient or loss is NaN/Inf, returns an error (Jidoka halt). A worker that refused its batch
+    /// sends zeros as gradients, and the loss tells.
     ///
     /// # Errors
-    /// Returns error on communication failure or non-finite gradient.
+    /// Returns error on communication failure, or on a non-finite gradient or loss.
     pub fn collect_and_reduce(&mut self, step: u64) -> Result<AllReduceResult, String> {
         let start = Instant::now();
         let n = self.workers.len();
@@ -200,6 +201,13 @@ impl GradientServer {
                     if has_non_finite(&gradients) {
                         return Err(format!(
                             "JIDOKA HALT: worker {} sent non-finite gradient at step {step}",
+                            worker.worker_id
+                        ));
+                    }
+
+                    if !loss.is_finite() {
+                        return Err(format!(
+                            "JIDOKA HALT: worker {} sent non-finite loss at step {step}",
                             worker.worker_id
                         ));
                     }
@@ -617,6 +625,49 @@ mod tests {
                 worker_id: 0,
                 gradients: vec![1.0, f32::NAN, 3.0],
                 loss: 0.5,
+                correct: 5,
+                total: 10,
+            };
+            send_wire_message(&stream, &grad).expect("valid");
+            stream
+        });
+
+        server.wait_for_workers().expect("valid");
+        server.set_total_samples(10);
+        server.send_shard_assignments(0).expect("valid");
+        let result = server.collect_and_reduce(0);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("JIDOKA HALT"));
+
+        let _stream = handle.join().expect("valid");
+    }
+
+    /// FALSIFY-CLOSS-006 (contracts/classification-loss-v1.yaml)
+    #[test]
+    fn falsify_closs_006_server_halts_on_a_nan_loss() {
+        let config = DistributedConfig::coordinator("127.0.0.1:0".parse().expect("valid"), 1);
+        let mut server = GradientServer::bind(config).expect("valid");
+        let addr = server.local_addr();
+
+        let handle = thread::spawn(move || {
+            let stream = TcpStream::connect(addr).expect("valid");
+            let join = WireMessage::JoinRequest {
+                node_id: "bad-worker".to_string(),
+                gpu_count: 1,
+                backend: "cpu".to_string(),
+            };
+            send_wire_message(&stream, &join).expect("valid");
+            let _ = read_wire_message(&stream).expect("valid");
+
+            // Read shard
+            let _ = read_wire_message(&stream).expect("valid");
+
+            // Gradients of zero, because the worker refused its batch, and the loss that says so
+            let grad = WireMessage::GradientPayload {
+                step: 0,
+                worker_id: 0,
+                gradients: vec![0.0; 3],
+                loss: f32::NAN,
                 correct: 5,
                 total: 10,
             };

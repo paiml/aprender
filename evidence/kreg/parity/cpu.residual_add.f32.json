@@ -1,5 +1,5 @@
 {
-  "build_identity": "bf5bd0fb2840ee0aee0f5429979f4a090005924d",
+  "build_identity": "7114af00bb8346df3a2dc35f1c80d6af4f449a38",
   "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
@@ -7,10 +7,10 @@
     "driver": "none",
     "oracle": "f64_definition:residual_add:fl32(h+d),h+d exact in f64,d=U(-4,4)*2^-k,k<12",
     "row_sha256": "6948580b716506c7e82ed2e8126ca4f8bc2b4b042b6cdf288f64d7bb00d0ac7d",
-    "source_sha256": "be187a56ae2f9bc36ff70551292ac9a93dfa6f9f34476cd7b598a10a3bef0b91",
+    "source_sha256": "c781719fc64c860c1c78c2fe6dc7d3e0bb0b548424e92ae5386483e859ce7956",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "39b72d8c0ccd9fc0afe74c8e4f98924b323856f39cddce251d5fe3079ec89755",
+  "input_set_hash": "c05b7c482a59e84bed492a81316eaec103ba644d3fe5c35f83a84a2155d50e30",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -38,7 +38,7 @@
   },
   "source_fn": "residual_add_into",
   "tolerance_rel": 2.9999999999999997e-308,
-  "ts": "2026-12-25T04:34:13Z",
+  "ts": "2026-12-26T17:35:37Z",
   "workload": {
     "n": 896,
     "seed": 1161367296,

@@ -167,11 +167,12 @@ fn softmax_causal(scores: &mut [f32], s: usize) {
         .iter()
         .cloned()
         .fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.0;
+    let mut sum = 0.0f64;
     for score in &mut scores[..=s] {
         *score = (*score - max_score).exp();
-        sum += *score;
+        sum += f64::from(*score);
     }
+    let sum = sum as f32;
     for score in &mut scores[..=s] {
         *score /= sum;
     }

@@ -997,27 +997,8 @@ pub fn execute_plan(
             ParameterValue::Categorical(manual.batch_size.to_string()),
         );
 
-        let summary = TrialSummary {
-            id: 0,
-            val_loss: f64::from(result.best_val_loss),
-            val_accuracy: result
-                .epoch_metrics
-                .get(result.best_epoch)
-                .map_or(0.0, |m| f64::from(m.val_accuracy)),
-            train_loss: result.epoch_metrics.last().map_or(0.0, |m| f64::from(m.train_loss)),
-            train_accuracy: result
-                .epoch_metrics
-                .last()
-                .map_or(0.0, |m| f64::from(m.train_accuracy)),
-            epochs_run: result.epoch_metrics.len(),
-            time_ms: trial_start.elapsed().as_millis() as u64,
-            config: config_map,
-            status: if result.stopped_early {
-                "stopped_early".to_string()
-            } else {
-                "completed".to_string()
-            },
-        };
+        let trial_time_ms = trial_start.elapsed().as_millis() as u64;
+        let summary = summarize_trial(0, &result, false, trial_time_ms, config_map);
 
         tracker.log_manual_trial(manual, &result);
 
@@ -1118,47 +1099,33 @@ pub fn execute_plan(
 
         match trial_result {
             Ok(result) => {
-                let val_loss = f64::from(result.best_val_loss);
-                let val_accuracy = result
-                    .epoch_metrics
-                    .get(result.best_epoch)
-                    .map_or(0.0, |m| f64::from(m.val_accuracy));
-
                 // ── Check scheduler for early stopping ─────────────────
-                let was_pruned = scheduler.should_stop(trial_idx, result.best_epoch, val_loss);
+                let was_pruned = scheduler.should_stop(
+                    trial_idx,
+                    result.best_epoch,
+                    f64::from(result.best_val_loss),
+                );
 
-                let status = resolve_trial_status(was_pruned, result.stopped_early);
-
-                let summary = TrialSummary {
-                    id: trial_idx,
-                    val_loss,
-                    val_accuracy,
-                    train_loss: result
-                        .epoch_metrics
-                        .last()
-                        .map_or(0.0, |m| f64::from(m.train_loss)),
-                    train_accuracy: result
-                        .epoch_metrics
-                        .last()
-                        .map_or(0.0, |m| f64::from(m.train_accuracy)),
-                    epochs_run: result.epoch_metrics.len(),
-                    time_ms: trial_time_ms,
-                    config: suggestion.config.clone(),
-                    status: status.to_string(),
-                };
+                let summary = summarize_trial(
+                    trial_idx,
+                    &result,
+                    was_pruned,
+                    trial_time_ms,
+                    suggestion.config.clone(),
+                );
 
                 eprintln!(
                     "    => val_loss={:.4} val_acc={:.1}% epochs={} [{}]",
-                    val_loss,
-                    val_accuracy * 100.0,
-                    result.epoch_metrics.len(),
-                    status,
+                    summary.val_loss,
+                    summary.val_accuracy * 100.0,
+                    summary.epochs_run,
+                    summary.status,
                 );
 
                 tracker.log_hpo_trial(&suggestion.config, &result, was_pruned);
 
                 // Record for Bayesian learner
-                searcher.record(suggestion.clone(), val_loss, result.epoch_metrics.len());
+                searcher.record(suggestion.clone(), summary.search_score(), summary.epochs_run);
                 tuner.record_trial(summary.clone());
 
                 if let Some(cb) = apply.on_trial_complete {
@@ -1341,6 +1308,43 @@ pub(crate) fn resolve_trial_status(was_pruned: bool, stopped_early: bool) -> &'s
     }
 }
 
+/// Whether a loss of the run was not finite. An earlier epoch may still have a low loss, but such a
+/// configuration must not win.
+fn has_diverged(result: &super::classify_trainer::TrainResult) -> bool {
+    let finite = |m: &super::classify_trainer::EpochMetrics| {
+        m.train_loss.is_finite() && m.val_loss.is_finite()
+    };
+    !result.best_val_loss.is_finite() || !result.epoch_metrics.iter().all(finite)
+}
+
+/// Summary of a trial that ran, for the leaderboard.
+pub(crate) fn summarize_trial(
+    id: usize,
+    result: &super::classify_trainer::TrainResult,
+    was_pruned: bool,
+    time_ms: u64,
+    config: std::collections::HashMap<String, crate::optim::ParameterValue>,
+) -> super::classify_tuner::TrialSummary {
+    let best = result.epoch_metrics.get(result.best_epoch);
+    let last = result.epoch_metrics.last();
+    let status = if has_diverged(result) {
+        super::classify_tuner::FAILED
+    } else {
+        resolve_trial_status(was_pruned, result.stopped_early)
+    };
+    super::classify_tuner::TrialSummary {
+        id,
+        val_loss: f64::from(result.best_val_loss),
+        val_accuracy: best.map_or(0.0, |m| f64::from(m.val_accuracy)),
+        train_loss: last.map_or(0.0, |m| f64::from(m.train_loss)),
+        train_accuracy: last.map_or(0.0, |m| f64::from(m.train_accuracy)),
+        epochs_run: result.epoch_metrics.len(),
+        time_ms,
+        config,
+        status: status.to_string(),
+    }
+}
+
 // ── Experiment store integration ──────────────────────────────────────────
 
 /// Thin wrapper around SqliteBackend for logging training experiments.
@@ -1389,7 +1393,12 @@ impl ExperimentTracker {
         let _ = store.log_param(&run_id, "lora_rank", SPV::Int(manual.lora_rank as i64));
         let _ = store.log_param(&run_id, "batch_size", SPV::Int(manual.batch_size as i64));
         Self::log_epoch_metrics(store, &run_id, &result.epoch_metrics);
-        let _ = store.complete_run(&run_id, crate::storage::RunStatus::Success);
+        let status = if has_diverged(result) {
+            crate::storage::RunStatus::Failed
+        } else {
+            crate::storage::RunStatus::Success
+        };
+        let _ = store.complete_run(&run_id, status);
     }
 
     fn log_hpo_trial(
@@ -1418,7 +1427,9 @@ impl ExperimentTracker {
             let _ = store.log_param(&run_id, k, sv);
         }
         Self::log_epoch_metrics(store, &run_id, &result.epoch_metrics);
-        let status = if was_pruned {
+        let status = if has_diverged(result) {
+            crate::storage::RunStatus::Failed
+        } else if was_pruned {
             crate::storage::RunStatus::Cancelled
         } else {
             crate::storage::RunStatus::Success

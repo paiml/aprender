@@ -63,25 +63,43 @@ impl AdamW {
         let m = &mut self.m[idx];
         let v = &mut self.v[idx];
 
-        let bias_correction1 = 1.0 - self.beta1.powi(self.t as i32);
-        let bias_correction2 = 1.0 - self.beta2.powi(self.t as i32);
+        let t = u64::try_from(self.t).unwrap_or(u64::MAX);
+        let bias_correction1 = 1.0 - beta_power(self.beta1, t);
+        let bias_correction2 = 1.0 - beta_power(self.beta2, t);
 
-        for i in 0..param_data.len() {
-            let g = grad_data[i];
-
+        let (beta1, beta2, lr, eps) = (self.beta1, self.beta2, self.lr, self.eps);
+        let lr_wd = lr * self.weight_decay;
+        let step = move |g: f32, m: f32, v: f32, p: f32| {
             // Update moment estimates (no weight decay in gradient)
-            m[i] = self.beta1 * m[i] + (1.0 - self.beta1) * g;
-            v[i] = self.beta2 * v[i] + (1.0 - self.beta2) * g * g;
-
-            let m_hat = m[i] / bias_correction1;
-            let v_hat = v[i] / bias_correction2;
-
+            let m = beta1 * m + (1.0 - beta1) * g;
+            let v = beta2 * v + (1.0 - beta2) * g * g;
+            let m_hat = m / bias_correction1;
+            let v_hat = v / bias_correction2;
             // Decoupled weight decay: applied directly to parameter
-            param_data[i] -= self.lr * self.weight_decay * param_data[i];
-
+            let p = p - lr_wd * p;
             // Adam update
-            param_data[i] -= self.lr * m_hat / (v_hat.sqrt() + self.eps);
-        }
+            [m, v, p - lr * m_hat / (v_hat.sqrt() + eps), v_hat]
+        };
+        let [b1, b2, bc1, bc2, lr64, eps64, decay] = [
+            beta1,
+            beta2,
+            bias_correction1,
+            bias_correction2,
+            lr,
+            eps,
+            lr_wd,
+        ]
+        .map(f64::from);
+        let wide = move |g: f64, m: f64, v: f64, p: f64| {
+            let m = b1 * m + (1.0 - b1) * g;
+            let v = b2 * v + (1.0 - b2) * g * g;
+            let p = p - decay * p;
+            [m, v, p - lr64 * (m / bc1) / ((v / bc2).sqrt() + eps64)]
+        };
+        // The old loop ran over the parameter and indexed the other buffers with it.
+        let n = param_data.len();
+        let (grad_data, m, v) = (&grad_data[..n], &mut m[..n], &mut v[..n]);
+        finite_step::update(grad_data, m, v, param_data, step, wide);
     }
 
     pub fn step_with_params(&mut self, params: &mut [&mut Tensor]) {
@@ -205,27 +223,42 @@ impl RMSprop {
         let v = &mut self.v[idx];
         let buffer = &mut self.buffer[idx];
 
-        for i in 0..param_data.len() {
-            let mut g = grad_data[i];
-
+        let (alpha, lr, eps) = (self.alpha, self.lr, self.eps);
+        let (weight_decay, momentum) = (self.weight_decay, self.momentum);
+        let step = move |g: f32, buffer: f32, v: f32, p: f32| {
             // Weight decay
-            if self.weight_decay != 0.0 {
-                g += self.weight_decay * param_data[i];
-            }
-
-            // Update running average of squared gradients
-            v[i] = self.alpha * v[i] + (1.0 - self.alpha) * g * g;
-
-            // Compute update
-            let update = g / (v[i].sqrt() + self.eps);
-
-            if self.momentum > 0.0 {
-                buffer[i] = self.momentum * buffer[i] + update;
-                param_data[i] -= self.lr * buffer[i];
+            let g = if weight_decay != 0.0 {
+                g + weight_decay * p
             } else {
-                param_data[i] -= self.lr * update;
+                g
+            };
+            // Update running average of squared gradients
+            let v = alpha * v + (1.0 - alpha) * g * g;
+            // Compute update
+            let update = g / (v.sqrt() + eps);
+            if momentum > 0.0 {
+                let buffer = momentum * buffer + update;
+                [buffer, v, p - lr * buffer, v]
+            } else {
+                [buffer, v, p - lr * update, v]
             }
-        }
+        };
+        let [a, lr64, eps64, wd, mu] = [alpha, lr, eps, weight_decay, momentum].map(f64::from);
+        let wide = move |g: f64, buffer: f64, v: f64, p: f64| {
+            let g = g + wd * p;
+            let v = a * v + (1.0 - a) * g * g;
+            let update = g / (v.sqrt() + eps64);
+            if mu > 0.0 {
+                let buffer = mu * buffer + update;
+                [buffer, v, p - lr64 * buffer]
+            } else {
+                [buffer, v, p - lr64 * update]
+            }
+        };
+        // The old loop ran over the parameter and indexed the other buffers with it.
+        let n = param_data.len();
+        let (grad_data, buffer, v) = (&grad_data[..n], &mut buffer[..n], &mut v[..n]);
+        finite_step::update(grad_data, buffer, v, param_data, step, wide);
     }
 
     pub fn step_with_params(&mut self, params: &mut [&mut Tensor]) {

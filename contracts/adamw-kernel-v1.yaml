@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.3
   created: '2026-02-18'
   author: PAIML Engineering
   description: AdamW kernel — Adam optimizer with decoupled weight decay
@@ -34,7 +34,7 @@ equations:
     domain: t >= 1, beta1 in (0,1), beta2 in (0,1)
     codomain: m_hat_t in R^d, v_hat_t in R_>=0^d
     invariants:
-    - Correction factor > 1 for all t >= 1
+    - Correction factor > 1 for all t >= 1 (at least 1 after rounding to f32)
     - Correction approaches 1 as t -> inf
     preconditions:
     - learning_rate > 0.0
@@ -46,7 +46,7 @@ equations:
     codomain: theta_t in R^d
     invariants:
     - Weight decay applied AFTER Adam update (decoupled)
-    - Update finite when inputs finite and eps > 0
+    - Update finite when inputs finite and eps > 0; a result outside the range of f32 becomes the nearest finite f32
     preconditions:
     - learning_rate > 0.0
     - params.len() > 0
@@ -54,55 +54,139 @@ equations:
 proof_obligations:
 - id: AW-PRE-001
   type: precondition
-  property: Hyperparameters valid, inputs finite
-  formal: 'lr > 0 ∧ β1 ∈ (0,1) ∧ β2 ∈ (0,1) ∧ ε > 0 ∧ λ ≥ 0 ∧ t ≥ 1 ∧ ∀i: isFinite(g_i)'
+  property: 'A step runs exactly if the hyperparameters are valid and all inputs are finite. Otherwise it is refused before anything is written'
+  formal: 'step runs ⟺ lr > 0 ∧ β1 ∈ (0,1) ∧ β2 ∈ (0,1) ∧ ε > 0 ∧ λ ≥ 0 ∧ t ≥ 1 ∧ ∀i: isFinite(θ_i, g_i, m_i, v_i) ∧ v_i ≥ 0'
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.accepted_iff_precondition
+  lean:
+    theorem: Training.AdamWStepRange.accepted_iff_precondition
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      NaN and the infinities fail every check. The theorem also gives the bounds of the coefficients that
+      the other obligations need, the f32 bias factors included. That nothing is written before a refusal
+      is the order of the code; falsify_aw_007_invalid_inputs_are_refused_before_a_write checks it.
 - id: AW-POST-002
   type: postcondition
-  property: Updated weights finite, moments non-negative
-  formal: '∀i: isFinite(θ_i) ∧ v_t_i ≥ 0'
+  property: 'Updated weights and moments finite, second moment non-negative, for every finite input of any size. A result outside the range of f32 is stored as the nearest finite f32'
+  formal: '∀i: isFinite(θ_i) ∧ isFinite(m_t_i) ∧ isFinite(v_t_i) ∧ v_t_i ≥ 0'
   requires: AW-PRE-001
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.stored_state_in_range
+  lean:
+    theorem: Training.AdamWStepRange.stored_state_in_range
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      With rounding: for every monotone and odd rounding that leaves the numbers of the format alone, as
+      IEEE rounding does. Assumes: AW-PRE-001. The gradient needs no bound beyond being finite. The model
+      is the scalar step; the AVX2 and PTX versions have the falsifiers FALSIFY-AW-004 and 013.
 - id: AW-FRM-003
   type: frame
-  property: Only theta, m, v are modified; gradients and hyperparams unchanged
-  formal: modifies(θ, m, v) ∧ preserves(g, lr, β1, β2, ε, λ)
+  property: 'Only theta, m, v are modified; gradients and hyperparams unchanged'
+  formal: 'modifies(θ, m, v) ∧ preserves(g, lr, β1, β2, ε, λ)'
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      Which memory a function writes is not visible in a model of values. In Rust the gradient is a shared
+      slice and the hyperparameters are passed by value.
+    test: crates/aprender-contracts/src/kernels/adamw_contract_tests.rs::falsify_aw_008_only_params_and_moments_change
 - id: AW-LINV-004
   type: loop_invariant
-  property: Second moment remains non-negative across all training steps
+  property: 'Second moment remains non-negative across all training steps'
   formal: '∀ step t, ∀i: v_t_i ≥ 0'
   applies_to_phase: moment_update
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.second_moment_nonneg_every_step
+  lean:
+    theorem: Training.AdamWStepRange.second_moment_nonneg_every_step
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      By induction over the steps, with rounding as in AW-POST-002, for any gradients and any valid
+      hyperparameters, which may change from step to step.
 - id: AW-LVAR-005
   type: loop_variant
-  property: Training step counter advances
-  formal: V = max_steps - t, V ≥ 0, V strictly decreasing
+  property: 'Training step counter advances: the loop that raises t by one before each step makes exactly max_steps steps'
+  formal: 'V = max_steps - t, V ≥ 0, V strictly decreasing'
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.counter_reaches_max_steps
+  lean:
+    theorem: Training.AdamWStepRange.counter_reaches_max_steps
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      The loop is the caller's; the kernel takes t as an argument.
 - id: AW-OLD-006
   type: old_state
-  property: Moments are exponential moving averages of old values
-  formal: m_t = β1 · old(m_{t-1}) + (1-β1) · g_t
+  property: 'Moments are exponential moving averages of old values, the second one cut at f32::MAX'
+  formal: 'm_t = β1 · old(m_{t-1}) + (1-β1) · g_t ∧ v_t = min(β2 · old(v_{t-1}) + (1-β2) · g_t², f32::MAX)'
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.moments_are_averages
+  lean:
+    theorem: Training.AdamWStepRange.moments_are_averages
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      Over the reals; float rounding not covered. FALSIFY-AW-010 bounds it on samples.
 - id: AW-INV-007
   type: invariant
-  property: Decoupled weight decay
-  formal: Weight decay term is lambda * theta, not lambda * theta in gradient
+  property: 'Decoupled weight decay: the new weight is the plain Adam step minus lr * lambda * theta, cut to the range of f32, and lambda and theta have no influence on m and v'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.decay_is_decoupled
+  lean:
+    theorem: Training.AdamWStepRange.decay_is_decoupled
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      Over the reals; float rounding not covered.
 - id: AW-BND-008
   type: bound
-  property: Second moment non-negative
-  formal: v_t >= 0 for all t and all dimensions
+  property: 'Second moment non-negative'
+  formal: 'v_t >= 0 for all t and all dimensions'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.second_moment_nonneg_every_step
+  lean:
+    theorem: Training.AdamWStepRange.second_moment_nonneg_every_step
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      As AW-LINV-004. The parameters do not interact, so the theorem is about one of them.
 - id: AW-BND-009
   type: bound
-  property: Bias-corrected moments finite
-  formal: m_hat_t and v_hat_t are finite when g_t is finite
+  property: 'Bias-corrected moments finite'
+  formal: 'm_hat_t and v_hat_t are finite when g_t is finite'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.corrected_moments_finite
+  lean:
+    theorem: Training.AdamWStepRange.corrected_moments_finite
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      The m_hat and v_hat that the stored weight is computed from, in f32, or in f64 if a value of the f32
+      step overflows. No value of the f64 step is above 2^432. With rounding as in AW-POST-002. Assumes:
+      AW-PRE-001.
 - id: AW-INV-010
   type: invariant
-  property: Bias correction factor
-  formal: 1 / (1 - beta^t) > 1 for t >= 1 and beta in (0, 1)
+  property: 'Bias correction factor above 1; the factor computed in f32 lies in [1, 2^24]'
+  formal: '1 / (1 - beta^t) > 1 for t >= 1 and beta in (0, 1)'
   applies_to: all
+  lean_theorem: ProvableContracts.Training.AdamWStepRange.bias_factor_exact_and_computed
+  lean:
+    theorem: Training.AdamWStepRange.bias_factor_exact_and_computed
+    module: ProvableContracts.Theorems.Training.AdamWStepRange
+    status: proved
+    notes: >-
+      In f32 the factor is 1 once beta^t is lost beside 1, for example for beta = 0.9 and t = 1000. The f32
+      part holds for a power computed by rounded products in any order.
 - id: AW-EQ-011
   type: equivalence
-  property: SIMD matches scalar within ULP
+  property: 'AVX2 and scalar: the same m bit for bit, v within 8 ULP, and, unless v is subnormal, a weight that differs by at most 8 * 2^-23 times the largest of |theta|, lr * |m_hat| / (sqrt(v_hat) + eps), lr * lambda * |theta| and (1 + lr) * 2^-126'
   tolerance: 8.0
   applies_to: simd
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      Exact float rounding and CPU instructions. The AVX2 version multiplies (1 - beta2) * (g * g), the
+      scalar one ((1 - beta2) * g) * g.
+    test: crates/aprender-contracts/src/kernels/adamw_contract_tests.rs::falsify_aw_005_simd_is_close_to_scalar
 verification_summary:
   total_obligations: 11
   l2_property_tested: 11
@@ -111,38 +195,22 @@ verification_summary:
   l4_sorry_count: 0
   l4_not_applicable: 2
   notes: >-
-    9 of the 11 proof_obligations are Lean-proved sorry-free (Mathlib-backed,
-    real/nat numbers + ring/linarith/nlinarith/omega/induction), 2 are genuinely
-    runtime-only (marked N/A). 9 + 2 = 11 == total, so the contract is L4.
-    All Lean files verified with a single `lake env lean <file>` (exit 0, 0
-    sorry) against the prebuilt Mathlib oleans in
-    crates/aprender-contracts-staging/lean/. Obligation -> theorem map:
-    (0) precondition "hyperparameters valid" -> Analytic.precondition_satisfiable
-    (domain non-empty / constraints consistent, the isFinite(g) piece is the
-    runtime IEEE half, trivially all-reals in the R model);
-    (1) postcondition "updated weights finite, moments >=0" -> Analytic.denom_pos
-    (sqrt v_hat + eps > 0, so the Adam step is well-defined, no div-by-zero) +
-    Analytic.variance_update_nonneg (v_t >= 0);
-    (3) loop_invariant "v_t >= 0 across all steps" -> Analytic.v_seq_nonneg
-    (induction over the step sequence with an arbitrary gradient stream);
-    (4) loop_variant "step counter advances" -> Analytic.loop_variant_decreasing
-    (V = max_steps - t strictly decreasing) + Analytic.loop_variant_nonneg (V>=0);
-    (5) old_state "m_t = b1*old(m) + (1-b1)*g" -> Moments.adam_moments;
-    (6) invariant "decoupled weight decay" -> WeightUpdate.weight_update
-    (additive decoupling identity) + AdamW.weight_decay_reduces_magnitude;
-    (7) bound "v_t >= 0" -> Variance.adam_variance;
-    (8) bound "bias-corrected moments finite" -> Analytic.bias_denom_pos
-    (1 - beta^t > 0 so m_hat=m/(1-beta^t), v_hat=v/(1-beta^t) are well-defined)
-    + Analytic.vhat_nonneg;
-    (9) invariant "bias correction factor > 1" -> BiasCorrection.bias_correction.
-    N/A (genuinely runtime, not analytic over R): (2) frame condition
-    modifies(theta,m,v)/preserves(g,...) is imperative buffer-mutation/aliasing
-    semantics (separation logic), covered by FALSIFY-AW-008 clone-and-compare;
-    (10) SIMD-vs-scalar equivalence within 8 ULP is a floating-point/IEEE
-    runtime property (AVX2/PTX rounding), covered by FALSIFY-AW-005. Both are L2
-    property-tested, not Lean-provable algebra. Lean files:
-    ProvableContracts/Theorems/AdamW/{Adam_Moments,Adam_Variance,Bias_Correction,
-    Weight_Update,WeightDecay,Analytic}.lean.
+    Version 1.0.1: until December 2026 the kernels lost or broke a step with a huge finite gradient
+    (theta 1, lr 0.001, t 1: the scalar step for g = 1e20 only decayed the weight, and
+    g = f32::MAX gave NaN), took invalid hyperparameters, and read t >= 2^31 as negative. Now an
+    overflowing step is computed again in f64, and invalid input panics. AW-EQ-011 asked for weights
+    within 8 ULP; where the weight and the step cancel the two versions differ by more.
+    ProvableContracts/Theorems/AdamW/ holds older theorems on the equations.
+    Version 1.0.2: the Adam and AdamW optimizers of aprender-train (entrenar::optim, fused kernels
+    and the small-tensor path) and of aprender-core (nn::optim) had the same defects: g = 1e20 stored
+    v = inf, which froze the weight for good, and t >= 2^31 gave NaN. They now compute 16 elements
+    at a time with the unchanged f32 expressions and write them only if the sum of the new weights
+    and second moments is finite; otherwise each element of the group whose f32 step is not finite
+    is redone in f64. FALSIFY-AW-014 to 022 test them.
+    The Lean theorems model this kernel, not those optimizers. Limit of all versions: a v above
+    f32::MAX is stored as f32::MAX, so once (1 - beta2) g^2 passes f32::MAX the later steps of that
+    weight are larger than exact Adam's: finite, but with lr = 0.001 about 1e6 per step after
+    g = 1e30 and about 3e14 after g = f32::MAX, where exact Adam moves the weight by about lr.
 kernel_structure:
   phases:
   - name: update_first_moment
@@ -153,7 +221,7 @@ kernel_structure:
     invariant: v_t >= 0
   - name: bias_correct
     description: Compute bias-corrected m_hat and v_hat
-    invariant: Correction factor > 1
+    invariant: Correction factor at least 1
   - name: adam_step
     description: Compute lr * m_hat / (sqrt(v_hat) + eps)
     invariant: Step is finite when eps > 0
@@ -177,76 +245,146 @@ enforcement:
 falsification_tests:
 - id: FALSIFY-AW-001
   rule: Decoupled weight decay
-  prediction: AdamW(g, lambda) != Adam(g + lambda*theta) for lambda > 0
-  test: proptest comparing AdamW vs L2-regularized Adam
+  prediction: 'with weight decay the moments are bit-identical and the weight falls by lr * lambda * theta'
+  test: cargo test -p aprender-contracts --lib falsify_aw_001_decay_reaches_the_weight_only
   if_fails: Weight decay is coupled (L2 reg instead of decoupled)
 - id: FALSIFY-AW-002
   rule: Second moment non-negativity
   prediction: v_t >= 0 for all t after random gradient updates
-  test: proptest with 100 random gradient steps
+  test: cargo test -p aprender-contracts --lib falsify_aw_009_second_moment_stays_non_negative
   if_fails: Floating-point underflow in EMA update
 - id: FALSIFY-AW-003
   rule: Bias correction
-  prediction: 1/(1-beta^t) > 1 for t in [1, 10000] and beta in (0, 1)
-  test: proptest with random t and beta values
+  prediction: 'the f32 factor is finite and at least 1, also for t >= 2^31, and above 1 while beta^t > 2^-23'
+  test: cargo test -p aprender-contracts --lib falsify_aw_003_bias_factor_is_at_least_one
   if_fails: Integer overflow in power computation or division by zero
 - id: FALSIFY-AW-004
   rule: Update finiteness
-  prediction: theta_t is finite when g_t is finite and eps > 0
-  test: proptest with extreme gradients near f32::MIN/MAX
+  prediction: 'theta_t, m_t and v_t are finite for finite inputs, with all of them at the ends of their ranges'
+  test: cargo test -p aprender-contracts --lib falsify_aw_004_finite_inputs_give_finite_weights_and_moments
   if_fails: Division by near-zero denominator when eps too small
 - id: FALSIFY-AW-005
   rule: SIMD equivalence
-  prediction: '|adamw_avx2(args) - adamw_scalar(args)| < 8 ULP'
-  test: proptest comparing scalar vs SIMD full update step
+  prediction: 'the bounds of AW-EQ-011 hold on 20000 random calls and on the extreme ones'
+  test: cargo test -p aprender-contracts --lib falsify_aw_005_simd_is_close_to_scalar
   if_fails: SIMD sqrt or reciprocal approximation differs
 - id: FALSIFY-AW-006
   rule: Boundary - zero gradient
   prediction: With g=0, only weight decay modifies theta
-  test: proptest with zero gradient, nonzero lambda
+  test: cargo test -p aprender-contracts --lib test_adamw_zero_gradient
   if_fails: Bias correction or moment update incorrect at zero
 - id: FALSIFY-AW-007
   rule: Precondition - invalid hyperparameters
-  prediction: adamw_step with β1=0 or β2=1 or ε=0 returns Err or panics
-  test: 'proptest: boundary hyperparameter values'
+  prediction: 'each invalid hyperparameter, step or input value panics, and no buffer has changed'
+  test: cargo test -p aprender-contracts --lib falsify_aw_007_invalid_inputs_are_refused_before_a_write
   if_fails: Missing hyperparameter validation
 - id: FALSIFY-AW-008
   rule: Frame condition
   prediction: Gradient vector unchanged after adamw_step
-  test: 'proptest: clone gradient before step, assert unchanged after'
+  test: cargo test -p aprender-contracts --lib falsify_aw_008_only_params_and_moments_change
   if_fails: Optimizer modifies gradient buffer
 - id: FALSIFY-AW-009
   rule: Loop invariant - moment non-negativity across steps
   prediction: v_t ≥ 0 after 1000 consecutive random gradient steps
-  test: 'proptest: run 1000 steps with random gradients, check v at each'
+  test: cargo test -p aprender-contracts --lib falsify_aw_009_second_moment_stays_non_negative
   if_fails: EMA accumulation produces negative second moment
 - id: FALSIFY-AW-010
   rule: Old state - moment EMA
   prediction: m_t = β1·old_m + (1-β1)·g_t verified at each step
-  test: 'proptest: compute m both ways, assert equality within ε'
+  test: cargo test -p aprender-contracts --lib falsify_aw_010_moments_are_averages_of_the_old_value_and_the_gradient
   if_fails: First moment update formula incorrect
 - id: FALSIFY-AW-011
   rule: Loop variant - step counter
   prediction: Training loop terminates when step reaches max_steps
-  test: Run training loop with max_steps=100, verify exactly 100 iterations
+  test: cargo test -p aprender-contracts --lib falsify_aw_011_a_training_loop_makes_max_steps_steps
   if_fails: Loop counter not advancing or off-by-one
+- id: FALSIFY-AW-012
+  rule: A huge gradient takes the right step
+  prediction: 'g = 1e20, 1e30 and f32::MAX move the weight like g = 0.1 does in the first step'
+  test: cargo test -p aprender-contracts --lib falsify_aw_012_huge_gradients_take_the_right_step
+  if_fails: The square of the gradient overflows f32 and the step is lost or NaN
+- id: FALSIFY-AW-013
+  rule: The PTX program takes the same step
+  prediction: 'the PTX text, interpreted instruction by instruction, stores finite values and the moments of the scalar step'
+  test: cargo test -p aprender-contracts --lib falsify_aw_013_the_ptx_program_takes_the_same_step
+  if_fails: The f64 branch of the PTX kernel is missing or wrong
+- id: FALSIFY-AW-014
+  rule: The training AdamW survives a huge gradient
+  prediction: 'entrenar AdamW, through step and step_refs, on 9 weights (small path) and 40 (SIMD path): after g = 1e20 or f32::MAX at t = 1 and five ordinary steps, weights, m and v are finite and v >= 0; the first step and, for 1e20, every step is within 1e-5 of the f64 step'
+  test: cargo test -p aprender-train --lib falsify_aw_014_huge_gradient_then_ordinary_steps
+  if_fails: g * g overflows f32, v becomes infinite and the weight never moves again
+- id: FALSIFY-AW-015
+  rule: The training AdamW takes steps past i32::MAX
+  prediction: 'entrenar AdamW with a step count of 2^31, 2^32 or u64::MAX takes the bit-identical step of t = 10^6, where both bias factors are 1'
+  test: cargo test -p aprender-train --lib falsify_aw_015_step_count_above_i32_max
+  if_fails: t as i32 wraps to a negative exponent and the weights become NaN
+- id: FALSIFY-AW-016
+  rule: The fused kernels stay finite
+  prediction: 'simd_adam_update and simd_adamw_update store finite weights and moments, and v >= 0, for every finite gradient, weight and state, including f32::MAX, in full groups of 16 and in the short last one'
+  test: cargo test -p aprender-train --lib falsify_aw_016_fused_kernels_stay_finite
+  if_fails: an overflowing element is stored as infinity or NaN
+- id: FALSIFY-AW-017
+  rule: The fused kernels keep the old bits
+  prediction: 'on random data, an element whose old f32 step was finite gets the same bits from the new kernels; one whose old step was not gets finite values'
+  test: cargo test -p aprender-train --lib falsify_aw_017_fused_kernels_keep_the_old_bits
+  if_fails: the overflow check changed an ordinary step, or let an overflow through
+- id: FALSIFY-AW-018
+  rule: The nn optimizers survive a huge gradient
+  prediction: 'aprender nn::optim Adam (with and without L2) and AdamW: after g = 1e20 or f32::MAX at t = 1 and five ordinary steps, weights, m and v are finite and v >= 0; the first step and, for 1e20, every step is within 1e-5 of the f64 step'
+  test: cargo test -p aprender-core --lib falsify_aw_018_nn_huge_gradient_then_ordinary_steps
+  if_fails: v or v_hat overflows f32 and the step is lost, or the weight becomes NaN
+- id: FALSIFY-AW-019
+  rule: The nn optimizers take steps past i32::MAX
+  prediction: 'nn::optim Adam and AdamW with t = 2^31, 2^32 or usize::MAX take the bit-identical step of t = 10^6'
+  test: cargo test -p aprender-core --lib falsify_aw_019_nn_step_count_above_i32_max
+  if_fails: t as i32 wraps to a negative exponent
+- id: FALSIFY-AW-020
+  rule: The nn optimizers keep the old bits
+  prediction: 'on random data, an element where no value of the old loop overflowed, m_hat and v_hat included, gets the same bits from step_with_params; any other element gets finite values'
+  test: cargo test -p aprender-core --lib falsify_aw_020_nn_optimizers_keep_the_old_bits
+  if_fails: the overflow check changed an ordinary step, or let an overflow through
+- id: FALSIFY-AW-021
+  rule: The training Adam survives a huge gradient
+  prediction: 'entrenar Adam on 9 and 40 weights: after g = 1e20 or f32::MAX at t = 1 and five ordinary steps, weights, m and v are finite and v >= 0; the first step and, for 1e20, every step is within 1e-5 of the f64 step'
+  test: cargo test -p aprender-train --lib falsify_aw_021_adam_huge_gradient_then_ordinary_steps
+  if_fails: g * g overflows f32, v becomes infinite and the weight never moves again
+- id: FALSIFY-AW-022
+  rule: The training Adam takes steps past i32::MAX
+  prediction: 'entrenar Adam with a step count of 2^31, 2^32 or u64::MAX takes the bit-identical step of t = 10^6'
+  test: cargo test -p aprender-train --lib falsify_aw_022_adam_step_count_above_i32_max
+  if_fails: t as i32 wraps to a negative exponent and the weights become NaN
+- id: FALSIFY-AW-023
+  rule: step_refs of the training Adam is step
+  prediction: 'entrenar Adam on tensors of 1, 9, 16, 40 and 1003 weights, 60 steps with some gradients missing and a learning rate that changes: step, step_refs and the two in turn give bit-identical weights after every step'
+  test: cargo test -p aprender-train --lib falsify_aw_023_adam_step_refs_is_step
+  if_fails: step_refs runs another rule (it was the plain SGD default of the trait) or keeps its own state
+- id: FALSIFY-AW-024
+  rule: optim::Adam survives a huge gradient
+  prediction: 'aprender optim::Adam on 5 and 40 weights: after g = 1e20, -1e21, 1e30 or f32::MAX at t = 1 and five ordinary steps, weights, m and v are finite and v >= 0; the first step and, for 1e20, every step is within 1e-5 of the f64 step; later steps still move the weight'
+  test: cargo test -p aprender-core --lib falsify_aw_024_huge_gradient_then_ordinary_steps
+  if_fails: g * g overflows f32, v becomes infinite and the weight never moves again
+- id: FALSIFY-AW-025
+  rule: optim::Adam keeps the old bits
+  prediction: 'on random data, an element where no value of the old loop overflowed gets the same bits; any other element gets finite values'
+  test: cargo test -p aprender-core --lib falsify_aw_025_ordinary_steps_keep_the_old_bits
+  if_fails: the overflow check changed an ordinary step, or let an overflow through
 kani_harnesses:
 - id: KANI-AW-001
-  obligation: AW-INV-001
+  obligation: AW-INV-007
   property: Weight decay is decoupled from Adam update
   bound: 4
   strategy: stub_float
   solver: cadical
   harness: verify_adamw_decoupled
 - id: KANI-AW-002
-  obligation: AW-BND-001
+  obligation: AW-BND-008
   property: Second moment stays non-negative
   bound: 8
   strategy: stub_float
   solver: cadical
   harness: verify_adamw_moment_positive
 - id: KANI-AW-003
-  obligation: AW-BND-002
+  obligation: AW-POST-002
   property: Update is finite with positive epsilon
   bound: 4
   strategy: stub_float
@@ -316,5 +454,5 @@ qa_gate:
   - moment_positivity
   - update_finiteness
   - simd_equivalence
-  pass_criteria: All 11 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 25 falsification tests pass + Kani harnesses verify
   falsification: Move weight decay inside gradient (L2 instead of decoupled)

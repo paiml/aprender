@@ -677,6 +677,18 @@ mod tests {
         // 32 / 8 = 4 query heads per KV head
     }
 
+    /// FALSIFY-WGT-009 (qwen2-weight-loading-v1): the sizes that the config derives. The Q
+    /// projection is square, and K and V have a seventh of its rows.
+    #[test]
+    fn falsify_wgt_009_qwen2_projection_sizes() {
+        let config = TransformerConfig::qwen2_0_5b();
+        assert_eq!(config.head_dim(), 64);
+        assert_eq!((config.q_dim(), config.hidden_size), (896, 896));
+        assert_eq!(config.num_kv_heads * config.head_dim(), 128);
+        assert_eq!(config.num_attention_heads % config.num_kv_heads, 0);
+        assert_eq!(config.num_attention_heads / config.num_kv_heads, 7);
+    }
+
     /// FALSIFY-APR-PRETRAIN-ARCH-001 — `qwen2_0_5b()` constructor matches
     /// HF config byte-for-byte.
     ///

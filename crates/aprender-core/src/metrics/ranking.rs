@@ -182,10 +182,19 @@ pub fn dcg_at_k(relevance: &[f32], k: usize) -> f32 {
 /// let suboptimal = vec![0.0, 1.0, 2.0, 3.0, 3.0];
 /// assert!(ndcg_at_k(&suboptimal, 5) < 0.8);
 /// ```
+///
+/// # Panics
+///
+/// Panics if a relevance is negative or not finite, at any place in the list: the result would not be
+/// between 0 and 1.
 // Contract: metrics-ranking-v1, equation = "ndcg_at_k"
 #[must_use]
 pub fn ndcg_at_k(relevance: &[f32], k: usize) -> f32 {
     contract_pre_ndcg_at_k!(relevance);
+    assert!(
+        relevance.iter().all(|r| r.is_finite() && *r >= 0.0),
+        "relevance must be finite and not negative"
+    );
     let dcg = dcg_at_k(relevance, k);
 
     // Compute ideal DCG (sorted by relevance descending)

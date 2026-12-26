@@ -66,6 +66,173 @@
         assert_eq!(cache.free_page_count(), 1);
     }
 
+    // === The page pool: paged-kv-cache-v1, paged-attention-v1 ===
+
+    /// Every page is free once or held, never both; `ref_count` counts the holders; no sequence holds
+    /// a page twice, and all holders have it at the same place; the used pages are the held ones.
+    fn assert_pool_is_sound(cache: &PagedKvCache) {
+        let free: Vec<u64> = cache.free_pages.iter().map(PageId::value).collect();
+        for page in &cache.physical_pages {
+            let places: Vec<usize> = cache
+                .page_tables
+                .values()
+                .flat_map(|t| t.iter().enumerate())
+                .filter(|&(_, id)| *id == page.id)
+                .map(|(index, _)| index)
+                .collect();
+            let times_free = free.iter().filter(|&&id| id == page.id.value()).count();
+            assert_eq!(times_free, usize::from(places.is_empty()), "{:?}", page.id);
+            assert!(places.windows(2).all(|w| w[0] == w[1]), "{places:?}");
+            if !places.is_empty() {
+                assert_eq!(page.ref_count, places.len(), "{:?}", page.id);
+            }
+        }
+        for table in cache.page_tables.values() {
+            let distinct: std::collections::HashSet<_> = table.iter().collect();
+            assert_eq!(distinct.len(), table.len());
+            assert!(table.iter().all(|id| (id.value() as usize) < cache.total_pages));
+        }
+        assert!(free.iter().all(|&id| (id as usize) < cache.total_pages));
+        assert_eq!(
+            cache.stats.used_pages as usize + free.len(),
+            cache.total_pages
+        );
+    }
+
+    /// FALSIFY-PKV-006: blocks belong to their sequence, so freeing it frees them. The code before
+    /// December 2026 handed out pages without an owner: here 2 of 8 pages were lost for good.
+    #[test]
+    fn falsify_pkv_006_every_page_is_free_or_owned() {
+        let mut cache = PagedKvCache::new(8, 4, 1, 2);
+        let seq = cache.allocate_sequence(4).expect("1 page");
+        let blocks = cache.allocate_blocks(seq, 2).expect("2 pages");
+        assert_pool_is_sound(&cache);
+        assert_eq!(cache.get_page(seq, 4).expect("page").id, blocks[0]);
+        assert_eq!(cache.get_page(seq, 8).expect("page").id, blocks[1]);
+        assert_eq!(cache.get_sequence_tokens(seq).expect("count"), 0);
+
+        assert!(matches!(
+            cache.allocate_blocks(seq, 6),
+            Err(PagedCacheError::OutOfPages {
+                requested: 6,
+                available: 5
+            })
+        ));
+        cache.free_sequence(seq);
+        assert_eq!(cache.free_page_count(), 8);
+        assert!(matches!(
+            cache.allocate_blocks(seq, 1),
+            Err(PagedCacheError::UnknownSequence(_))
+        ));
+        assert_eq!(cache.free_page_count(), 8);
+        assert_pool_is_sound(&cache);
+    }
+
+    /// FALSIFY-PKV-005: the pool stays sound over long mixed runs of every method that changes it.
+    #[test]
+    fn falsify_pkv_005_pool_stays_sound_in_mixed_runs() {
+        let mut state = 0x9E37_79B9_u64;
+        let mut next = |n: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        let mut done = [0usize; 8];
+        for _ in 0..20 {
+            let mut cache = PagedKvCache::new(12, 4, 1, 1);
+            let mut live: Vec<SeqId> = Vec::new();
+            for _ in 0..200 {
+                let kind = if live.is_empty() { 0 } else { next(8) };
+                let pick = next(live.len().max(1));
+                let worked = match kind {
+                    0 => cache.allocate_sequence(next(14)).map(|s| live.push(s)).is_ok(),
+                    1 => cache.fork_sequence(live[pick]).map(|s| live.push(s)).is_ok(),
+                    2 => cache.extend(live[pick], next(10)).is_ok(),
+                    3 => cache.allocate_blocks(live[pick], next(3)).is_ok(),
+                    4 => cache.update_tokens(live[pick], next(20)).is_ok(),
+                    5 => cache.get_page_mut(live[pick], next(16)).is_ok(),
+                    6 => cache.defragment() > 0,
+                    _ => {
+                        cache.free_sequence(live.swap_remove(pick));
+                        true
+                    },
+                };
+                done[kind] += usize::from(worked);
+                assert_pool_is_sound(&cache);
+            }
+        }
+        assert!(done.iter().all(|&n| n > 0), "{done:?}");
+    }
+
+    /// FALSIFY-PKV-001: two positions have one slot only if it is the same position of two sequences
+    /// that share the page. Every slot lies in the pool.
+    #[test]
+    fn falsify_pkv_001_slots_meet_only_in_shared_pages() {
+        let mut cache = PagedKvCache::new(16, 4, 1, 1);
+        let parent = cache.allocate_sequence(10).expect("3 pages");
+        cache.update_tokens(parent, 10).expect("update");
+        let other = cache.allocate_sequence(6).expect("2 pages");
+        let child = cache.fork_sequence(parent).expect("fork");
+        cache.update_tokens(child, 12).expect("copies the last page");
+
+        let mut slots = Vec::new();
+        for (seq, len) in [(parent, 12), (other, 8), (child, 12)] {
+            assert!(cache.slot(seq, len).is_err());
+            for pos in 0..len {
+                slots.push((seq, pos, cache.slot(seq, pos).expect("slot")));
+            }
+        }
+        let mut meetings = 0;
+        for (i, &(s, p, a)) in slots.iter().enumerate() {
+            assert!(a < 16 * 4);
+            for &(t, q, b) in &slots[i + 1..] {
+                let shared = p == q && (s, t) == (parent, child) && p < 8;
+                assert_eq!(a == b, shared, "{s:?} {p} and {t:?} {q}");
+                meetings += usize::from(a == b);
+            }
+        }
+        assert_eq!(meetings, 8);
+    }
+
+    /// FALSIFY-PKV-003 and 004: `ceil(len / B)` pages: enough, never a whole page too many, and a
+    /// longer sequence takes no fewer.
+    #[test]
+    fn falsify_pkv_003_pages_for_tokens() {
+        for block_size in [1, 3, 16, 32, 64] {
+            let mut cache = PagedKvCache::new(300, block_size, 1, 1);
+            let mut before = 0;
+            for len in 0..=257 {
+                let seq = cache.allocate_sequence(len).expect("pages");
+                let pages = 300 - cache.free_page_count();
+                assert!(pages >= before);
+                assert!(pages * block_size >= len);
+                assert!(pages * block_size - len < block_size);
+                before = pages;
+                cache.free_sequence(seq);
+            }
+        }
+    }
+
+    /// FALSIFY-PA-001: a write through `get_page_mut` goes to a page of that sequence alone. The copy
+    /// keeps the data, and the other sequence keeps its page.
+    #[test]
+    fn falsify_pa_001_written_page_has_one_holder() {
+        let mut cache = PagedKvCache::new(8, 4, 1, 1);
+        let parent = cache.allocate_sequence(8).expect("2 pages");
+        cache.get_page_mut(parent, 5).expect("page").keys[1] = 3.0;
+        let child = cache.fork_sequence(parent).expect("fork");
+        assert_eq!(cache.get_page(child, 5).expect("page").ref_count, 2);
+
+        let page = cache.get_page_mut(child, 5).expect("copy");
+        assert_eq!((page.ref_count, page.keys[1]), (1, 3.0));
+        page.keys[1] = 9.0;
+        let old = cache.get_page(parent, 5).expect("page");
+        assert_eq!((old.ref_count, old.keys[1]), (1, 3.0));
+        assert_eq!(cache.get_page(child, 0).expect("page").ref_count, 2);
+        assert_pool_is_sound(&cache);
+    }
+
     // === SeqId Tests ===
 
     #[test]

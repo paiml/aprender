@@ -45,18 +45,15 @@ impl ClassifyPipeline {
             .collect();
 
         // ── 3. Cross-entropy loss + manual gradient ───────────────────
-        // Compute softmax probabilities
-        let max_val = logits_with_bias.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp_vals: Vec<f32> = logits_with_bias.iter().map(|&v| (v - max_val).exp()).collect();
-        let sum_exp: f32 = exp_vals.iter().sum();
-        let probs: Vec<f32> = exp_vals.iter().map(|&e| e / sum_exp).collect();
-
         // Class weight for this sample's label (default 1.0 if no weights configured)
         let w = self.config.class_weights.as_ref().map_or(1.0, |weights| weights[label]);
 
-        // Loss = -w[label] * log(prob[target])
-        let loss_val = -w * (probs[label].max(1e-10).ln());
-        let loss_val = if loss_val.is_finite() { loss_val } else { 100.0 };
+        // Loss = -w[label] * log(prob[target]). If it is not finite, neither is the gradient: no backward.
+        let (loss_val, probs) = weighted_cross_entropy(&logits_with_bias, label, w);
+
+        if !loss_val.is_finite() {
+            return loss_val;
+        }
 
         // ∂L/∂logits = w[label] * (probs - one_hot(target))
         // The weight multiplier applies to both loss and gradient
@@ -85,6 +82,11 @@ impl ClassifyPipeline {
                     self.backward_gpu_blocks(&grad_logits, seq_len);
                 }
             }
+        }
+
+        if self.has_non_finite_gradient() {
+            self.discard_gradients();
+            return loss_val;
         }
 
         // KAIZEN-014: NF4 QLoRA batch step (batch_size=1 for single-sample train_step)
@@ -157,25 +159,50 @@ impl ClassifyPipeline {
             return BatchResult { avg_loss: 0.0, correct: 0, total: 0, grad_norm: 0.0 };
         }
 
-        let batch_size = samples.len();
+        let (total_loss, correct) = self.accumulate_batch(samples);
+        let grad_norm = self.finish_batch(samples.len(), false);
+        BatchResult {
+            avg_loss: total_loss / samples.len() as f32,
+            correct,
+            total: samples.len(),
+            grad_norm,
+        }
+    }
 
-        // ── 1. Zero gradients ──────────────────────────────────────────
+    /// First half of [`Self::train_batch`]: the summed gradients of `samples`, no optimizer step.
+    /// Returns the summed loss and the number of correct predictions.
+    pub(crate) fn accumulate_batch(&mut self, samples: &[SafetySample]) -> (f32, usize) {
         self.zero_all_gradients();
 
-        // ── 2. Accumulate gradients over all samples ───────────────────
         // KAIZEN-008: try batched wgpu forward (uploads FFN weights ONCE per layer)
         #[cfg(feature = "gpu")]
-        let (total_loss, correct) = self
+        let totals = self
             .try_train_batch_wgpu(samples)
             .unwrap_or_else(|| self.train_batch_per_sample(samples));
 
         #[cfg(not(feature = "gpu"))]
-        let (total_loss, correct) = self.train_batch_per_sample(samples);
+        let totals = self.train_batch_per_sample(samples);
 
-        // ── 3. Normalize gradients by batch size ───────────────────────
+        totals
+    }
+
+    /// Second half of [`Self::train_batch`]: normalize, clip and step. Returns the gradient norm
+    /// before clipping.
+    ///
+    /// With `skip`, or if a loss or a gradient was not finite, the gradients are dropped instead:
+    /// the weights and the optimizer stay as they were.
+    pub(crate) fn finish_batch(&mut self, batch_size: usize, skip: bool) -> f32 {
+        // A loss or a gradient that is not finite must not reach the weights.
+        if skip || self.has_non_finite_gradient() {
+            let grad_norm = self.compute_grad_norm();
+            self.discard_gradients();
+            return grad_norm;
+        }
+
+        // Normalize gradients by batch size
         self.scale_all_gradients(1.0 / batch_size as f32);
 
-        // ── 4. Gradient clipping (captures pre-clip norm) ────────────
+        // Gradient clipping (captures pre-clip norm)
         let grad_norm = if let Some(max_norm) = self.config.gradient_clip_norm {
             let mut params = self.trainable_parameters_mut();
             clip_grad_norm_refs(&mut params, max_norm)
@@ -183,15 +210,9 @@ impl ClassifyPipeline {
             self.compute_grad_norm()
         };
 
-        // ── 5. Optimizer step (once for the whole batch) ───────────────
+        // Optimizer step (once for the whole batch)
         self.apply_optimizer_step(batch_size);
-
-        BatchResult {
-            avg_loss: total_loss / batch_size as f32,
-            correct,
-            total: batch_size,
-            grad_norm,
-        }
+        grad_norm
     }
 
     /// Combined GPU + CPU optimizer step dispatch (extracted from train_batch).
@@ -354,10 +375,18 @@ impl ClassifyPipeline {
     /// 3. Calls `optimizer.step()` once
     /// 4. Zeros all gradients for the next accumulation cycle
     ///
+    /// If the loss of a sample or a gradient was not finite, it only does the last step: the weights and the
+    /// optimizer stay as they were.
+    ///
     /// # Arguments
     /// * `total_samples` - Total number of samples accumulated (sum of micro-batch sizes)
     pub fn apply_accumulated_gradients(&mut self, total_samples: usize) {
         if total_samples == 0 {
+            return;
+        }
+
+        if self.has_non_finite_gradient() {
+            self.discard_gradients();
             return;
         }
 
@@ -390,6 +419,9 @@ impl ClassifyPipeline {
     /// Computes cross-entropy loss and accumulates gradients into the existing
     /// gradient buffers (does NOT zero them first). Returns the loss and
     /// the predicted class index (argmax of logits).
+    ///
+    /// If the loss is not finite there is no backward pass, and the gradients are marked so that the
+    /// optimizer step of this batch is skipped.
     fn forward_backward_single(&mut self, token_ids: &[u32], label: usize) -> (f32, usize) {
         let num_classes = self.config.num_classes;
 
@@ -443,11 +475,6 @@ impl ClassifyPipeline {
             "F-CLASS-001: logits.len()={} != num_classes={num_classes}",
             logits_with_bias.len()
         );
-        // ── Contract postcondition: no NaN in logits ────────────────────
-        debug_assert!(
-            logits_with_bias.iter().all(|v| v.is_finite()),
-            "F-CLASS-001: logits contain NaN or Inf"
-        );
 
         // ── Predicted class (argmax) ────────────────────────────────────
         let predicted = logits_with_bias
@@ -457,20 +484,21 @@ impl ClassifyPipeline {
             .map_or(0, |(idx, _)| idx);
 
         // ── Cross-entropy loss (weighted) ────────────────────────────────
-        let max_val = logits_with_bias.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp_vals: Vec<f32> = logits_with_bias.iter().map(|&v| (v - max_val).exp()).collect();
-        let sum_exp: f32 = exp_vals.iter().sum();
-        let probs: Vec<f32> = exp_vals.iter().map(|&e| e / sum_exp).collect();
-
         // Class weight for this sample's label (default 1.0 if no weights configured)
         let w = self.config.class_weights.as_ref().map_or(1.0, |weights| weights[label]);
 
-        let loss_val = -w * (probs[label].max(1e-10).ln());
-        let loss_val = if loss_val.is_finite() { loss_val } else { 100.0 };
+        let (loss_val, probs) = weighted_cross_entropy(&logits_with_bias, label, w);
 
-        // ── Contract postcondition (F-CLASS-005): loss finite & non-negative
-        debug_assert!(loss_val.is_finite(), "F-CLASS-005: loss is not finite");
-        debug_assert!(loss_val >= 0.0, "F-CLASS-005: loss is negative: {loss_val}");
+        // ── Contract postcondition (F-CLASS-005): loss non-negative, or NaN
+        debug_assert!(
+            loss_val.is_nan() || loss_val >= 0.0,
+            "F-CLASS-005: loss is negative: {loss_val}"
+        );
+
+        if !loss_val.is_finite() {
+            self.mark_gradients_non_finite();
+            return (loss_val, predicted);
+        }
 
         // ── Backward ────────────────────────────────────────────────────
         // dL/d_logits = w[label] * (softmax(logits) - one_hot(label))
@@ -545,10 +573,6 @@ impl ClassifyPipeline {
             "F-CLASS-001: logits.len()={} != num_classes={num_classes}",
             logits_with_bias.len()
         );
-        debug_assert!(
-            logits_with_bias.iter().all(|v| v.is_finite()),
-            "F-CLASS-001: logits contain NaN or Inf"
-        );
 
         // ── Predicted class (argmax) ────────────────────────────────────
         let predicted = logits_with_bias
@@ -558,14 +582,13 @@ impl ClassifyPipeline {
             .map_or(0, |(idx, _)| idx);
 
         // ── Cross-entropy loss (weighted) ────────────────────────────────
-        let max_val = logits_with_bias.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp_vals: Vec<f32> = logits_with_bias.iter().map(|&v| (v - max_val).exp()).collect();
-        let sum_exp: f32 = exp_vals.iter().sum();
-        let probs: Vec<f32> = exp_vals.iter().map(|&e| e / sum_exp).collect();
-
         let w = self.config.class_weights.as_ref().map_or(1.0, |weights| weights[label]);
-        let loss_val = -w * (probs[label].max(1e-10).ln());
-        let loss_val = if loss_val.is_finite() { loss_val } else { 100.0 };
+        let (loss_val, probs) = weighted_cross_entropy(&logits_with_bias, label, w);
+
+        if !loss_val.is_finite() {
+            self.mark_gradients_non_finite();
+            return (loss_val, predicted);
+        }
 
         // ── Backward ────────────────────────────────────────────────────
         let mut grad_logits: Vec<f32> = probs.iter().map(|&p| w * p).collect();
@@ -589,6 +612,27 @@ impl ClassifyPipeline {
             lora.lora_a().zero_grad();
             lora.lora_b().zero_grad();
         }
+    }
+
+    /// Whether a gradient on the CPU holds NaN or infinity.
+    pub(crate) fn has_non_finite_gradient(&self) -> bool {
+        let lora = self.lora_layers.iter().flat_map(|l| [l.lora_a(), l.lora_b()]);
+        lora.chain(self.classifier.parameters()).any(|param| {
+            param.grad_cell().borrow().as_ref().is_some_and(|g| g.iter().any(|v| !v.is_finite()))
+        })
+    }
+
+    /// Makes [`Self::has_non_finite_gradient`] true until the gradients are zeroed.
+    fn mark_gradients_non_finite(&self) {
+        let len = self.classifier.bias.data().len();
+        self.classifier.bias.set_grad(ndarray::Array1::from_elem(len, f32::NAN));
+    }
+
+    /// Drops the gradients of a batch that is not finite, those accumulated on the GPU included.
+    fn discard_gradients(&mut self) {
+        self.zero_all_gradients();
+        #[cfg(feature = "cuda")]
+        self.zero_nf4_lora_accumulators();
     }
 
     /// Scale all trainable parameter gradients by a constant factor.
@@ -682,16 +726,10 @@ impl ClassifyPipeline {
             .map_or(0, |(idx, _)| idx);
 
         // Cross-entropy loss (weighted)
-        let max_val = logits_with_bias.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp_vals: Vec<f32> = logits_with_bias.iter().map(|&v| (v - max_val).exp()).collect();
-        let sum_exp: f32 = exp_vals.iter().sum();
-        let probs: Vec<f32> = exp_vals.iter().map(|&e| e / sum_exp).collect();
-
         // Class weight for this sample's label (default 1.0 if no weights configured)
         let w = self.config.class_weights.as_ref().map_or(1.0, |weights| weights[label]);
 
-        let loss_val = -w * (probs[label].max(1e-10).ln());
-        let loss_val = if loss_val.is_finite() { loss_val } else { 100.0 };
+        let (loss_val, _) = weighted_cross_entropy(&logits_with_bias, label, w);
 
         (loss_val, predicted)
     }
@@ -730,14 +768,8 @@ impl ClassifyPipeline {
             .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
             .map_or(0, |(idx, _)| idx);
 
-        let max_val = logits_with_bias.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp_vals: Vec<f32> = logits_with_bias.iter().map(|&v| (v - max_val).exp()).collect();
-        let sum_exp: f32 = exp_vals.iter().sum();
-        let probs: Vec<f32> = exp_vals.iter().map(|&e| e / sum_exp).collect();
-
         let w = self.config.class_weights.as_ref().map_or(1.0, |weights| weights[label]);
-        let loss_val = -w * (probs[label].max(1e-10).ln());
-        let loss_val = if loss_val.is_finite() { loss_val } else { 100.0 };
+        let (loss_val, probs) = weighted_cross_entropy(&logits_with_bias, label, w);
 
         (loss_val, predicted, probs)
     }
@@ -786,17 +818,10 @@ impl ClassifyPipeline {
 
         // ── 3. BCE with logits loss + manual gradient ───────────────
         // Per-element: L_i = max(x_i, 0) - x_i * t_i + log(1 + exp(-|x_i|))
-        let loss_val: f32 = logits_with_bias
-            .iter()
-            .zip(targets.iter())
-            .map(|(&x, &t)| {
-                let relu = x.max(0.0);
-                relu - x * t + (1.0 + (-x.abs()).exp()).ln()
-            })
-            .sum::<f32>()
-            / num_classes as f32;
-
-        let loss_val = if loss_val.is_finite() { loss_val } else { 100.0 };
+        let loss_val = bce_with_logits_mean(&logits_with_bias, targets);
+        if !loss_val.is_finite() {
+            return loss_val;
+        }
 
         // ∂L/∂logits = (σ(x) - targets) / N
         let grad_logits: Vec<f32> = logits_with_bias
@@ -822,6 +847,11 @@ impl ClassifyPipeline {
 
         // Manually set bias gradient
         self.classifier.bias.set_grad(ndarray::Array1::from(grad_logits));
+
+        if self.has_non_finite_gradient() {
+            self.discard_gradients();
+            return loss_val;
+        }
 
         // ── 5. Optimizer step ─────────────────────────────────────────
         let mut params: Vec<&mut Tensor> = Vec::new();
@@ -886,6 +916,12 @@ impl ClassifyPipeline {
     /// Used by `ClassifyTrainer` to apply LR scheduling.
     pub fn set_optimizer_lr(&mut self, lr: f32) {
         self.optimizer.set_lr(lr);
+    }
+
+    /// Optimizer steps taken so far.
+    #[cfg(test)]
+    pub(crate) fn optimizer_steps(&self) -> u64 {
+        self.optimizer.step_count()
     }
 
     /// Get the current learning rate of the internal optimizer.
@@ -978,7 +1014,8 @@ impl ClassifyPipeline {
     /// Used by distributed training workers after receiving averaged gradients
     /// from the coordinator (F-DP-001 weight consistency).
     ///
-    /// The gradient vector layout must match `collect_lora_gradients()`.
+    /// The gradient vector layout must match `collect_lora_gradients()`. If a gradient is not finite, the
+    /// weights and the optimizer stay as they were.
     pub fn apply_lora_gradients(&mut self, averaged_grads: &[f32]) {
         let mut offset = 0usize;
 
@@ -1014,6 +1051,11 @@ impl ClassifyPipeline {
             self.classifier.bias.set_grad(ndarray::Array1::from_vec(
                 averaged_grads[offset..offset + b_len].to_vec(),
             ));
+        }
+
+        if self.has_non_finite_gradient() {
+            self.discard_gradients();
+            return;
         }
 
         // Now run optimizer step with the averaged gradients

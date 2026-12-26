@@ -5,12 +5,15 @@ mod adamw;
 mod clip;
 mod convergence_tests; // Tests split into convergence_tests/ directory
 pub mod dp;
+pub(crate) mod finite_step;
 pub mod hpo;
 mod optimizer;
 mod scheduler;
 mod sgd;
 mod simd;
 mod small_tensor;
+#[cfg(test)]
+mod step_refs_tests;
 
 pub use adam::Adam;
 pub use adamw::AdamW;

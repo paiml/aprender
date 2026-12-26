@@ -207,4 +207,54 @@ mod tests {
         assert!(reachable.contains(&1));
         assert!(!reachable.contains(&2)); // Not reachable
     }
+
+    /// For every start in 200 random graphs, against the transitive closure (Warshall).
+    #[test]
+    fn falsify_tg_004_bfs_returns_exactly_the_reachable_nodes() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for _ in 0..200 {
+            let nodes = 1 + random(30);
+            let edges: Vec<_> = (0..=random(2 * nodes))
+                .map(|_| (NodeId(random(nodes) as u32), NodeId(random(nodes) as u32), 1.0))
+                .collect();
+            let graph = CsrGraph::from_edge_list(&edges).unwrap();
+            let n = graph.num_nodes();
+            let mut reach = vec![vec![false; n]; n];
+            for (v, row) in reach.iter_mut().enumerate() {
+                row[v] = true;
+            }
+            for (a, b, _) in &edges {
+                reach[a.0 as usize][b.0 as usize] = true;
+            }
+            for k in 0..n {
+                for a in 0..n {
+                    for b in 0..n {
+                        reach[a][b] |= reach[a][k] && reach[k][b];
+                    }
+                }
+            }
+            for (s, row) in reach.iter().enumerate() {
+                let mut found = bfs(&graph, NodeId(s as u32)).unwrap();
+                found.sort_unstable();
+                let want: Vec<u32> = (0..n as u32).filter(|&v| row[v as usize]).collect();
+                assert_eq!(found, want, "from {s} in {edges:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn falsify_tg_003_the_source_is_returned_or_refused() {
+        let graph = CsrGraph::from_edge_list(&[(NodeId(0), NodeId(2), 1.0)]).unwrap();
+        for s in 0..3 {
+            assert!(bfs(&graph, NodeId(s)).unwrap().contains(&s));
+        }
+        assert!(bfs(&graph, NodeId(3)).is_err());
+        assert!(bfs(&CsrGraph::new(), NodeId(0)).is_err());
+    }
 }

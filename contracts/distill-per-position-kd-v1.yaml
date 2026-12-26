@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-10'
   author: PAIML Engineering
   description: |
@@ -29,7 +29,7 @@ metadata:
   - 'kd_step.rs kd_loss / kd_logit_gradient — the per-triple primitives reused per (row, position)'
 
 name: distill-per-position-kd
-version: 1.0.0
+version: 1.0.1
 scope: aprender-train-distill kd_step_per_position + BatchSource/Provider per-position methods + Pipeline opt-in branch
 
 equations:
@@ -44,7 +44,7 @@ equations:
     invariants:
     - 'per-position prediction count = sum over rows of min(teacher_pos, student_pos, label_pos)'
     - 'grads[row] has one [vocab] vector per trained position of that row'
-    - 'when student logits == teacher logits at every position and alpha=0, loss and all grads are ~0'
+    - 'when student logits == teacher logits at every position and alpha=0, loss and all grads are 0 (T <= 1e19 in f32)'
     - 'ragged rows (unequal teacher/student/label position counts) train on the min-prefix without panic'
     lean_theorem: Theorems.Per_Position_Signal
 
@@ -68,18 +68,41 @@ proof_obligations:
   formal: |
     For B rows of length L with matching teacher/student/labels:
     kd_step_per_position returns grads with sum(|grads[r]|) == B*L (not B).
+  lean_theorem: ProvableContracts.Training.PerPositionStep.all_positions_are_trained
+  lean:
+    theorem: Training.PerPositionStep.all_positions_are_trained
+    module: ProvableContracts.Theorems.Training.PerPositionStep
+    status: proved
+    notes: >-
+      For any numbers of rows and positions; each row gets L gradients. The model is the loop over
+      three lists of real logits, each with an entry per token of the vocabulary; the code returns
+      an error for logits of another length.
 - id: DPPK-INV-002
   type: invariant
-  property: math correct — zero loss/grad at perfect per-position agreement
-  formal: |
-    If student[r][p] == teacher[r][p] for all (r,p) and alpha=0, then
-    avg_loss < 1e-4 and every grad component has |.| < 1e-4.
+  property: "zero loss and grad at perfect per-position agreement: 0 over the reals for every T, and exactly 0 in f32 for logits up to 1e32 and T up to 1e19 (DPPK-INV-005)"
+  formal: '(∀ r p, student[r][p] = teacher[r][p]) ∧ alpha = 0 ⇒ avg_loss = 0 ∧ ∀ g ∈ grads, g = 0'
+  lean_theorem: ProvableContracts.Training.PerPositionStep.agreement_gives_zero_loss_and_gradient
+  lean:
+    theorem: Training.PerPositionStep.agreement_gives_zero_loss_and_gradient
+    module: ProvableContracts.Theorems.Training.PerPositionStep
+    status: proved
+    notes: >-
+      Over the reals, for every temperature. In f32 a temperature of 1e20 gives NaN, since T * T is
+      infinite and the divergence 0.
 - id: DPPK-INV-003
   type: invariant
   property: ragged rows are safe
   formal: |
     For any (teacher_pos, student_pos, label_pos), the trained position count
     per row is exactly min of the three; no panic, no out-of-bounds.
+  lean_theorem: ProvableContracts.Training.PerPositionStep.ragged_rows_train_on_min
+  lean:
+    theorem: Training.PerPositionStep.ragged_rows_train_on_min
+    module: ProvableContracts.Theorems.Training.PerPositionStep
+    status: proved
+    notes: >-
+      For any three lengths per row, no read of the loop is past the end of a list. Lengths of the
+      rows, not of the logit vectors; for those see DPPK-INV-001.
 - id: DPPK-CLS-004
   type: classification
   property: opt-in additive — per-row path unchanged
@@ -87,6 +110,23 @@ proof_obligations:
     With APR_DISTILL_PER_POSITION off, Pipeline::train produces the same
     metrics path as before this contract (per-row); with it on, the pipeline
     reduces loss end-to-end on the fixture path.
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about which loop a run of the pipeline takes and about its loss on fixture
+      models, not about a formula.
+    test: crates/aprender-train-distill/src/pipeline.rs::falsify_perpos_006_off_is_the_per_row_path
+- id: DPPK-INV-005
+  type: invariant
+  property: "In f32, equal student and teacher logits with alpha 0 give avg_loss = 0 and gradients of 0 exactly, for logits up to 1e32 in size and T <= 1e19"
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is about f32 results, for which the Lean model over the reals has no rounding and
+      no overflow.
+    test: crates/aprender-train-distill/src/kd_step.rs::falsify_perpos_003_agreement_is_exactly_zero
 
 falsification_tests:
 - id: FT-PERPOS-001
@@ -98,6 +138,7 @@ falsification_tests:
     The position loop is off (e.g. only last position used), or grads aren't
     per-position. Check kd_step_per_position's inner `for p in 0..n_pos`.
   evidence: cargo test -p aprender-train-distill --lib kd_step::tests::pmat_perpos_001_trains_on_all_positions
+  test: cargo test -p aprender-train-distill --lib pmat_perpos_001_trains_on_all_positions
 - id: FT-PERPOS-002
   rule: per-position yields strictly more signal than per-row
   prediction: |
@@ -111,11 +152,13 @@ falsification_tests:
   rule: zero loss/grad when student==teacher per position (alpha=0)
   prediction: |
     With student logits == teacher logits at every position and alpha=0,
-    avg_loss < 1e-4 and all grad components < 1e-4.
+    avg_loss and all grad components are exactly 0, for logits up to 1e32
+    in size and temperatures from 0 to 1e19.
   if_fails: |
     The per-position KL/grad math diverges from kd_loss/kd_logit_gradient.
     Verify the primitives are applied per (row, position) unchanged.
   evidence: cargo test -p aprender-train-distill --lib kd_step::tests::pmat_perpos_003_zero_loss_when_student_equals_teacher
+  test: cargo test -p aprender-train-distill --lib falsify_perpos_003_agreement_is_exactly_zero
 - id: FT-PERPOS-004
   rule: ragged rows train on the min-prefix without panic
   prediction: |
@@ -124,6 +167,7 @@ falsification_tests:
     n_pos uses max/teacher-only instead of min → index out of bounds. Check
     `t_rows.len().min(s_rows.len()).min(row_labels.len())`.
   evidence: cargo test -p aprender-train-distill --lib kd_step::tests::pmat_perpos_004_ragged_rows_use_min_positions
+  test: cargo test -p aprender-train-distill --lib pmat_perpos_004_ragged_rows_use_min_positions
 - id: FT-PERPOS-005
   rule: pipeline per-position mode reduces loss end-to-end; per-row unchanged
   prediction: |
@@ -134,6 +178,16 @@ falsification_tests:
     The opt-in branch is broken (wrong apply_kd_gradient_per_position wiring)
     or the per-row path regressed. Check the pipeline train() branch.
   evidence: cargo test -p aprender-train-distill --lib pipeline::tests::falsify_perpos_005_pipeline_per_position_reduces_loss
+
+- id: FT-PERPOS-006
+  rule: the switch is off unless set to a true value, and off is the per-row path
+  prediction: |
+    Only 1, true, yes and on switch it on. A pipeline with the switch off gives
+    the metrics of the default one bit for bit, and with it on gives others.
+  if_fails: |
+    The default of APR_DISTILL_PER_POSITION has changed, or the branch in
+    Pipeline::train no longer depends on it.
+  test: cargo test -p aprender-train-distill --lib falsify_perpos_006_off_is_the_per_row_path
 
 kani_harnesses:
 - id: KANI-PERPOS-001

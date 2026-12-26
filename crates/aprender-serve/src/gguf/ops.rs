@@ -372,6 +372,36 @@ fn max_of_block(block: &[f32]) -> f32 {
 #[path = "ops_argmax_tests.rs"]
 mod argmax_tests;
 
+/// Adds the rows of a learned position table to `hidden`, whose first row is at `position`.
+/// Contract: learned-position-embedding-v1.
+///
+/// # Errors
+///
+/// Returns an error, and changes nothing, if a row lies past the end of the table: the model has no
+/// embedding for that position.
+pub(crate) fn add_learned_positions(
+    hidden: &mut [f32],
+    table: &[f32],
+    hidden_dim: usize,
+    position: usize,
+) -> crate::error::Result<()> {
+    let start = position.saturating_mul(hidden_dim);
+    let Some(rows) = table.get(start..start.saturating_add(hidden.len())) else {
+        return Err(crate::error::RealizarError::ContextLimitExceeded {
+            provided: position.saturating_add(hidden.len() / hidden_dim.max(1)),
+            maximum: table.len() / hidden_dim.max(1),
+        });
+    };
+    for (h, &p) in hidden.iter_mut().zip(rows) {
+        *h += p;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "ops_learned_position_tests.rs"]
+mod learned_position_tests;
+
 /// Numerically stable softmax
 ///
 /// Computes softmax(x) = exp(x - max(x)) / sum(exp(x - max(x)))
@@ -384,15 +414,16 @@ pub fn softmax(logits: &mut [f32]) {
     // Find max for numerical stability
     let max_val = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
 
-    // Compute exp(x - max) and sum
-    let mut sum = 0.0f32;
+    // Compute exp(x - max) and sum. In f64: an f32 sum loses digits on a long row
+    // (softmax-kernel-v1)
+    let mut sum = 0.0f64;
     for x in logits.iter_mut() {
         *x = (*x - max_val).exp();
-        sum += *x;
+        sum += f64::from(*x);
     }
 
     // Normalize
-    let inv_sum = 1.0 / sum;
+    let inv_sum = (1.0 / sum) as f32;
     for x in logits.iter_mut() {
         *x *= inv_sum;
     }

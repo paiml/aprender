@@ -116,16 +116,27 @@ impl Default for TuneConfig {
     }
 }
 
+/// Status of a trial that returned an error or whose loss stopped being finite.
+pub(crate) const FAILED: &str = "failed";
+
+/// JSON has no NaN and no infinity: serde_json writes both as `null`. The leaderboard of a run with a failed
+/// trial must stay readable.
+fn null_as_nan<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
+}
+
 /// Summary of a single completed trial.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrialSummary {
     /// Trial index.
     pub id: usize,
     /// Validation loss (best epoch).
+    #[serde(deserialize_with = "null_as_nan")]
     pub val_loss: f64,
     /// Validation accuracy (best epoch).
     pub val_accuracy: f64,
     /// Training loss (final epoch).
+    #[serde(deserialize_with = "null_as_nan")]
     pub train_loss: f64,
     /// Training accuracy (final epoch).
     pub train_accuracy: f64,
@@ -298,6 +309,32 @@ pub struct ClassifyTuner {
     pub leaderboard: Vec<TrialSummary>,
 }
 
+impl TrialSummary {
+    /// Whether the trial ran and every loss it reports is finite. Only such a trial can win.
+    #[must_use]
+    pub fn can_win(&self) -> bool {
+        self.status != FAILED && self.val_loss.is_finite() && self.train_loss.is_finite()
+    }
+
+    /// Score handed to [`TuneSearcher::record`]: infinity for a trial that cannot win.
+    #[must_use]
+    pub fn search_score(&self) -> f64 {
+        if self.can_win() {
+            self.val_loss
+        } else {
+            f64::INFINITY
+        }
+    }
+}
+
+impl TuneResult {
+    /// The winning trial, or `None` if every trial failed or diverged.
+    #[must_use]
+    pub fn best_trial(&self) -> Option<&TrialSummary> {
+        self.trials.iter().find(|t| t.id == self.best_trial_id && t.can_win())
+    }
+}
+
 impl ClassifyTuner {
     /// Create a new tuner with the default classification search space.
     pub fn new(config: TuneConfig) -> crate::Result<Self> {
@@ -342,15 +379,13 @@ impl ClassifyTuner {
     /// Record a completed trial result and update the leaderboard.
     pub fn record_trial(&mut self, summary: TrialSummary) {
         self.leaderboard.push(summary);
-        // Sort leaderboard by val_loss ascending (best first)
-        self.leaderboard.sort_by(|a, b| {
-            a.val_loss.partial_cmp(&b.val_loss).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // Sort leaderboard by val_loss ascending (best first), the failed trials last
+        self.leaderboard.sort_by(|a, b| a.search_score().total_cmp(&b.search_score()));
     }
 
-    /// Get the best trial summary from the leaderboard.
+    /// Get the best trial summary from the leaderboard: `None` if no trial has finite losses.
     pub fn best_trial(&self) -> Option<&TrialSummary> {
-        self.leaderboard.first()
+        self.leaderboard.first().filter(|t| t.can_win())
     }
 
     /// Build the final TuneResult from collected trials.

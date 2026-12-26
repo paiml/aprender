@@ -56,9 +56,9 @@
     }
   },
   "open": {
-    "compute": 500,
-    "inference": 903,
-    "training": 428
+    "compute": 487,
+    "inference": 829,
+    "training": 365
   },
   "contracts": {
     "compute": [
@@ -201,7 +201,7 @@
       "trueno-f16-rne-v1.yaml",
       "trueno-gpu/cuda-unified-memory-allocator-v1.yaml",
       "trueno-gpu/gemm-backward-tiled-v1.yaml",
-      "trueno-graph/pagerank-kernel-v1.yaml",
+      "trueno-graph/graph-pagerank-bfs-v1.yaml",
       "trueno-zram/compression-codec-v1.yaml",
       "trueno-zram/compression-roundtrip-v1.yaml",
       "trueno/avx512-blis-v1.yaml",
@@ -261,7 +261,6 @@
       "aprender/apr-serve-v1.yaml",
       "aprender/http-api-v1.yaml",
       "aprender/layer-parity-v1.yaml",
-      "aprender/qwen2-weight-loading-v1.yaml",
       "arch-constraints-v1.yaml",
       "architecture-requirements-v1.yaml",
       "attention-kernel-v1.yaml",
@@ -466,7 +465,6 @@
       "apr-tokenize-repair-manifest-v1.yaml",
       "apr-train-shell-model-provenance-v1.yaml",
       "aprender/apr-finetune-v1.yaml",
-      "aprender/batch-training-v1.yaml",
       "aprender/training-loop-v1.yaml",
       "attention-backward-gradflow-v1.yaml",
       "attention-backward-v1.yaml",
@@ -484,6 +482,7 @@
       "bpe-training-perf-v1.yaml",
       "chinchilla-gate-v1.yaml",
       "classification-finetune-v1.yaml",
+      "classification-loss-v1.yaml",
       "classifier-pipeline-v1.yaml",
       "contrastive-pair-protocol-v1.yaml",
       "cpu-lora-forward-bias-parity-v1.yaml",
@@ -609,5 +608,78 @@
     "cgp-monorepo-consolidation-v1.yaml": "It is about where the code of a merged repository lives, not about compute code.",
     "crate-hygiene-v1.yaml": "It is about manifests and dependencies of every crate, not about compute code."
   },
-  "removed": []
+  "removed": [
+    {
+      "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-001",
+      "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    },
+    {
+      "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-002",
+      "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    },
+    {
+      "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-003",
+      "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    },
+    {
+      "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-004",
+      "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    },
+    {
+      "what": "kv-cache-sizing-v1.yaml#KV-EQ-006",
+      "reason": "It compared a SIMD sizing routine with the scalar one, and there is no SIMD sizing code."
+    },
+    {
+      "what": "paged-attention-v1.yaml#PA-EQ-003",
+      "reason": "It compared attention through a block table with contiguous attention, and no attention code reads a block table."
+    },
+    {
+      "what": "paged-kv-cache-v1.yaml#PKV-EQ-002",
+      "reason": "It compared paged with contiguous attention output, and no attention code reads the pages."
+    },
+    {
+      "what": "paged-kv-cache-v1.yaml#PKV-INV-006",
+      "reason": "It asked for tables of fixed shape for graph capture. The tables are growing vectors, and there is no graph capture."
+    },
+    {
+      "what": "aprender/qwen2-weight-loading-v1.yaml#QWL-INV-001",
+      "reason": "The file was a second copy of ../qwen2-weight-loading-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/qwen2-weight-loading-v1.yaml#QWL-INV-002",
+      "reason": "The file was a second copy of ../qwen2-weight-loading-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/qwen2-weight-loading-v1.yaml#QWL-INV-003",
+      "reason": "The file was a second copy of ../qwen2-weight-loading-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/qwen2-weight-loading-v1.yaml#QWL-INV-004",
+      "reason": "The file was a second copy of ../qwen2-weight-loading-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-001",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-002",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-003",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-004",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-005",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    },
+    {
+      "what": "aprender/batch-training-v1.yaml#BT-INV-006",
+      "reason": "The file was a second copy of ../batch-training-v1.yaml, which has the same obligation with a proof. Two contracts with one name tie no proof, so the copy is deleted."
+    }
+  ]
 }

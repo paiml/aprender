@@ -41,7 +41,7 @@ impl CausalLMLoss {
     fn softmax(logits: &[f32]) -> Vec<f32> {
         let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let exp_vals: Vec<f32> = logits.iter().map(|&x| (x - max).exp()).collect();
-        let sum: f32 = exp_vals.iter().sum();
+        let sum = exp_vals.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
         exp_vals.iter().map(|&x| x / sum).collect()
     }
 }

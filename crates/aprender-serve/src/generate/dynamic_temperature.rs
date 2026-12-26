@@ -83,7 +83,7 @@ pub fn apply_dynamic_temperature(logits: &Tensor<f32>, config: &DynTempConfig) -
 
     // Calculate softmax probabilities
     let max_logit = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let exp_sum: f32 = data.iter().map(|x| (x - max_logit).exp()).sum();
+    let exp_sum = data.iter().map(|x| f64::from((x - max_logit).exp())).sum::<f64>() as f32;
     let probs: Vec<f32> = data
         .iter()
         .map(|x| (x - max_logit).exp() / exp_sum)
@@ -246,7 +246,7 @@ pub fn apply_infill_sampling(logits: &Tensor<f32>, config: &InfillConfig) -> Inf
 
     // Calculate softmax probabilities
     let max_logit = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let exp_sum: f32 = data.iter().map(|x| (x - max_logit).exp()).sum();
+    let exp_sum = data.iter().map(|x| f64::from((x - max_logit).exp())).sum::<f64>() as f32;
     let probs: Vec<f32> = data
         .iter()
         .map(|x| (x - max_logit).exp() / exp_sum)

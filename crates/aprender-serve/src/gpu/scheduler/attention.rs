@@ -16,11 +16,12 @@ fn apply_causal_softmax(scores: &[f32], seq_len: usize, scale: f32) -> Vec<f32> 
         let row = &mut attn[row_start..row_start + seq_len];
         let max_val = row[..=i].iter().copied().fold(f32::NEG_INFINITY, f32::max);
 
-        let mut sum = 0.0f32;
+        let mut sum = 0.0f64;
         for item in row.iter_mut().take(i + 1) {
             *item = (*item - max_val).exp();
-            sum += *item;
+            sum += f64::from(*item);
         }
+        let sum = sum as f32;
         for item in row.iter_mut().take(i + 1) {
             *item /= sum;
         }
@@ -102,11 +103,12 @@ fn compute_causal_scores(
 /// Apply softmax in-place to weights
 fn softmax_inplace(weights: &mut [f32]) {
     let max_score = weights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.0f32;
+    let mut sum = 0.0f64;
     for w in weights.iter_mut() {
         *w = (*w - max_score).exp();
-        sum += *w;
+        sum += f64::from(*w);
     }
+    let sum = sum as f32;
     for w in weights.iter_mut() {
         *w /= sum;
     }

@@ -23,7 +23,7 @@
 
 mod config;
 mod dataset;
-mod distillation;
+pub(crate) mod distillation;
 mod error;
 mod export;
 mod fetcher;

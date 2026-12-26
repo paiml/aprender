@@ -416,4 +416,32 @@ mod tests {
         let global_norm = clip_grad_norm_refs(&mut [&mut p0, &mut p1], 1.0);
         assert_abs_diff_eq!(global_norm, 0.0, epsilon = 1e-6);
     }
+
+    /// `contracts/batch-training-v1.yaml`, against `Training/MicroBatchStep.lean`: the clipped gradient has
+    /// the norm `min(norm, max_norm)` and the direction it had, for lengths far below and above the limit.
+    #[test]
+    fn falsify_batch_003_clipping_bounds_the_norm_and_keeps_the_direction() {
+        let raw: Vec<f32> = (0..40).map(|i| ((i * 37 % 41) as f32 - 20.0) / 7.0).collect();
+        for scale in [1e-6f32, 1e-2, 0.05, 1.0, 1e3, 1e12] {
+            for max_norm in [1e-3f32, 1.0, 50.0] {
+                let grads: Vec<f32> = raw.iter().map(|g| g * scale).collect();
+                let mut params = [Tensor::zeros(15, true), Tensor::zeros(25, true)];
+                params[0].set_grad(ndarray::Array1::from(grads[..15].to_vec()));
+                params[1].set_grad(ndarray::Array1::from(grads[15..].to_vec()));
+                let [a, b] = &mut params;
+                let norm = clip_grad_norm_refs(&mut [a, b], max_norm);
+                let clipped: Vec<f32> =
+                    params.iter().flat_map(|p| p.grad().expect("gradient").to_vec()).collect();
+                let len = |v: &[f32]| v.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+                let (before, after) = (len(&grads), len(&clipped));
+                let want = before.min(f64::from(max_norm));
+                assert!((f64::from(norm) - before).abs() <= 1e-5 * before, "{scale} {max_norm}");
+                assert!((after - want).abs() <= 1e-5 * want, "{scale} {max_norm}: {after} {want}");
+                for (g, c) in grads.iter().zip(&clipped) {
+                    let gap = f64::from(*g) / before - f64::from(*c) / after;
+                    assert!(gap.abs() <= 1e-5, "{scale} {max_norm}: direction off by {gap}");
+                }
+            }
+        }
+    }
 }

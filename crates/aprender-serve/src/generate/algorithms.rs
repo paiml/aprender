@@ -215,7 +215,7 @@ pub fn sample_tfs(logits: &Tensor<f32>, z: f32, rng_value: f32) -> Result<usize>
     // Convert to probabilities
     let max_logit = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let exp_logits: Vec<f32> = data.iter().map(|&x| (x - max_logit).exp()).collect();
-    let sum: f32 = exp_logits.iter().sum();
+    let sum = exp_logits.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
     let probs: Vec<f32> = exp_logits.iter().map(|&x| x / sum).collect();
 
     // Sort by probability descending
@@ -305,7 +305,7 @@ pub fn sample_typical(logits: &Tensor<f32>, p: f32, rng_value: f32) -> Result<us
     // Convert to probabilities
     let max_logit = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let exp_logits: Vec<f32> = data.iter().map(|&x| (x - max_logit).exp()).collect();
-    let sum: f32 = exp_logits.iter().sum();
+    let sum = exp_logits.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
     let probs: Vec<f32> = exp_logits.iter().map(|&x| x / sum).collect();
 
     // Compute entropy (expected information content)

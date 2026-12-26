@@ -171,20 +171,7 @@ impl OwnedQuantizedModelCuda {
 
         // GH-278 absolute-position embedding (qwen3_moe doesn't use this,
         // but mirror dense path for edge-config correctness).
-        if self.model.config.constraints.uses_absolute_positions() {
-            if let Some(ref pos_emb) = self.model.position_embedding {
-                for s in 0..seq_len {
-                    let pos_start = s * hidden_dim;
-                    let pos_end = pos_start + hidden_dim;
-                    if pos_end <= pos_emb.len() {
-                        let h_start = s * hidden_dim;
-                        for i in 0..hidden_dim {
-                            hidden[h_start + i] += pos_emb[pos_start + i];
-                        }
-                    }
-                }
-            }
-        }
+        self.model.add_position_embedding(&mut hidden, 0)?;
         let embed_stats = ActivationStats::from_slice(&hidden[last_start..last_start + hidden_dim]);
 
         let mut layer_activations: Vec<LayerActivation> =

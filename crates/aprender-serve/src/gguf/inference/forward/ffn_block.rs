@@ -540,7 +540,7 @@ impl OwnedQuantizedModel {
 
         // 1. Token embedding lookup (+ learned position embedding, GH-278)
         let mut hidden = self.embed(&[token_id]);
-        self.add_position_embedding(&mut hidden, position);
+        self.add_position_embedding(&mut hidden, position)?;
         crate::inference_trace::gpu_stage_dump::per_op_tap::tap(crate::inference_trace::save_tensor_stage::SaveTensorStage::Embedding, 0, &hidden);
 
         // GH-278: Use contract-derived norm type.
@@ -639,19 +639,17 @@ impl OwnedQuantizedModel {
     }
 
     /// GH-278: learned position embedding for absolute encoding (GPT-2, BERT, whisper).
-    fn add_position_embedding(&self, hidden: &mut [f32], position: usize) {
-        if !self.config.constraints.uses_absolute_positions() {
-            return;
-        }
-        let hidden_dim = self.config.hidden_dim;
-        if let Some(ref pos_emb) = self.position_embedding {
-            let start = position * hidden_dim;
-            let end = start + hidden_dim;
-            if end <= pos_emb.len() {
-                for i in 0..hidden_dim {
-                    hidden[i] += pos_emb[start + i];
-                }
-            }
+    /// `hidden` holds one row per token, the first one at `position`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a token lies past the end of the position table.
+    pub(crate) fn add_position_embedding(&self, hidden: &mut [f32], position: usize) -> Result<()> {
+        match self.position_embedding {
+            Some(ref table) if self.config.constraints.uses_absolute_positions() => {
+                ops::add_learned_positions(hidden, table, self.config.hidden_dim, position)
+            },
+            _ => Ok(()),
         }
     }
 

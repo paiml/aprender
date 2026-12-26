@@ -1,8 +1,11 @@
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   created: '2026-02-18'
   author: PAIML Engineering
-  description: Softmax kernel — numerically stable exponential normalization
+  description: >-
+    Softmax kernel — numerically stable exponential normalization. The exponentials are added up in
+    f64, because an f32 sum loses digits on a long row; the check of the sum adds in f64 for the same
+    reason. In f32 an output far below the maximum can be 0, and one far above the rest can be 1.
   references:
   - Bridle (1990) Training Stochastic Model Recognition Algorithms as Networks
   - Milakov & Gimelshein (2018) Online normalizer calculation for softmax
@@ -15,13 +18,13 @@ requires:
 ensures:
 - id: POST-1
   statement: the output is a probability vector of the input's length
-  formal: 'len(σ(x)) = len(x) ∧ ∀i: 0 < σ(x)_i < 1 ∧ |Σ σ(x)_i - 1| < ε'
+  formal: 'len(σ(x)) = len(x) ∧ ∀i: 0 < σ(x)_i ≤ 1 ∧ |Σ σ(x)_i - 1| < ε'
   formal_status: parsed
 equations:
   softmax:
     formula: σ(x)_i = exp(x_i - max(x)) / Σ_j exp(x_j - max(x))
     domain: x ∈ ℝ^n, n ≥ 1
-    codomain: σ(x) ∈ (0,1)^n
+    codomain: σ(x) ∈ (0,1]^n
     invariants:
     - Σ σ(x)_i = 1.0 (normalization)
     - σ(x)_i > 0 for all i (strict positivity)
@@ -34,51 +37,73 @@ equations:
     postconditions:
     - result.len() == x.len()
     - result.iter().all(|v| *v >= 0.0)
-    - (result.iter().sum::<f32>() - 1.0).abs() < 1e-5
+    - (result.iter().map(|v| f64::from(*v)).sum::<f64>() - 1.0).abs() < 1e-5
     guarantees:
       shapes:
         output: { dims: ["x.len()"] }
       constraints:
-      - "output.iter().all(|v| v > 0.0 && v < 1.0)"
-      - "output.iter().sum::<f32>() ≈ 1.0"
+      - "output.iter().all(|v| v >= 0.0 && v <= 1.0)"
+      - "output.iter().map(|v| f64::from(*v)).sum::<f64>() ≈ 1.0"
 proof_obligations:
 - id: SM54B5-PRE-001
   type: precondition
-  property: Input vector is finite and non-empty
+  property: Input vector is finite and non-empty; a debug build refuses any other input
   formal: '∀i: ¬isNaN(x_i) ∧ ¬isInf(x_i) ∧ len(x) > 0'
   applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      A demand on the caller, checked by an assertion of the running debug build. Lean has no such
+      build to run.
+    test: crates/aprender-core/src/nn/functional_tests_softmax_sum.rs::falsify_sm_007_debug_build_refuses_bad_input
 - id: SM54B5-POST-002
   type: postcondition
-  property: Output is a valid probability distribution
-  formal: 'len(σ(x)) = len(x) ∧ ∀i: 0 < σ(x)_i < 1 ∧ |Σ σ(x)_i - 1| < ε'
+  property: Output is a valid probability distribution (above 0 in exact arithmetic, not below 0 in f32)
+  formal: 'len(σ(x)) = len(x) ∧ ∀i: 0 < σ(x)_i ≤ 1 ∧ |Σ σ(x)_i - 1| < ε'
   tolerance: 1.0e-06
   requires: SM-PRE-001
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.RoundedSum.a_distribution_up_to_rounding
+  lean:
+    theorem: Softmax.RoundedSum.a_distribution_up_to_rounding
+    module: ProvableContracts.Theorems.Softmax.RoundedSum
+    status: proved
+    notes: >-
+      Exact arithmetic, and the rounded computation of softmax, of softmax_1d on its scalar path
+      and of the serving copies: exponentials added in f64 one by one, each output one f32 product. Assumes:
+      at most 2^31 entries, and the error bounds of IEEE 754 rounding to nearest. The length is that of
+      the index type. That the AVX2 path, which adds in blocks of 256, keeps the bound is tested.
 - id: SM54B5-FRM-003
   type: frame
-  property: Only output buffer is modified; input vector unchanged
+  property: softmax and softmax_1d leave their input unchanged (the in-place softmax of the GGUF code has no separate input)
   formal: modifies(output) ∧ preserves(input)
   applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      About the memory of the running program. In Lean a function cannot change its argument, so a
+      theorem would say nothing about the code.
+    test: crates/aprender-core/src/nn/functional_tests_softmax_sum.rs::falsify_sm_009_the_input_is_left_alone
 - id: SM54B5-INV-004
   type: invariant
   property: Output sums to 1
   formal: '|Σ σ(x)_i - 1.0| < ε'
   tolerance: 1.0e-06
   applies_to: all
+  lean_theorem: ProvableContracts.Softmax.RoundedSum.rounded_output_sums_to_one
   lean:
-    theorem: Softmax.partition_of_unity
-    module: ProvableContracts.Softmax
+    theorem: Softmax.RoundedSum.rounded_output_sums_to_one
+    module: ProvableContracts.Theorems.Softmax.RoundedSum
     status: proved
-    depends_on:
-    - Real.exp_pos
-    - Finset.sum_div_distrib
-    mathlib_imports:
-    - Mathlib.Analysis.SpecialFunctions.ExpDeriv
-    - Mathlib.Algebra.BigOperators.Group.Finset
-    notes: Proof over reals; f32 gap addressed by error-bound lemma
+    notes: >-
+      For the rounded computation, with the sum in f64. Assumes: at most 2^31 entries, and the error
+      bounds of IEEE 754 rounding to nearest. In exact arithmetic the sum is 1, by
+      Softmax.partition_of_unity.
 - id: SM54B5-INV-005
   type: invariant
-  property: All outputs strictly positive
+  property: All outputs strictly positive in exact arithmetic (f32 gives 0 when x_i lies far below the maximum)
   formal: σ(x)_i > 0 for all i
   applies_to: all
   lean:
@@ -92,7 +117,7 @@ proof_obligations:
     notes: Follows from exp_pos and positivity of denominator
 - id: SM54B5-BND-006
   type: bound
-  property: Each output bounded in (0,1)
+  property: Each output bounded in (0,1) in exact arithmetic (f32 can round to either end)
   formal: 0 < σ(x)_i < 1 for all i when x has at least 2 entries (a single entry gives 1)
   applies_to: all
   lean:
@@ -107,7 +132,7 @@ proof_obligations:
     notes: Upper bound from partition-of-unity; lower bound from positivity
 - id: SM54B5-MON-007
   type: monotonicity
-  property: Order preservation
+  property: Order preservation in exact arithmetic (f32 can round two outputs to one value)
   formal: x_i > x_j ⟹ σ(x)_i > σ(x)_j
   applies_to: all
   lean:
@@ -121,12 +146,19 @@ proof_obligations:
     notes: Follows from strict monotonicity of exp
 - id: SM54B5-EQ-008
   type: equivalence
-  property: SIMD matches scalar within ULP
+  property: SIMD matches scalar within 8 ULP where x_i >= max(x) - 87; further down both are below 2e-38
   tolerance: 8.0
   applies_to: simd
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      A distance in ULP between two compiled float routines, one with a polynomial for exp and one with
+      the exp of the system library, which has no formal model here.
+    test: crates/aprender-compute/src/blis/softmax.rs::falsify_sm_004_simd_is_within_8_ulp_of_scalar
 - id: SM54B5-INV-009
   type: invariant
-  property: Translation invariance
+  property: Translation invariance in exact arithmetic
   formal: σ(x + c·1) = σ(x) for any scalar c
   applies_to: all
   lean:
@@ -141,9 +173,9 @@ verification_summary:
   total_obligations: 9
   l2_property_tested: 9
   l3_kani_proved: 3
-  l4_lean_proved: 5
+  l4_lean_proved: 6
   l4_sorry_count: 0
-  l4_not_applicable: 4
+  l4_not_applicable: 3
 kernel_structure:
   phases:
   - name: find_max
@@ -180,8 +212,8 @@ falsification_tests:
   if_fails: Missing or incorrect max-subtraction trick
 - id: FALSIFY-SM-002
   rule: Positivity
-  prediction: softmax(x)_i > 0 for all i
-  test: proptest with extreme values near f32::MIN/MAX
+  prediction: softmax(x)_i >= 0 for all i, on a row that spans 100
+  test: cargo test -p aprender-compute --lib test_softmax_non_negative
   if_fails: exp underflow not handled
 - id: FALSIFY-SM-003
   rule: Order preservation
@@ -190,8 +222,8 @@ falsification_tests:
   if_fails: Numerical instability in subtraction
 - id: FALSIFY-SM-004
   rule: SIMD equivalence
-  prediction: '|softmax_avx2(x) - softmax_scalar(x)| < 8 ULP'
-  test: proptest comparing scalar vs SIMD output
+  prediction: at most 8 ULP apart where x_i >= max(x) - 87, and both below 2e-38 further down
+  test: cargo test -p aprender-compute --lib falsify_sm_004_simd_is_within_8_ulp_of_scalar
   if_fails: SIMD reduction order differs from scalar
 - id: FALSIFY-SM-005
   rule: Boundary - single element
@@ -205,8 +237,8 @@ falsification_tests:
   if_fails: Rounding error accumulation
 - id: FALSIFY-SM-007
   rule: Precondition violation
-  prediction: softmax([]) panics or returns Err; softmax([NaN]) returns NaN
-  test: proptest with empty vectors and NaN/Inf inputs
+  prediction: a debug build panics on an empty input and on one with NaN or an infinity
+  test: cargo test -p aprender-core --lib falsify_sm_007_debug_build_refuses_bad_input
   if_fails: Missing input validation — kernel silently produces garbage
 - id: FALSIFY-SM-008
   rule: Postcondition completeness
@@ -216,8 +248,18 @@ falsification_tests:
 - id: FALSIFY-SM-009
   rule: Frame condition
   prediction: Input vector byte-identical before and after softmax call
-  test: 'proptest: clone input, call softmax, assert clone == original'
+  test: cargo test -p aprender-core --lib falsify_sm_009_the_input_is_left_alone
   if_fails: Kernel corrupts input buffer (in-place mutation bug)
+- id: FALSIFY-SM-010
+  rule: Normalization of long rows
+  prediction: for 2000 and 151936 entries, all equal or a ramp, the sum in f64 is within 1e-6 of 1
+  test: cargo test -p aprender-core --lib falsify_sm_010_long_rows_sum_to_one
+  if_fails: The exponentials are added up in f32
+- id: FALSIFY-SM-011
+  rule: Normalization of long rows, scalar and AVX2
+  prediction: as FALSIFY-SM-010, for both paths of softmax_1d_alloc
+  test: cargo test -p aprender-compute --lib falsify_sm_012_long_rows_sum_to_one_scalar_and_simd
+  if_fails: One of the paths adds up in f32 over the whole row
 kani_harnesses:
 - id: KANI-SM-001
   obligation: SM-INV-001
@@ -294,5 +336,5 @@ qa_gate:
   - positivity
   - order_preservation
   - simd_equivalence
-  pass_criteria: All 9 falsification tests pass + Kani harnesses verify
+  pass_criteria: All 11 falsification tests pass + Kani harnesses verify
   falsification: Introduce off-by-one in max reduction loop

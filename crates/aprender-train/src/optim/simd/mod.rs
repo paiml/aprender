@@ -9,6 +9,8 @@ mod adamw;
 mod axpy;
 
 #[cfg(test)]
+mod overflow_tests;
+#[cfg(test)]
 mod tests;
 
 // Re-export all public functions

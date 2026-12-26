@@ -1,6 +1,6 @@
 metadata:
   kind: pattern   # a cross-cutting equality of old and new code over any scalar type, not one mathematical kernel
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-12-25'
   author: PAIML Engineering
   description: >-
@@ -525,7 +525,7 @@ proof_obligations:
   type: equivalence
   property: "For equal lengths, the in-place loop returns the same moments and parameters as the old Adam and AdamW array expressions, with or without existing moment buffers"
   applies_to: all
-  notes: "Assumes: for Adam, p * 1.0 - u = p - u. Not covered: The SIMD path for 16 elements and up (same calls as before), the value of lr_t (an input here), NaN payloads that Rust leaves unspecified, the buffers left behind after a panic, and strided arrays."
+  notes: "Assumes: for Adam, p * 1.0 - u = p - u. Not covered: The SIMD path for 16 elements and up (same calls as before), the value of lr_t (an input here), NaN payloads that Rust leaves unspecified, the buffers left behind after a panic, strided arrays, and the overflow path of apply_finite, through which Adam and AdamW now call apply: it takes apply unless an input exceeds the overflow bound, and the lib test small_tensor.rs::apply_finite_keeps_the_bits_of_apply checks it against apply."
   lean_theorem: ProvableContracts.Refinement.SmallAdam.adam_and_adamW
   lean:
     theorem: Refinement.SmallAdam.adam_and_adamW

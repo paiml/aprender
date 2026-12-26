@@ -38,7 +38,9 @@ impl LRScheduler for StepDecayLR {
             return self.lr_initial;
         }
         let num_decays = self.current_epoch / self.step_size;
-        self.lr_initial * self.gamma.powi(num_decays as i32)
+        // `as i32` would wrap from 2^31 decays on; the capped power is 0 for a gamma below 1
+        let num_decays = i32::try_from(num_decays).unwrap_or(i32::MAX);
+        self.lr_initial * self.gamma.powi(num_decays)
     }
 
     fn step(&mut self) {

@@ -1,5 +1,5 @@
 {
-  "build_identity": "159f5e43a3d51987714c1d9b5aad0c8f9b181387",
+  "build_identity": "7114af00bb8346df3a2dc35f1c80d6af4f449a38",
   "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
@@ -7,10 +7,10 @@
     "driver": "none",
     "oracle": "f64_definition:sample:inverse_cdf(softmax(x/T) over nucleus(top_p) of top-k),breakpoints,T=0.7,k=40,top_p=0.9,gap>=1e-4",
     "row_sha256": "c04d35035d24620ea5f985e9facebf6e31ef306fb8994ca375b744f6c1127516",
-    "source_sha256": "abe3b5fa4d12423875d894a744bb3553c10a390dcf0e9ea96397002a9eb4b45d",
+    "source_sha256": "2c0f894cc48c1161dda7e6e233ea89cdd11cbcb4941246aa422a717ad1c8979e",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "be51716e51d6dfe62fc1caa5fc4125376bde9bcf855586008fb0a777d5e03f25",
+  "input_set_hash": "148b98a67adde80712829617499704db3e5e89b0cc875770e4d2f9869fba2cd4",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -33,12 +33,12 @@
   "registry_precision": "f32",
   "schema": "kernel-parity-receipt/v1",
   "served": {
-    "max_abs_err": 1.3546621158155858e-7,
-    "max_rel_err": 1.370482101863477e-7
+    "max_abs_err": 1.0814816442383801e-7,
+    "max_rel_err": 1.0941595190166461e-7
   },
   "source_fn": "draw",
   "tolerance_rel": 3e-7,
-  "ts": "2026-12-26T06:12:47Z",
+  "ts": "2026-12-26T17:35:39Z",
   "workload": {
     "n": 256,
     "seed": 1161367296,

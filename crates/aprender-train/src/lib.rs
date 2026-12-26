@@ -15,6 +15,10 @@
 mod generated_contracts;
 #[cfg(test)]
 mod build_binding_tests;
+#[cfg(test)]
+mod classification_loss_tests;
+#[cfg(test)]
+mod softmax_long_row_tests;
 
 // Fallback macros for contracts not yet in build.rs codegen
 // (embedding-lookup-v1 was added in provable-contracts 0.2 but

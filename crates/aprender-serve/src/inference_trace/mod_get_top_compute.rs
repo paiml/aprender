@@ -16,7 +16,10 @@ fn compute_top_k_probs(logits: &[f32], top_k: &[(u32, f32)]) -> Vec<(u32, f32)> 
     let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
 
     // Compute exp sum for softmax
-    let exp_sum: f32 = logits.iter().map(|&l| (l - max_logit).exp()).sum();
+    let exp_sum = logits
+        .iter()
+        .map(|&l| f64::from((l - max_logit).exp()))
+        .sum::<f64>() as f32;
 
     // Compute probs for top-k
     top_k

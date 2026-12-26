@@ -51,8 +51,9 @@ models:
 - name: qwen2.5-coder-0.5b
   family: qwen2.5
   size: 0.5b
-  cited_by_count: 8
+  cited_by_count: 9
   cited_by:
+  - book/src/architecture/lean-proofs.md:962
   - book/src/cli/finetune.md:17
   - book/src/cli/finetune.md:19
   - book/src/cli/tune.md:17

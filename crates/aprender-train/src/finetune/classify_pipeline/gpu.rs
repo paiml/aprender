@@ -1124,6 +1124,24 @@ impl ClassifyPipeline {
         let _ = stream.synchronize();
     }
 
+    /// Zeros what `backward_nf4_gpu_blocks` accumulated, without an optimizer step.
+    #[cfg(feature = "cuda")]
+    fn zero_nf4_lora_accumulators(&mut self) {
+        let Some(grad_accum) = self.cuda_lora_grad_accum.as_mut() else { return };
+        for accum in grad_accum.iter_mut() {
+            for buf in [
+                &mut accum.grad_lora_a_q,
+                &mut accum.grad_lora_b_q,
+                &mut accum.grad_lora_a_v,
+                &mut accum.grad_lora_b_v,
+                &mut accum.grad_input_norm,
+                &mut accum.grad_post_attn_norm,
+            ] {
+                let _ = buf.copy_from_host(&vec![0.0f32; buf.len()]);
+            }
+        }
+    }
+
     /// Synchronize GPU-updated weights back to CPU model tensors.
     ///
     /// Required for checkpointing and after training completes. Downloads all

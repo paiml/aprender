@@ -233,7 +233,7 @@ impl OwnedQuantizedModel {
 
         // Compute exp(x - max) and sum
         let exp_scores: Vec<f32> = scores.iter().map(|&s| (s - max_score).exp()).collect();
-        let sum: f32 = exp_scores.iter().sum();
+        let sum = exp_scores.iter().map(|&e| f64::from(e)).sum::<f64>() as f32;
 
         // Normalize
         let result: Vec<f32> = exp_scores.iter().map(|&e| e / sum).collect();
@@ -265,9 +265,9 @@ impl OwnedQuantizedModel {
         let n = scores.len();
         let tile_size = tile_size.max(1);
 
-        // Running statistics
+        // Running statistics. The sum is f64: an f32 sum drifts over many small terms.
         let mut global_max = f32::NEG_INFINITY;
-        let mut global_sum = 0.0f32;
+        let mut global_sum = 0.0f64;
 
         // First pass: compute global max and sum using online algorithm
         for tile_start in (0..n).step_by(tile_size) {
@@ -281,18 +281,19 @@ impl OwnedQuantizedModel {
 
             if local_max > global_max {
                 // Rescale previous sum when we find a new max
-                let rescale = (global_max - local_max).exp();
+                let rescale = (f64::from(global_max) - f64::from(local_max)).exp();
                 global_sum *= rescale;
                 global_max = local_max;
             }
 
             // Add this tile's contribution to sum
             for &s in &scores[tile_start..tile_end] {
-                global_sum += (s - global_max).exp();
+                global_sum += f64::from((s - global_max).exp());
             }
         }
 
         // Second pass: compute final softmax values
+        let global_sum = global_sum as f32;
         let mut result = Vec::with_capacity(n);
         for &s in scores {
             result.push((s - global_max).exp() / global_sum);

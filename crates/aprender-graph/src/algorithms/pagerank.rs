@@ -229,4 +229,65 @@ mod tests {
             assert!((*score - 0.1).abs() < 0.01, "Score = {score}");
         }
     }
+
+    /// xorshift64
+    fn random(state: &mut u64, below: u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state % below
+    }
+
+    /// Graphs with repeated edges, loops and dangling nodes, a long chain and a star.
+    fn sample_graphs() -> Vec<CsrGraph> {
+        let mut state = 0x2545_F491_4F6C_DD1D;
+        let mut lists = vec![
+            vec![(NodeId(0), NodeId(1), 1.0), (NodeId(1), NodeId(2), 1.0)],
+            (0..999).map(|i| (NodeId(i), NodeId(i + 1), 1.0)).collect(),
+            (1..1000).map(|i| (NodeId(i), NodeId(0), 1.0)).collect(),
+        ];
+        for _ in 0..60 {
+            let nodes = 1 + random(&mut state, 100);
+            let edges = 1 + random(&mut state, 3 * nodes);
+            let mut node = || NodeId(random(&mut state, nodes) as u32);
+            lists.push((0..edges).map(|_| (node(), node(), 1.0)).collect());
+        }
+        lists.iter().map(|edges| CsrGraph::from_edge_list(edges).unwrap()).collect()
+    }
+
+    /// The bound of PK-INV-001: `7 (K + 3) 2^-24`, `K` being the largest number of additions
+    /// into one score.
+    #[test]
+    fn falsify_tg_001_scores_sum_to_one() {
+        for graph in sample_graphs() {
+            let n = graph.num_nodes();
+            let (rows, targets, _) = graph.csr_components();
+            let dangling = (0..n).filter(|&v| rows[v] == rows[v + 1]).count();
+            let mut into = vec![dangling; n];
+            targets.iter().for_each(|&t| into[t as usize] += 1);
+            let most = into.iter().max().copied().unwrap();
+            let bound = 7.0 * (most as f64 + 3.0) / 2f64.powi(24);
+            for iterations in [0, 1, 2, 20, 200] {
+                for tolerance in [0.0, 1e-9, 1e-3] {
+                    let scores = pagerank(&graph, iterations, tolerance).unwrap();
+                    let sum: f64 = scores.iter().map(|&x| f64::from(x)).sum();
+                    assert!((sum - 1.0).abs() <= bound, "{n} nodes: {sum}, bound {bound}");
+                }
+            }
+        }
+        // The bound does not come from the tolerance: a chain of 3 is off by more than 1e-9.
+        let scores = pagerank(&sample_graphs()[0], 100, 1e-9).unwrap();
+        let sum: f64 = scores.iter().map(|&x| f64::from(x)).sum();
+        assert!((sum - 1.0).abs() > 1e-9);
+    }
+
+    #[test]
+    fn falsify_tg_002_scores_are_not_negative() {
+        for graph in sample_graphs() {
+            for iterations in [0, 1, 2, 50] {
+                let scores = pagerank(&graph, iterations, 1e-6).unwrap();
+                assert!(scores.iter().all(|&x| x >= 0.0), "{scores:?}");
+            }
+        }
+    }
 }

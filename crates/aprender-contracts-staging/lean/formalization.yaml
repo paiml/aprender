@@ -73,6 +73,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/sampling_seeded_draw_tests.rs::falsify_sa_012_draw_gives_the_rows_of_the_lean_table
       evidence: FALSIFY-SA-012 (contracts/sampling-algorithms-v1.yaml), the 23 rows of the table in the Lean file at three temperatures, and 1900 choices of logits, temperature, top-k and top-p, at both ends and in the middle of the part of each kept token
+  - module: ProvableContracts/Theorems/Sampling/RepeatWindow.lean
+    model_of: realizar::gguf::inference::generation::OwnedQuantizedModel::apply_repeat_penalty
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/inference/generation_argmax_basic.rs::falsify_sa_018_the_window_is_lowered_once
+      evidence: FALSIFY-SA-018 (contracts/sampling-algorithms-v1.yaml), 2000 texts, windows and penalties against the formula of the Lean file, bit for bit (the companion falsify_sa_007_neutral_settings_change_no_draw checks the draw with the filters off)
   - module: ProvableContracts/Theorems/Sampling/TopKSelect.lean
     model_of: realizar::sampling::sort_best_first
     relation:
@@ -536,6 +542,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/nn/scheduler/tests.rs::test_reduce_on_plateau_patience_strictly_greater
       evidence: FT-PLATEAU-PATIENCE-001 (contracts/reduce-lr-plateau-v1.yaml), rate 0.1, patience 1 and factor 0.5 over three epochs (companion min_lr and Max tests live in the same file, the improvement tests in tests_warmup_cosine.rs)
+  - module: ProvableContracts/Theorems/Training/Qwen2WeightShapes.lean
+    model_of: entrenar::transformer::TransformerConfig::qwen2_0_5b
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/transformer/config.rs::falsify_wgt_009_qwen2_projection_sizes
+      evidence: FALSIFY-WGT-009 (contracts/qwen2-weight-loading-v1.yaml), head_dim, q_dim, K/V rows and the GQA ratio that the config of Qwen2.5-Coder-0.5B derives (the FFN shapes have their own test, falsify_wgt_008_qwen2_ffn_weights_are_rows_of_inputs in feedforward.rs)
   - module: ProvableContracts/Theorems/Tokenizer/SpecialTokenRegistry.lean
     model_of: aprender::demo::SpecialTokens
     relation:
@@ -590,6 +602,168 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/gguf/metadata_range_tests.rs::falsify_gtr_002_range_ends_with_the_file
       evidence: FALSIFY-GTR-002 (contracts/gguf-tensor-range-v1.yaml), ranges up to and past the end of a file (the companions falsify_gtr_001 and falsify_gtr_003 check sizes and offsets that wrap)
+  - module: ProvableContracts/Theorems/Softmax/RoundedSum.lean
+    model_of: aprender::nn::functional::softmax_1d
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/functional_tests_softmax_sum.rs::falsify_sm_010_long_rows_sum_to_one
+      evidence: FALSIFY-SM-010 (contracts/softmax-kernel-v1.yaml), rows of 2000 and 151936 entries, summed in f64 (the companion falsify_sm_012 in crates/aprender-compute/src/blis/softmax.rs does the same for the scalar and AVX2 kernels)
+  - module: ProvableContracts/Theorems/Softmax/ChosenAxis.lean
+    model_of: aprender::nn::activation::Softmax
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/activation.rs::test_softmax_dim0_column_pmat867
+      evidence: contracts/nn-softmax-dim-v1.yaml, axis 0 of [[1,2],[3,4]] against PyTorch (the companions check the last axis, a matrix that is not square, and the gradient)
+  - module: ProvableContracts/Theorems/Training/LearnedPositions.lean
+    model_of: entrenar::transformer::embedding::LearnedPositionEmbedding
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/transformer/embedding.rs::falsify_pos_001_a_sequence_past_the_table_is_an_error
+      evidence: FALSIFY-POS-001 (contracts/learned-position-embedding-v1.yaml), as many tokens as rows and one more (the companions falsify_pos_004 and 005 in crates/aprender-serve/src/gguf/ops_learned_position_tests.rs check the serving code)
+  - module: ProvableContracts/Theorems/Training/AdamWStepRange.lean
+    model_of: provable_contracts::kernels::adamw::adamw_step_scalar
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/kernels/adamw_contract_tests.rs::falsify_aw_004_finite_inputs_give_finite_weights_and_moments
+      evidence: FALSIFY-AW-004 (contracts/adamw-kernel-v1.yaml), every combination of the smallest, usual and largest hyperparameters, states and gradients (the refusals, the averages and the PTX program have falsify_aw_007, falsify_aw_010 and falsify_aw_013 in the same file)
+  - module: ProvableContracts/Theorems/Sparse/PageRankAndReach.lean
+    model_of: trueno_graph::algorithms::pagerank::pagerank
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-graph/src/algorithms/pagerank.rs::falsify_tg_001_scores_sum_to_one
+      evidence: FALSIFY-TG-001 (contracts/trueno-graph/graph-pagerank-bfs-v1.yaml), the f64 sum of the f32 scores against the proved bound for 63 graphs, five iteration limits and three tolerances (bfs has falsify_tg_004_bfs_returns_exactly_the_reachable_nodes in traversal.rs)
+  - module: ProvableContracts/Theorems/Quantization/InterleavedQ4kDot.lean
+    model_of: realizar::quantize::InterleavedQ4K::dot
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/quantize/tests/interleaved_q4k.rs::falsify_qism_003_zero_scale_leaves_the_minimum_part
+      evidence: FT-Q4KISM-003 (contracts/q4k-interleaved-scale-min-v1.yaml), the worked example and random super-blocks with d = 0 (falsify_qism_005_dot_is_within_its_rounding_bound compares both loops with dequantize_q4_k in the same file)
+  - module: ProvableContracts/Theorems/Tensor/TensorNameSearch.lean
+    model_of: realizar::tensor_names::resolve_global
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/tensor_names_contract_tests.rs::falsify_tname_008_names_are_tried_in_order
+      evidence: FALSIFY-TNAME-008 (contracts/tensor-names-v1.yaml), every architecture and role with every subset of the possible names present (falsify_tname_001_yaml_and_rust_state_the_same_names compares the tables with the contract in the same file)
+  - module: ProvableContracts/Theorems/Quantization/Int8PerRow.lean
+    model_of: entrenar::quant::granularity::quantize_tensor
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/quant/granularity/int8_contract_tests.rs::falsify_i8q_001_matvec_error_is_within_the_row_bound
+      evidence: FALSIFY-I8Q-001 (contracts/int8-symmetric-quant-v1.yaml), both forms of the product and each weight against the proved bound for 1200 rows from 1e-45 to 2^127
+  - module: ProvableContracts/Theorems/Metrics/ClassificationCounts.lean
+    model_of: aprender::metrics::classification::f1_score
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_cm_009_f32_metrics_are_close_to_the_exact_fractions
+      evidence: FALSIFY-CM-009 (contracts/metrics-classification-v1.yaml), every metric and average against the same definitions worked out in f64 on 3000 seeded inputs
+  - module: ProvableContracts/Theorems/Metrics/RegressionScores.lean
+    model_of: aprender::metrics::r_squared
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/tests_regression_contract.rs::falsify_rm_008_r_squared_holds_for_every_size_of_target
+      evidence: FALSIFY-RM-008 (contracts/metrics-regression-v1.yaml), R² of a perfect and of the negated prediction from 1e-38 to 1.6e38 (the companion falsify_rm_009_r_squared_of_constant_targets_is_zero covers equal targets)
+  - module: ProvableContracts/Theorems/Metrics/RankingScores.lean
+    model_of: aprender::metrics::ranking::ndcg_at_k
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/tests_ranking_contract.rs::falsify_rank_005_ndcg_stays_in_the_unit_interval_up_to_rounding
+      evidence: FALSIFY-RANK-005 (contracts/metrics-ranking-v1.yaml), NDCG of seeded relevance scores for several k (the companion falsify_rank_006_hits_and_reciprocal_ranks_are_bounded covers the other metrics)
+  - module: ProvableContracts/Theorems/Training/PreferenceLoss.lean
+    model_of: aprender::online::dpo::DpoLoss::compute
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/online/dpo_tests.rs::falsify_dpo_003_loss_falls_with_the_chosen_ratio
+      evidence: FALSIFY-DPO-003 (contracts/dpo-loss-v1.yaml), the loss along rising log ratios, also around the old cut-offs at -20 and 20 (the companions falsify_dpo_002_loss_at_the_reference_is_log_two and falsify_dpo_006_gradient_at_the_reference_is_half_beta check the reference policy)
+  - module: ProvableContracts/Theorems/Training/SoftTargetKl.lean
+    model_of: entrenar_distill::kd_step::kd_loss
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-distill/src/kd_step.rs::falsify_kd_008_soft_term_is_forward_kl_above_the_floor
+      evidence: F-KD-FORWARD-KL-008 (contracts/kd-loss-forward-kl-v1.yaml), the soft term against the divergence worked out in f64, above and below the floor (the companion falsify_kd_009_gradient_is_the_slope_of_the_exact_loss checks the gradient)
+  - module: ProvableContracts/Theorems/Training/SgdMomentum.lean
+    model_of: entrenar::optim::SGD::step
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/optim/sgd.rs::falsify_sgd_momentum_lrsched_scalar
+      evidence: FALSIFY-SGD-LRSCHED-001 (contracts/sgd-momentum-lrsched-v1.yaml), the -0.119 of the Lean file (the companions falsify_sgd_momentum_lrsched_simd and falsify_sgd_step_refs_is_step check the SIMD path and step_refs)
+  - module: ProvableContracts/Theorems/Training/PerPositionStep.lean
+    model_of: entrenar_distill::kd_step::kd_step_per_position
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-distill/src/kd_step.rs::falsify_perpos_003_agreement_is_exactly_zero
+      evidence: FT-PERPOS-003 (contracts/distill-per-position-kd-v1.yaml), loss and gradients for equal logits, many sizes and temperatures (the companions pmat_perpos_001_trains_on_all_positions and pmat_perpos_004_ragged_rows_use_min_positions count the positions)
+  - module: ProvableContracts/Theorems/Training/PeftLayoutMerge.lean
+    model_of: entrenar_lora::merge::MergeEngine::merge
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-lora/src/merge.rs::falsify_lmpl_005_merge_agrees_with_the_qlora_twin
+      evidence: FT-MERGE-003 (contracts/lora-merge-peft-layout-v1.yaml), merge against QLoRALayer::merge_to_f32 bit for bit (the companions merge_uses_peft_layout and falsify_lmpl_004_forward_error_is_relative_to_the_terms check the layout and the forward pass)
+  - module: ProvableContracts/Theorems/Training/UniformBiasInit.lean
+    model_of: aprender::nn::Linear::with_seed
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/linear_tests.rs::falsify_lp_bias_878_zero_only_for_the_middle_draw
+      evidence: FT-LBI-004 (contracts/linear-bias-init-v1.yaml), the zeros of the bias against the draws of the generator (the companion falsify_lp_bias_878_uniform_init checks the bound)
+  - module: ProvableContracts/Theorems/BatchNorm/RunningBuffers.lean
+    model_of: aprender::nn::BatchNorm1d::forward
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/nn/normalization/tests_batchnorm_contract.rs::falsify_brs_002_running_mean_has_the_closed_form
+      evidence: FALSIFY-BN-RUNSTAT-002 (contracts/batchnorm-running-stats-v1.yaml), the running mean against its closed form (the companions falsify_brs_003, falsify_brs_004 and falsify_brs_005 in the same file check the variance and eval mode)
+  - module: ProvableContracts/Theorems/Training/RouterBalance.lean
+    model_of: aprender::ensemble::MixtureOfExperts::compute_load_balance_loss
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/ensemble/moe_tests.rs::falsify_moe_lb_006_loss_bounds_and_a_loss_below_alpha
+      evidence: FT-MOE-LB-006 (contracts/moe-load-balance-loss-v1.yaml), losses of chosen router probabilities worked out by hand, one of them below alpha (the companion test_moe_load_balance_uses_full_softmax_p_topk2 compares with the formula)
+  - module: ProvableContracts/Theorems/Serving/PagePool.lean
+    model_of: realizar::paged_kv::PagedKvCache
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/paged_kv/tests_seq.rs::falsify_pkv_005_pool_stays_sound_in_mixed_runs
+      evidence: FALSIFY-PKV-005 (contracts/paged-kv-cache-v1.yaml), 4000 mixed calls of every method of the model with the whole pool checked after each (the companions falsify_pkv_001, falsify_pkv_006 and falsify_pa_001 check slots, blocks and writes)
+  - module: ProvableContracts/Theorems/Rope/ScaledFrequencies.lean
+    model_of: realizar::layers::ScaledRoPE
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::falsify_rext_004_effective_frequencies
+      evidence: FALSIFY-REXT-004 (contracts/rope-extrapolation-v1.yaml), the angles of linear scaling and YaRN read back from forward (the companions falsify_rext_001, 002, 005, 009, 012 and 013 check the frequencies, the NTK base, the rotation blocks, what new refuses and the default attention factor)
+  - module: ProvableContracts/Theorems/Rope/YarnOriginalBase.lean
+    model_of: realizar::layers::ScaledRoPE::compute_frequencies
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::falsify_yrob_001_yarn_keeps_the_original_base
+      evidence: FT-YARN-874-004 (contracts/yarn-rope-original-base-v1.yaml), base and frequencies of YaRN against plain RoPE and dynamic NTK, for four dimensions and four scales
+  - module: ProvableContracts/Theorems/Softmax/OnlineScan.lean
+    model_of: realizar::gguf::inference::forward::batch::OwnedQuantizedModel::online_softmax
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/inference/forward/batch_tests.rs::falsify_osm_001_online_softmax_in_f32
+      evidence: FALSIFY-OSM-001 (contracts/online-softmax-v1.yaml), 1 to 4096 scores in four tile sizes against the softmax in f64 (the companions falsify_osm_004 and falsify_osm_011 check exact shifts, single scores and long sums)
+  - module: ProvableContracts/Theorems/Attention/SlidingWindowMasks.lean
+    model_of: realizar::layers::SlidingWindowAttention
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/layers/tests/sliding_window_02.rs::falsify_swa_001_who_sees_whom
+      evidence: FALSIFY-SWA-001 (contracts/sliding-window-attention-v1.yaml), every query and key for 1 to 9 positions and 20 windows in both modes (the companions falsify_swa_005, 006, 009 and 010 check layers in a row, the sums of the weights and queries past the last key)
+  - module: ProvableContracts/Theorems/Serving/KvCacheBytes.lean
+    model_of: aprender::format::model_arithmetic::memory_breakdown
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/format/model_arithmetic_tests.rs::falsify_kv_001_memory_breakdown_kv_term
+      evidence: FALSIFY-KV-001 (contracts/kv-cache-sizing-v1.yaml), the KV term for three shapes, two precisions and five lengths (the companions falsify_kv_003, falsify_kv_004 and falsify_kv_005b check the hybrid schedule, the bias weights and Linear)
+  - module: ProvableContracts/Theorems/Training/ClassificationLosses.lean
+    model_of: entrenar::finetune::cross_entropy_loss
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/train/loss/bce_with_logits.rs::falsify_closs_007_classification_losses_stay_in_their_bounds
+      evidence: FALSIFY-CLOSS-007 (contracts/classification-loss-v1.yaml), the three losses against their bounds for seeded logits (the falsify_closs_003 tests in finetune/classify_pipeline/tests.rs check the skipped batch)
+  - module: ProvableContracts/Theorems/Training/MicroBatchStep.lean
+    model_of: entrenar::finetune::ClassifyPipeline
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/optim/clip.rs::falsify_batch_003_clipping_bounds_the_norm_and_keeps_the_direction
+      evidence: FALSIFY-BATCH-003 (contracts/batch-training-v1.yaml), the norm and direction of clipped gradients (falsify_batch_001 in finetune/classify_pipeline/tests.rs checks the micro-batches and no_replica_steps_when_one_shard_is_not_finite in finetune/data_parallel.rs the replicas)
   - module: ProvableContracts/Theorems/Inference/ServeStreamToolCalls.lean
     model_of: realizar::api::stream_tool_calls::ToolCallDetector
     relation:

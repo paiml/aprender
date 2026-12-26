@@ -103,6 +103,34 @@ fn test_dropout_invalid_probability_negative() {
     let _ = Dropout::new(-0.1);
 }
 
+/// FALSIFY-DO-005: every way in refuses a probability outside [0, 1), not only the layers here.
+#[test]
+fn falsify_do_005_every_entry_refuses_a_bad_probability() {
+    use crate::nn::functional::dropout;
+    use crate::nn::gnn::GATConv;
+    use crate::nn::transformer::{GroupedQueryAttention, MultiHeadAttention};
+    let refused = |f: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err();
+    let x = Tensor::ones(&[8]);
+    for (p, bad) in [
+        (0.0, false),
+        (0.999, false),
+        (1.0, true),
+        (1.5, true),
+        (-0.1, true),
+        (f32::NAN, true),
+        (f32::INFINITY, true),
+    ] {
+        assert_eq!(refused(&|| drop(dropout(&x, p, true))), bad, "train {p}");
+        assert_eq!(refused(&|| drop(dropout(&x, p, false))), bad, "eval {p}");
+        let mha = || drop(MultiHeadAttention::new(8, 2).with_dropout(p));
+        assert_eq!(refused(&mha), bad, "MultiHeadAttention {p}");
+        let gqa = || drop(GroupedQueryAttention::new(8, 2, 1).with_dropout(p));
+        assert_eq!(refused(&gqa), bad, "GroupedQueryAttention {p}");
+        let gat = || drop(GATConv::new(8, 4, 2).with_dropout(p));
+        assert_eq!(refused(&gat), bad, "GATConv {p}");
+    }
+}
+
 // Dropout2d tests
 
 #[test]

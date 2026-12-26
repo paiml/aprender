@@ -72,11 +72,12 @@ impl AprTransformer {
 
                 // Softmax
                 let max_score = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let mut exp_sum = 0.0f32;
+                let mut exp_sum = 0.0f64;
                 for s in &mut scores {
                     *s = (*s - max_score).exp();
-                    exp_sum += *s;
+                    exp_sum += f64::from(*s);
                 }
+                let exp_sum = exp_sum as f32;
                 if exp_sum > 0.0 {
                     for s in &mut scores {
                         *s /= exp_sum;

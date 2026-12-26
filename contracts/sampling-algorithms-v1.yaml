@@ -1,5 +1,5 @@
 metadata:
-  version: 1.3.0
+  version: 2.0.0
   created: '2026-02-18'
   author: PAIML Engineering
   description: Sampling algorithm invariants for autoregressive generation
@@ -19,7 +19,7 @@ equations:
     - 'Deterministic: same input => same output'
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.Greedy
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.the_first_largest_is_picked
   top_k:
     formula: top_k(probs, K) = {p_i if rank(p_i) <= K else 0, renormalized}
     domain: probs ∈ Δ^V (probability simplex), K ∈ [1, V]
@@ -28,7 +28,7 @@ equations:
     - Retained tokens have highest probabilities
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.Top_K
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.kept_is_a_leading_part
   top_p:
     formula: top_p(probs, p) = minimal set S where sum(S) >= p
     domain: probs ∈ Δ^V, p ∈ (0, 1]
@@ -37,7 +37,7 @@ equations:
     - 'Set is minimal: removing any token drops below p'
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.Top_P
+    lean_theorem: ProvableContracts.Sampling.SeededDraw.top_p_keeps_the_shortest_part
   temperature:
     formula: softmax(logits / T)
     domain: logits ∈ ℝ^V, T > 0
@@ -47,7 +47,7 @@ equations:
     - T→∞ converges to uniform distribution
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.Temperature
+    lean_theorem: ProvableContracts.Sampling.RepeatWindow.temperature_one
   repeat_penalty:
     formula: 'penalize(l_i, ρ) = l_i / ρ if l_i > 0 else l_i * ρ, for i in last_n(recent)'
     domain: logits ∈ ℝ^V, ρ >= 1 (penalty), recent ∈ ℕ*, last_n >= 0
@@ -60,7 +60,7 @@ equations:
     - 'Applied in place BEFORE both greedy argmax and top-k/top-p sampling'
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.RepeatPenalty
+    lean_theorem: ProvableContracts.Sampling.RepeatWindow.lowers_the_window_once
   tiny_temperature:
     formula: 'softmax((l - m) / T) = softmax(l / T)'
     domain: 'l ∈ ℝ^V, any m, T not 0; true for m and for -m, so it does not say which number is taken off'
@@ -148,10 +148,17 @@ equations:
 proof_obligations:
 - id: SA-EQ-001
   type: equivalence
-  property: Greedy = argmax
-  formal: greedy(logits) == argmax(logits)
+  property: The greedy token is a largest logit, and no logit before it is as large
+  formal: g = greedy(logits) => l_j <= l_g for every j, and l_j < l_g for every j < g
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.SeededDraw.the_first_largest_is_picked
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.the_first_largest_is_picked
+    module: ProvableContracts.Theorems.Sampling.SeededDraw
+    status: proved
+    notes: >-
+      For `greedy_argmax`, over the real numbers; rounding, NaN and infinite logits are left out. `sampling::argmax` takes the last of equal logits instead.
 - id: SA-EQ-011
   type: equivalence
   property: The search in blocks gives the token of the plain loop
@@ -175,51 +182,105 @@ proof_obligations:
 - id: SA-BND-002
   type: bound
   property: Top-K cardinality
-  formal: count(nonzero(top_k(p, K))) <= K
+  formal: K > 0 => count(kept(p, K)) <= K, and the kept tokens are the first of the sorted list
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.SeededDraw.kept_is_a_leading_part
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.kept_is_a_leading_part
+    module: ProvableContracts.Theorems.Sampling.SeededDraw
+    status: proved
+    notes: >-
+      For `draw`, over the real numbers; rounding, NaN and infinite logits are left out.
 - id: SA-BND-003
   type: bound
   property: Top-P cumulative
-  formal: sum(top_p(p, threshold)) >= threshold
+  formal: 0 < threshold < 1 => sum(kept) >= threshold, and no shorter part reaches it
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.SeededDraw.top_p_keeps_the_shortest_part
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.top_p_keeps_the_shortest_part
+    module: ProvableContracts.Theorems.Sampling.SeededDraw
+    status: proved
+    notes: >-
+      For `draw`, over the real numbers; rounding, NaN and infinite logits are left out. At 1 and above top-p is off (SA-EQ-009).
 - id: SA-EQ-004
   type: equivalence
   property: Temperature identity
   formal: softmax(l/1) == softmax(l)
   tolerance: 1e-6
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.RepeatWindow.temperature_one
+  lean:
+    theorem: ProvableContracts.Sampling.RepeatWindow.temperature_one
+    module: ProvableContracts.Theorems.Sampling.RepeatWindow
+    status: proved
+    notes: >-
+      For the softmax of `draw`, over the real numbers; rounding, NaN and infinite logits are left out.
 - id: SA-EQ-005
   type: equivalence
-  property: SIMD sampling equivalence
+  property: The greedy search in SIMD-sized blocks gives the token of the scalar loop
+  formal: ∀ l. start(first best block) + position(max l) = walk(l)
   tolerance: 0.0
   applies_to: simd
+  lean_theorem: ProvableContracts.Sampling.BlockArgmax.block_search_eq_walk
+  lean:
+    theorem: ProvableContracts.Sampling.BlockArgmax.block_search_eq_walk
+    module: ProvableContracts.Theorems.Sampling.BlockArgmax
+    status: proved
+    notes: >-
+      The greedy search is the only part of the sampler with a vector path; the draw has one path. Over any linear order, so without NaN.
 - id: SA-EQ-006
   type: equivalence
-  property: Repeat penalty identity at rho=1
-  formal: apply_repeat_penalty(l, recent, 1.0, last_n) == l
+  property: A penalty of 1, a window of 0 and an empty text change no logit
+  formal: rho = 1 or last_n = 0 or recent = [] => apply_repeat_penalty(l, recent, rho, last_n) == l
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.RepeatWindow.no_penalty_changes_nothing
+  lean:
+    theorem: ProvableContracts.Sampling.RepeatWindow.no_penalty_changes_nothing
+    module: ProvableContracts.Theorems.Sampling.RepeatWindow
+    status: proved
+    notes: >-
+      For the early return; `lowers_the_window_once` proves that the loop behind it would change nothing either.
 - id: SA-BND-007
   type: bound
-  property: Repeat penalty demotes repeated token
-  formal: 'token T in last_n(recent) AND argmax(l)=T AND l_T>0 AND exists U!=T with
-    l_T/rho < l_U => argmax(penalize(l, recent, rho, last_n)) != T'
+  property: A repeated token falls behind a token outside the window that the penalty takes it below
+  formal: 'token T in last_n(recent) AND U not in last_n(recent) AND l_T>0 AND
+    l_T/rho < l_U => penalize(l)_T < penalize(l)_U'
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.RepeatWindow.repeated_token_falls_behind
+  lean:
+    theorem: ProvableContracts.Sampling.RepeatWindow.repeated_token_falls_behind
+    module: ProvableContracts.Theorems.Sampling.RepeatWindow
+    status: proved
+    notes: >-
+      Over the real numbers. The old text did not ask that U is outside the window: with both in it the penalty lowers both, and T can stay the largest (`both_in_the_window_keep_their_order`).
 - id: SA-BND-008
   type: bound
-  property: APR-path sampler honors top_k / top_p (PMAT-820)
-  formal: apr_sample_from_logits(logits, {temperature, top_k, top_p}) selects only
-    from top_k_top_p_survivors(logits/temperature, top_k, top_p); excluded tokens
-    are unreachable
+  property: Only a token that top-k and top-p keep is drawn (PMAT-820)
+  formal: 'r <= 1 => draw(l, T, k, p, r) in kept(l, T, k, p)'
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.SeededDraw.draw_is_kept
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.draw_is_kept
+    module: ProvableContracts.Theorems.Sampling.SeededDraw
+    status: proved
+    notes: >-
+      For `sampling::draw`, which every format shares since #3760, over the real numbers; rounding, NaN and infinite logits are left out.
 - id: SA-EQ-009
   type: equivalence
-  property: APR-path neutral params are byte-identical to temperature-only (PMAT-820
-    no-regression)
-  formal: top_k in {0} ∪ [V, ∞) ∧ top_p >= 1.0 ⇒ apr_sample_from_logits == argmax(logits/temperature);
-    temperature == 0 ⇒ argmax(logits)
+  property: With the filters off every token is kept and the temperature alone decides (PMAT-820)
+  formal: 'top_k in {0} ∪ [V, ∞) and top_p not in (0, 1) => kept = all, and draw(l, T, top_k, top_p, r)
+    = draw(l, T, 0, 1, r) for every r'
   tolerance: 0.0
   applies_to: all
+  lean_theorem: ProvableContracts.Sampling.RepeatWindow.neutral_settings_keep_all
+  lean:
+    theorem: ProvableContracts.Sampling.RepeatWindow.neutral_settings_keep_all
+    module: ProvableContracts.Theorems.Sampling.RepeatWindow
+    status: proved
+    notes: >-
+      For `sampling::draw`, over the real numbers; rounding, NaN and infinite logits are left out. The old text promised the argmax: true of a sampler that #3760 replaced. Greedy decoding is SA-EQ-001.
 - id: SA-INV-010
   type: invariant
   property: Taking the same number off every logit before the division changes no probability
@@ -268,43 +329,40 @@ falsification_tests:
 - id: FALSIFY-SA-001
   rule: Greedy = argmax
   prediction: Greedy returns maximum logit index
-  test: proptest with random logit vectors
+  test: cargo test -p aprender-serve --lib falsify_sa_001_greedy_is_argmax
   if_fails: Comparison or indexing error
 - id: FALSIFY-SA-002
   rule: Top-K cardinality
   prediction: At most K non-zero probabilities
-  test: proptest with random probs and K
+  test: cargo test -p aprender-serve --lib falsify_sa_002_top_k_cardinality
   if_fails: Filtering or sorting error
 - id: FALSIFY-SA-003
   rule: Top-P cumulative
   prediction: Retained probabilities sum >= p
-  test: proptest with random probs and p threshold
+  test: cargo test -p aprender-serve --lib falsify_sa_003_top_p_cumulative
   if_fails: Cumulative sum tracking error
 - id: FALSIFY-SA-004
   rule: Temperature identity
   prediction: T=1 softmax matches raw softmax
-  test: proptest with random logits
+  test: cargo test -p aprender-serve --lib falsify_sa_004_temperature_identity
   if_fails: Temperature division error
 - id: FALSIFY-SA-005
   rule: SIMD sampling equivalence
   prediction: SIMD sampling matches scalar
-  test: proptest
-  if_fails: ' compare scalar vs SIMD sampling:SIMD sampler selects different tokens'
+  test: cargo test -p aprender-serve --lib falsify_sa_016_blocks_find_the_token_of_the_plain_loop
+  if_fails: The search in blocks selects another token than the scalar loop
 - id: FALSIFY-SA-006
   rule: APR-path sampler honors top_k / top_p (PMAT-820)
   prediction: With top_k=1 or top_p=0.1 on a peaked distribution, a low-probability
     token reachable under neutral params is EXCLUDED from the survivor set
-  test: aprender-serve apr_transformer::generation::top_p_top_k_tests::{topk_one_excludes_low_prob_token,
-    topp_tight_nucleus_excludes_tail, sampler_honors_top_k_one}
-  if_fails: APR generation.rs sample_from_logits drops config.top_k / config.top_p
-    (full-distribution temperature sampling — the original PMAT-820 defect)
+  test: cargo test -p aprender-serve --lib falsify_sa_012_a_token_is_drawn_in_its_own_part_of_the_line
+  if_fails: The sampler drops top_k or top_p, the original PMAT-820 defect
 - id: FALSIFY-SA-007
   rule: APR-path neutral params no-regression (PMAT-820)
-  prediction: top_k in {0} or >= vocab AND top_p >= 1.0 yields byte-identical output
-    to the pre-fix temperature-only argmax; greedy (temperature==0) is unaffected
-  test: aprender-serve apr_transformer::generation::top_p_top_k_tests::{neutral_params_byte_identical_to_legacy,
-    top_k_ge_vocab_is_neutral, greedy_unaffected_by_top_k_top_p}
-  if_fails: APR truncation pruned the argmax token or altered greedy selection
+  prediction: top_k of 0, V and more, with top_p of 0, 1 and more, draws the token of the
+    temperature alone, at every r
+  test: cargo test -p aprender-serve --lib falsify_sa_007_neutral_settings_change_no_draw
+  if_fails: A filter that is off cuts tokens away
 - id: FALSIFY-SA-008
   rule: Dense quantized decode honors repeat_penalty
   prediction: With token T the current argmax AND in the recent window, a repeat_penalty
@@ -370,6 +428,18 @@ falsification_tests:
     both signs give the index that the loop over all logits gives
   test: cargo test -p aprender-serve --lib falsify_sa_016_blocks_find_the_token_of_the_plain_loop
   if_fails: A later maximum wins a tie, a NaN is taken, or the last block is skipped
+- id: FALSIFY-SA-017
+  rule: A draw from a long row lands where r says
+  prediction: Of 100000 equal logits, the token drawn at r is number ceil(100000 r), give or take
+    one, and so is the last token that top-p keeps for top_p = r
+  test: cargo test -p aprender-serve --lib falsify_sa_017_a_draw_from_a_long_row_lands_where_r_says
+  if_fails: The running sum is kept in f32 and drifts over the vocabulary
+- id: FALSIFY-SA-018
+  rule: The penalty lowers each token of the window once
+  prediction: Over 2000 texts, window sizes and penalties the logits are those of the formula in
+    RepeatWindow.lean, bit for bit; two repeated tokens can keep their order
+  test: cargo test -p aprender-serve --lib falsify_sa_018_the_window_is_lowered_once
+  if_fails: A token is lowered twice, one outside the window is touched, or the early return differs
 kani_harnesses:
 - id: KANI-SA-001
   obligation: SA-EQ-001

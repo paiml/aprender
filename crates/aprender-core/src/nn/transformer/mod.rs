@@ -300,8 +300,16 @@ impl MultiHeadAttention {
     }
 
     /// Set dropout probability.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the probability is not in [0, 1).
     #[must_use]
     pub fn with_dropout(mut self, dropout_p: f32) -> Self {
+        assert!(
+            (0.0..1.0).contains(&dropout_p),
+            "Dropout probability must be in [0, 1), got {dropout_p}",
+        );
         self.dropout_p = dropout_p;
         self
     }

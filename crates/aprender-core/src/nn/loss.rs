@@ -393,8 +393,17 @@ impl BCEWithLogitsLoss {
     }
 
     /// Set positive class weight for imbalanced datasets.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `pos_weight` is negative or not finite.
     #[must_use]
     pub fn with_pos_weight(pos_weight: f32) -> Self {
+        assert!(
+            pos_weight.is_finite() && pos_weight >= 0.0,
+            "pos_weight must be finite and >= 0, got {pos_weight}"
+        );
+
         Self {
             reduction: Reduction::Mean,
             pos_weight: Some(pos_weight),

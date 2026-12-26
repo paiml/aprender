@@ -1,5 +1,6 @@
 //! AdamW optimizer (Adam with decoupled Weight decay)
 
+use super::finite_step::beta_power;
 use super::small_tensor::SmallAdamStep;
 use super::Optimizer;
 use crate::Tensor;
@@ -49,8 +50,8 @@ impl AdamW {
     /// Learning rate times the bias correction of both moments at step `t`.
     fn bias_corrected_lr(&self) -> f32 {
         self.lr
-            * ((1.0 - self.beta2.powi(self.t as i32)).sqrt()
-                / (1.0 - self.beta1.powi(self.t as i32)))
+            * ((1.0 - beta_power(self.beta2, self.t)).sqrt()
+                / (1.0 - beta_power(self.beta1, self.t)))
     }
 
     /// Update parameter `i` in place. Without a gradient it stays as it is.
@@ -98,7 +99,7 @@ impl AdamW {
             epsilon: self.epsilon,
             param_factor: 1.0 - self.lr * self.weight_decay,
         };
-        step.apply(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
+        step.apply_finite(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
     }
 
     // ── Checkpoint state accessors (F-CKPT-004) ────────────────────────
@@ -728,3 +729,7 @@ mod tests_grad_in_place {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "adamw_overflow_tests.rs"]
+mod overflow_tests;
