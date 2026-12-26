@@ -61,29 +61,18 @@ pub(crate) fn checked(table: Option<Vec<f32>>, config: &GGUFConfig) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gguf::test_factory::build_minimal_llama_gguf_with;
+    use crate::gguf::test_factory::build_minimal_gguf_with;
     use crate::gguf::{GGUFTransformer, QuantizedGGUFTransformer};
 
     /// Bytes of a one-layer model of `arch`, 32 wide, with an optional position tensor.
     fn file(arch: &str, table: Option<(&str, &[u64])>) -> Vec<u8> {
-        build_minimal_llama_gguf_with(8, 32, 64, 4, 4, |b| {
-            let b = b
-                .architecture(arch)
-                .hidden_dim(arch, 32)
-                .num_layers(arch, 1)
-                .num_heads(arch, 4)
-                .num_kv_heads(arch, 4)
-                .context_length(arch, 4)
-                .rms_epsilon(arch, 1e-5)
-                .ffn_hidden_dim(arch, 64);
-            match table {
-                Some((name, dims)) => {
-                    let len = dims.iter().product::<u64>();
-                    let values: Vec<f32> = (0..len).map(|i| i as f32).collect();
-                    b.add_f32_tensor(name, dims, &values)
-                },
-                None => b,
-            }
+        build_minimal_gguf_with(arch, [8, 32, 64, 4, 4], |b| match table {
+            Some((name, dims)) => {
+                let len = dims.iter().product::<u64>();
+                let values: Vec<f32> = (0..len).map(|i| i as f32).collect();
+                b.add_f32_tensor(name, dims, &values)
+            },
+            None => b,
         })
     }
 
@@ -112,8 +101,8 @@ mod tests {
     /// file whose architecture has no such table does.
     #[test]
     fn falsify_pos_008_no_table_is_an_error() {
-        let broken: [(&str, &[u64]); 1] = [(POSITION_TABLE_NAMES[0], &[4, 31])];
-        for data in [file("gpt2", None), file("gpt2", Some(broken[0]))] {
+        let broken = file("gpt2", Some((POSITION_TABLE_NAMES[0], &[4, 31])));
+        for data in [file("gpt2", None), broken] {
             for found in load(&data) {
                 let error = found.expect_err("no positions");
                 assert!(error.contains("learned positions"), "{error}");

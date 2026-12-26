@@ -1055,7 +1055,7 @@ float rounding is not covered, except where an entry says that the values may be
   rounding error. The PTX text was run by an interpreter in the test, not on a GPU. The AdamW optimizers
   of `aprender-core` and `aprender-train` are other code.
 
-**`ProvableContracts.Theorems.Sparse.PageRankAndReach`** (`contracts/trueno-graph/pagerank-kernel-v1.yaml`)
+**`ProvableContracts.Theorems.Sparse.PageRankAndReach`** (`contracts/trueno-graph/graph-pagerank-bfs-v1.yaml`)
 - Proved for every graph, tolerance and number of iterations: without rounding the PageRank scores sum to
   1. In f32 the sum is within `7 (K + 3) 2^-24` of 1, where `K` counts the edges into a node plus the
   dangling nodes, and no score is negative.

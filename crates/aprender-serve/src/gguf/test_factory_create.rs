@@ -210,6 +210,21 @@ pub fn build_minimal_llama_gguf_with(
     num_kv_heads: usize,
     metadata: impl FnOnce(GGUFBuilder) -> GGUFBuilder,
 ) -> Vec<u8> {
+    build_minimal_gguf_with(
+        "llama",
+        [vocab_size, hidden_dim, intermediate_dim, num_heads, num_kv_heads],
+        metadata,
+    )
+}
+
+/// [`build_minimal_llama_gguf_with`] under the name of another architecture. The dimensions are in
+/// the order of its arguments.
+#[must_use]
+pub fn build_minimal_gguf_with(
+    arch: &str,
+    [vocab_size, hidden_dim, intermediate_dim, num_heads, num_kv_heads]: [usize; 5],
+    metadata: impl FnOnce(GGUFBuilder) -> GGUFBuilder,
+) -> Vec<u8> {
     let head_dim = hidden_dim / num_heads;
     let kv_dim = num_kv_heads * head_dim;
 
@@ -230,15 +245,15 @@ pub fn build_minimal_llama_gguf_with(
 
     let builder = GGUFBuilder::new()
         // Metadata
-        .architecture("llama")
-        .hidden_dim("llama", hidden_dim as u32)
-        .num_layers("llama", 1)
-        .num_heads("llama", num_heads as u32)
-        .num_kv_heads("llama", num_kv_heads as u32)
-        .context_length("llama", 256)
-        .rope_freq_base("llama", 10000.0)
-        .rms_epsilon("llama", 1e-5)
-        .ffn_hidden_dim("llama", intermediate_dim as u32);
+        .architecture(arch)
+        .hidden_dim(arch, hidden_dim as u32)
+        .num_layers(arch, 1)
+        .num_heads(arch, num_heads as u32)
+        .num_kv_heads(arch, num_kv_heads as u32)
+        .context_length(arch, 256)
+        .rope_freq_base(arch, 10000.0)
+        .rms_epsilon(arch, 1e-5)
+        .ffn_hidden_dim(arch, intermediate_dim as u32);
     metadata(builder)
         // Token embedding
         .add_f32_tensor(

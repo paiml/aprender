@@ -58,9 +58,9 @@ pub mod metal_norm_rope_swiglu;
 pub mod metal_q4k_gemv;
 mod model;
 mod owned;
-pub(crate) mod position_table;
 #[cfg(feature = "cuda")]
 pub mod parity;
+pub(crate) mod position_table;
 mod quantized;
 pub mod qwen35_load;
 pub mod qwen35moe_load;

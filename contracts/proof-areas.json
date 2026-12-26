@@ -201,7 +201,7 @@
       "trueno-f16-rne-v1.yaml",
       "trueno-gpu/cuda-unified-memory-allocator-v1.yaml",
       "trueno-gpu/gemm-backward-tiled-v1.yaml",
-      "trueno-graph/pagerank-kernel-v1.yaml",
+      "trueno-graph/graph-pagerank-bfs-v1.yaml",
       "trueno-zram/compression-codec-v1.yaml",
       "trueno-zram/compression-roundtrip-v1.yaml",
       "trueno/avx512-blis-v1.yaml",
@@ -608,5 +608,22 @@
     "cgp-monorepo-consolidation-v1.yaml": "It is about where the code of a merged repository lives, not about compute code.",
     "crate-hygiene-v1.yaml": "It is about manifests and dependencies of every crate, not about compute code."
   },
-  "removed": []
+  "removed": [
+    {
+      "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-001",
+      "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    },
+    {
+      "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-002",
+      "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    },
+    {
+      "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-003",
+      "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    },
+    {
+      "what": "trueno-graph/pagerank-kernel-v1.yaml#PK-INV-004",
+      "reason": "The file is now trueno-graph/graph-pagerank-bfs-v1.yaml, with the same obligation and a proof: its old name was that of ../pagerank-kernel-v1.yaml, and the gates look contracts up by name."
+    }
+  ]
 }

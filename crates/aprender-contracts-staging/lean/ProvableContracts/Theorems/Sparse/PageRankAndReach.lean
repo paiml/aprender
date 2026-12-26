@@ -13,7 +13,7 @@ import Mathlib.Tactic.Ring
 /-!
 # PageRank scores and breadth-first search of the graph crate
 
-Contract: `trueno-graph/pagerank-kernel-v1`. Code: `pagerank` in
+Contract: `trueno-graph/graph-pagerank-bfs-v1`. Code: `pagerank` in
 `crates/aprender-graph/src/algorithms/pagerank.rs` and `bfs` in
 `crates/aprender-graph/src/algorithms/traversal.rs`.
 
