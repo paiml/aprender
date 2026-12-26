@@ -1369,7 +1369,7 @@ fn qwen4_server_asks_for_the_key_of_the_environment() {
     }
 }
 
-/// FALSIFY-QWEN4-OPTIONS-8079: the first option refused, for each row of the Lean model: the name
+/// FALSIFY-RUN-SAMPLING-008: the first option refused, for each row of the Lean model: the name
 /// counts, not only that something is refused.
 #[cfg(feature = "inference")]
 #[test]
