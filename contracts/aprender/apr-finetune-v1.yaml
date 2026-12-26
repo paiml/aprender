@@ -31,7 +31,7 @@ equations:
     - Model loaded with known hidden_dim
     postconditions:
     - Returned rank fits in adapter weight tensor dimensions
-    lean_theorem: Theorems.RankBoundsSafety
+    lean_theorem: ProvableContracts.Theorems.Training.AprFinetune.rank_bounds_and_alpha_ratio
 
   vram_feasibility:
     formula: |
@@ -48,7 +48,7 @@ equations:
     - GPU detected and VRAM queryable
     postconditions:
     - Training will not OOM at estimated peak
-    lean_theorem: Theorems.VramFeasibility
+    lean_theorem: ProvableContracts.Theorems.Training.AprFinetune.vram_feasibility
 
   vram_estimation_tolerance:
     formula: |
@@ -79,7 +79,7 @@ equations:
     - rank > 0
     postconditions:
     - effective learning rate scales with alpha / rank
-    lean_theorem: Theorems.AlphaRankRatio
+    lean_theorem: ProvableContracts.Theorems.Training.AprFinetune.rank_bounds_and_alpha_ratio
 
   merge_tensor_shape:
     formula: |
@@ -99,7 +99,7 @@ equations:
     - All tensors have valid finite values
     postconditions:
     - result == base when alpha == 0 (identity merge)
-    lean_theorem: Theorems.MergeTensorShape
+    lean_theorem: ProvableContracts.Theorems.Training.AprFinetune.merge_tensor_shape_and_identity
 
   checkpoint_metadata_roundtrip:
     formula: |
@@ -118,7 +118,7 @@ equations:
     - Output directory is writable
     postconditions:
     - Checkpoint file exists with expected metadata keys
-    lean_theorem: Theorems.CheckpointRoundtrip
+    lean_theorem: ProvableContracts.Theorems.Training.AprFinetune.checkpoint_roundtrip
 
 falsification_tests:
 - id: FALSIFY-FT-001
@@ -136,6 +136,7 @@ falsification_tests:
 - id: FALSIFY-FT-004
   rule: vram_feasibility
   prediction: QLoRA estimate < LoRA estimate for same rank
+  test: cargo test -p aprender-train-lora --lib test_qlora_saves_more_than_lora
   if_fails: QLoRA VRAM estimator does not account for quantization savings
 - id: FALSIFY-FT-005
   rule: checkpoint_metadata_roundtrip
@@ -162,8 +163,9 @@ proof_obligations:
   formal: '∀ rank: 1 <= rank <= hidden_dim / 8'
   applies_to: rank_bounds_safety
   lean:
-    theorem: Theorems.RankBoundsSafety
-    status: sorry
+    theorem: ProvableContracts.Theorems.Training.AprFinetune.rank_bounds_and_alpha_ratio
+    module: ProvableContracts.Theorems.Training.AprFinetune
+    status: proved
 - id: AF-INV-002
   type: invariant
   property: VRAM feasibility
@@ -171,37 +173,45 @@ proof_obligations:
   tolerance: 0.20
   applies_to: vram_feasibility
   lean:
-    theorem: Theorems.VramFeasibility
-    status: sorry
+    theorem: ProvableContracts.Theorems.Training.AprFinetune.vram_feasibility
+    module: ProvableContracts.Theorems.Training.AprFinetune
+    status: proved
 - id: AF-INV-003
   type: invariant
   property: Alpha-rank ratio constant under default config
   formal: 'alpha / rank == 2.0 for default alpha'
   applies_to: alpha_rank_ratio
   lean:
-    theorem: Theorems.AlphaRankRatio
-    status: sorry
+    theorem: ProvableContracts.Theorems.Training.AprFinetune.rank_bounds_and_alpha_ratio
+    module: ProvableContracts.Theorems.Training.AprFinetune
+    status: proved
 - id: AF-POST-004
   type: postcondition
   property: Merge preserves base tensor shape
   formal: 'merge(base, a, b, alpha, rank).shape == base.shape'
   applies_to: merge_tensor_shape
   lean:
-    theorem: Theorems.MergeTensorShape
-    status: sorry
+    theorem: ProvableContracts.Theorems.Training.AprFinetune.merge_tensor_shape_and_identity
+    module: ProvableContracts.Theorems.Training.AprFinetune
+    status: proved
 - id: AF-POST-005
   type: postcondition
   property: Checkpoint roundtrip preserves rank and alpha
   formal: 'roundtrip(config).rank == config.rank'
   applies_to: checkpoint_metadata_roundtrip
   lean:
-    theorem: Theorems.CheckpointRoundtrip
-    status: sorry
+    theorem: ProvableContracts.Theorems.Training.AprFinetune.checkpoint_roundtrip
+    module: ProvableContracts.Theorems.Training.AprFinetune
+    status: proved
 - id: AF-POST-006
   type: postcondition
   property: Identity merge when alpha is zero
   formal: 'merge(base, a, b, 0.0, rank) == base'
   applies_to: merge_tensor_shape
+  lean:
+    theorem: ProvableContracts.Theorems.Training.AprFinetune.merge_tensor_shape_and_identity
+    module: ProvableContracts.Theorems.Training.AprFinetune
+    status: proved
 - id: AF-INV-007
   type: invariant
   property: Finetune plan is pure (no side effects)
