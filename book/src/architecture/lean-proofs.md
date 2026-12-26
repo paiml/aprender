@@ -1100,6 +1100,14 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_i8q_001_matvec_error_is_within_the_row_bound`.
 - Not proved: the rounding of the sum over a row, and the block formats `Q8_0`, which use a scale per 32
   values. Assumed: finite weights up to `2^127`; beyond that a dequantized weight can overflow.
+**`ProvableContracts.Theorems.Metrics.ClassificationCounts`** (`contracts/metrics-classification-v1.yaml`)
+- Proved: accuracy, precision, recall and F1 lie in [0, 1] for all three averages, F1 is at most the
+  larger of precision and recall, perfect predictions score 1, the confusion matrix counts every sample
+  once, and the Micro averages are the accuracy.
+- Code: `crates/aprender-core/src/metrics/classification.rs`.
+- Test: `falsify_cm_009_f32_metrics_are_close_to_the_exact_fractions`.
+- Not proved: float rounding. In f32 a Weighted average can be a rounding step above 1; the test bounds
+  by how much.
 
 ## Definitions Without a Proof
 

@@ -644,3 +644,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-train/src/quant/granularity/int8_contract_tests.rs::falsify_i8q_001_matvec_error_is_within_the_row_bound
       evidence: FALSIFY-I8Q-001 (contracts/int8-symmetric-quant-v1.yaml), both forms of the product and each weight against the proved bound for 1200 rows from 1e-45 to 2^127
+  - module: ProvableContracts/Theorems/Metrics/ClassificationCounts.lean
+    model_of: aprender::metrics::classification::f1_score
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_cm_009_f32_metrics_are_close_to_the_exact_fractions
+      evidence: FALSIFY-CM-009 (contracts/metrics-classification-v1.yaml), every metric and average against the same definitions worked out in f64 on 3000 seeded inputs
