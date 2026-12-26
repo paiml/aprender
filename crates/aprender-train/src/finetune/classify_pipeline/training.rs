@@ -159,33 +159,50 @@ impl ClassifyPipeline {
             return BatchResult { avg_loss: 0.0, correct: 0, total: 0, grad_norm: 0.0 };
         }
 
-        let batch_size = samples.len();
+        let (total_loss, correct) = self.accumulate_batch(samples);
+        let grad_norm = self.finish_batch(samples.len(), false);
+        BatchResult {
+            avg_loss: total_loss / samples.len() as f32,
+            correct,
+            total: samples.len(),
+            grad_norm,
+        }
+    }
 
-        // ── 1. Zero gradients ──────────────────────────────────────────
+    /// First half of [`Self::train_batch`]: the summed gradients of `samples`, no optimizer step.
+    /// Returns the summed loss and the number of correct predictions.
+    pub(crate) fn accumulate_batch(&mut self, samples: &[SafetySample]) -> (f32, usize) {
         self.zero_all_gradients();
 
-        // ── 2. Accumulate gradients over all samples ───────────────────
         // KAIZEN-008: try batched wgpu forward (uploads FFN weights ONCE per layer)
         #[cfg(feature = "gpu")]
-        let (total_loss, correct) = self
+        let totals = self
             .try_train_batch_wgpu(samples)
             .unwrap_or_else(|| self.train_batch_per_sample(samples));
 
         #[cfg(not(feature = "gpu"))]
-        let (total_loss, correct) = self.train_batch_per_sample(samples);
+        let totals = self.train_batch_per_sample(samples);
 
+        totals
+    }
+
+    /// Second half of [`Self::train_batch`]: normalize, clip and step. Returns the gradient norm
+    /// before clipping.
+    ///
+    /// With `skip`, or if a loss or a gradient was not finite, the gradients are dropped instead:
+    /// the weights and the optimizer stay as they were.
+    pub(crate) fn finish_batch(&mut self, batch_size: usize, skip: bool) -> f32 {
         // A loss or a gradient that is not finite must not reach the weights.
-        if self.has_non_finite_gradient() {
+        if skip || self.has_non_finite_gradient() {
             let grad_norm = self.compute_grad_norm();
             self.discard_gradients();
-            let avg_loss = total_loss / batch_size as f32;
-            return BatchResult { avg_loss, correct, total: batch_size, grad_norm };
+            return grad_norm;
         }
 
-        // ── 3. Normalize gradients by batch size ───────────────────────
+        // Normalize gradients by batch size
         self.scale_all_gradients(1.0 / batch_size as f32);
 
-        // ── 4. Gradient clipping (captures pre-clip norm) ────────────
+        // Gradient clipping (captures pre-clip norm)
         let grad_norm = if let Some(max_norm) = self.config.gradient_clip_norm {
             let mut params = self.trainable_parameters_mut();
             clip_grad_norm_refs(&mut params, max_norm)
@@ -193,15 +210,9 @@ impl ClassifyPipeline {
             self.compute_grad_norm()
         };
 
-        // ── 5. Optimizer step (once for the whole batch) ───────────────
+        // Optimizer step (once for the whole batch)
         self.apply_optimizer_step(batch_size);
-
-        BatchResult {
-            avg_loss: total_loss / batch_size as f32,
-            correct,
-            total: batch_size,
-            grad_norm,
-        }
+        grad_norm
     }
 
     /// Combined GPU + CPU optimizer step dispatch (extracted from train_batch).
@@ -604,7 +615,7 @@ impl ClassifyPipeline {
     }
 
     /// Whether a gradient on the CPU holds NaN or infinity.
-    fn has_non_finite_gradient(&self) -> bool {
+    pub(crate) fn has_non_finite_gradient(&self) -> bool {
         let lora = self.lora_layers.iter().flat_map(|l| [l.lora_a(), l.lora_b()]);
         lora.chain(self.classifier.parameters()).any(|param| {
             param.grad_cell().borrow().as_ref().is_some_and(|g| g.iter().any(|v| !v.is_finite()))
@@ -905,6 +916,12 @@ impl ClassifyPipeline {
     /// Used by `ClassifyTrainer` to apply LR scheduling.
     pub fn set_optimizer_lr(&mut self, lr: f32) {
         self.optimizer.set_lr(lr);
+    }
+
+    /// Optimizer steps taken so far.
+    #[cfg(test)]
+    pub(crate) fn optimizer_steps(&self) -> u64 {
+        self.optimizer.step_count()
     }
 
     /// Get the current learning rate of the internal optimizer.

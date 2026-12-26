@@ -103,6 +103,8 @@ impl DataParallelCoordinator {
     ///
     /// - **Precondition**: `samples.len() >= num_gpus` for balanced sharding
     /// - **Postcondition**: All pipelines have updated, identical LoRA weights
+    /// - **Postcondition**: If the loss or a gradient of any shard is not finite, no pipeline steps,
+    ///   and the returned loss or gradient norm is not finite
     /// - **Invariant**: Gradient averaging preserves numerical stability
     pub fn train_batch_parallel(&mut self, samples: &[SafetySample]) -> BatchResult {
         let num_gpus = self.pipelines.len();
@@ -129,18 +131,19 @@ impl DataParallelCoordinator {
         //
         // Even sequential processing benefits from batched GPU execution within
         // each pipeline (eliminated per-op device creation).
-        let mut results = Vec::with_capacity(num_gpus);
-        for (gpu_idx, shard) in shards.iter().enumerate() {
-            let result = self.pipelines[gpu_idx].train_batch(shard);
-            results.push(result);
+        let (mut total_loss, mut total_correct) = (0.0f32, 0usize);
+        for (pipeline, shard) in self.pipelines.iter_mut().zip(&shards) {
+            let (loss, correct) = pipeline.accumulate_batch(shard);
+            total_loss += loss;
+            total_correct += correct;
         }
 
-        // ── 3. Aggregate results ──────────────────────────────────────────
-        let total_samples: usize = results.iter().map(|r| r.total).sum();
-        let total_correct: usize = results.iter().map(|r| r.correct).sum();
-        let avg_loss: f32 =
-            results.iter().map(|r| r.avg_loss * r.total as f32).sum::<f32>() / total_samples as f32;
-        let avg_grad_norm: f32 = results.iter().map(|r| r.grad_norm).sum::<f32>() / num_gpus as f32;
+        // ── 3. Step on every GPU, or on none ──────────────────────────────
+        // The replicas must stay identical, so one shard whose loss or gradient is not finite
+        // stops the step of all.
+        let skip = self.pipelines.iter().any(ClassifyPipeline::has_non_finite_gradient);
+        let steps = self.pipelines.iter_mut().zip(&shards);
+        let norm_sum: f32 = steps.map(|(p, shard)| p.finish_batch(shard.len(), skip)).sum();
 
         // ── 4. Sync LoRA weights from primary to replicas ─────────────────
         // After each GPU's optimizer step, weights diverge slightly.
@@ -151,10 +154,10 @@ impl DataParallelCoordinator {
         }
 
         BatchResult {
-            avg_loss,
+            avg_loss: total_loss / samples.len() as f32,
             correct: total_correct,
-            total: total_samples,
-            grad_norm: avg_grad_norm,
+            total: samples.len(),
+            grad_norm: norm_sum / num_gpus as f32,
         }
     }
 
@@ -329,6 +332,37 @@ mod tests {
     // =========================================================================
     // FALSIFICATION TESTS (SPEC-DIST-2026-001)
     // =========================================================================
+
+    #[test]
+    fn no_replica_steps_when_one_shard_is_not_finite() {
+        let (model_config, mut classify_config) = test_config();
+        classify_config.class_weights = Some(vec![1.0, f32::NAN]);
+        let weights = |c: &DataParallelCoordinator| -> Vec<Vec<f32>> {
+            let head = |p: &ClassifyPipeline| p.classifier.weight.data().to_vec();
+            c.pipelines.iter().map(head).collect()
+        };
+        let sample = |label| SafetySample { input: "echo hi".into(), label };
+        // The broken sample sits in the shard of the second replica, then of the first.
+        for labels in [[0, 0, 0, 1], [1, 0, 0, 0]] {
+            let mut coord =
+                DataParallelCoordinator::new(&model_config, classify_config.clone(), &[0, 1])
+                    .expect("valid");
+            let before = weights(&coord);
+            let batch: Vec<_> = labels.into_iter().map(sample).collect();
+            let result = coord.train_batch_parallel(&batch);
+            assert!(!result.avg_loss.is_finite(), "{labels:?}: the caller must see it");
+            assert_eq!(result.total, 4);
+            assert_eq!(weights(&coord), before, "{labels:?}: no replica may step");
+            for p in &coord.pipelines {
+                assert_eq!(p.optimizer_steps(), 0, "{labels:?}: nor its optimizer");
+            }
+            // The next clean batch trains again.
+            let clean: Vec<_> = [0, 0, 0, 0].into_iter().map(sample).collect();
+            let result = coord.train_batch_parallel(&clean);
+            assert!(result.avg_loss.is_finite());
+            assert_ne!(weights(&coord), before);
+        }
+    }
 
     // FALSIFY-DP-001: Weight consistency — verify sync makes replicas identical
     #[test]
