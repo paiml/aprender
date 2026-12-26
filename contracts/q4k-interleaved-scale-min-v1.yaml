@@ -1,5 +1,5 @@
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-06-19'
   author: PAIML Engineering
   description: |
@@ -25,7 +25,7 @@ metadata:
   - 'contracts/q4k-q6k-superblock-v1.yaml -- Q4_K/Q6_K super-block byte layout'
 
 name: q4k-interleaved-scale-min
-version: 1.0.0
+version: 1.0.1
 scope: aprender-serve quantize::product InterleavedQ4K::dot (dot_scalar + dot_avx2) scale/min decode
 
 equations:
@@ -45,7 +45,7 @@ equations:
     - 'j == 0 -> (q[0] & 63, q[4] & 63); the ONLY sub-block the prior bespoke decoder also got right'
     - 'the decode reads only q[0..12]; never out of bounds'
     - 'returned scale, min are both in [0, 63] for any input bytes'
-    lean_theorem: Theorems.Q4K_GetScaleMinK4
+    lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.decode_is_scale_min_k4
 
   interleaved_dot_decode_parity:
     formula: |
@@ -57,45 +57,68 @@ equations:
       pairs dequantize_q4_k uses for the same weights, so for every super-block
       the dequantized weights are identical and
         InterleavedQ4K::dot(act) == sum_i dequantize_q4_k()[i] * act[i]
-      up to floating-point accumulation order.
+      without rounding. The bound for f32 is QISM-BND-005.
     domain: a valid Q4_K super-block (144 bytes) + activations of length 256*num_super_blocks
     codomain: a single f32 dot product
     invariants:
     - 'sub-blocks 1..7 use the SAME (scale, min) as dequantize_q4_k (the bug was here)'
-    - 'd == 0 -> dot is 0 regardless of scales/min/quants; no panic'
+    - 'd == 0 -> only the minimum part -dmin * min_sub remains, whatever the scales and quants; it is 0 if dmin == 0 too; no panic'
     - 'the 12-byte scale slice is consumed via a fixed &[u8; 12]; a malformed super-block can never index out of range'
-    lean_theorem: Theorems.Q4K_Interleaved_Dot_Parity
+    lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.dot_is_dequantized_dot
 
 proof_obligations:
 - id: QISM-INV-001
   type: invariant
-  property: InterleavedQ4K decode equals dequantize_q4_k for all 8 sub-blocks
-  formal: |
-    For every valid Q4_K super-block (any d, dmin, 12 scale bytes, 128 qs
-    bytes) and any activations of length 256, InterleavedQ4K::dot(act) equals
-    sum_i dequantize_q4_k(block)[i] * act[i] within floating-point accumulation
-    tolerance. In particular the (scale, min) pair applied to sub-blocks 1..7
-    matches get_scale_min_k4, not the prior bespoke idx/2 decoder.
+  property: 'InterleavedQ4K decode equals dequantize_q4_k for all 8 sub-blocks: for every number of super-blocks, any d, dmin, scale bytes and 4-bit numbers, and activations of the right length, InterleavedQ4K::dot(act) = sum_k dequantize_q4_k(data)[k] * act[k]'
+  lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.dot_is_dequantized_dot
+  lean:
+    theorem: Quantization.InterleavedQ4kDot.dot_is_dequantized_dot
+    module: ProvableContracts.Theorems.Quantization.InterleavedQ4kDot
+    status: proved
+    notes: >-
+      Over the reals; QISM-BND-005 bounds the float rounding. The model is dot_scalar with its running index.
+      The AVX2 loop adds the same products in another order, which the reals do not see.
 - id: QISM-INV-002
   type: invariant
-  property: scale/min decode is ggml get_scale_min_k4 exactly
-  formal: |
-    For the adversarial scales [0xAD,0x72,0xC3,0x1E,0xB5,0x49,0xE6,0x3C,0x96,
-    0x6B,0x2D,0xD4], extract_scale_min returns the ggml get_scale_min_k4 values
-    (45,53),(50,9),(3,38),(30,60),(38,41),(27,22),(61,50),(4,13) for idx 0..8.
-    The prior extract_scale_min_from_slice disagreed on 7 of these 8.
+  property: 'scale/min decode is ggml get_scale_min_k4 exactly: the pair of sub-block j is where the equation get_scale_min_k4 puts it, it undoes the packing of the encoder for all 6-bit values, it is at most 63, it reads bytes 0..11 only, and the 12 bytes [0xAD,0x72,0xC3,0x1E,0xB5,0x49,0xE6,0x3C,0x96,0x6B,0x2D,0xD4] give (45,53),(50,9),(3,38),(30,60),(38,41),(27,22),(61,50),(4,13)'
+  lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.decode_is_scale_min_k4
+  lean:
+    theorem: Quantization.InterleavedQ4kDot.decode_is_scale_min_k4
+    module: ProvableContracts.Theorems.Quantization.InterleavedQ4kDot
+    status: proved
+    notes: >-
+      Exact, on bytes. The encoder is write_kquant_header in crates/aprender-quant/src/quantize.rs. That ggml
+      itself reads the bytes this way is the equation, copied from ggml-quants.c, not a proof.
 - id: QISM-INV-003
   type: invariant
-  property: zero super-block scale yields zero dot without panic
-  formal: |
-    For a super-block with d == 0, InterleavedQ4K::dot returns exactly 0.0 for
-    any activations; the decode never panics or reads out of bounds.
+  property: 'a zero super-block scale leaves the minimum part: if d = 0 in every super-block, InterleavedQ4K::dot(act) = -sum_sb dmin[sb] * sum_j min[sb, j] * sum_i act[256 sb + 32 j + i], whatever the scales and 4-bit numbers, and 0 if dmin = 0 too; every index of the loop is inside its slice'
+  lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.zero_scale_leaves_minimum
+  lean:
+    theorem: Quantization.InterleavedQ4kDot.zero_scale_leaves_minimum
+    module: ProvableContracts.Theorems.Quantization.InterleavedQ4kDot
+    status: proved
+    notes: >-
+      Over the reals; float rounding not covered. In f32 the result for d = dmin = 0 and finite activations is
+      exactly 0, which FT-Q4KISM-003 checks on samples.
 - id: QISM-CLS-004
   type: classification
-  property: InterleavedQ4K::dot length guard rejects mismatched activations
-  formal: |
-    For activations whose length != num_super_blocks*256, InterleavedQ4K::dot
-    returns Err(InvalidShape); it never panics.
+  property: 'InterleavedQ4K::dot length guard: the result is Err(InvalidShape) exactly if the number of activations is not num_super_blocks*256'
+  lean_theorem: ProvableContracts.Quantization.InterleavedQ4kDot.wrong_length_is_refused
+  lean:
+    theorem: Quantization.InterleavedQ4kDot.wrong_length_is_refused
+    module: ProvableContracts.Theorems.Quantization.InterleavedQ4kDot
+    status: proved
+    notes: >-
+      That the error is InvalidShape and not a panic is read off the code; FT-Q4KISM-004 runs it.
+- id: QISM-BND-005
+  type: bound
+  property: 'in f32, scalar and AVX2, InterleavedQ4K::dot(act) differs from the exact sum over the f32 weights of dequantize_q4_k by at most (N + 8) * 2^-23 * sum_k (|d * scale * q_k| + |dmin * min|) * |act[k]|, N being the number of values, if nothing overflows or underflows'
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      Exact float rounding of the f32 and AVX2 instructions.
+    test: crates/aprender-serve/src/quantize/tests/interleaved_q4k.rs::falsify_qism_005_dot_is_within_its_rounding_bound
 
 falsification:
   command: cargo test -p aprender-serve --lib pmat856
@@ -124,6 +147,7 @@ falsification_tests:
     The scale/min decode in product.rs diverged from get_scale_min_k4 again
     (the PMAT-856 regression). Confirm dot_scalar/dot_avx2 call
     simd::extract_scale_min on a &[u8; 12], not a bespoke idx/2 decoder.
+  test: cargo test -p aprender-serve --lib test_pmat856_interleaved_q4k_dot_matches_dequantize_q4_k
   evidence: cargo test -p aprender-serve --lib test_pmat856_interleaved_q4k_dot_matches_dequantize_q4_k
 - id: FT-Q4KISM-002
   rule: extract_scale_min reproduces ggml get_scale_min_k4 for all 8 sub-blocks
@@ -135,13 +159,14 @@ falsification_tests:
     j>=4 branches in quantize::simd::extract_scale_min against ggml-quants.c.
   evidence: cargo test -p aprender-serve --lib test_pmat856_q4k_scale_min_decode_is_ggml_get_scale_min_k4
 - id: FT-Q4KISM-003
-  rule: zero super-block scale zeroes the dot without panic
+  rule: a zero super-block scale leaves the minimum part, without panic
   prediction: |
-    InterleavedQ4K::from_q4k of a 144-byte block with d=0 then dot(&[1.0; 256])
-    returns Ok(0.0).
+    With d=0, dmin=1, minimum 1 in four sub-blocks and all 4-bit numbers 15,
+    dot(&[1.0; 256]) is -128. With d=0 and dmin=0 it is 0.0.
   if_fails: |
     A NaN/division crept into the dequant path or the d=0 case panics. Check the
     d * scale * q - dmin * min computation in dot_scalar/dot_avx2.
+  test: cargo test -p aprender-serve --lib falsify_qism_003_zero_scale_leaves_the_minimum_part
   evidence: cargo test -p aprender-serve --lib test_interleaved_q4k_dot_with_zero_d
 - id: FT-Q4KISM-004
   rule: mismatched activation length is rejected, never panics
@@ -153,6 +178,23 @@ falsification_tests:
     the kernel indexes activations out of bounds. Check the
     activations.len() != self.num_values() check at the top of dot.
   evidence: cargo test -p aprender-serve --lib test_interleaved_q4k_dot_dim_mismatch_cov
+
+- id: FT-Q4KISM-005
+  rule: the f32 dot is within its rounding bound
+  prediction: |
+    On 600 random tensors of 1, 2 and 5 super-blocks, dot and dot_scalar differ
+    from the f64 sum over dequantize_q4_k by at most the bound of QISM-BND-005.
+  if_fails: |
+    One of the two loops reads a wrong scale, minimum, 4-bit number or activation.
+  test: cargo test -p aprender-serve --lib falsify_qism_005_dot_is_within_its_rounding_bound
+- id: FT-Q4KISM-006
+  rule: the decoder undoes the packing of the encoder
+  prediction: |
+    For 64 sets of scales and minimums that cover every 6-bit value in every
+    sub-block, extract_scale_min returns what was packed.
+  if_fails: |
+    extract_scale_min or the layout of write_kquant_header has changed.
+  test: cargo test -p aprender-serve --lib falsify_qism_002_decode_undoes_the_packing_of_the_encoder
 
 kani_harnesses:
 - id: KANI-Q4KISM-001

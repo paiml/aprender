@@ -1067,6 +1067,17 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: that the scores converge to the PageRank vector, and the GPU versions. Assumed: every f32
   operation has a relative error of at most `2^-24`, and `K + 3 <= 2^16`.
 
+**`ProvableContracts.Theorems.Quantization.InterleavedQ4kDot`** (`contracts/q4k-interleaved-scale-min-v1.yaml`)
+- Proved over the reals: the dot product of `InterleavedQ4K` is that of the weights `dequantize_q4_k`
+  gives. With `d = 0` the minimum part `-dmin * min` remains, so the result is 0 only if `dmin = 0` too. A
+  wrong number of activations is refused.
+- Proved exactly: the decoder of the 12 scale bytes undoes the packing of the encoder for all values.
+- Code: `InterleavedQ4K` in `crates/aprender-serve/src/quantize/product.rs` and `extract_scale_min` in
+  `crates/aprender-serve/src/quantize/simd.rs`.
+- Test: `falsify_qism_003_zero_scale_leaves_the_minimum_part`.
+- Not proved: the float rounding, which `falsify_qism_005_dot_is_within_its_rounding_bound` checks against a
+  bound for the scalar and the AVX2 loop.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

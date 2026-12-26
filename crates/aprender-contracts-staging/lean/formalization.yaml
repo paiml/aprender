@@ -626,3 +626,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-graph/src/algorithms/pagerank.rs::falsify_tg_001_scores_sum_to_one
       evidence: FALSIFY-TG-001 (contracts/trueno-graph/pagerank-kernel-v1.yaml), the f64 sum of the f32 scores against the proved bound for 63 graphs, five iteration limits and three tolerances (bfs has falsify_tg_004_bfs_returns_exactly_the_reachable_nodes in traversal.rs)
+  - module: ProvableContracts/Theorems/Quantization/InterleavedQ4kDot.lean
+    model_of: realizar::quantize::InterleavedQ4K::dot
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/quantize/tests/interleaved_q4k.rs::falsify_qism_003_zero_scale_leaves_the_minimum_part
+      evidence: FT-Q4KISM-003 (contracts/q4k-interleaved-scale-min-v1.yaml), the worked example and random super-blocks with d = 0 (falsify_qism_005_dot_is_within_its_rounding_bound compares both loops with dequantize_q4_k in the same file)

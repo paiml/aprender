@@ -214,3 +214,4 @@ import ProvableContracts.Theorems.Softmax.ChosenAxis
 import ProvableContracts.Theorems.Training.LearnedPositions
 import ProvableContracts.Theorems.Training.AdamWStepRange
 import ProvableContracts.Theorems.Sparse.PageRankAndReach
+import ProvableContracts.Theorems.Quantization.InterleavedQ4kDot
