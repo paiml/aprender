@@ -190,11 +190,19 @@ proof_obligations:
   property: Oracle parity
   formal: "∀ x ∈ corpus: cosine(apr(x), oracle(x)) ≥ threshold"
   applies_to: all
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      Empirical cosine parity against external llama.cpp golden vectors on real GGUF weights is a
+      runtime oracle check outside Lean; golden cosine evaluation and ordering are verified in
+      crates/apr-cli/src/commands/qa_golden_embedding.rs::falsify_eg5_golden_embedding_passes_an_ordered_triple.
 falsification_tests:
 - id: FALSIFY-EG2-001
   rule: Layer kind from the file
   prediction: A synthetic file whose global and local blocks are swapped yields swapped layer kinds
   test: falsify_eg2l_003_swapped_shapes_swap_kinds
+  test_harness: 'cargo test -p aprender-serve --lib falsify_eg2l_003_swapped_shapes_swap_kinds'
   if_fails: Layer kind derived from an index pattern or an architecture constant (I-9)
 - id: FALSIFY-EG2-002
   rule: Local attention window
@@ -243,6 +251,7 @@ falsification_tests:
   rule: Oracle parity
   prediction: Cosine with the oracle's golden vectors meets the threshold on every corpus item
   test: compare with goldens written by the oracle build on the same file
+  test_harness: 'cargo test -p apr-cli --lib falsify_eg5_golden_embedding_passes_an_ordered_triple'
   if_fails: Weight loading, tokenizer or architecture mismatch
 kani_harnesses:
 - id: KANI-EG2-001
