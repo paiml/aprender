@@ -48,7 +48,7 @@ theorem rowWidth_lt {S : ℕ} (hS : 0 < S) (C : ℕ) : rowBlocks S C * S < C + S
 -- Status: proved
 /-- **Reading row by row returns the matrix.** For every column `c < C`, the value at the padded
 position of `(r, c)` is `x r c`, whatever the padding is filled with. -/
-theorem read_write {S C : ℕ} (hS : 0 < S) (zero : α) (x : ℕ → ℕ → α) (r c : ℕ) (hc : c < C) :
+theorem padded_roundtrip {S C : ℕ} (hS : 0 < S) (zero : α) (x : ℕ → ℕ → α) (r c : ℕ) (hc : c < C) :
     write S C zero x (paddedPos S C r c) = x r c := by
   have hw := lt_of_lt_of_le hc (le_rowWidth hS C)
   have hpos : 0 < rowBlocks S C * S := by omega

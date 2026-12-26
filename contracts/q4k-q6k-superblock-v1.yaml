@@ -98,9 +98,9 @@ proof_obligations:
   property: A matrix is stored with every row padded to whole super-blocks, and read back row by row
   formal: ∀ r, c < cols. read(write(x), r * (ceil(cols/256) * 256) + c) = x[r, c]
   applies_to: total_bytes
-  lean_theorem: ProvableContracts.Quantization.PaddedRows.read_write
+  lean_theorem: ProvableContracts.Quantization.PaddedRows.padded_roundtrip
   lean:
-    theorem: Quantization.PaddedRows.read_write
+    theorem: Quantization.PaddedRows.padded_roundtrip
     module: ProvableContracts.Theorems.Quantization.PaddedRows
     status: proved
     depends_on:
@@ -112,7 +112,7 @@ proof_obligations:
     - Mathlib.Tactic.Linarith
     - Mathlib.Tactic.Ring
     notes: >-
-      read_write: the value at the padded position of (r, c) is x r c, for any block size, any
+      padded_roundtrip: the value at the padded position of (r, c) is x r c, for any block size, any
       width and any filling. block_of_value: a block holds values of one row only. padded_eq_run_iff:
       from row 1 on, reading the blocks as one run is right exactly when the block size divides the
       row width, which is what the writer in f16_convert.rs and the readers in dequant_ext.rs got

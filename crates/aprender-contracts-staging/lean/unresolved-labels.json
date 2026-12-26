@@ -1898,6 +1898,10 @@
       "label": "Theorems.Output"
     },
     {
+      "contract": "gated-delta-net-v1",
+      "label": "Theorems.Read"
+    },
+    {
       "contract": "gbm-v1",
       "label": "Theorems.Gradient_Boost"
     },
@@ -2336,6 +2340,10 @@
     {
       "contract": "kmeans-kernel-v1",
       "label": "Theorems.Objective"
+    },
+    {
+      "contract": "kmeans-kernel-v1",
+      "label": "Theorems.Update"
     },
     {
       "contract": "kv-cache-equivalence-v1",

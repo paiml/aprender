@@ -175,7 +175,7 @@ run_cmd pvlAxiomsSubset `ProvableContracts.MatMul.matmul_identity_left pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.MatMul.matmul_identity_right pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Quantization.ClampThenRound.clamp_then_round pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Quantization.FiveBitCodes.decode_encode pvlPinned
-run_cmd pvlAxiomsSubset `ProvableContracts.Quantization.PaddedRows.read_write pvlPinned
+run_cmd pvlAxiomsSubset `ProvableContracts.Quantization.PaddedRows.padded_roundtrip pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Quantization.RowGroups.squared_matvec_eq pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.Quantization.roundtrip_bound pvlPinned
 run_cmd pvlAxiomsSubset `ProvableContracts.QuantizeRoundtrip.nf4_codebook_bijectivity pvlPinned
