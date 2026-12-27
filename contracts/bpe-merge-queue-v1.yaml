@@ -59,18 +59,30 @@ proof_obligations:
   type: equivalence
   property: Priority-queue merge matches one-pass-per-rule reference for all rules and inputs
   formal: '∀ rules tokens vocab unk: NoSelfLeft(rules) ⇒ queueTokenIds(rules, vocab, unk, tokens) = refTokenIds(rules, vocab, unk, tokens)'
+  lean:
+    theorem: ProvableContracts.BpeMergeQueue.queue_token_ids_eq_passes
+    status: proved
 - id: BMQ-TERM-002
   type: invariant
   property: Merge-queue loop terminates in at most 3 * len(tokens) steps
   formal: '∀ rules tokens: NoSelfLeft(rules) ⇒ ∃ k ≤ 3·len(tokens): queue(step^k(init)) = []'
+  lean:
+    theorem: ProvableContracts.BpeMergeQueue.queue_terminates
+    status: proved
 - id: BMQ-UNK-003
   type: invariant
   property: Unknown tokens map to unk and are never dropped
   formal: '∀ rules tokens vocab unk i tok: NoSelfLeft(rules) ∧ vocab(tok) = none → queueTokenIds(rules, vocab, unk, tokens)[i] = unk'
+  lean:
+    theorem: ProvableContracts.BpeMergeQueue.queue_unknown_maps_to_unk
+    status: proved
 - id: BMQ-FAULT-004
   type: invariant
   property: Planted faults (skip rule, wrong rank order, no pop, drop unk) refute the claims
   formal: '¬(skipRule = ref) ∧ ¬(laterFirst = ref) ∧ ¬(noPopTerminates) ∧ ¬(dropUnk = ref)'
+  lean:
+    theorem: ProvableContracts.BpeMergeQueue.fault_skip_rule_refutes_equiv
+    status: proved
 falsification_tests:
 - id: FALSIFY-BMQ-001
   rule: Shared fixture table matches MergeIndex::encode and reference passes; planted faults fail
