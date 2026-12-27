@@ -1,0 +1,4 @@
+MODELS lambda measured by apr 0.83.0 (2f79ce9e7): cells=166 red=0 (crux_sweep_shards rc 0)
+MODELS gx10 measured by apr 0.83.0 (2f79ce9e7): cells=166 red=1 (crux_sweep_shards rc 1)
+MODELS NO-GO: the judge found red or missing cells (rc 1):
+MODELS   FAIL  gx10 certified model b252c5610a42 thinking=on: 1 of 23 cell(s) not GREEN

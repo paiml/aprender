@@ -10,20 +10,20 @@
         "rung": "easy",
         "prompt_id": "ctl-code-add"
       },
-      "verdict": "GREEN",
-      "reasons": [],
+      "verdict": "RED",
+      "reasons": [
+        "apr did not answer: exit 3"
+      ],
       "format": "gguf",
       "extracted": {
-        "apr": "def add(a, b):\n    return a + b",
         "llama.cpp": "def add(a, b):\n    return a + b",
         "hf": "def add(a, b):\n    return a + b"
       },
       "all_wrong": false,
       "quorum": {
         "floor": 2,
-        "engines_answered": 3,
+        "engines_answered": 2,
         "answered": [
-          "apr",
           "hf",
           "llama.cpp"
         ],
@@ -35,7 +35,7 @@
       },
       "subject": {
         "model_sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
-        "apr_version": "apr 0.75.4 (efa749e19)",
+        "apr_version": "apr 0.83.0 (2f79ce9e7)",
         "under_development": false,
         "development_note": null
       },
@@ -49,10 +49,10 @@
       },
       "engines": {
         "apr": {
-          "answered": true,
-          "rc": 0,
-          "why": null,
-          "answer": "Thinking Process:\n\n1.  **Analyze the Request:**\n    *   Task: Write a Python function `add(a, b)` that returns the sum of `a` and `b`.\n    *   Constraint 1: Be direct.\n    *   Constraint 2: Put *only* the function in a single ```python code block.\n\n2.  **Draft the Code:**\n    *   Function definition: `def add(a, b):`\n    *   Return statement: `return a + b`\n    *   Combine: `def add(a, b): return a + b`\n\n3.  **Check Constraints:**\n    *   Is it a Python function? Yes.\n    *   Does it return the sum? Yes.\n    *   Is it in a single code block? Yes.\n    *   Are there any extra explanations outside the block? The prompt says \"Put only the function in a single ```python code block.\" This usually implies no text outside the block, or at least the code block should contain the *only* relevant content. To be safe and \"direct\", I should minimize surrounding text.\n\n4.  **Final Formatting:**\n    *   ```python\n    *   def add(a, b):\n    *       return a + b\n    *   ```\n\n5.  **Refinement:** The prompt says \"Put only the function in a single ```python code block.\" I will ensure no markdown text precedes or follows the block.\n\n6.  **Final Output Generation:** (Matches the drafted code).\n\n```python\ndef add(a, b):\n    return a + b\n```\n\n\n```python\ndef add(a, b):\n    return a + b\n```",
+          "answered": false,
+          "rc": 3,
+          "why": "exit 3",
+          "answer": null,
           "reported": {
             "reported_by": "apr",
             "prompt_tokens": null,
@@ -65,8 +65,9 @@
           "prompt_ids": null,
           "prompt_token_count": null,
           "rendered_prompt": null,
-          "correct": true,
-          "version": "apr 0.75.4 (efa749e19)"
+          "correct": false,
+          "version": "apr 0.83.0 (2f79ce9e7)",
+          "not_ran_reason": "unclassified"
         },
         "llama.cpp": {
           "answered": true,
@@ -134,7 +135,6 @@
       },
       "agreement": {
         "answered": [
-          "apr",
           "hf",
           "llama.cpp"
         ],
@@ -150,12 +150,12 @@
   "deterministic": [],
   "greedy": [],
   "summary": {
-    "RED": 0,
-    "GREEN": 134,
+    "RED": 1,
+    "GREEN": 165,
     "ALL_WRONG": 0,
-    "cells": 134,
-    "judged": 134,
-    "verdict": "PASS",
+    "cells": 166,
+    "judged": 166,
+    "verdict": "RED",
     "deterministic": {
       "RED": 0,
       "GREEN": 0
