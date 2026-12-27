@@ -1,5 +1,5 @@
 {
-  "tree_sha": "0d8f4675b580997396e52d315e068ef92425f01d",
+  "tree_sha": "ed5d04cc6afc0d38ec475455b777b35b4372d3ae",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "576/576",
+  "challenges_closed": "590/590",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "1dcca598013852c29031e29c42ebacfa7a84ddfc0414b402b47bd5cd2238cfaa",
+      "blake3": "3d5c0482caf400895307d66b196e8d4e7aaeb52de6469c0af429a79ea3b96cec",
       "theorems": []
     },
     {
@@ -333,6 +333,26 @@
       "theorems": [
         "ProvableContracts.BatchNorm.ema_step_nonneg",
         "ProvableContracts.BatchNorm.ema_fold_nonneg"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/BpeMerge/QueueEquiv.lean",
+      "blake3": "d9233016734f19589b1f86c4f56a860db3171efd303642f8cc2e411716995323",
+      "theorems": [
+        "ProvableContracts.BpeMergeQueue.queueMeasure_stepBy_lt",
+        "ProvableContracts.BpeMergeQueue.queue_merges_eq_passes",
+        "ProvableContracts.BpeMergeQueue.queue_token_ids_eq_passes",
+        "ProvableContracts.BpeMergeQueue.queue_terminates",
+        "ProvableContracts.BpeMergeQueue.queue_token_ids_length",
+        "ProvableContracts.BpeMergeQueue.queue_unknown_maps_to_unk",
+        "ProvableContracts.BpeMergeQueue.queue_known_maps_to_id",
+        "ProvableContracts.BpeMergeQueue.queue_byte_ids_eq_passes",
+        "ProvableContracts.BpeMergeQueue.fault_skip_rule_refutes_equiv",
+        "ProvableContracts.BpeMergeQueue.fault_later_rule_first_refutes_equiv",
+        "ProvableContracts.BpeMergeQueue.fault_right_to_left_refutes_equiv",
+        "ProvableContracts.BpeMergeQueue.fault_no_pop_violates_termination",
+        "ProvableContracts.BpeMergeQueue.fault_drop_unk_refutes_equiv",
+        "ProvableContracts.BpeMergeQueue.fault_self_left_sharpness"
       ]
     },
     {
