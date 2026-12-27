@@ -1,5 +1,5 @@
 {
-  "tree_sha": "0d8f4675b580997396e52d315e068ef92425f01d",
+  "tree_sha": "2e91f9ccb780c3064dd058e913064a3e5b647a1b",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "576/576",
+  "challenges_closed": "586/586",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "1dcca598013852c29031e29c42ebacfa7a84ddfc0414b402b47bd5cd2238cfaa",
+      "blake3": "f1ae34c272c9523b82a151eda18dfe9d0a0edece0673ad8125b896730663c494",
       "theorems": []
     },
     {
@@ -1138,6 +1138,38 @@
         "ProvableContracts.MatMul.TileOrder.every_cell_once",
         "ProvableContracts.MatMul.TileOrder.panel_read",
         "ProvableContracts.MatMul.TileOrder.twice_differs"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/MatMul/TiledFlip.lean",
+      "blake3": "6ceaa78539ebbad817107edde2e1703d38c583414052a39a6a3f4a4681fc339c",
+      "theorems": [
+        "ProvableContracts.MatMulTiledFlip.srcIdx_lt",
+        "ProvableContracts.MatMulTiledFlip.dstIdx_lt",
+        "ProvableContracts.MatMulTiledFlip.dstIdx_inj",
+        "ProvableContracts.MatMulTiledFlip.srcIdx_inj",
+        "ProvableContracts.MatMulTiledFlip.IsPartition.perm",
+        "ProvableContracts.MatMulTiledFlip.gridTiles_isPartition",
+        "ProvableContracts.MatMulTiledFlip.edgeRemTiles_isPartition",
+        "ProvableContracts.MatMulTiledFlip.partition_unique_tile",
+        "ProvableContracts.MatMulTiledFlip.partition_disjoint_dst",
+        "ProvableContracts.MatMulTiledFlip.partition_dst_perm_range",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_entry",
+        "ProvableContracts.MatMulTiledFlip.gridFlip_entry",
+        "ProvableContracts.MatMulTiledFlip.edgeRemFlip_entry",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_preserves_beyond",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_partition_indep",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_ignores_tail",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_involution",
+        "ProvableContracts.MatMulTiledFlip.tiledFlipBuf_length",
+        "ProvableContracts.MatMulTiledFlip.tiledFlipBuf_entry",
+        "ProvableContracts.MatMulTiledFlip.tiledFlipBuf_ignores_tail",
+        "ProvableContracts.MatMulTiledFlip.fault_swapped_target_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_swapped_coords_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_wrong_stride_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_drop_last_col_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_drop_last_row_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_drop_remainder_falsifies"
       ]
     },
     {
