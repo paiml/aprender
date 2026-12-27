@@ -662,3 +662,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling
       evidence: FALSIFY-REXT-001 (contracts/rope-extrapolation-v1.yaml), verifies ScaledRoPE NTK/DynamicNTK/Linear/YaRN frequency scaling and rotation invariants
+  - module: ProvableContracts/Theorems/DecisionTree/StackBuild.lean
+    model_of: aprender::tree::helpers::build_tree
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/tree/tests_build_stack.rs::shared_table_matches_and_catches_faults
+      evidence: FALSIFY-DTS-001 (contracts/decision-tree-stack-v1.yaml), tree::helpers::tests_build_stack::trees_match_the_recursive_builders and shared_table_matches_and_catches_faults

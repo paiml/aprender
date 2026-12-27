@@ -1,0 +1,82 @@
+metadata:
+  kind: pattern
+  version: 1.0.0
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    Explicit-stack decision tree build and drop without recursion (commit fc421135c6).
+    Kind test_witnessed (no extraction/simulation): Lean proves exact/real-number (ℝ) stack
+    equivalence and termination; 32-bit float (f32) Gini/MSE arithmetic and Rust-to-model
+    correspondence are tested via tests_build_stack.rs and decision-tree-stack-cases.tsv.
+  references:
+  - Breiman, Friedman, Olshen, Stone (1984) Classification and Regression Trees; commit fc421135c6
+equations:
+  stack_build_equivalence:
+    formula: 'buildStack(rule, max_d, S, d) = some(buildRec(rule, max_d, S, d))'
+    lean_theorem: ProvableContracts.DecisionTreeStack.buildStack_eq_buildRec
+  slot_build_equivalence:
+    formula: 'buildSlot(rule, max_d, dummy, S, d) = buildRec(rule, max_d, S, d)'
+    lean_theorem: ProvableContracts.DecisionTreeStack.buildSlot_eq_buildRec
+  unbounded_stack_build_equivalence:
+    formula: 'buildStackOpt(rule, max_d, S, d) = some(buildRecOpt(rule, max_d, S, d))'
+    lean_theorem: ProvableContracts.DecisionTreeStack.buildStackOpt_eq_buildRecOpt
+  stack_drop_completeness:
+    formula: 'Perm(dropVisited(some(t)), preorder(t))'
+    lean_theorem: ProvableContracts.DecisionTreeStack.dropVisited_perm_preorder
+  stack_drop_step_count:
+    formula: 'len(dropVisited(some(t))) = nodeCount(t)'
+    lean_theorem: ProvableContracts.DecisionTreeStack.dropVisited_length_eq_nodeCount
+  fault_swap_children:
+    formula: '¬(∀ rule ∀ max_d ∀ S ∀ d: buildStackSwap(rule, max_d, S, d) = some(buildRec(rule, max_d, S, d)))'
+    lean_theorem: ProvableContracts.DecisionTreeStack.fault_swap_children_refuted
+  fault_drop_open_node:
+    formula: '¬(∀ rule ∀ max_d ∀ S ∀ d: buildStackDrop(rule, max_d, S, d) = some(buildRec(rule, max_d, S, d)))'
+    lean_theorem: ProvableContracts.DecisionTreeStack.fault_drop_open_refuted
+  fault_finish_before_children:
+    formula: '¬(∀ rule ∀ max_d ∀ S ∀ d: buildStackEarly(rule, max_d, S, d) = some(buildRec(rule, max_d, S, d)))'
+    lean_theorem: ProvableContracts.DecisionTreeStack.fault_finish_early_refuted
+  fault_depth_limit_off_by_one:
+    formula: '¬(∀ rule ∀ max_d ∀ S ∀ d: buildStackDepthOver(rule, max_d, S, d) = some(buildRec(rule, max_d, S, d)))'
+    lean_theorem: ProvableContracts.DecisionTreeStack.fault_depth_over_refuted
+proof_obligations:
+- id: DTS-INV-001
+  type: equivalence
+  property: Explicit-stack builders terminate and match recursive builder for all rules and depths
+  formal: '∀ rule ∀ max_d ∀ S ∀ d: buildSlot(rule, max_d, dummy, S, d) = buildRec(rule, max_d, S, d) ∧ buildStack(rule, max_d, S, d) = some(buildRec(rule, max_d, S, d))'
+  applies_to: all
+- id: DTS-INV-002
+  type: invariant
+  property: Unbounded-depth explicit-stack builder terminates under shrinking splits
+  formal: '∀ rule ∀ max_d ∀ S ∀ d: shrinking(rule) ⇒ buildStackOpt(rule, max_d, S, d) = some(buildRecOpt(rule, max_d, S, d))'
+  applies_to: all
+- id: DTS-INV-003
+  type: invariant
+  property: Iterative stack drop visits every node once and terminates in nodeCount steps
+  formal: '∀ t: Perm(dropVisited(some(t)), preorder(t)) ∧ len(dropVisited(some(t))) = nodeCount(t)'
+  applies_to: all
+- id: DTS-NEG-004
+  type: invariant
+  property: All four planted faults falsify the equivalence statement
+  formal: '¬eq(buildStackSwap, buildRec) ∧ ¬eq(buildStackDrop, buildRec) ∧ ¬eq(buildStackEarly, buildRec) ∧ ¬eq(buildStackDepthOver, buildRec)'
+  applies_to: all
+falsification_tests:
+- id: FALSIFY-DTS-001
+  rule: Explicit-stack build matches recursive reference across random and edge cases
+  prediction: Debug output of build_tree and build_regression_tree matches recursive reference
+  test: tree::helpers::tests_build_stack::trees_match_the_recursive_builders
+  if_fails: Stack order, child slot assignment, or depth guard diverged from recursion
+- id: FALSIFY-DTS-002
+  rule: Shared TSV table matches Lean witnesses across bounded and unbounded depths
+  prediction: Every row in contracts/fixtures/decision-tree-stack-cases.tsv matches recursive reference
+  test: tree::helpers::tests_build_stack::shared_table_matches_and_catches_faults
+  if_fails: Shared case table or unbounded depth stopping drifted from reference
+- id: FALSIFY-DTS-003
+  rule: Deep trees fit and drop cleanly on a 128 KiB stack without recursion
+  prediction: 3000-level regressor and 1000-level classifier fit and drop on a 128 KiB thread
+  test: tree::helpers::tests_build_stack::deep_trees_fit_on_a_small_stack
+  if_fails: Build or Drop still recurses per tree level
+- id: FALSIFY-DTS-004
+  rule: All four planted faults fail on the shared TSV table
+  prediction: Swap, drop-open, finish-early, and depth off-by-one (+/-1) mutants all diverge
+  test: tree::helpers::tests_build_stack::shared_table_matches_and_catches_faults
+  if_fails: A planted fault was not detected by the shared table

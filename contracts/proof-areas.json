@@ -502,6 +502,7 @@
       "cuda-nf4-forward-stream-ordering-v1.yaml",
       "cuda-nf4-train-loss-parity-v1.yaml",
       "cuda-q4k-frozen-teacher-v1.yaml",
+      "decision-tree-stack-v1.yaml",
       "distill-per-position-kd-v1.yaml",
       "distill-pipeline-observability-v1.yaml",
       "distributed-training-v1.yaml",

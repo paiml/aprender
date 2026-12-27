@@ -221,3 +221,4 @@ import ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow
 import ProvableContracts.Theorems.Inference.ShardedGgufMerge
 import ProvableContracts.Theorems.Compute.BlisThreadCap
 import ProvableContracts.Theorems.Inference.RopeExtrapolation
+import ProvableContracts.Theorems.DecisionTree.StackBuild
