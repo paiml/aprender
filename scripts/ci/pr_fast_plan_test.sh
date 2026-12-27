@@ -454,7 +454,21 @@ cat > "$t/pmem-bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
 case "${1:-}" in
-  check) sleep 0.3 ;;
+  check)
+    if [ -z "${PMEM_NEXTEST_MARKER:-}" ]; then
+      echo "FAIL: PMEM_NEXTEST_MARKER not set for fake cargo check" >&2
+      exit 92
+    fi
+    waited=0
+    while [ ! -f "$PMEM_NEXTEST_MARKER" ]; do
+      if [ "$waited" -ge 100 ]; then
+        echo "FAIL: fake cargo check timed out after 5s waiting for nextest marker $PMEM_NEXTEST_MARKER" >&2
+        exit 91
+      fi
+      sleep 0.05
+      waited=$((waited + 1))
+    done
+    ;;
   clippy) printf 'anon 5000000000\nfile 1000000000\n' > "$PR_FAST_MEMSTAT" ;;
   test)
     if [[ "$*" == *"--lib"* ]]; then
@@ -463,13 +477,19 @@ case "${1:-}" in
       printf 'anon 4000000000\nfile 2000000000\n' > "$PR_FAST_MEMSTAT"
     fi
     ;;
-  nextest) printf 'anon 9000000000\nfile 3000000000\n' > "$PR_FAST_MEMSTAT" ;;
+  nextest)
+    printf 'anon 9000000000\nfile 3000000000\n' > "$PR_FAST_MEMSTAT"
+    if [ -n "${PMEM_NEXTEST_MARKER:-}" ]; then
+      : > "$PMEM_NEXTEST_MARKER"
+    fi
+    ;;
 esac
 STUB
 chmod +x "$t/pmem-bin/cargo"
 printf 'anon 1000000\nfile 500000\n' > "$t/pmem-stat"
 : > "$t/pmem-calls.txt"
-if PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=0 PR_FAST_MEMSTAT="$t/pmem-stat" CALLS="$t/pmem-calls.txt" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-good.log" 2>&1 \
+rm -f "$t/pmem-nextest-good.marker"
+if PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=0 PR_FAST_MEMSTAT="$t/pmem-stat" CALLS="$t/pmem-calls.txt" PMEM_NEXTEST_MARKER="$t/pmem-nextest-good.marker" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-good.log" 2>&1 \
   && grep -qF 'BUILD-PERF-002 phase-anon-peak begin' "$t/pmem-good.log" \
   && grep -qE '  clippy: anon_peak=5000000000 file_peak=1000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
   && grep -qE '  test_build: anon_peak=17179869184 file_peak=1000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
@@ -484,7 +504,8 @@ else
   no "phase-anon-peak dynamic >2GiB/beside/order/clamp: $(tail -n 25 "$t/pmem-good.log")"
 fi
 printf 'anon 2000000\nfile 100000\n' > "$t/pmem-abc"
-if PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=abc PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-abc.txt" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-abc.log" 2>&1 \
+rm -f "$t/pmem-nextest-abc.marker"
+if PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=abc PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-abc.txt" PMEM_NEXTEST_MARKER="$t/pmem-nextest-abc.marker" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-abc.log" 2>&1 \
   && grep -qE '  overall: anon_peak=17179869184 file_peak=3000000000 samples=[1-9]' "$t/pmem-abc.log" \
   && awk '/^  overall: /{for(i=1;i<=NF;i++) if($i~/^samples=/){sub(/^samples=/,"",$i); exit !($i+0 >= 1 && $i+0 <= 20)}}' "$t/pmem-abc.log"; then
   ok
@@ -503,10 +524,10 @@ fi
 exec "$real_sleep" "\$@"
 STUB
 chmod +x "$t/pmem-eof-bin/sleep"
-rm -f "$t/sleep30.pid"
+rm -f "$t/sleep30.pid" "$t/pmem-nextest-eof.marker"
 cat > "$t/run-eof.sh" <<STUB
 #!/usr/bin/env bash
-PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-eof.txt" PATH="$t/pmem-eof-bin:$t/pmem-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | cat
+PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-eof.txt" PMEM_NEXTEST_MARKER="$t/pmem-nextest-eof.marker" PATH="$t/pmem-eof-bin:$t/pmem-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | cat
 STUB
 chmod +x "$t/run-eof.sh"
 sleep30_pid=""
