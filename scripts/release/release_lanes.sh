@@ -586,7 +586,7 @@ done
 path="${url#https://api.github.com/}"
 k=$(printf '%s' "$path" | tr -c 'A-Za-z0-9._-' '_')
 st=$(cat -- "$FGH/$k.status" 2>/dev/null) || st=404
-if [ "$st" != 200 ]; then printf 'curl: (22) The requested URL returned error: %s\n' "$st" >&2; exit 22; fi
+[ "$st" = 200 ] || { printf 'curl: (22) The requested URL returned error: %s\n' "$st" >&2; exit 22; }
 cat -- "$FGH/$k.body"
 FAKECURL
     chmod +x "$tmp/ghbin/curl"
