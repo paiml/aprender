@@ -662,3 +662,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling
       evidence: FALSIFY-REXT-001 (contracts/rope-extrapolation-v1.yaml), verifies ScaledRoPE NTK/DynamicNTK/Linear/YaRN frequency scaling and rotation invariants
+  - module: ProvableContracts/Theorems/RowSumGrad/BackwardRowSum.lean
+    model_of: entrenar::autograd::ops::attention::softmax_backward_row
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/autograd/ops/attention.rs::softmax_backward_row_shared_table_and_faults
+      evidence: FALSIFY-ABW-006..009 (contracts/attention-backward-v1.yaml), shared TSV table and fault mutants over softmax_backward_row
