@@ -6,7 +6,8 @@
 # ALL:  clippy --workspace --lib --bins -D warnings (without aprender-gpu, aprender-cuda-edge);
 #       check --workspace --all-targets (compile-only: every lib, bin, test, example and bench target);
 #       nextest --workspace --lib --bins (without aprender-gpu, aprender-cuda-edge; includes aprender-compute);
-#       cargo test -p aprender --tests (root e2e). A push to main also runs the integration tests of the touched
+#       cargo test -p aprender --tests (root e2e), plus `cargo test -p aprender-core --test monorepo_invariants`
+#       when `.github/workflows/` changed. A push to main also runs the integration tests of the touched
 #       crates and their direct normal-dependency users (scripts/ci_test_tier.sh). A full-tier push (e.g. a
 #       Cargo.lock change) runs only the integration targets listed in ci/explicit-test-commands.d.
 # SOME: over the planned packages, clippy --lib --bins -D warnings; nextest --lib --bins (includes
@@ -291,6 +292,9 @@ case "$mode" in
     run_nextest nextest run --profile ci --workspace "${gpu[@]}" --lib --bins --locked
     mark integration_tests_start; integ_rc=0
     run_integ_cmd test -p aprender --tests --locked || integ_rc=$?
+    if [ "$integ_rc" -eq 0 ] && [ -s "$plan/changed.txt" ] && grep -qE '^\.github/workflows/' "$plan/changed.txt"; then
+      run_integ_cmd test -p aprender-core --test monorepo_invariants --locked || integ_rc=$?
+    fi
     finish_integ "$integ_rc" 1
     ;;
   SOME)

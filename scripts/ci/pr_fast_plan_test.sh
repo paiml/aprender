@@ -217,6 +217,7 @@ cargo_run() { # mode failpattern rows...
   : > "$t/cargo.log"; : > "$t/cargo.log.ci"; : > "$t/cargo.log.rayon"
   printf '%s\n' "${TESTS-leaf plain}" > "$t/p/tests.txt" # the plan's list: non-gated test targets per crate
   [ -z "${BENCHES+x}" ] || printf '%s\n' "$BENCHES" > "$t/p/benches.txt" # the plan's list: <crate> <bench> [<required-features>]
+  [ -z "${CHANGED+x}" ] || printf '%s\n' "$CHANGED" > "$t/p/changed.txt"
   env -u CI -u RAYON_NUM_THREADS PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
 }
 has() { if grep -qE -- "$2" "$t/cargo.log"; then ok; else no "$1: no cargo call matching [$2]"; fi; }
@@ -235,7 +236,15 @@ has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
 has "ALL tests" "^nextest run --profile ci --workspace $X --lib --bins --locked$"
 hasnot "ALL has no separate compute call" "^test -p aprender-compute "
 has "ALL root e2e" "^test -p aprender --tests --locked"
+hasnot "ALL without changed.txt skips monorepo_invariants" "^test -p aprender-core --test monorepo_invariants "
 has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked --jobs 4$"
+if CHANGED=$'Cargo.lock\nscripts/x.sh' cargo_run ALL @never@; then ok; else no "ALL run with non-workflow changed.txt"; fi
+hasnot "ALL with non-workflow changes skips monorepo_invariants" "^test -p aprender-core --test monorepo_invariants "
+if CHANGED=$'.github/workflows/ci.yml\nscripts/x.sh' cargo_run ALL @never@; then ok; else no "ALL run with workflow changed.txt"; fi
+has "ALL with workflow change runs monorepo_invariants" "^test -p aprender-core --test monorepo_invariants --locked$"
+if CHANGED='.github/workflows/ci.yml' cargo_run ALL "monorepo_invariants"; then no "ALL must fail when monorepo_invariants fails"; else ok; fi
+if CHANGED='.github/workflows/ci.yml' cargo_run ALL "-p aprender --tests"; then no "ALL must fail when root e2e fails (workflow changed)"; else ok; fi
+hasnot "ALL skips monorepo_invariants after root e2e fails" "^test -p aprender-core --test monorepo_invariants "
 rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
 if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
 has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
