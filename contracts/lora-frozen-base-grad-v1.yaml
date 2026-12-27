@@ -27,18 +27,30 @@ proof_obligations:
     type: equivalence
     property: "Frozen-base LoRA backward matches exact adjoint and unfrozen pass on every trained weight"
     formal: "∀ t p: (isTrained(p) ∧ origReq(p)) ⇒ (grad_frz(p) = adjoint(t, g0, p) ∧ grad_frz(p) = grad_unf(p))"
+    lean:
+      theorem: ProvableContracts.LoRAFrozenBase.real_engine_satisfies_frozen_base_spec
+      status: proved
   - id: LFBG-INV-002
     type: invariant
     property: "Mixed frozen/trained ops propagate exact gradients via OR and leave frozen weights untouched"
     formal: "∀ op eAct eFrz: (req(eAct) ∧ ¬req(eFrz)) ⇒ (req(op) ∧ grad(eAct) = adjoint(eAct) ∧ grad(eFrz) = g0(eFrz))"
+    lean:
+      theorem: ProvableContracts.LoRAFrozenBase.mixed_input_op_propagates_grad
+      status: proved
   - id: LFBG-EQ-003
     type: equivalence
     property: "Multi-batch accumulation sums micro-batch adjoints and AdamW updates match unfrozen pass"
     formal: "∀ K p: accum_K(p) = g0(p) + Σ_{b < K} adj_b(p) ∧ opt_frz = opt_unf"
+    lean:
+      theorem: ProvableContracts.LoRAFrozenBase.frozen_base_multi_batch_accum_eq_sum
+      status: proved
   - id: LFBG-FALS-004
     type: invariant
     property: "All three planted fault classes (no grad on trained, skip mixed op, drop old grad) refute spec"
     formal: "¬Spec(faultFreeze) ∧ ¬Spec(faultDropNew) ∧ ¬Spec(faultSkipMixed) ∧ ¬Spec(faultDropOld)"
+    lean:
+      theorem: ProvableContracts.LoRAFrozenBase.fault_freeze_trained_refutes_spec
+      status: proved
 falsification_tests:
   - id: FALSIFY-LFBG-001
     rule: "Frozen-base LoRA matches unfrozen-base bit-for-bit across targets, biases, and accumulation"
