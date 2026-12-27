@@ -1,5 +1,5 @@
 {
-  "tree_sha": "0d8f4675b580997396e52d315e068ef92425f01d",
+  "tree_sha": "c9f8f62fe328e8923213a8037c831a22c63e2ee8",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "576/576",
+  "challenges_closed": "588/588",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "1dcca598013852c29031e29c42ebacfa7a84ddfc0414b402b47bd5cd2238cfaa",
+      "blake3": "b408e507ced329e0a90d4059c962e00e6573ce0f9e3fd9c6c2a503d54c253a25",
       "theorems": []
     },
     {
@@ -1674,6 +1674,41 @@
         "ProvableContracts.Rope.ropePairs_normSq",
         "ProvableContracts.Rope.ropePairs_norm_le",
         "ProvableContracts.Rope.ropeList_length"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/RowSumGrad/BackwardRowSum.lean",
+      "blake3": "f4655eadfd793a58701158c337b12b80372775d257beea95cfb1d6865324607d",
+      "theorems": [
+        "ProvableContracts.RowSumGrad.rowDotLoop_eq_sum",
+        "ProvableContracts.RowSumGrad.hoisted_eq_per_column",
+        "ProvableContracts.RowSumGrad.hoisted_eq_per_column_vec",
+        "ProvableContracts.RowSumGrad.hoisted_eq_jacobian_vjp",
+        "ProvableContracts.RowSumGrad.hoisted_zero_of_masked",
+        "ProvableContracts.RowSumGrad.hoisted_sum_zero",
+        "ProvableContracts.RowSumGrad.rowProb_shift_invariant",
+        "ProvableContracts.RowSumGrad.sum_exp_pos_of_mem",
+        "ProvableContracts.RowSumGrad.rowProb_dir_hasDerivAt",
+        "ProvableContracts.RowSumGrad.rowProb_partial_hasDerivAt",
+        "ProvableContracts.RowSumGrad.rowProb_vjp_directional_hasDerivAt",
+        "ProvableContracts.RowSumGrad.rowProb_vjp_partial_hasDerivAt",
+        "ProvableContracts.RowSumGrad.rowProb_vjp_partial_deriv",
+        "ProvableContracts.RowSumGrad.masked_rowProb_vjp_partial_hasDerivAt",
+        "ProvableContracts.RowSumGrad.witnessG2_0",
+        "ProvableContracts.RowSumGrad.witnessG2_1",
+        "ProvableContracts.RowSumGrad.witnessZ2_softmax_0",
+        "ProvableContracts.RowSumGrad.witnessZ2_softmax_1",
+        "ProvableContracts.RowSumGrad.witnessZ2_dot",
+        "ProvableContracts.RowSumGrad.witnessZ2_bwd_0",
+        "ProvableContracts.RowSumGrad.witnessZ2_bwd_1",
+        "ProvableContracts.RowSumGrad.not_softmax_deriv_of_ne",
+        "ProvableContracts.RowSumGrad.not_per_column_of_not_deriv",
+        "ProvableContracts.RowSumGrad.fault_no_sum_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_wrong_grad_index_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_wrong_prob_index_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_wrong_dot_index_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_add_sum_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_flipped_diff_falsifies_deriv"
       ]
     },
     {
