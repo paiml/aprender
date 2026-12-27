@@ -89,16 +89,25 @@ proof_obligations:
     property: "Hoisting the row dot product once equals per-column recomputation and Jacobian VJP (test_witnessed: proved over ℝ; f32 rounding and Rust link tested, not proved)"
     formal: "∀ n, p, g, j: hoistedBackwardRow p g j = p j · (g j - Σ_k p k · g k) ∧ hoistedBackwardRow p g j = jacobianVjp p g j"
     applies_to: all
+    lean:
+      theorem: ProvableContracts.RowSumGrad.hoisted_eq_per_column
+      status: proved
   - id: AB-INV-002
     type: invariant
     property: "Hoisted row backward equals the exact derivative of softmax and masked softmax (test_witnessed: proved over ℝ; no extraction or simulation claimed)"
     formal: "∀ n, z, g, j: deriv (t → Σ_k g k · softmax(z + t·e_j)_k) 0 = hoistedBackwardRow (softmax z) g j ∧ (p j = 0 ⇒ hoistedBackwardRow p g j = 0)"
     applies_to: all
+    lean:
+      theorem: ProvableContracts.RowSumGrad.rowProb_vjp_partial_deriv
+      status: proved
   - id: AB-INV-003
     type: invariant
     property: "Planted faults (sum omitted, wrong index, wrong sign) falsify the universal derivative statement in Lean and fail on the shared TSV fixture in Rust"
     formal: "∀ f: f ∈ {no_sum, wrong_grad_idx, wrong_prob_idx, wrong_dot_idx, add_sum, flipped_diff} ⇒ ¬ HasDerivAt_softmax f"
     applies_to: all
+    lean:
+      theorem: ProvableContracts.RowSumGrad.fault_no_sum_falsifies_deriv
+      status: proved
 
 falsification:
   - id: FALSIFY-ATTENTION_BACKWARD_V1_001
