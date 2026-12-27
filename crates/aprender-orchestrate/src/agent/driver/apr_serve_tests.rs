@@ -408,17 +408,18 @@ fn falsify_http_001_strips_verbose_keeps_compact() {
 // PR #1781 — `compute_ready_timeout_secs` tests.
 //
 // Fixes the hardcoded 30s startup-readiness timeout that blocked
-// large MoE GGUFs (e.g. Qwen3-Coder-30B at 18.5 GB) from ever
-// becoming ready in the SubprocessDriver. Resolver supports
-// `APR_SERVE_READY_TIMEOUT_S` env override + size-aware default
-// (30s baseline + 1s per 500 MB above 2 GB).
+// large MoE GGUFs (e.g. Qwen3-Coder-30B at 18.5 GB) and models with
+// fp16 prefill weight prewarming (#4313) from becoming ready in the
+// SubprocessDriver. Resolver supports `APR_SERVE_READY_TIMEOUT_S` env
+// override + size-aware default (90s baseline + 1s per 500 MB above 2 GB).
 
 use super::compute_ready_timeout_secs;
 
 #[test]
 fn ready_timeout_env_override_takes_precedence() {
-    // Env override beats size-aware default.
+    // Env override beats size-aware default (including 2.8 GB model with 91s default).
     assert_eq!(compute_ready_timeout_secs(Some(50_000_000_000), Some("5")), 5);
+    assert_eq!(compute_ready_timeout_secs(Some(2_800_u64 * 1024 * 1024), Some("15")), 15);
     assert_eq!(compute_ready_timeout_secs(None, Some("120")), 120);
 }
 
@@ -431,34 +432,38 @@ fn ready_timeout_env_override_clamped_to_minimum() {
 #[test]
 fn ready_timeout_env_override_invalid_falls_through_to_default() {
     // Non-integer → fall back to size-aware default.
-    assert_eq!(compute_ready_timeout_secs(None, Some("abc")), 30);
-    assert_eq!(compute_ready_timeout_secs(None, Some("")), 30);
+    assert_eq!(compute_ready_timeout_secs(None, Some("abc")), 90);
+    assert_eq!(compute_ready_timeout_secs(None, Some("")), 90);
 }
 
 #[test]
 fn ready_timeout_small_model_keeps_baseline() {
-    // 1 GB ≤ 2 GB free band → baseline 30s.
-    assert_eq!(compute_ready_timeout_secs(Some(1 * 1024 * 1024 * 1024), None), 30);
+    // 1 GB ≤ 2 GB free band → baseline 90s.
+    assert_eq!(compute_ready_timeout_secs(Some(1 * 1024 * 1024 * 1024), None), 90);
     // 2 GB exactly → baseline.
-    assert_eq!(compute_ready_timeout_secs(Some(2 * 1024 * 1024 * 1024), None), 30);
+    assert_eq!(compute_ready_timeout_secs(Some(2 * 1024 * 1024 * 1024), None), 90);
 }
 
 #[test]
 fn ready_timeout_scales_with_model_size() {
-    // 4 GB: 2 GB above free band → 4 extra seconds (4 × 500 MB) → 34s.
-    assert_eq!(compute_ready_timeout_secs(Some(4 * 1024 * 1024 * 1024), None), 34);
-    // 18 GB (Qwen3-Coder-30B Q4_K_M): 16 GB above free band → 32 extra → 62s.
+    // 2.8 GiB (e.g. Qwen3.5-4B-UD-Q4_K_XL with fp16 prefill prewarm):
+    // 752 MiB above 2 GiB free band → 1 extra second → 91s (previously 31s).
+    let qwen35_4b_size = 2_800_u64 * 1024 * 1024;
+    assert_eq!(compute_ready_timeout_secs(Some(qwen35_4b_size), None), 91);
+    // 4 GB: 2 GB above free band → 4 extra seconds (4 × 500 MB) → 94s.
+    assert_eq!(compute_ready_timeout_secs(Some(4 * 1024 * 1024 * 1024), None), 94);
+    // 18 GB (Qwen3-Coder-30B Q4_K_M): 16 GB above free band → 32 extra → 122s.
     let qwen3_size = 18_u64 * 1024 * 1024 * 1024;
-    assert_eq!(compute_ready_timeout_secs(Some(qwen3_size), None), 62);
+    assert_eq!(compute_ready_timeout_secs(Some(qwen3_size), None), 122);
     // 30 GB hypothetical: 28 GB above free band ÷ 500 MB per extra second
-    // = 57 extra (integer division of 28*1024 MB / 500 MB), → 87s total.
-    assert_eq!(compute_ready_timeout_secs(Some(30 * 1024 * 1024 * 1024), None), 87);
+    // = 57 extra (integer division of 28*1024 MB / 500 MB), → 147s total.
+    assert_eq!(compute_ready_timeout_secs(Some(30 * 1024 * 1024 * 1024), None), 147);
 }
 
 #[test]
 fn ready_timeout_unknown_size_falls_back_to_baseline() {
-    // model_size_bytes = None (stat failed) → 30s baseline.
-    assert_eq!(compute_ready_timeout_secs(None, None), 30);
+    // model_size_bytes = None (stat failed) → 90s baseline.
+    assert_eq!(compute_ready_timeout_secs(None, None), 90);
 }
 
 #[test]
@@ -470,15 +475,126 @@ fn ready_timeout_env_override_works_when_size_unknown() {
 #[test]
 fn ready_timeout_qwen3_coder_30b_real_size() {
     // Real M260 measurement: Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf
-    // is 18,556,689,568 bytes. Size-aware default must exceed the 30s
-    // baseline that originally blocked the CCPA calibration bench.
+    // is 18,556,689,568 bytes. Size-aware default must exceed the 90s
+    // baseline by at least 20s (121s actual).
     let actual_bytes = 18_556_689_568_u64;
     let secs = compute_ready_timeout_secs(Some(actual_bytes), None);
     assert!(
-        secs >= 50,
-        "Qwen3-Coder-30B (18.5 GB) must get >= 50s budget; got {secs}s — fix paiml/claude-code-parity-apr M260"
+        secs >= 110,
+        "Qwen3-Coder-30B (18.5 GB) must get >= 110s budget (90s baseline + size scaling); got {secs}s — fix paiml/claude-code-parity-apr M260"
     );
-    assert!(secs <= 90, "Default scaling must not exceed reasonable max; got {secs}s");
+    assert!(secs <= 150, "Default scaling must not exceed reasonable max; got {secs}s");
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_for_ready_slow_start_40s_passes() {
+    let qwen35_4b_size = 2_800_u64 * 1024 * 1024;
+    let budget_secs = compute_ready_timeout_secs(Some(qwen35_4b_size), None);
+    assert_eq!(budget_secs, 91);
+
+    let mut d = AprServeDriver {
+        base_url: "http://127.0.0.1:19384".into(),
+        model_name: "test".into(),
+        _child: std::process::Command::new("sleep")
+            .arg("60")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn stand-in child"),
+        context_window_size: 4096,
+        model_size_bytes: Some(qwen35_4b_size),
+        max_tokens_override: None,
+        think: None,
+        requested_gpu: true,
+        backend_tally: BackendTally::default(),
+    };
+
+    let sim_secs = std::cell::Cell::new(0u64);
+    let res = d.wait_for_ready_with(
+        budget_secs,
+        "127.0.0.1:19384",
+        || std::time::Duration::from_secs(sim_secs.get()),
+        || sim_secs.get() >= 40,
+        || sim_secs.set(sim_secs.get() + 1),
+    );
+    assert!(res.is_ok(), "40s slow start must pass under {budget_secs}s budget: {res:?}");
+    assert_eq!(sim_secs.get(), 40);
+
+    // Confirm the same 40s slow start would fail under the old 31s budget.
+    let sim_secs_old = std::cell::Cell::new(0u64);
+    let err = d
+        .wait_for_ready_with(
+            31,
+            "127.0.0.1:19384",
+            || std::time::Duration::from_secs(sim_secs_old.get()),
+            || sim_secs_old.get() >= 40,
+            || sim_secs_old.set(sim_secs_old.get() + 1),
+        )
+        .expect_err("40s slow start must time out under 31s budget");
+    assert!(
+        err.to_string().contains("did not become ready within 31s"),
+        "unexpected timeout error: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_for_ready_dead_server_fails_within_2s_with_stderr_tail() {
+    let port = reserve_port().expect("reserve unused port");
+    let addr = format!("127.0.0.1:{port}");
+    let sock_addr: std::net::SocketAddr = addr.parse().expect("parse addr");
+    // Emit >5 KiB of startup noise before the fatal last line so we prove
+    // drain_stderr_eof captures the tail rather than the first 2 KiB.
+    let child = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "i=1; while [ $i -le 120 ]; do echo \"startup noise line $i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" >&2; i=$((i+1)); done; echo \"FATAL: simulated cuda startup failure\" >&2; exit 7",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn dying child");
+
+    let mut d = AprServeDriver {
+        base_url: format!("http://{addr}"),
+        model_name: "test".into(),
+        _child: child,
+        context_window_size: 4096,
+        model_size_bytes: Some(2_800_u64 * 1024 * 1024),
+        max_tokens_override: None,
+        think: None,
+        requested_gpu: true,
+        backend_tally: BackendTally::default(),
+    };
+
+    let wall_start = std::time::Instant::now();
+    let err = d
+        .wait_for_ready_with(
+            91,
+            &addr,
+            || wall_start.elapsed(),
+            || {
+                std::net::TcpStream::connect_timeout(
+                    &sock_addr,
+                    std::time::Duration::from_millis(200),
+                )
+                .is_ok()
+            },
+            || std::thread::sleep(std::time::Duration::from_millis(200)),
+        )
+        .expect_err("dead server must fail immediately");
+    let wall_elapsed = wall_start.elapsed();
+    let msg = err.to_string();
+    assert!(
+        wall_elapsed < std::time::Duration::from_secs(2),
+        "dead server took {wall_elapsed:?} (must fail within 2s, not wait 91s)"
+    );
+    assert!(msg.contains("exited"), "expected exit status in error: {msg}");
+    assert!(
+        msg.contains("FATAL: simulated cuda startup failure"),
+        "expected last stderr line in error: {msg}"
+    );
 }
 
 // ═══ #3978: `apr code` passes the backend, length and port through ═══
