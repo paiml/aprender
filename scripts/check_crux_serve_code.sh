@@ -70,11 +70,12 @@ ok() { ROWS=$((ROWS + 1)); printf '  ok   %s\n' "$1"; }
 bad() { ROWS=$((ROWS + 1)); FAILS=$((FAILS + 1)); printf '  FAIL %s\n' "$1"; }
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
-start() { # start <index> <fault>: (re)start the fixture server; sets URL
+start() { # start <index> <fault> [extra fake-serve args...]: (re)start the fixture server; sets URL
   [ -n "$SRV" ] && { kill "$SRV" 2> /dev/null; wait "$SRV" 2> /dev/null; }
-  local port i
+  local port i idx="$1" flt="$2"
+  shift 2
   port=$(free_port)
-  python3 "$FAKE" --port "$port" --index "$1" --fault "$2" > /dev/null 2>&1 &
+  python3 "$FAKE" --port "$port" --index "$idx" --fault "$flt" "$@" > /dev/null 2>&1 &
   SRV=$!; guard_server "$SRV"
   URL="http://127.0.0.1:$port"
   for i in $(seq 1 300); do curl -sf "$URL/health" > /dev/null 2>&1 && return 0; sleep 0.1; done
@@ -142,6 +143,24 @@ start normal http_500
 row "S15 MUST-RED HTTP 500" "$ROUTES_PY" "POST /v1/chat/completions" nonstream p1 3 http_500
 start normal bad_json
 row "S16 MUST-RED an unparseable body" "$ROUTES_PY" "POST /v1/chat/completions" nonstream p1 3 unparseable
+start normal ok
+row "S17 /v1/responses non-stream answers" "$ROUTES_PY" "POST /v1/responses" nonstream p1 0 -
+row "S18 /v1/responses stream answers (response.completed)" "$ROUTES_PY" "POST /v1/responses" stream p1 0 -
+row "S20 /v1/messages non-stream answers" "$ROUTES_PY" "POST /v1/messages" nonstream p1 0 -
+row "S21 /v1/messages stream answers (message_stop)" "$ROUTES_PY" "POST /v1/messages" stream p1 0 -
+printf '%s' '{"id":"p3","messages":[{"role":"system","content":"Be terse."},{"role":"user","content":"Remember 4."},{"role":"user","content":"What?"}]}' > "$TMP/prompt-p3.json"
+row "S22 /v1/messages two-turn + system prompt answers" "$ROUTES_PY" "POST /v1/messages" nonstream p3 0 -
+start normal no_done
+row "S19 MUST-RED /v1/responses stream with no response.completed" "$ROUTES_PY" "POST /v1/responses" stream p1 3 stream_truncated
+row "S23 MUST-RED /v1/messages stream with no message_stop" "$ROUTES_PY" "POST /v1/messages" stream p1 3 stream_truncated
+start normal ok --reject-completions-seed
+row "S24 MUST-RED /v1/completions with seed gives HTTP 400 naming seed" "$ROUTES_PY" "POST /v1/completions" nonstream p1 3 http_400 --render-url "$URL"
+if [ "$(field "$TMP/out.json" '"seed" in (d.get("protocol_fault") or "")')" = True ]; then ok "S24b HTTP 400 names seed"
+else bad "S24b HTTP 400 names seed"; fi
+row "S25 /v1/completions --no-completions-seed at temp 0 answers" "$ROUTES_PY" "POST /v1/completions" nonstream p1 0 - --render-url "$URL" --no-completions-seed --temperature 0
+if [ "$(field "$TMP/out.json" 'd["reported"].get("seed_control")')" = "seed not sent, greedy" ]; then ok "S25b receipt records seed not sent, greedy"
+else bad "S25b receipt records seed not sent, greedy"; fi
+row "S26 MUST-RED /v1/completions --no-completions-seed at temp 0.7 is REFUSED" "$ROUTES_PY" "POST /v1/completions" nonstream p1 4 - --render-url "$URL" --no-completions-seed --temperature 0.7
 
 printf -- '--- %s: the route universe (plan / sweep / rows) ---\n' "$PROG"
 printf '%s\n' '["p1", ["serve run", "serve stream"]]' > "$TMP/list.jsonl"
@@ -152,7 +171,7 @@ plan_case() { # <label> <index> <want rc> <python assertion on the plan>
   if [ "$rc" = "$3" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert eval(sys.argv[2])' "$TMP/plan.json" "$4" 2> /dev/null
   then ok "$1"; else bad "$1 (rc $rc: $(head -c 200 "$TMP/plan.json"))"; fi
 }
-plan_case "P1 the fixture's index classifies fully" normal 0 'not d["unclassified"] and len(d["generation"]) == 7'
+plan_case "P1 the fixture's index classifies fully" normal 0 'not d["unclassified"] and len(d["generation"]) == 9'
 plan_case "P2 MUST-RED a route no table knows is unclassified" extra 1 'd["unclassified"] == ["POST /v1/brand-new"]'
 plan_case "P3 MUST-RED a router with no index" none 1 'd["no_route_index"]'
 # #3962 B4: every generation route has an ORACLE route (the comparator route that asks its question in
@@ -168,6 +187,21 @@ O3='R.GENERATION.update({"POST /v1/brand-new": {"kind": "brand_new", "modes": ("
 if oracle_assert "$ROUTES_PY" "$O1"; then ok "O1 every generation route maps to an oracle route whose wire has its modes"; else bad "O1 oracle map"; fi
 if oracle_assert "$ROUTES_PY" "$O2"; then ok "O2 oracle-routes prints exactly the mapped set"; else bad "O2 oracle-routes"; fi
 if oracle_assert "$ROUTES_PY" "$O3"; then ok "O3 MUST-RED a route of an unmapped kind has no oracle"; else bad "O3 unmapped kind"; fi
+RUST_ROUTES="$ROOT/tools/aprender-crux-judge/src/serve_routes.rs"
+parity_check() { # <routes.py> <serve_routes.rs>: 0 iff GENERATION & ORACLE_ROUTE_BY_KIND match
+  python3 - "$1" "$2" <<'PY' 2> /dev/null
+import importlib.util, re, sys
+spec = importlib.util.spec_from_file_location("R", sys.argv[1]); R = importlib.util.module_from_spec(spec); spec.loader.exec_module(R)
+src = open(sys.argv[2]).read()
+def parse_const(name):
+    m = re.search(r'const\s+' + name + r'\s*:[^=]+=\s*&\[(.*?)\];', src, re.S)
+    assert m, f"missing {name}"
+    return dict(re.findall(r'\("([^"]+)",\s*"([^"]+)"\)', m.group(1)))
+assert parse_const("GENERATION") == {r: g["kind"] for r, g in R.GENERATION.items()}
+assert parse_const("ORACLE_ROUTE_BY_KIND") == dict(R.ORACLE_ROUTE_BY_KIND)
+PY
+}
+if parity_check "$ROUTES_PY" "$RUST_ROUTES"; then ok "O4 Python and Rust serve_routes tables match 100%"; else bad "O4 Python/Rust serve_routes parity"; fi
 # A mounted route that returns ids and no text is classified, so the nightly sweep does not emit a RED
 # unclassified_route cell for it (models-crux went red on POST /v1/chat/prompt-ids after abf66f9086).
 P4='"POST /v1/chat/prompt-ids" in R.NOT_GENERATION and "POST /v1/chat/prompt-ids" not in R.GENERATION'
@@ -196,7 +230,7 @@ PY
 }
 sweep_rows normal ok
 manifest_assert "R1 every generation route x mode is a row, all answered" ok \
-  'len(gen) == 11 and all(r["rc"] == 0 and out(r)["text"] for r in gen) and {r["verb"] for r in gen} == {"serve run", "serve stream"}'
+  'len(gen) == 15 and all(r["rc"] == 0 and out(r)["text"] for r in gen) and {r["verb"] for r in gen} == {"serve run", "serve stream"}'
 manifest_assert "R1b the route universe is recorded" ok 'ext and ext[0]["kind"] == "serve_routes" and not ext[0]["unclassified"]'
 # aprender-83 (freeze sweep): a multi-turn prompt is never driven on a single-prompt wire, and the
 # plan says so -- a skipped pair is recorded, never silently absent.
@@ -230,7 +264,7 @@ killed_sweep() { # <routes py>: sweep the 1 s-late server under `timeout 9` (11 
 g = [r for r in (json.loads(l) for l in open(sys.argv[1]) if l.strip()) if r["kind"] == "gen"]
 done = [r for r in g if r["rc"] == 0 and json.load(open(r["stdout"]))["text"]]
 left = [r for r in g if r["rc"] is None and "killed before this cell ran" in (r["refused"] or "")]
-assert len(g) == 11 and done and left and len(done) + len(left) == 11' "$TMP/killed/manifest.jsonl" 2> /dev/null
+assert len(g) == 15 and done and left and len(done) + len(left) == 15' "$TMP/killed/manifest.jsonl" 2> /dev/null
 }
 r5_row() {
   if killed_sweep "$ROUTES_PY"; then ok "R5 a killed sweep keeps its finished cells; the rest are refused rows naming the kill"
@@ -520,7 +554,7 @@ mkdir -p "$TMP/tdrows"
 python3 "$ROUTES_PY" rows --out-dir "$TMP/ok" --prompt-list "$TMP/list.jsonl" --manifest "$TMP/tdrows/manifest.jsonl" \
   --engine apr --sha abc --host h --backend gpu --cell-fault "cell teardown FAILED: server pid(s) 42 survived" > /dev/null 2>&1
 manifest_assert "T4 MUST-RED a failed teardown makes EVERY row of the cell RED" tdrows \
-  'len(gen) == 11 and all(r["refused"].startswith("cell teardown FAILED") and r["rc"] is None for r in gen)'
+  'len(gen) == 15 and all(r["refused"].startswith("cell teardown FAILED") and r["rc"] is None for r in gen)'
 
 printf -- '--- %s: chat pty reply extraction (#3962 B3) ---\n' "$PROG"
 PTY_PY="$ROOT/scripts/lib/crux_pty_chat.py"
@@ -625,6 +659,11 @@ m_o3() { oracle_assert "$1" "$O3"; }
 mutant "M15 O3 vs an unmapped kind silently judged as chat" "$ROUTES_PY" 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"]) if spec else None' 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"], "POST /v1/chat/completions") if spec else None' m_o3
 m_s7c() { start normal ok; drive_case x "$1" "POST /api/generate" nonstream p2 4 -; }
 mutant "M16 S7c vs a multi-turn prompt sent last-turn-only" "$ROUTES_PY" '    if spec and spec["kind"] in SINGLE_PROMPT_KINDS and turns > 1:' '    if False:' m_s7c
+m_s26() { start normal ok --reject-completions-seed; drive_case x "$1" "POST /v1/completions" nonstream p1 4 - --render-url "$URL" --no-completions-seed --temperature 0.7; }
+mutant "M25 S26 vs unseeded /v1/completions allowed at non-zero temperature" "$ROUTES_PY" '        if a.temperature != 0:' '        if False:' m_s26
+m_o4() { parity_check "$ROUTES_PY" "$1"; }
+mutant "M26 O4 vs Rust serve_routes missing POST /v1/messages" "$RUST_ROUTES" '    ("POST /v1/messages", "anthropic_messages"),
+' '' m_o4
 mutant "M24 N1 vs the served name not passed to the sweep" "$CELLS" 'exec "$@" --model="$m"' 'exec "$@"' m_n1
 m_x1() { pty_case "$1" "$PX1"; }
 mutant "M13 X1 vs no backspace processing" "$PTY_PY" '        prev, t = t, BACKSPACE.sub("", t)' '        prev = t' m_x1

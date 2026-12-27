@@ -112,6 +112,8 @@ GENERATION = {
     "POST /v1/batch/completions":       {"kind": "raw_batch", "modes": ("nonstream",)},
     "POST /api/chat":                   {"kind": "ollama_chat", "modes": ("nonstream", "stream")},
     "POST /api/generate":               {"kind": "ollama_generate", "modes": ("nonstream", "stream")},
+    "POST /v1/responses":               {"kind": "openai_responses", "modes": ("nonstream", "stream")},
+    "POST /v1/messages":                {"kind": "anthropic_messages", "modes": ("nonstream", "stream")},
 }
 NOT_GENERATION = {
     "GET /": "the route index itself",
@@ -172,6 +174,8 @@ ORACLE_ROUTE_BY_KIND = {
     "chat_messages": "POST /v1/chat/completions",
     "ollama_chat": "POST /v1/chat/completions",
     "ollama_generate": "POST /v1/chat/completions",
+    "openai_responses": "POST /v1/chat/completions",
+    "anthropic_messages": "POST /v1/chat/completions",
     "text_prompt": "POST /v1/completions",
     "raw_generate": "POST /v1/completions",
     "raw_sse": "POST /v1/completions",
@@ -264,6 +268,14 @@ def _stream_verdict(parts, meta, terminal_what):
     return text, meta
 
 
+def _openai_sse_chunk(chunk, field, parts, meta):
+    meta["chunks"] += 1
+    for ch in chunk.get("choices") or []:
+        parts.append(((ch.get("delta") or {}).get("content") if field == "delta" else ch.get("text")) or "")
+        if ch.get("finish_reason"):
+            meta["finish_reason"] = ch["finish_reason"]
+
+
 def read_openai_sse(lines, field):
     """OpenAI SSE: `data: {chunk}` lines, a chunk that carries finish_reason, then `data: [DONE]`."""
     parts, meta = [], {"chunks": 0, "terminal": None, "finish_reason": None}
@@ -275,12 +287,7 @@ def read_openai_sse(lines, field):
         if data == "[DONE]":
             meta["terminal"] = "[DONE]"
             break
-        chunk = _json(data, "an SSE chunk")
-        meta["chunks"] += 1
-        for ch in chunk.get("choices") or []:
-            parts.append(((ch.get("delta") or {}).get("content") if field == "delta" else ch.get("text")) or "")
-            if ch.get("finish_reason"):
-                meta["finish_reason"] = ch["finish_reason"]
+        _openai_sse_chunk(_json(data, "an SSE chunk"), field, parts, meta)
     text, meta = _stream_verdict(parts, meta, "no `data: [DONE]`")
     if meta["finish_reason"] is None:
         raise Fault("stream_no_finish: no chunk carried finish_reason", meta, text)
@@ -321,6 +328,60 @@ def read_ndjson(lines, field):
     return _stream_verdict(parts, meta, 'no object with `"done": true`')
 
 
+def read_responses_sse(lines):
+    """OpenAI Responses SSE: `event: response.output_text.delta` then `event: response.completed`."""
+    parts, meta, event = [], {"chunks": 0, "terminal": None, "finish_reason": None}, None
+    for raw in lines:
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data = _json(line[5:].strip(), "a Responses SSE data line")
+            ev = event or data.get("type")
+            if ev == "response.output_text.delta":
+                meta["chunks"] += 1
+                parts.append(data.get("delta") or "")
+            elif ev == "response.completed":
+                meta["terminal"] = "event: response.completed"
+                meta["finish_reason"] = (data.get("response") or {}).get("status")
+                break
+    return _stream_verdict(parts, meta, "no `event: response.completed`")
+
+
+def _anthropic_sse_event(ev, data, parts, meta):
+    if ev == "content_block_delta":
+        meta["chunks"] += 1
+        parts.append((data.get("delta") or {}).get("text") or "")
+    elif ev == "message_delta":
+        sr = (data.get("delta") or {}).get("stop_reason")
+        if sr:
+            meta["finish_reason"] = sr
+    elif ev == "message_stop":
+        meta["terminal"] = "event: message_stop"
+        return True
+    return False
+
+
+def read_anthropic_sse(lines):
+    """Anthropic Messages SSE: `content_block_delta` (`text_delta`), `message_delta`, `message_stop`."""
+    parts, meta, event = [], {"chunks": 0, "terminal": None, "finish_reason": None}, None
+    for raw in lines:
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data = _json(line[5:].strip(), "an Anthropic SSE data line")
+            if _anthropic_sse_event(event or data.get("type"), data, parts, meta):
+                break
+    return _stream_verdict(parts, meta, "no `event: message_stop`")
+
+
+def _split_system(messages):
+    sys_parts = [m["content"] for m in messages if m.get("role") == "system" and m.get("content")]
+    non_sys = [{"role": m["role"], "content": m["content"]} for m in messages if m.get("role") != "system"]
+    return "\n".join(sys_parts), non_sys
+
+
 def request_body(kind, stream, messages, rendered, a):
     body = _base_body(kind, stream, messages, rendered, a)
     body.update(json.loads(getattr(a, "extra", "") or "{}"))
@@ -329,33 +390,85 @@ def request_body(kind, stream, messages, rendered, a):
 
 def _base_body(kind, stream, messages, rendered, a):
     samp = {"max_tokens": a.max_tokens, "temperature": a.temperature, "seed": a.seed}
+    samp_tp = ({"max_tokens": a.max_tokens, "temperature": a.temperature}
+               if getattr(a, "no_completions_seed", False) and a.temperature == 0 else samp)
     opts = {"temperature": a.temperature, "seed": a.seed, "num_predict": a.max_tokens}
     model = getattr(a, "model", "default") or "default"
+    sys_text, non_sys = _split_system(messages)
+    resp_body = {"model": model, "input": non_sys, "max_output_tokens": a.max_tokens, "stream": stream}
+    if sys_text:
+        resp_body["instructions"] = sys_text
+    anth_body = {"model": model, "max_tokens": a.max_tokens, "messages": non_sys, "stream": stream}
+    if sys_text:
+        anth_body["system"] = sys_text
     return {
         "chat_messages": lambda: {"model": model, "messages": messages, "stream": stream, **samp},
-        "text_prompt": lambda: {"model": model, "prompt": rendered, "stream": stream, **samp},
+        "text_prompt": lambda: {"model": model, "prompt": rendered, "stream": stream, **samp_tp},
         "raw_generate": lambda: {"prompt": rendered, "strategy": "greedy", **samp},
         "raw_sse": lambda: {"prompt": rendered, "strategy": "greedy", **samp},
         "raw_batch": lambda: {"prompts": [rendered], "strategy": "greedy", **samp},
         "ollama_chat": lambda: {"model": model, "messages": messages, "stream": stream, "options": opts},
         "ollama_generate": lambda: {"model": model, "prompt": messages[-1]["content"], "stream": stream,
                                     "options": opts},
+        "openai_responses": lambda: resp_body,
+        "anthropic_messages": lambda: anth_body,
     }[kind]()
+
+
+def _read_openai_nonstream(kind, doc):
+    ch = (doc.get("choices") or [{}])[0]
+    text = (ch.get("message") or {}).get("content") if kind == "chat_messages" else ch.get("text")
+    return text, ch.get("finish_reason")
+
+
+def _read_responses_nonstream(doc):
+    parts = [p.get("text") or "" for item in (doc.get("output") or []) if item.get("type") == "message"
+             for p in (item.get("content") or []) if p.get("type") == "output_text"]
+    return "".join(parts) or None, doc.get("status")
+
+
+def _read_anthropic_nonstream(doc):
+    parts = [b.get("text") or "" for b in (doc.get("content") or []) if b.get("type") == "text"]
+    return "".join(parts) or None, doc.get("stop_reason")
+
+
+_NONSTREAM_READERS = {
+    "chat_messages": lambda d: _read_openai_nonstream("chat_messages", d),
+    "text_prompt": lambda d: _read_openai_nonstream("text_prompt", d),
+    "openai_responses": _read_responses_nonstream,
+    "anthropic_messages": _read_anthropic_nonstream,
+    "raw_generate": lambda d: (d.get("text"), None),
+    "raw_batch": lambda d: (((d.get("results") or [{}])[0]).get("text"), None),
+    "ollama_chat": lambda d: ((d.get("message") or {}).get("content"), d.get("done_reason")),
+}
 
 
 def read_nonstream(kind, doc):
     """(text, finish_reason) from a route's one JSON reply."""
-    if kind in ("chat_messages", "text_prompt"):
-        ch = (doc.get("choices") or [{}])[0]
-        text = (ch.get("message") or {}).get("content") if kind == "chat_messages" else ch.get("text")
-        return text, ch.get("finish_reason")
-    if kind == "raw_generate":
-        return doc.get("text"), None
-    if kind == "raw_batch":
-        return ((doc.get("results") or [{}])[0]).get("text"), None
-    if kind == "ollama_chat":
-        return (doc.get("message") or {}).get("content"), doc.get("done_reason")
-    return doc.get("response"), doc.get("done_reason")
+    fn = _NONSTREAM_READERS.get(kind)
+    return fn(doc) if fn else (doc.get("response"), doc.get("done_reason"))
+
+
+_STREAM_READERS = {
+    "chat_messages": lambda r: read_openai_sse(r, "delta"),
+    "text_prompt": lambda r: read_openai_sse(r, "text"),
+    "raw_sse": read_named_sse,
+    "openai_responses": read_responses_sse,
+    "anthropic_messages": read_anthropic_sse,
+    "ollama_chat": lambda r: read_ndjson(r, "message"),
+}
+
+
+def _read_stream(kind, resp, meta):
+    reader = _STREAM_READERS.get(kind, lambda r: read_ndjson(r, "response"))
+    try:
+        text, m = reader(resp)
+    except Fault as f:
+        f.meta = {**meta, **f.meta}
+        raise
+    except (OSError, ValueError) as exc:
+        raise Fault("stream_truncated: the connection broke mid-stream: %s" % exc, meta)
+    return text, {**meta, **m}
 
 
 def one_request(base, route, kind, mode, messages, rendered, a):
@@ -366,21 +479,7 @@ def one_request(base, route, kind, mode, messages, rendered, a):
     meta = {"http": resp.status}
     with resp:
         if stream:
-            try:
-                if kind == "chat_messages":
-                    text, m = read_openai_sse(resp, "delta")
-                elif kind == "text_prompt":
-                    text, m = read_openai_sse(resp, "text")
-                elif kind == "raw_sse":
-                    text, m = read_named_sse(resp)
-                else:
-                    text, m = read_ndjson(resp, "message" if kind == "ollama_chat" else "response")
-            except Fault as f:
-                f.meta = {**meta, **f.meta}
-                raise
-            except (OSError, ValueError) as exc:
-                raise Fault("stream_truncated: the connection broke mid-stream: %s" % exc, meta)
-            return text, {**meta, **m}
+            return _read_stream(kind, resp, meta)
         doc = _json(resp.read().decode("utf-8", "replace"), "the response body")
     text, finish = read_nonstream(kind, doc)
     meta.update({"chunks": None, "terminal": None, "finish_reason": finish})
@@ -400,6 +499,64 @@ def render(render_url, messages, thinking, timeout):
     return doc["prompt"]
 
 
+def _completions_seed_refusal(a, rep):
+    if getattr(a, "no_completions_seed", False) and a.route == "POST /v1/completions":
+        if a.temperature != 0:
+            return ("route POST /v1/completions cannot omit seed at temperature=%s "
+                    "(only greedy temperature=0 is allowed without seed)" % a.temperature)
+        rep["seed_control"] = "seed not sent, greedy"
+    return None
+
+
+def _drive_refusal(a, spec, prompt, rep):
+    if spec is None:
+        return "route %s is not classified as a generation route" % a.route
+    if a.mode not in spec["modes"]:
+        return "route %s does not support mode %s (its wire: %s)" % (a.route, a.mode, "/".join(spec["modes"]))
+    why = history_refusal(a.route, prompt) or _completions_seed_refusal(a, rep)
+    if why:
+        return why
+    raw = spec["kind"] in RAW_KINDS
+    if raw and not a.render_url:
+        return ("route %s takes a raw prompt and no reference renderer was given: "
+                "unrendered text would ask a different question" % a.route)
+    return None
+
+
+def _run_turns(a, spec, raw, users, history, rep, out):
+    turns = []
+    for u in users:
+        history.append(u)
+        rendered = None
+        if raw:
+            try:
+                rendered = render(a.render_url, history, a.thinking, a.timeout)
+            except Fault as exc:
+                out["refused"] = "the reference renderer failed: %s" % exc
+                return 4, turns
+            rep["rendered_prompts"].append(hashlib.sha256(rendered.encode()).hexdigest())
+        text, meta = one_request(a.url, a.route, spec["kind"], a.mode, history, rendered, a)
+        rep.update(meta)
+        turns.append(text)
+        history.append({"role": "assistant", "content": text})
+    return 0, turns
+
+
+def _finish_drive(path, out, rc):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    return rc
+
+
+def _apply_fault(out, rep, f, turns):
+    rep.update(f.meta)
+    out["protocol_fault"] = str(f)
+    if f.text:
+        out["partial_text"] = f.text
+    if turns:
+        out["turns"] = turns
+
+
 def drive(a):
     prompt = json.load(open(a.prompt_file))
     spec = GENERATION.get(a.route)
@@ -408,57 +565,25 @@ def drive(a):
            "thinking_control": "none: apr serve reads no per-request thinking toggle on any router",
            "http": None, "chunks": None, "terminal": None, "finish_reason": None, "rendered_prompts": []}
     out = {"text": None, "protocol_fault": None, "refused": None, "reported": rep}
-
-    def finish(rc):
-        with open(a.out, "w", encoding="utf-8") as fh:
-            json.dump(out, fh, ensure_ascii=False)
-        return rc
-
-    if spec is None:
-        out["refused"] = "route %s is not classified as a generation route" % a.route
-        return finish(4)
-    if a.mode not in spec["modes"]:
-        out["refused"] = "route %s does not support mode %s (its wire: %s)" % (a.route, a.mode, "/".join(spec["modes"]))
-        return finish(4)
-    why = history_refusal(a.route, prompt)
-    if why:
-        out["refused"] = why
-        return finish(4)
+    refused = _drive_refusal(a, spec, prompt, rep)
+    if refused:
+        out["refused"] = refused
+        return _finish_drive(a.out, out, 4)
     raw = spec["kind"] in RAW_KINDS
-    if raw and not a.render_url:
-        out["refused"] = ("route %s takes a raw prompt and no reference renderer was given: "
-                          "unrendered text would ask a different question" % a.route)
-        return finish(4)
     users = [m for m in prompt["messages"] if m.get("role") == "user"]
     history = [m for m in prompt["messages"] if m.get("role") == "system"]
     turns = []
     try:
-        for u in users:
-            history.append(u)
-            rendered = None
-            if raw:
-                try:
-                    rendered = render(a.render_url, history, a.thinking, a.timeout)
-                except Fault as exc:
-                    out["refused"] = "the reference renderer failed: %s" % exc
-                    return finish(4)
-                rep["rendered_prompts"].append(hashlib.sha256(rendered.encode()).hexdigest())
-            text, meta = one_request(a.url, a.route, spec["kind"], a.mode, history, rendered, a)
-            rep.update(meta)
-            turns.append(text)
-            history.append({"role": "assistant", "content": text})
+        rc, turns = _run_turns(a, spec, raw, users, history, rep, out)
+        if rc:
+            return _finish_drive(a.out, out, rc)
     except Fault as f:
-        rep.update(f.meta)
-        out["protocol_fault"] = str(f)
-        if f.text:
-            out["partial_text"] = f.text
-        if turns:
-            out["turns"] = turns
-        return finish(3)
+        _apply_fault(out, rep, f, turns)
+        return _finish_drive(a.out, out, 3)
     out["text"] = turns[-1]
     if len(users) > 1:
         out["turns"] = turns
-    return finish(0)
+    return _finish_drive(a.out, out, 0)
 
 
 def plan(a):
@@ -485,6 +610,57 @@ def slug(route):
     return "".join(c if c.isalnum() else "_" for c in route).strip("_")
 
 
+def _load_plan_routes(a):
+    if a.routes:
+        p = classify(a.routes.split(","))
+        p["index"], p["pinned"] = None, True
+        return p
+    index, why = fetch_index(a.url)
+    if index is None:
+        return {"index": None, "no_route_index": why, "generation": [], "not_generation": [], "unclassified": []}
+    p = classify(index)
+    p["index"] = index
+    return p
+
+
+def _plan_cells_for_prompt(p, prompt_dir, pid, verbs):
+    prompt = json.load(open("%s/prompt-%s.json" % (prompt_dir, pid)))
+    out = []
+    for g in p["generation"]:
+        if not history_refusal(g["route"], prompt):
+            out += [{"route": g["route"], "mode": m, "prompt_id": pid}
+                    for m in g["modes"] if MODE_VERB[m] in verbs]
+    return out
+
+
+def _init_sweep_plan(a):
+    p = _load_plan_routes(a)
+    p["prompts"] = [json.loads(x) for x in open(a.prompt_list) if x.strip()]
+    planned = []
+    for pid, verbs in p["prompts"]:
+        planned += _plan_cells_for_prompt(p, a.prompt_dir, pid, verbs)
+    p["planned"], p["complete"] = planned, False
+    return p
+
+
+def _drive_sweep_cell(a, g, mode, pid):
+    out = "%s/%s-%s-%s.json" % (a.out_dir, slug(g["route"]), mode, pid)
+    ns = argparse.Namespace(url=a.url, route=g["route"], mode=mode,
+                            prompt_file="%s/prompt-%s.json" % (a.prompt_dir, pid),
+                            max_tokens=int(open("%s/maxtok-%s.txt" % (a.prompt_dir, pid)).read()),
+                            temperature=a.temperature, seed=a.seed, thinking=a.thinking,
+                            render_url=a.render_url, device=a.device, timeout=a.timeout, out=out,
+                            extra=a.extra, model=a.model,
+                            no_completions_seed=a.no_completions_seed)
+    try:
+        rc = drive(ns)
+    except Exception as exc:  # a driver bug must still leave a row, never a gap
+        rc = 3
+        json.dump({"text": None, "refused": None, "reported": {"route": g["route"], "mode": mode},
+                   "protocol_fault": "driver_crash: %s: %s" % (type(exc).__name__, exc)}, open(out, "w"))
+    return {"route": g["route"], "mode": mode, "prompt_id": pid, "out": out, "rc": rc}
+
+
 def sweep(a):
     """Every (route, mode, prompt) of one server, written as one JSON per cell plus plan.json.
 
@@ -492,53 +668,22 @@ def sweep(a):
     and ollama are asked only their OpenAI chat route, which is what they share with apr).
     A cell whose driver dies still leaves no silent gap: `rows` turns a missing file into a row.
     """
-    if a.routes:
-        p = classify(a.routes.split(","))
-        p["index"], p["pinned"] = None, True
-    else:
-        index, why = fetch_index(a.url)
-        if index is None:
-            p = {"index": None, "no_route_index": why, "generation": [], "not_generation": [], "unclassified": []}
-        else:
-            p = classify(index)
-            p["index"] = index
-    cells, not_applicable, planned = [], [], []
-    p["prompts"] = [json.loads(x) for x in open(a.prompt_list) if x.strip()]
-    for pid, verbs in p["prompts"]:
-        prompt = json.load(open("%s/prompt-%s.json" % (a.prompt_dir, pid)))
-        for g in p["generation"]:
-            if history_refusal(g["route"], prompt):
-                continue
-            planned += [{"route": g["route"], "mode": m, "prompt_id": pid} for m in g["modes"] if MODE_VERB[m] in verbs]
+    p = _init_sweep_plan(a)
+    cells, not_applicable = [], []
     # #4341: the plan is on disk BEFORE the first request and rewritten after every cell, so a
     # sweep its timeout kills keeps every row it finished; `rows` refuses only the cells never driven.
-    p["planned"], p["complete"] = planned, False
     save_plan(a.out_dir, p, cells, not_applicable)
-    for pid, verbs in (json.loads(x) for x in open(a.prompt_list) if x.strip()):
+    for pid, verbs in p["prompts"]:
         prompt = json.load(open("%s/prompt-%s.json" % (a.prompt_dir, pid)))
         for g in p["generation"]:
             why = history_refusal(g["route"], prompt)
             if why:
-                # Like a mode the wire lacks: never asked, and said so in the plan.
                 not_applicable.append({"route": g["route"], "prompt_id": pid, "why": why})
                 continue
             for mode in g["modes"]:
                 if MODE_VERB[mode] not in verbs:
                     continue
-                out = "%s/%s-%s-%s.json" % (a.out_dir, slug(g["route"]), mode, pid)
-                ns = argparse.Namespace(url=a.url, route=g["route"], mode=mode,
-                                        prompt_file="%s/prompt-%s.json" % (a.prompt_dir, pid),
-                                        max_tokens=int(open("%s/maxtok-%s.txt" % (a.prompt_dir, pid)).read()),
-                                        temperature=a.temperature, seed=a.seed, thinking=a.thinking,
-                                        render_url=a.render_url, device=a.device, timeout=a.timeout, out=out,
-                                        extra=a.extra, model=a.model)
-                try:
-                    rc = drive(ns)
-                except Exception as exc:  # a driver bug must still leave a row, never a gap
-                    rc = 3
-                    json.dump({"text": None, "refused": None, "reported": {"route": g["route"], "mode": mode},
-                               "protocol_fault": "driver_crash: %s: %s" % (type(exc).__name__, exc)}, open(out, "w"))
-                cells.append({"route": g["route"], "mode": mode, "prompt_id": pid, "out": out, "rc": rc})
+                cells.append(_drive_sweep_cell(a, g, mode, pid))
                 save_plan(a.out_dir, p, cells, not_applicable)
     p["complete"] = True
     save_plan(a.out_dir, p, cells, not_applicable)
@@ -552,6 +697,68 @@ def save_plan(out_dir, p, cells, not_applicable):
     with open(tmp, "w") as fh:
         json.dump(p, fh, indent=1)
     os.replace(tmp, "%s/plan.json" % out_dir)
+
+
+def _fault_file(out_dir, route, mode, pid, why):
+    f = "%s/%s-%s-%s.fault.json" % (out_dir, slug(route), mode, pid)
+    json.dump({"text": None, "refused": None, "protocol_fault": why,
+               "reported": {"route": route, "mode": mode}}, open(f, "w"))
+    return f
+
+
+def _emit_plan_faults(p, prompts, out_dir, emit):
+    for pid, verbs in prompts:
+        for mode, verb in MODE_VERB.items():
+            if verb not in verbs:
+                continue
+            if p.get("no_route_index"):
+                emit(pid, verb, mode, "GET /", 3,
+                     _fault_file(out_dir, "GET /", mode, pid, "no_route_index: " + p["no_route_index"]), None)
+            for r in p.get("unclassified") or []:
+                emit(pid, verb, mode, r, 3, _fault_file(out_dir, r, mode, pid,
+                     "unclassified_route: %s is mounted (GET / lists it) and no CRUX table knows its wire; "
+                     "classify it in scripts/lib/crux_serve_routes.py" % r), None)
+
+
+def _emit_cells(p, emit):
+    for c in p.get("cells") or []:
+        refused = None
+        if c["rc"] == 4:
+            try:
+                refused = json.load(open(c["out"])).get("refused") or "refused"
+            except (OSError, ValueError):
+                refused = "refused"
+        emit(c["prompt_id"], MODE_VERB[c["mode"]], c["mode"], c["route"],
+             None if refused else c["rc"], None if refused else c["out"], refused)
+
+
+def _emit_missing_plan(a, prompts, emit):
+    why = a.cell_why or "the serve sweep wrote no plan.json (it did not run, or died before the end)"
+    for pid, verbs in prompts:
+        for mode, verb in MODE_VERB.items():
+            if verb in verbs:
+                emit(pid, verb, mode, None, None, None, why)
+
+
+def _append_manifest(a, p, emitted):
+    with open(a.manifest, "a") as fh:
+        for r in emitted:
+            fh.write(json.dumps(r) + "\n")
+        if p is not None and a.engine == "apr":
+            fh.write(json.dumps({"kind": "serve_routes", "engine": a.engine, "model_sha256": a.sha, "host": a.host,
+                                 "backend": a.backend, "index": p.get("index"),
+                                 "no_route_index": p.get("no_route_index"),
+                                 "generation": p.get("generation"), "not_generation": p.get("not_generation"),
+                                 "unclassified": p.get("unclassified")}) + "\n")
+
+
+def _emit_incomplete(a, p, emit):
+    done = {(c["route"], c["mode"], c["prompt_id"]) for c in p.get("cells") or []}
+    left = [c for c in p.get("planned") or [] if (c["route"], c["mode"], c["prompt_id"]) not in done]
+    why = a.cell_why or ("the serve sweep was killed before this cell ran (%d of %d driven)"
+                         % (len(done), len(p.get("planned") or [])))
+    for c in left:
+        emit(c["prompt_id"], MODE_VERB[c["mode"]], c["mode"], c["route"], None, None, why)
 
 
 def rows(a):
@@ -571,64 +778,21 @@ def rows(a):
 
     def emit(pid, verb, mode, route, rc, stdout, refused):
         if a.cell_fault:
-            # A cell whose servers outlived it held the GPU after the lock dropped.
-            # Nothing it measured is admitted: every row is RED, naming why.
             rc, refused = None, a.cell_fault
         emitted.append({**base, "prompt_id": pid, "verb": verb, "mode": mode, "route": route,
                         "rc": rc, "stdout": stdout, "stderr": None, "refused": refused})
 
-    def fault_file(route, mode, pid, why):
-        f = "%s/%s-%s-%s.fault.json" % (a.out_dir, slug(route), mode, pid)
-        json.dump({"text": None, "refused": None, "protocol_fault": why,
-                   "reported": {"route": route, "mode": mode}}, open(f, "w"))
-        return f
-
     try:
         p = json.load(open("%s/plan.json" % a.out_dir))
     except (OSError, ValueError):
-        why = a.cell_why or "the serve sweep wrote no plan.json (it did not run, or died before the end)"
-        for pid, verbs in prompts:
-            for mode, verb in MODE_VERB.items():
-                if verb in verbs:
-                    emit(pid, verb, mode, None, None, None, why)
+        _emit_missing_plan(a, prompts, emit)
         p = None
     if p is not None:
-        for pid, verbs in prompts:
-            for mode, verb in MODE_VERB.items():
-                if verb not in verbs:
-                    continue
-                if p.get("no_route_index"):
-                    emit(pid, verb, mode, "GET /", 3,
-                         fault_file("GET /", mode, pid, "no_route_index: " + p["no_route_index"]), None)
-                for r in p.get("unclassified") or []:
-                    emit(pid, verb, mode, r, 3, fault_file(r, mode, pid,
-                         "unclassified_route: %s is mounted (GET / lists it) and no CRUX table knows its wire; "
-                         "classify it in scripts/lib/crux_serve_routes.py" % r), None)
-        for c in p.get("cells") or []:
-            refused = None
-            if c["rc"] == 4:
-                try:
-                    refused = json.load(open(c["out"])).get("refused") or "refused"
-                except (OSError, ValueError):
-                    refused = "refused"
-            emit(c["prompt_id"], MODE_VERB[c["mode"]], c["mode"], c["route"],
-                 None if refused else c["rc"], None if refused else c["out"], refused)
+        _emit_plan_faults(p, prompts, a.out_dir, emit)
+        _emit_cells(p, emit)
         if p.get("complete") is False:
-            done = {(c["route"], c["mode"], c["prompt_id"]) for c in p.get("cells") or []}
-            left = [c for c in p.get("planned") or [] if (c["route"], c["mode"], c["prompt_id"]) not in done]
-            why = a.cell_why or ("the serve sweep was killed before this cell ran (%d of %d driven)"
-                                 % (len(done), len(p.get("planned") or [])))
-            for c in left:
-                emit(c["prompt_id"], MODE_VERB[c["mode"]], c["mode"], c["route"], None, None, why)
-    with open(a.manifest, "a") as fh:
-        for r in emitted:
-            fh.write(json.dumps(r) + "\n")
-        if p is not None and a.engine == "apr":
-            fh.write(json.dumps({"kind": "serve_routes", "engine": a.engine, "model_sha256": a.sha, "host": a.host,
-                                 "backend": a.backend, "index": p.get("index"),
-                                 "no_route_index": p.get("no_route_index"),
-                                 "generation": p.get("generation"), "not_generation": p.get("not_generation"),
-                                 "unclassified": p.get("unclassified")}) + "\n")
+            _emit_incomplete(a, p, emit)
+    _append_manifest(a, p, emitted)
     return 0
 
 
@@ -641,6 +805,8 @@ def add_sampling(sp):
     sp.add_argument("--timeout", type=float, default=600)
     sp.add_argument("--model", default="default", help="the request's `model` field (ollama needs its import name)")
     sp.add_argument("--extra", default="{}", help="JSON merged into every request body (keep_alive, chat_template_kwargs)")
+    sp.add_argument("--no-completions-seed", action="store_true",
+                    help="omit seed on POST /v1/completions at temperature 0 (greedy) only; refuses non-zero temperature")
 
 
 def main(argv):
