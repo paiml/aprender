@@ -1,5 +1,5 @@
 {
-  "tree_sha": "378c8589d4dc3cb18cd136c723cf4e16e6060218",
+  "tree_sha": "0d8f4675b580997396e52d315e068ef92425f01d",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "565/565",
+  "challenges_closed": "576/576",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "2ce0fd988d12d31ac2d65e425b5950cdd992b8470255253e62823e764322e6b7",
+      "blake3": "1dcca598013852c29031e29c42ebacfa7a84ddfc0414b402b47bd5cd2238cfaa",
       "theorems": []
     },
     {
@@ -423,6 +423,15 @@
         "ProvableContracts.Clustering.LloydIteration.mean_minimizes",
         "ProvableContracts.Clustering.LloydIteration.objective_mean_le",
         "ProvableContracts.Clustering.LloydIteration.objective_never_grows"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Compute/BlisThreadCap.lean",
+      "blake3": "6b70b78dcb447e244140cfd7f7d91a0e5b61afb0bfc050cc9db76d3a132c600f",
+      "theorems": [
+        "ProvableContracts.Theorems.Compute.BlisThreadCap.btc_thread_cap_within_cores",
+        "ProvableContracts.Theorems.Compute.BlisThreadCap.btc_working_set_pos",
+        "ProvableContracts.Theorems.Compute.BlisThreadCap.btc_amdahl_speedup_bounds"
       ]
     },
     {
@@ -917,6 +926,20 @@
         "ProvableContracts.RequestFields.limit_cases_hold",
         "ProvableContracts.RequestFields.roles_stay_apart",
         "ProvableContracts.RequestFields.role_cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/RopeExtrapolation.lean",
+      "blake3": "b2bd9ca7336fd0b1b1544ffca9dbb6a0d41c7616bcc8b7030a4780edf363f378",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_base_freq_pos_and_decreasing",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_ntk_identity_at_orig_len",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_ntk_base_grows_with_len",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_linear_interp_preserves_ratios",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_yarn_ramp_bounded",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_yarn_ramp_monotone",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_rotation_orthogonal",
+        "ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_rotation_pos_zero_id"
       ]
     },
     {
