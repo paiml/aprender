@@ -44,21 +44,33 @@ proof_obligations:
   property: Explicit-stack builders terminate and match recursive builder for all rules and depths
   formal: '∀ rule ∀ max_d ∀ S ∀ d: buildSlot(rule, max_d, dummy, S, d) = buildRec(rule, max_d, S, d) ∧ buildStack(rule, max_d, S, d) = some(buildRec(rule, max_d, S, d))'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DecisionTreeStack.buildStack_eq_buildRec
+    status: proved
 - id: DTS-INV-002
   type: invariant
   property: Unbounded-depth explicit-stack builder terminates under shrinking splits
   formal: '∀ rule ∀ max_d ∀ S ∀ d: shrinking(rule) ⇒ buildStackOpt(rule, max_d, S, d) = some(buildRecOpt(rule, max_d, S, d))'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DecisionTreeStack.buildStackOpt_eq_buildRecOpt
+    status: proved
 - id: DTS-INV-003
   type: invariant
   property: Iterative stack drop visits every node once and terminates in nodeCount steps
   formal: '∀ t: Perm(dropVisited(some(t)), preorder(t)) ∧ len(dropVisited(some(t))) = nodeCount(t)'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DecisionTreeStack.dropVisited_perm_preorder
+    status: proved
 - id: DTS-NEG-004
   type: invariant
   property: All four planted faults falsify the equivalence statement
   formal: '¬eq(buildStackSwap, buildRec) ∧ ¬eq(buildStackDrop, buildRec) ∧ ¬eq(buildStackEarly, buildRec) ∧ ¬eq(buildStackDepthOver, buildRec)'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DecisionTreeStack.fault_swap_children_refuted
+    status: proved
 falsification_tests:
 - id: FALSIFY-DTS-001
   rule: Explicit-stack build matches recursive reference across random and edge cases
