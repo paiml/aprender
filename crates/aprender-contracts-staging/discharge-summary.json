@@ -1,5 +1,5 @@
 {
-  "tree_sha": "0d8f4675b580997396e52d315e068ef92425f01d",
+  "tree_sha": "cf758cdab9c630baaa56645cf94dcd47d20ca968",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "576/576",
+  "challenges_closed": "590/590",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "1dcca598013852c29031e29c42ebacfa7a84ddfc0414b402b47bd5cd2238cfaa",
+      "blake3": "e6e386511ad840426a9fde0048dbda5c98689bd7c507238d3ea3126f6f5f04b4",
       "theorems": []
     },
     {
@@ -1065,6 +1065,49 @@
       "theorems": [
         "ProvableContracts.LayerNorm.variance_layernorm_ratio",
         "ProvableContracts.LayerNorm.variance_layernorm_standardized"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/LoRA/FrozenBaseGrad.lean",
+      "blake3": "e66864178c801e2b938558db4a36685d3f1d1a24b8d5e93357c100a4b0a75161",
+      "theorems": [
+        "ProvableContracts.LoRAFrozenBase.reqFlag_leaf",
+        "ProvableContracts.LoRAFrozenBase.reqFlag_cons",
+        "ProvableContracts.LoRAFrozenBase.freezeReq_preserves_frozen_leaf",
+        "ProvableContracts.LoRAFrozenBase.reqFlag_upward_closed",
+        "ProvableContracts.LoRAFrozenBase.reqFlag_mono",
+        "ProvableContracts.LoRAFrozenBase.edgeContrib_self",
+        "ProvableContracts.LoRAFrozenBase.edgeContrib_ne",
+        "ProvableContracts.LoRAFrozenBase.adjoint_eq",
+        "ProvableContracts.LoRAFrozenBase.runBackward_eq_init_of_not_req",
+        "ProvableContracts.LoRAFrozenBase.runBackward_eq_adjoint_of_req",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_grad_eq_adjoint",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_grad_eq_unfrozen",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_untrained_untouched",
+        "ProvableContracts.LoRAFrozenBase.mixed_input_op_propagates_grad",
+        "ProvableContracts.LoRAFrozenBase.adjoint_param_accum_eq",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_multi_batch_accum_eq_sum",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_multi_batch_accum_eq_unfrozen",
+        "ProvableContracts.LoRAFrozenBase.adapter_opt_step_eq_of_trained_grads_eq",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_opt_step_eq_unfrozen",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_opt_step_preserves_base_weights",
+        "ProvableContracts.LoRAFrozenBase.real_engine_satisfies_frozen_base_spec",
+        "ProvableContracts.LoRAFrozenBase.matRow_flatIdx",
+        "ProvableContracts.LoRAFrozenBase.matCol_flatIdx",
+        "ProvableContracts.LoRAFrozenBase.flatIdx_matRow_matCol",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_A",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_B",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_X",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_W_untouched",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_grad_A_directional_deriv",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_grad_B_directional_deriv",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_grad_X_directional_deriv",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_matches_unfrozen",
+        "ProvableContracts.LoRAFrozenBase.fault_freeze_trained_refutes_spec",
+        "ProvableContracts.LoRAFrozenBase.fault_drop_new_grad_refutes_spec",
+        "ProvableContracts.LoRAFrozenBase.fault_skip_mixed_op_refutes_spec",
+        "ProvableContracts.LoRAFrozenBase.fault_drop_old_grad_refutes_spec",
+        "ProvableContracts.LoRAFrozenBase.fault_drop_old_grad_fanout_refutes_spec"
       ]
     },
     {
