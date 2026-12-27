@@ -1491,6 +1491,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v7
       - name: Enable sccache (when present on runner)
@@ -1545,6 +1546,17 @@ jobs:
           bash scripts/cargo_step.sh 'pv validate (book completeness)' -- \
             cargo run --quiet -p aprender-contracts-cli --bin pv -- \
             validate contracts/apr-book-completeness-v1.yaml
+      - name: Dispatch GitHub Pages deploy
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run ops-maintenance.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f lane=pages-deploy \
+            -f "sha=$GITHUB_SHA"
 
   book-chapter-examples-compile:
     name: Chapter Examples Compile
