@@ -1,0 +1,94 @@
+metadata:
+  kind: pattern
+  version: 1.0.0
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    BPE training encoder priority-queue equivalence and termination (#9879 row 1, d21b46bc0e,
+    MergeIndex::encode vs apply_merges). Kind test_witnessed (no extraction/simulation): Lean
+    models unbounded Nat/pure functions vs Rust u32/usize/HashMap/BinaryHeap (NONE=u32::MAX);
+    code link is tested via contracts/fixtures/bpe-merge-queue-cases.tsv, not proved.
+  references:
+  - 'crates/aprender-train/src/tokenizer/merge_index.rs'
+  - 'crates/aprender-train/src/tokenizer/bpe.rs'
+equations:
+  queue_pass_equiv:
+    formula: '∀ rules tokens vocab unk: NoSelfLeft(rules) ⇒ queueTokenIds(rules, vocab, unk, tokens) = refTokenIds(rules, vocab, unk, tokens)'
+    lean_theorem: ProvableContracts.BpeMergeQueue.queue_token_ids_eq_passes
+  queue_merges_equiv:
+    formula: '∀ rules tokens: NoSelfLeft(rules) ⇒ queueMerge(rules, tokens) = applyRules(rules, tokens)'
+    lean_theorem: ProvableContracts.BpeMergeQueue.queue_merges_eq_passes
+  queue_byte_equiv:
+    formula: '∀ pairs bytes vocab unk: (∀ p ∈ pairs: p.2 ≠ []) ⇒ queueTokenIds(byteRules(pairs), vocab, unk, initByteTokens(bytes)) = refTokenIds(byteRules(pairs), vocab, unk, initByteTokens(bytes))'
+    lean_theorem: ProvableContracts.BpeMergeQueue.queue_byte_ids_eq_passes
+  queue_termination:
+    formula: '∀ rules tokens: NoSelfLeft(rules) ⇒ ∃ k ≤ 3·len(tokens): queue(step^k(init)) = [] ∧ liveSymbols(step^k(init)) = applyRules(rules, tokens)'
+    lean_theorem: ProvableContracts.BpeMergeQueue.queue_terminates
+  queue_measure_descent:
+    formula: '∀ le rules st: queue(st) ≠ [] ⇒ queueMeasure(queueStepBy(le, rules, st)) < queueMeasure(st)'
+    lean_theorem: ProvableContracts.BpeMergeQueue.queueMeasure_stepBy_lt
+  queue_unk_fallback:
+    formula: '∀ rules tokens vocab unk i tok: NoSelfLeft(rules) ∧ applyRules(rules, tokens)[i] = tok ∧ vocab(tok) = none ⇒ queueTokenIds(rules, vocab, unk, tokens)[i] = unk'
+    lean_theorem: ProvableContracts.BpeMergeQueue.queue_unknown_maps_to_unk
+  queue_known_lookup:
+    formula: '∀ rules tokens vocab unk i tok id: NoSelfLeft(rules) ∧ applyRules(rules, tokens)[i] = tok ∧ vocab(tok) = some(id) ⇒ queueTokenIds(rules, vocab, unk, tokens)[i] = id'
+    lean_theorem: ProvableContracts.BpeMergeQueue.queue_known_maps_to_id
+  queue_length_preserve:
+    formula: '∀ rules tokens vocab unk: NoSelfLeft(rules) ⇒ len(queueTokenIds(rules, vocab, unk, tokens)) = len(applyRules(rules, tokens))'
+    lean_theorem: ProvableContracts.BpeMergeQueue.queue_token_ids_length
+  queue_fault_skip:
+    formula: '∀ k: ¬(∀ rules vocab unk tokens: NoSelfLeft(rules) ⇒ queueTokenIds(eraseIdx(rules, k), vocab, unk, tokens) = refTokenIds(rules, vocab, unk, tokens))'
+    lean_theorem: ProvableContracts.BpeMergeQueue.fault_skip_rule_refutes_equiv
+  queue_fault_order:
+    formula: '¬(∀ rules vocab unk tokens: NoSelfLeft(rules) ⇒ queueTokenIdsMaxRank(rules, vocab, unk, tokens) = refTokenIds(rules, vocab, unk, tokens))'
+    lean_theorem: ProvableContracts.BpeMergeQueue.fault_later_rule_first_refutes_equiv
+  queue_fault_tiebreak:
+    formula: '¬(∀ rules vocab unk tokens: NoSelfLeft(rules) ⇒ queueTokenIdsRightFirst(rules, vocab, unk, tokens) = refTokenIds(rules, vocab, unk, tokens))'
+    lean_theorem: ProvableContracts.BpeMergeQueue.fault_right_to_left_refutes_equiv
+  queue_fault_nopop:
+    formula: '¬(∀ rules tokens: NoSelfLeft(rules) ⇒ ∃ k: queue(queueStepNoPop^k(init)) = [])'
+    lean_theorem: ProvableContracts.BpeMergeQueue.fault_no_pop_violates_termination
+  queue_fault_drop_unk:
+    formula: '¬(∀ rules vocab unk tokens: NoSelfLeft(rules) ⇒ queueTokenIdsDropUnk(rules, vocab, tokens) = refTokenIds(rules, vocab, unk, tokens))'
+    lean_theorem: ProvableContracts.BpeMergeQueue.fault_drop_unk_refutes_equiv
+  queue_fault_self_left:
+    formula: '¬(∀ rules tokens: queueMerge(rules, tokens) = applyRules(rules, tokens))'
+    lean_theorem: ProvableContracts.BpeMergeQueue.fault_self_left_sharpness
+proof_obligations:
+- id: BMQ-EQ-001
+  type: equivalence
+  property: Priority-queue merge matches one-pass-per-rule reference for all rules and inputs
+  formal: '∀ rules tokens vocab unk: NoSelfLeft(rules) ⇒ queueTokenIds(rules, vocab, unk, tokens) = refTokenIds(rules, vocab, unk, tokens)'
+- id: BMQ-TERM-002
+  type: invariant
+  property: Merge-queue loop terminates in at most 3 * len(tokens) steps
+  formal: '∀ rules tokens: NoSelfLeft(rules) ⇒ ∃ k ≤ 3·len(tokens): queue(step^k(init)) = []'
+- id: BMQ-UNK-003
+  type: invariant
+  property: Unknown tokens map to unk and are never dropped
+  formal: '∀ rules tokens vocab unk i tok: NoSelfLeft(rules) ∧ vocab(tok) = none → queueTokenIds(rules, vocab, unk, tokens)[i] = unk'
+- id: BMQ-FAULT-004
+  type: invariant
+  property: Planted faults (skip rule, wrong rank order, no pop, drop unk) refute the claims
+  formal: '¬(skipRule = ref) ∧ ¬(laterFirst = ref) ∧ ¬(noPopTerminates) ∧ ¬(dropUnk = ref)'
+falsification_tests:
+- id: FALSIFY-BMQ-001
+  rule: Shared fixture table matches MergeIndex::encode and reference passes; planted faults fail
+  prediction: All 7 rows of contracts/fixtures/bpe-merge-queue-cases.tsv pass and all 4 planted faults diverge
+  test: 'cargo test -p aprender-train --lib -- tokenizer::merge_index::tests::bpe_merge_queue_shared_table_and_faults'
+  if_fails: MergeIndex::encode diverges from one-pass-per-rule semantics or misses a planted fault
+- id: FALSIFY-BMQ-002
+  rule: MergeIndex::encode matches one-pass-per-rule on trained merges
+  prediction: Identical token IDs across 1/2/4/26-letter corpora and mixed UTF-8 inputs
+  test: 'cargo test -p aprender-train --lib -- tokenizer::bpe::tests::encode_matches_one_pass_per_rule_on_trained_merges'
+  if_fails: Queue ordering or neighbor re-queuing differs from sequential passes on trained rules
+- id: FALSIFY-BMQ-003
+  rule: MergeIndex::encode matches one-pass-per-rule on arbitrary merges with duplicates and missing vocab
+  prediction: Identical token IDs across 400 random rule lists with duplicates, out-of-order rules, and OOV merges
+  test: 'cargo test -p aprender-train --lib -- tokenizer::bpe::tests::encode_matches_one_pass_per_rule_on_arbitrary_merges'
+  if_fails: Duplicate pair chaining (rule_after) or unk fallback diverges from apply_merges
+- id: FALSIFY-BMQ-004
+  rule: Retraining clears and rebuilds the cached MergeIndex
+  prediction: Encoding after a second train() matches the new merge rules
+  test: 'cargo test -p aprender-train --lib -- tokenizer::bpe::tests::training_again_replaces_the_merge_index'
+  if_fails: Stale OnceLock<MergeIndex> retained across re-training

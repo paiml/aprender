@@ -662,3 +662,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling
       evidence: FALSIFY-REXT-001 (contracts/rope-extrapolation-v1.yaml), verifies ScaledRoPE NTK/DynamicNTK/Linear/YaRN frequency scaling and rotation invariants
+  - module: ProvableContracts/Theorems/BpeMerge/QueueEquiv.lean
+    model_of: entrenar::tokenizer::merge_index::MergeIndex::encode
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/tokenizer/merge_index.rs::bpe_merge_queue_shared_table_and_faults
+      evidence: FALSIFY-BMQ-001 (contracts/bpe-merge-queue-v1.yaml), shared TSV table and parity tests over MergeIndex::encode vs apply_merges

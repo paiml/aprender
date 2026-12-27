@@ -1,0 +1,8 @@
+case_id	rules	missing_vocab	input	expected_tokens
+overlap_triple	61+61	-	aaa	6161,61
+duplicate_early_unk	6162+63,61+62,6162+63	616263	abc	<unk>
+competing_order	61+62,62+63	-	abc	6162,63
+single_rule_skip	61+62	-	ab	6162
+multistage_abab	61+62,6162+6162	-	abab	61626162
+empty_input	61+62	-	-	-
+unknown_base	-	61	a	<unk>
