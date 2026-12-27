@@ -662,3 +662,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling
       evidence: FALSIFY-REXT-001 (contracts/rope-extrapolation-v1.yaml), verifies ScaledRoPE NTK/DynamicNTK/Linear/YaRN frequency scaling and rotation invariants
+  - module: ProvableContracts/Theorems/LoRA/FrozenBaseGrad.lean
+    model_of: entrenar::train::transformer_trainer::trainer::TransformerTrainer::freeze_base_weights
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/train/transformer_trainer/tests.rs::test_ent_lora_002_shared_case_table_and_faults
+      evidence: FALSIFY-LFBG-001, FALSIFY-LFBG-003 (contracts/lora-frozen-base-grad-v1.yaml), Rust tests test_ent_lora_002_frozen_base_trains_bit_identically and test_ent_lora_002_shared_case_table_and_faults
