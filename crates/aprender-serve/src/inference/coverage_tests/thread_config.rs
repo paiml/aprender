@@ -280,10 +280,9 @@ fn test_auto_config_at_least_half_for_decode() {
     // Decode should be at least 1
     assert!(config.n_threads_decode >= 1);
 
-    // If batch is >= 2, decode should be at least half
-    if config.n_threads_batch >= 2 {
-        assert!(config.n_threads_decode * 2 >= config.n_threads_batch);
-    }
+    // Decode uses floor(batch / 2) clamped to >= 1 (holds for even and odd thread caps, e.g. 3 -> 1)
+    assert_eq!(config.n_threads_decode, (config.n_threads_batch / 2).max(1));
+    assert!(config.n_threads_decode <= config.n_threads_batch);
 }
 
 // ============================================================================
