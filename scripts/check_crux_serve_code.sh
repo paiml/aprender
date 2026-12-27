@@ -161,6 +161,17 @@ row "S25 /v1/completions --no-completions-seed at temp 0 answers" "$ROUTES_PY" "
 if [ "$(field "$TMP/out.json" 'd["reported"].get("seed_control")')" = "seed not sent, greedy" ]; then ok "S25b receipt records seed not sent, greedy"
 else bad "S25b receipt records seed not sent, greedy"; fi
 row "S26 MUST-RED /v1/completions --no-completions-seed at temp 0.7 is REFUSED" "$ROUTES_PY" "POST /v1/completions" nonstream p1 4 - --render-url "$URL" --no-completions-seed --temperature 0.7
+s27_case() { # <routes py>: /v1/responses and /v1/messages stamp sampling_control (and other routes do not)
+  start normal ok
+  drive_case x "$1" "POST /v1/responses" nonstream p1 0 - || return 1
+  [ "$(field "$TMP/out.json" 'd["reported"].get("sampling_control")')" = "temperature and seed not sent: the route refuses them, apr uses its defaults" ] || return 1
+  drive_case x "$1" "POST /v1/messages" nonstream p1 0 - || return 1
+  [ "$(field "$TMP/out.json" 'd["reported"].get("sampling_control")')" = "temperature and seed not sent: the route refuses them, apr uses its defaults" ] || return 1
+  drive_case x "$1" "POST /v1/chat/completions" nonstream p1 0 - || return 1
+  [ "$(field "$TMP/out.json" 'd["reported"].get("sampling_control")')" = None ]
+}
+if s27_case "$ROUTES_PY"; then ok "S27 /v1/responses and /v1/messages receipts record sampling_control"
+else bad "S27 /v1/responses and /v1/messages receipts record sampling_control"; fi
 
 printf -- '--- %s: the route universe (plan / sweep / rows) ---\n' "$PROG"
 printf '%s\n' '["p1", ["serve run", "serve stream"]]' > "$TMP/list.jsonl"
@@ -668,6 +679,7 @@ mutant "M25 S26 vs unseeded /v1/completions allowed at non-zero temperature" "$R
 m_o4() { parity_check "$ROUTES_PY" "$1"; }
 mutant "M26 O4 vs Rust serve_routes missing POST /v1/messages" "$RUST_ROUTES" '    ("POST /v1/messages", "anthropic_messages"),
 ' '' m_o4
+mutant "M27 S27 vs /v1/responses and /v1/messages sampling_control not stamped" "$ROUTES_PY" '    elif spec["kind"] in ("openai_responses", "anthropic_messages"):' '    elif False:' s27_case
 mutant "M24 N1 vs the served name not passed to the sweep" "$CELLS" 'exec "$@" --model="$m"' 'exec "$@"' m_n1
 m_x1() { pty_case "$1" "$PX1"; }
 mutant "M13 X1 vs no backspace processing" "$PTY_PY" '        prev, t = t, BACKSPACE.sub("", t)' '        prev = t' m_x1

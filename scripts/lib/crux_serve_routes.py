@@ -570,9 +570,11 @@ def _apply_fault(out, rep, f, turns):
         out["turns"] = turns
 
 
-def _stamp_seed_control(a, rep):
+def _stamp_sampling_control(a, spec, rep):
     if getattr(a, "no_completions_seed", False) and a.route == "POST /v1/completions":
         rep["seed_control"] = "seed not sent, greedy"
+    elif spec["kind"] in ("openai_responses", "anthropic_messages"):
+        rep["sampling_control"] = "temperature and seed not sent: the route refuses them, apr uses its defaults"
 
 
 def drive(a):
@@ -587,7 +589,7 @@ def drive(a):
     if refused:
         out["refused"] = refused
         return _finish_drive(a.out, out, 4)
-    _stamp_seed_control(a, rep)
+    _stamp_sampling_control(a, spec, rep)
     raw = spec["kind"] in RAW_KINDS
     users = [m for m in prompt["messages"] if m.get("role") == "user"]
     history = [m for m in prompt["messages"] if m.get("role") == "system"]
