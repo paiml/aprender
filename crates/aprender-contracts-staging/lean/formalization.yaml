@@ -662,3 +662,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling
       evidence: FALSIFY-REXT-001 (contracts/rope-extrapolation-v1.yaml), verifies ScaledRoPE NTK/DynamicNTK/Linear/YaRN frequency scaling and rotation invariants
+  - module: ProvableContracts/Theorems/MatMul/TiledFlip.lean
+    model_of: entrenar::autograd::ops::matmul::transpose
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/autograd/ops/matmul.rs::transpose_shared_table_and_fault_mutants
+      evidence: FALSIFY-MTF-001..003 (contracts/matmul-tiled-flip-v1.yaml), Rust tests transpose_matches_scalar_blocks_bit_for_bit, transpose_ignores_values_past_the_matrix, transpose_shared_table_and_fault_mutants

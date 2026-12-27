@@ -1,0 +1,115 @@
+metadata:
+  kind: kernel
+  version: 1.0.0
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: >-
+    Autograd matmul tiled matrix flip (commit edbd8d2591, aprender#9879 row 13).
+    Proves flat-buffer tiled transposition over any element type (including ℝ) for all
+    sizes, positive tile sizes, and block traversal orders, plus tail-ignorance and
+    planted-fault falsifications. Relation to f32 Rust code is test_witnessed (not
+    extracted or simulated): ℝ vs f32 and code fidelity are tested, not proved.
+  references:
+  - 'crates/aprender-train/src/autograd/ops/matmul.rs (transpose, commit edbd8d2591)'
+  - 'crates/aprender-compute/src/blis/transpose.rs (trueno::blis::transpose)'
+  - 'contracts/fixtures/matmul-tiled-flip-cases.tsv (shared Lean + Rust case table)'
+equations:
+  tiled_grid_flip:
+    formula: dst[j · rows + i] = src[i · cols + j]
+    domain: 'rows, cols ∈ ℕ, B > 0, order ∈ Perm(gridTiles(rows, cols, B))'
+    codomain: 'dst ∈ α^(rows·cols) (ℝ or raw 32-bit patterns)'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.gridFlip_entry
+  tiled_edge_rem_flip:
+    formula: dst[j · rows + i] = src[i · cols + j]
+    domain: 'rows, cols ∈ ℕ, B > 0, order ∈ Perm(edgeRemTiles(rows, cols, B))'
+    codomain: 'dst ∈ α^(rows·cols)'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.edgeRemFlip_entry
+  tiled_partition_indep:
+    formula: tiledFlip(T₁, src, init)[k] = tiledFlip(T₂, src, init)[k]
+    domain: 'IsPartition(rows, cols, T₁) ∧ IsPartition(rows, cols, T₂)'
+    codomain: 'k ∈ ℕ → α'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.tiledFlip_partition_indep
+  tiled_tail_ignore:
+    formula: tiledFlipBuf(src ++ extra) = tiledFlipBuf(src)
+    domain: 'rows · cols ≤ len(src)'
+    codomain: 'List α of length rows · cols'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.tiledFlipBuf_ignores_tail
+  tiled_disjoint_dst:
+    formula: 'a ≠ b ⇒ j₁ · rows + i₁ ≠ j₂ · rows + i₂'
+    domain: 'IsPartition(rows, cols, T), (i₁, j₁) ∈ T[a], (i₂, j₂) ∈ T[b]'
+    codomain: 'Prop'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.partition_disjoint_dst
+  tiled_fault_swapped_target:
+    formula: '¬(∀ rows cols order src init i j, faultSwappedTarget[j·rows+i] = src[i·cols+j])'
+    domain: 'B > 0'
+    codomain: 'Prop'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.fault_swapped_target_falsifies
+  tiled_fault_wrong_stride:
+    formula: '¬(∀ rows cols order src init i j, faultWrongStride[j·rows+i] = src[i·cols+j])'
+    domain: 'B > 0'
+    codomain: 'Prop'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.fault_wrong_stride_falsifies
+  tiled_fault_drop_last_col:
+    formula: '¬(∀ rows cols order src init i j, dropLastCol[j·rows+i] = src[i·cols+j])'
+    domain: 'B > 0'
+    codomain: 'Prop'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.fault_drop_last_col_falsifies
+  tiled_fault_drop_last_row:
+    formula: '¬(∀ rows cols order src init i j, dropLastRow[j·rows+i] = src[i·cols+j])'
+    domain: 'B > 0'
+    codomain: 'Prop'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.fault_drop_last_row_falsifies
+  tiled_fault_drop_remainder:
+    formula: '¬(∀ rows cols order src init i j, dropRemainder[j·rows+i] = src[i·cols+j])'
+    domain: 'B > 1'
+    codomain: 'Prop'
+    lean_theorem: ProvableContracts.MatMulTiledFlip.fault_drop_remainder_falsifies
+proof_obligations:
+- id: MTF-INV-001
+  type: invariant
+  property: Tiled entry correctness, disjoint writes, and partition/order independence
+  formal: '∀ rows cols B i j, 0 < B ∧ i < rows ∧ j < cols → dst[j · rows + i] = src[i · cols + j]'
+  applies_to: all
+- id: MTF-INV-002
+  type: invariant
+  property: Source values past rows * cols are ignored
+  formal: '∀ rows cols src extra, rows · cols ≤ len(src) → tiledFlipBuf(src ++ extra) = tiledFlipBuf(src)'
+  applies_to: all
+- id: MTF-FALS-003
+  type: invariant
+  property: Planted faults falsify the universal entry statement
+  formal: '∀ B, 0 < B → ¬FlipSpec(swapped) ∧ ¬FlipSpec(wrongStride) ∧ ¬FlipSpec(dropCol) ∧ ¬FlipSpec(dropRow)'
+  applies_to: all
+falsification_tests:
+- id: FALSIFY-MTF-001
+  rule: Bit-for-bit parity between trueno tiled transpose and 32x32 scalar blocks across 106 shapes
+  prediction: Raw f32 bit patterns match across non-multiple, tall, wide, and parallel shapes
+  test: 'cargo test -p aprender-train --lib -- transpose_matches_scalar_blocks_bit_for_bit'
+  if_fails: Index, stride, remainder, or SIMD shuffle fault in tiled transpose
+- id: FALSIFY-MTF-002
+  rule: Values past rows * cols in input slice are ignored
+  prediction: Extra trailing elements past rows * cols do not alter output buffer
+  test: 'cargo test -p aprender-train --lib -- transpose_ignores_values_past_the_matrix'
+  if_fails: Transpose reads past rows * cols or rejects longer slices
+- id: FALSIFY-MTF-003
+  rule: Shared Lean+Rust TSV table passes and all planted faults fail
+  prediction: Every row in matmul-tiled-flip-cases.tsv matches and every fault mutant goes red
+  test: 'cargo test -p aprender-train --lib -- transpose_shared_table_and_fault_mutants'
+  if_fails: Regression on edge/tail shape or weakened fault detection
+kani_harnesses:
+- id: KANI-MTF-001
+  obligation: MTF-INV-001
+  property: Bounded tiled flat-index bijection and disjoint writes
+  bound: 8
+  strategy: exhaustive
+  harness: verify_matmul_tiled_flip_index
+  status: scaffold
+qa_gate:
+  id: F-MTF-001
+  name: MatMul Tiled Flip Contract
+  checks:
+  - tiled_entry_correctness
+  - tail_ignorance
+  - planted_fault_falsifications
+  pass_criteria: Lean theorems proved sorry-free (test_witnessed against f32 Rust tests; ℝ vs f32 and code link tested, not extracted)
+  falsification: Swap target indices, change stride to cols, or omit last row/column/remainder
