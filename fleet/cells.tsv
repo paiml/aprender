@@ -1,4 +1,4 @@
-# measured 2026-12-27T19:11:16Z
+# measured 2026-12-27T20:26:16Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.82.0@5073d36)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.82.0@5073d36)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.38.0@f41cead)
@@ -33,4 +33,4 @@ yoga	copia	GREEN	no-sha (installed nightly@eb45c3d, target nightly@eb45c3d)
 yoga	apex	RED	behind (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.2@f2e20b6)
 intel	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 intel	ollama	GREEN	ok (installed 0.40.26, target v0.40.26)
-mini	apr	GREEN	no-sha (installed nightly@f4e7d5f, target nightly@f4e7d5f)
+mini	apr	GREEN	no-sha (installed nightly@0fdb05e, target nightly@0fdb05e)
