@@ -196,7 +196,11 @@ src = open(sys.argv[2]).read()
 def parse_const(name):
     m = re.search(r'const\s+' + name + r'\s*:[^=]+=\s*&\[(.*?)\];', src, re.S)
     assert m, f"missing {name}"
-    return dict(re.findall(r'\("([^"]+)",\s*"([^"]+)"\)', m.group(1)))
+    body = re.sub(r'/\*.*?\*/', '', m.group(1), flags=re.S)
+    body = re.sub(r'//[^\n]*', '', body)
+    pairs = re.findall(r'\("([^"]+)",\s*"([^"]+)"\)', body)
+    assert len(pairs) == len(dict(pairs)), f"duplicate key in {name}"
+    return dict(pairs)
 assert parse_const("GENERATION") == {r: g["kind"] for r, g in R.GENERATION.items()}
 assert parse_const("ORACLE_ROUTE_BY_KIND") == dict(R.ORACLE_ROUTE_BY_KIND)
 PY
@@ -254,7 +258,7 @@ manifest_assert "R4 MUST-RED a sweep that never ran is a refused row per verb, n
   'len(gen) == 2 and all(r["refused"] == "the GPU lock was not had" and r["rc"] is None for r in gen)'
 # #4341: a sweep its timeout kills keeps every cell it finished; only the cells never driven are
 # refused, each naming the kill. Before, plan.json was written at the end, so a killed sweep lost all.
-killed_sweep() { # <routes py>: sweep the 1 s-late server under `timeout 9` (11 cells, over 11 s), then rows; the assertion is the status
+killed_sweep() { # <routes py>: sweep the 1 s-late server under `timeout 9` (15 cells, over 15 s), then rows; the assertion is the status
   rm -rf "$TMP/killed"; mkdir -p "$TMP/killed"
   timeout 9 python3 "$1" sweep --url "$SLOW_URL" --prompt-list "$TMP/list.jsonl" --prompt-dir "$TMP" \
     --out-dir "$TMP/killed" --render-url "$SLOW_URL" --timeout 20 > /dev/null 2>&1
@@ -660,7 +664,7 @@ mutant "M15 O3 vs an unmapped kind silently judged as chat" "$ROUTES_PY" 'return
 m_s7c() { start normal ok; drive_case x "$1" "POST /api/generate" nonstream p2 4 -; }
 mutant "M16 S7c vs a multi-turn prompt sent last-turn-only" "$ROUTES_PY" '    if spec and spec["kind"] in SINGLE_PROMPT_KINDS and turns > 1:' '    if False:' m_s7c
 m_s26() { start normal ok --reject-completions-seed; drive_case x "$1" "POST /v1/completions" nonstream p1 4 - --render-url "$URL" --no-completions-seed --temperature 0.7; }
-mutant "M25 S26 vs unseeded /v1/completions allowed at non-zero temperature" "$ROUTES_PY" '        if a.temperature != 0:' '        if False:' m_s26
+mutant "M25 S26 vs unseeded /v1/completions allowed at non-zero temperature" "$ROUTES_PY" '    if a.temperature != 0:' '    if False:' m_s26
 m_o4() { parity_check "$ROUTES_PY" "$1"; }
 mutant "M26 O4 vs Rust serve_routes missing POST /v1/messages" "$RUST_ROUTES" '    ("POST /v1/messages", "anthropic_messages"),
 ' '' m_o4

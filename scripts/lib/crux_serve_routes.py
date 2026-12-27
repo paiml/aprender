@@ -328,22 +328,30 @@ def read_ndjson(lines, field):
     return _stream_verdict(parts, meta, 'no object with `"done": true`')
 
 
+def _responses_sse_event(ev, data, parts, meta):
+    if ev == "response.output_text.delta":
+        meta["chunks"] += 1
+        parts.append(data.get("delta") or "")
+    elif ev == "response.completed":
+        meta["terminal"] = "event: response.completed"
+        meta["finish_reason"] = (data.get("response") or {}).get("status")
+        return True
+    return False
+
+
 def read_responses_sse(lines):
     """OpenAI Responses SSE: `event: response.output_text.delta` then `event: response.completed`."""
     parts, meta, event = [], {"chunks": 0, "terminal": None, "finish_reason": None}, None
     for raw in lines:
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
-        if line.startswith("event:"):
+        if not line:
+            event = None
+        elif line.startswith("event:"):
             event = line[6:].strip()
         elif line.startswith("data:"):
             data = _json(line[5:].strip(), "a Responses SSE data line")
-            ev = event or data.get("type")
-            if ev == "response.output_text.delta":
-                meta["chunks"] += 1
-                parts.append(data.get("delta") or "")
-            elif ev == "response.completed":
-                meta["terminal"] = "event: response.completed"
-                meta["finish_reason"] = (data.get("response") or {}).get("status")
+            ev, event = event or data.get("type"), None
+            if _responses_sse_event(ev, data, parts, meta):
                 break
     return _stream_verdict(parts, meta, "no `event: response.completed`")
 
@@ -367,11 +375,14 @@ def read_anthropic_sse(lines):
     parts, meta, event = [], {"chunks": 0, "terminal": None, "finish_reason": None}, None
     for raw in lines:
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
-        if line.startswith("event:"):
+        if not line:
+            event = None
+        elif line.startswith("event:"):
             event = line[6:].strip()
         elif line.startswith("data:"):
             data = _json(line[5:].strip(), "an Anthropic SSE data line")
-            if _anthropic_sse_event(event or data.get("type"), data, parts, meta):
+            ev, event = event or data.get("type"), None
+            if _anthropic_sse_event(ev, data, parts, meta):
                 break
     return _stream_verdict(parts, meta, "no `event: message_stop`")
 
@@ -499,21 +510,24 @@ def render(render_url, messages, thinking, timeout):
     return doc["prompt"]
 
 
-def _completions_seed_refusal(a, rep):
-    if getattr(a, "no_completions_seed", False) and a.route == "POST /v1/completions":
-        if a.temperature != 0:
-            return ("route POST /v1/completions cannot omit seed at temperature=%s "
-                    "(only greedy temperature=0 is allowed without seed)" % a.temperature)
-        rep["seed_control"] = "seed not sent, greedy"
+def _completions_seed_refusal(a):
+    if not (getattr(a, "no_completions_seed", False) and a.route == "POST /v1/completions"):
+        return None
+    if a.temperature != 0:
+        return ("route POST /v1/completions cannot omit seed at temperature=%s "
+                "(only greedy temperature=0 is allowed without seed)" % a.temperature)
+    extra = json.loads(getattr(a, "extra", "") or "{}")
+    if "seed" in extra:
+        return "route POST /v1/completions cannot pass seed via --extra when --no-completions-seed is set"
     return None
 
 
-def _drive_refusal(a, spec, prompt, rep):
+def _drive_refusal(a, spec, prompt):
     if spec is None:
         return "route %s is not classified as a generation route" % a.route
     if a.mode not in spec["modes"]:
         return "route %s does not support mode %s (its wire: %s)" % (a.route, a.mode, "/".join(spec["modes"]))
-    why = history_refusal(a.route, prompt) or _completions_seed_refusal(a, rep)
+    why = history_refusal(a.route, prompt) or _completions_seed_refusal(a)
     if why:
         return why
     raw = spec["kind"] in RAW_KINDS
@@ -523,8 +537,7 @@ def _drive_refusal(a, spec, prompt, rep):
     return None
 
 
-def _run_turns(a, spec, raw, users, history, rep, out):
-    turns = []
+def _run_turns(a, spec, raw, users, history, rep, out, turns):
     for u in users:
         history.append(u)
         rendered = None
@@ -533,13 +546,13 @@ def _run_turns(a, spec, raw, users, history, rep, out):
                 rendered = render(a.render_url, history, a.thinking, a.timeout)
             except Fault as exc:
                 out["refused"] = "the reference renderer failed: %s" % exc
-                return 4, turns
+                return 4
             rep["rendered_prompts"].append(hashlib.sha256(rendered.encode()).hexdigest())
         text, meta = one_request(a.url, a.route, spec["kind"], a.mode, history, rendered, a)
         rep.update(meta)
         turns.append(text)
         history.append({"role": "assistant", "content": text})
-    return 0, turns
+    return 0
 
 
 def _finish_drive(path, out, rc):
@@ -557,6 +570,11 @@ def _apply_fault(out, rep, f, turns):
         out["turns"] = turns
 
 
+def _stamp_seed_control(a, rep):
+    if getattr(a, "no_completions_seed", False) and a.route == "POST /v1/completions":
+        rep["seed_control"] = "seed not sent, greedy"
+
+
 def drive(a):
     prompt = json.load(open(a.prompt_file))
     spec = GENERATION.get(a.route)
@@ -565,16 +583,17 @@ def drive(a):
            "thinking_control": "none: apr serve reads no per-request thinking toggle on any router",
            "http": None, "chunks": None, "terminal": None, "finish_reason": None, "rendered_prompts": []}
     out = {"text": None, "protocol_fault": None, "refused": None, "reported": rep}
-    refused = _drive_refusal(a, spec, prompt, rep)
+    refused = _drive_refusal(a, spec, prompt)
     if refused:
         out["refused"] = refused
         return _finish_drive(a.out, out, 4)
+    _stamp_seed_control(a, rep)
     raw = spec["kind"] in RAW_KINDS
     users = [m for m in prompt["messages"] if m.get("role") == "user"]
     history = [m for m in prompt["messages"] if m.get("role") == "system"]
     turns = []
     try:
-        rc, turns = _run_turns(a, spec, raw, users, history, rep, out)
+        rc = _run_turns(a, spec, raw, users, history, rep, out, turns)
         if rc:
             return _finish_drive(a.out, out, rc)
     except Fault as f:
