@@ -1071,6 +1071,18 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-core/src/format/gguf/merge.rs::merge_two_part_roundtrip`.
 - Not proved: filesystem I/O, OS allocator or header-buffer heap overhead outside tensor payloads, or GGUF binary header wire parsing (checked by `merged_sharded_gguf_loads_in_realizar` in `crates/apr-cli/src/commands/pull.rs`).
 
+**`ProvableContracts.Theorems.Compute.BlisThreadCap`** (`contracts/trueno/blis-thread-cap-v1.yaml`)
+- Proved: for any `physCores >= 1`, `rayonThreads >= 1`, and GEMM dimensions `(m, n, k)`, `effectiveThreads` (combining `shouldRunSerial` for `< 8M` FLOPs or thin `< 64M` with `n < 192` and the 4-tier FLOPs cap `threadCap`) and `threadCap` both lie in `[1, physCores]`, with serial cases returning `1`; `workingSetBytes = 3 * M * K * 4 > 0` for `M, K > 0`; and Amdahl speedup `S(p, n) = 1 / ((1 - p) + p / n)` satisfies `1 <= S(p, n) <= n` with `S(1, n) = n` for `p in [0, 1]` and `n >= 1`.
+- Code: `gemm_should_run_serial` and `gemm_blis_parallel` in `crates/aprender-compute/src/blis/parallel.rs`.
+- Test: `crates/aprender-compute/src/blis/parallel.rs::falsify_threadcap_003_rows_are_shared_evenly`.
+- Not proved: runtime OS/Rayon thread discovery, empirical hardware cache contention or L2/L3 thrashing, and `usize`/`f64` overflow or rounding (`BTC-INV-003` and `BTC-BND-004` are discharged in `MatMul.RowPartition`); contract YAML drift: `btc_thread_cap_within_cores` models `parallel.rs:64-73, 124-163` (`m * n * k`, serial `<8M` or `<64M && n < 192`, `<4B => min 8`, `>=4B => min(max(cores/2, 8), cores)`) rather than the pre-existing stale `equations.thread_cap_policy` YAML tiers (`<4B => cores/2`, `_ => cores`, domain `M*N*K*2`).
+
+**`ProvableContracts.Theorems.Inference.RopeExtrapolation`** (`contracts/rope-extrapolation-v1.yaml`)
+- Proved: over exact real arithmetic, base RoPE frequencies `theta^(-2i/d)` start at `1`, stay positive, and strictly decrease in `i`; NTK-scaled base (`alpha = 1`, `d != 2`) is identity at `L_new = L_orig` and strictly grows for `d > 2` and `L_new > L_orig`; linear interpolation preserves frequency ratios and strictly lowers frequencies for `scale > 1`; the YaRN wavelength ramp lies in `[0, 1]`, is monotone non-decreasing, clamps to `0` (full extrapolation `freq`) for `wavelen <= highWavelen` and `1` (full interpolation `freq / scale`) for `wavelen >= lowWavelen`, and preserves positivity of mixed frequencies; and 2D rotary blocks with `mscale` satisfy `R^T R = I`, `det R = 1`, squared-norm scaling by `mscale^2`, and exact norm preservation plus `pos = 0` identity when `mscale = 1` (None/Linear/Ntk/DynamicNtk).
+- Code: `ScaledRoPE::compute_frequencies` and `ScaledRoPE::forward` in `crates/aprender-serve/src/layers/scaled_rope.rs`.
+- Test: `crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling`.
+- Not proved: IEEE-754 `f32` rounding in `powf`/`sin`/`cos`/`ln`/`sqrt`, `dim = 2` edge case in NTK/DynamicNTK, general `alpha != 1` NTK variants, YaRN `mscale > 1` attention-temperature rescaling (which intentionally scales norms by `mscale^2`), and `ScaledRoPE::new` runtime shape/even-dim checks; contract YAML drift: `yarnRamp`/`yarnMixedFreq` follow `scaled_rope.rs:189-222` wavelength ramp polarity (`ramp = 0` extrap `freq`, `ramp = 1` interp `freq / scale`) rather than `contracts/rope-extrapolation-v1.yaml:57-67` `equations.yarn_mixed_frequency` rotation-count `s_i = 1 - ramp` polarity (`s_i = 0` interp, `s_i = 1` extrap).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
