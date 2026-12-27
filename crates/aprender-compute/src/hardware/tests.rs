@@ -136,10 +136,16 @@ fn test_best_backend() {
     ));
 }
 
+fn unique_hw_temp_file(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("trueno_test_{tag}_{}_{}.toml", std::process::id(), seq))
+}
+
 #[test]
 fn test_load_or_detect_creates_new() {
-    use std::path::PathBuf;
-    let tmp_path = PathBuf::from("/tmp/trueno_test_nonexistent_12345.toml");
+    let tmp_path = unique_hw_temp_file("hw_nonexistent");
     // Ensure it doesn't exist
     let _ = std::fs::remove_file(&tmp_path);
 
@@ -152,8 +158,7 @@ fn test_load_or_detect_creates_new() {
 
 #[test]
 fn test_save_and_load() {
-    use std::path::PathBuf;
-    let tmp_path = PathBuf::from("/tmp/trueno_test_save_load.toml");
+    let tmp_path = unique_hw_temp_file("hw_save_load");
 
     let original = HardwareCapability::detect();
     original.save(&tmp_path).expect("Failed to save");
@@ -213,7 +218,7 @@ fn test_expected_throughput_with_fake_gpu() {
 
 #[test]
 fn test_load_invalid_toml() {
-    let tmp_path = std::env::temp_dir().join("trueno_test_invalid.toml");
+    let tmp_path = unique_hw_temp_file("hw_invalid");
 
     // Write invalid TOML
     std::fs::write(&tmp_path, "this is not valid toml [[[").expect("Failed to write");
