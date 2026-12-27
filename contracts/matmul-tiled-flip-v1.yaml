@@ -70,16 +70,25 @@ proof_obligations:
   property: Tiled entry correctness, disjoint writes, and partition/order independence
   formal: '∀ rows cols B i j, 0 < B ∧ i < rows ∧ j < cols → dst[j · rows + i] = src[i · cols + j]'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.MatMulTiledFlip.gridFlip_entry
+    status: proved
 - id: MTF-INV-002
   type: invariant
   property: Source values past rows * cols are ignored
   formal: '∀ rows cols src extra, rows · cols ≤ len(src) → tiledFlipBuf(src ++ extra) = tiledFlipBuf(src)'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.MatMulTiledFlip.tiledFlipBuf_ignores_tail
+    status: proved
 - id: MTF-FALS-003
   type: invariant
   property: Planted faults falsify the universal entry statement
   formal: '∀ B, 0 < B → ¬FlipSpec(swapped) ∧ ¬FlipSpec(wrongStride) ∧ ¬FlipSpec(dropCol) ∧ ¬FlipSpec(dropRow)'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.MatMulTiledFlip.fault_swapped_target_falsifies
+    status: proved
 falsification_tests:
 - id: FALSIFY-MTF-001
   rule: Bit-for-bit parity between trueno tiled transpose and 32x32 scalar blocks across 106 shapes
