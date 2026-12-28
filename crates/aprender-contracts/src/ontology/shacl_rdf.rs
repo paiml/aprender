@@ -14,9 +14,10 @@ use crate::ontology::shacl_scope::{
     bare, path, refuse_unknown, targeted, targets_of, ANY, NODE, PROPERTY,
 };
 use crate::ontology::shacl_terms::{malformed, name, unsupported, Terms};
-use crate::ontology::shacl_values::VALUE_COMPONENTS;
+use crate::ontology::shacl_values::{CHECKED, VALUE_COMPONENTS};
 use crate::ontology::shapes::{NodeShape, PropertyShape, Qualified, ShapeError, XSD_NS};
 use crate::ontology::shapes_logic::Logic;
+use crate::ontology::turtle_strict::long_fraction;
 
 /// How deep shapes may refer to shapes, and how many a file may unfold to.
 const MAX_DEPTH: usize = 64;
@@ -24,8 +25,9 @@ const MAX_SHAPES: usize = 100_000;
 
 /// The first literal of `graph` that no verdict is given about: white space round a value that is no string,
 /// which Apache Jena reads and this engine does not, and an `xsd:float` or `xsd:double` that is `NaN` or a
-/// negative zero, which Jena orders as Java does and SPARQL does not; and an `xsd:date` or `xsd:dateTime` whose
-/// year has more than 9 digits, which Jena reads and this engine does not.
+/// negative zero, which Jena orders as Java does and SPARQL does not; an `xsd:date` or `xsd:dateTime` whose
+/// year has more than 9 digits, which Jena reads and this engine does not; an `xsd:dateTime` whose second has more
+/// than 9 digits, which Jena can fail to load; and every XSD datatype that is not in [`CHECKED`].
 #[must_use]
 pub fn unjudged_literal(graph: &Graph) -> Option<String> {
     let unjudged = |(value, datatype): (&str, &str)| {
@@ -40,11 +42,18 @@ pub fn unjudged_literal(graph: &Graph) -> Option<String> {
         let year = value.strip_prefix('-').unwrap_or(value).split('-').next();
         let far = matches!(local, "date" | "dateTime")
             && year.is_some_and(|y| y.len() > 9 && y.bytes().all(|b| b.is_ascii_digit()));
+        let fine = local == "dateTime"
+            && value.split_once('.').is_some_and(|(_, f)| {
+                long_fraction(f.split(|c: char| !c.is_ascii_digit()).next().unwrap_or(""))
+            });
         // a negative number too small for a float is -0.0 beside one, which Java orders below 0
         let under = value.starts_with('-')
             && value.bytes().any(|b| matches!(b, b'1'..=b'9'))
             && value.parse::<f32>().is_ok_and(|x| x == 0.0);
-        far || under
+        !CHECKED.contains(&local)
+            || far
+            || fine
+            || under
             || value.trim() != value
             || number.is_some_and(|x| x.is_nan() || (x == 0.0 && x.is_sign_negative()))
     };
@@ -88,6 +97,7 @@ struct Reader<'g> {
 impl Reader<'_> {
     /// The logical components and the message, which node and property shapes share.
     fn logic(&mut self, node: &Term) -> Result<Logic, ShapeError> {
+        self.terms.order(node)?;
         let mut logic = Logic {
             message: self.terms.text(node, "message")?,
             strict: true,
@@ -111,6 +121,9 @@ impl Reader<'_> {
             logic.not.push(self.shape(m)?);
         }
         for m in self.terms.all(node, "node") {
+            if !self.terms.all(m, "path").is_empty() {
+                return Err(malformed(&name(node), "sh:node of a property shape".into()));
+            }
             logic.node.push(self.shape(m)?);
         }
         Ok(logic)
@@ -158,10 +171,7 @@ impl Reader<'_> {
             return Ok(out);
         }
         terms.only(node, &[ANY, NODE], "node shape")?;
-        // every node conforms to a deactivated shape (SHACL §2.1.5)
-        if terms.flag(node, "deactivated")? {
-            return Ok(out);
-        }
+        let unset = out.clone();
         out.closed = terms.flag(node, "closed")?;
         if let Some(head) = terms.one(node, "ignoredProperties")? {
             for member in terms.list(node, head)? {
@@ -177,21 +187,22 @@ impl Reader<'_> {
         }
         out.logic = self.logic(node)?;
         out.logic.severity = Some(terms.severity(node)?);
-        Ok(out)
+        // every node conforms to a deactivated shape (SHACL §2.1.5), which has to be well formed all the same
+        let off = terms.flag(node, "deactivated")?;
+        Ok(if off { unset } else { out })
     }
 
     fn property(&mut self, node: &Term) -> Result<PropertyShape, ShapeError> {
         let terms = self.terms;
         terms.only(node, &[ANY, PROPERTY, VALUE_COMPONENTS], "property shape")?;
         let mut p = bare(path(terms, node)?);
-        if terms.flag(node, "deactivated")? {
-            return Ok(p);
-        }
+        let unset = p.clone();
         p.qualified = self.qualified(node)?;
         p.severity = terms.severity(node)?;
         p.logic = self.logic(node)?;
         terms.values(node, &mut p)?;
-        Ok(p)
+        let off = terms.flag(node, "deactivated")?;
+        Ok(if off { unset } else { p })
     }
 
     fn qualified(&mut self, node: &Term) -> Result<Option<Qualified>, ShapeError> {

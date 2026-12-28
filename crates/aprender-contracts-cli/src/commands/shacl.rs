@@ -15,7 +15,7 @@ use provable_contracts::ontology::shapes::{validate, Report};
 use provable_contracts::ontology::shapes_strict::unjudged_pair;
 use provable_contracts::ontology::turtle_parse;
 
-use super::rdf_nq::file_iri;
+use super::rdf_nq::{file_iri, place};
 
 /// Why there is no verdict: the exit code and what to say.
 type Refused = (i32, String);
@@ -40,7 +40,7 @@ fn judge(shapes: &[PathBuf], data: &[PathBuf]) -> Result<Report, Refused> {
     let data_graph = load(data, &mut blanks)?;
     if let Some(literal) = unjudged_literal(&data_graph) {
         let why =
-            "white space round a value that is no string, NaN, a negative zero, or a long year";
+            "white space round a value that is no string, NaN, a negative zero, a long year, over 9 digits of a second, or a datatype that is not read";
         return Err((
             2,
             format!("the data literal {literal} is not judged: {why}"),
@@ -80,15 +80,16 @@ fn read(path: &Path, blanks: &mut BlankAllocator) -> Result<Graph, String> {
     let named = |e: std::io::Error| format!("{file}: {e}");
     // N-Triples has no base, so a relative IRI in it is an error; Turtle resolves against the file as given
     // (a link is not followed), the same IRI `pv rdf nq` names the graph by
-    let base = match path.extension().and_then(std::ffi::OsStr::to_str) {
-        Some("nt") => None,
-        Some("ttl") => Some(
-            file_iri(&std::path::absolute(path).map_err(named)?)
-                .ok_or_else(|| format!("{file}: the path is not UTF-8"))?,
-        ),
-        _ => return Err(format!("{file}: neither a .ttl nor a .nt file")),
-    };
-    let text = std::fs::read_to_string(path).map_err(named)?;
+    let place = place(path).map_err(named)?;
+    let base =
+        match path.extension().and_then(std::ffi::OsStr::to_str) {
+            Some("nt") => None,
+            Some("ttl") => Some(file_iri(&place).ok_or_else(|| {
+                format!("{file}: the path is not UTF-8, or has a control character")
+            })?),
+            _ => return Err(format!("{file}: neither a .ttl nor a .nt file")),
+        };
+    let text = std::fs::read_to_string(&place).map_err(named)?;
     turtle_parse::parse(&text, &file, base.as_deref(), blanks).map_err(|e| e.to_string())
 }
 

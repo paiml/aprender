@@ -12,6 +12,9 @@ struct Rewriter<'a> {
     chars: Peekable<Chars<'a>>,
     out: String,
     class: bool,
+    /// Where in `out` the class starts, and whether its last character is a `-` after another: an open range.
+    start: usize,
+    dash: bool,
     depth: usize,
     dot_all: bool,
 }
@@ -26,6 +29,8 @@ pub fn rewrite(pattern: &str, dot_all: bool) -> Result<String, String> {
         chars: pattern.chars().peekable(),
         out: String::with_capacity(pattern.len()),
         class: false,
+        start: 0,
+        dash: false,
         depth: 0,
         dot_all,
     };
@@ -41,7 +46,11 @@ pub fn rewrite(pattern: &str, dot_all: bool) -> Result<String, String> {
 
 impl Rewriter<'_> {
     fn escape(&mut self) -> Result<(), String> {
+        let dash = std::mem::take(&mut self.dash);
         match self.chars.next() {
+            Some(e) if dash && "dDwW".contains(e) => {
+                return Err(format!("\\{e} as the end of a range"));
+            }
             Some('d') => self.out.push_str("[0-9]"),
             Some('D') => self.out.push_str("[^0-9]"),
             Some('w') => self.out.push_str("[0-9A-Za-z_]"),
@@ -64,6 +73,7 @@ impl Rewriter<'_> {
             ']' => self.class = false,
             _ => {}
         }
+        self.dash = c == '-' && self.out.len() > self.start;
         self.out.push(c);
         Ok(())
     }
@@ -93,6 +103,7 @@ impl Rewriter<'_> {
         self.class = true;
         self.out.push('[');
         self.out.extend(self.chars.next_if_eq(&'^'));
+        self.start = self.out.len();
         if self.chars.peek() == Some(&']') {
             return Err("`]` at the start of a class".into());
         }
@@ -194,6 +205,7 @@ mod tests {
             (r"^x{2,3}\++$", "xx++"),
             (r"^x{2}y{1,}[{ ]\{ 2 }$", "xxy{{ 2 }"),
             (r"^[a-z&~]\t$", "&\t"),
+            (r"^[-\d][^-\d][\d-z][a\-\d]$", "-x-5"),
             (r"^\???(a$)|b$", "a"),
         ] {
             assert!(matches(pattern, value), "{pattern}");
@@ -203,6 +215,10 @@ mod tests {
     #[test]
     fn what_is_not_read_alike_is_refused() {
         for pattern in [
+            r"[0-\d]",
+            r"[ -\D]",
+            r"[\[-\w]",
+            r"[^\\-\W]",
             r"\s",
             r"\S",
             r"\b",

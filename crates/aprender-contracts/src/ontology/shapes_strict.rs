@@ -166,7 +166,8 @@ pub(crate) fn compare_as(strict: bool, a: &Term, b: &Term) -> Option<Ordering> {
 /// The first value that leaves `sh:lessThan` or `sh:lessThanOrEquals` of `shapes` without a verdict on `data`.
 /// A pair this engine does not order is a result, which `sh:not` turns into a pass, and Jena orders some of them.
 /// Refused is a value of the compared predicates of a type outside numbers, string, boolean, date and dateTime, and
-/// dates and dateTimes of which some name a time zone and others none, or that are no real day or time. Refused is
+/// dates and dateTimes of which some name a time zone and others none, or that are no real day or time, and dates of
+/// two time zones, which Jena takes as equal where the days overlap. Refused is
 /// an IRI or a blank node too: Jena takes one beside itself as equal. A path that is no IRI compares every value.
 #[must_use]
 pub fn unjudged_pair(shapes: &Graph, data: &Graph) -> Option<String> {
@@ -186,6 +187,7 @@ pub fn unjudged_pair(shapes: &Graph, data: &Graph) -> Option<String> {
         }
     }
     let mut zoned = BTreeSet::new();
+    let mut date_zones = BTreeSet::new();
     let values = data
         .iter()
         .filter(|t| every || compared.contains(t.predicate.as_str()));
@@ -196,9 +198,14 @@ pub fn unjudged_pair(shapes: &Graph, data: &Graph) -> Option<String> {
                 return true;
             };
             if matches!(datatype.strip_prefix(XSD_NS), Some("date" | "dateTime")) {
-                zoned.insert(zone(value).is_some_and(|(_, offset)| offset.is_some()));
+                let offset = zone(value).and_then(|(_, offset)| offset);
+                zoned.insert(offset.is_some());
+                if datatype.ends_with("#date") {
+                    date_zones.insert(offset);
+                }
             }
             zoned.len() > 1
+                || date_zones.len() > 1
                 || !well_formed_as(true, value, datatype)
                 || compare_terms(o, o).is_none()
         })
@@ -345,6 +352,14 @@ mod tests {
             ("ex:i ex:q \"2026-01-01T99:00:00\"^^xsd:dateTime .", true),
             (
                 "ex:i ex:p \"2026-01-01Z\"^^xsd:date ; ex:q \"2026-01-02+01:00\"^^xsd:date .",
+                true,
+            ),
+            (
+                "ex:i ex:p \"2026-01-01+01:00\"^^xsd:date ; ex:q \"2026-01-02+01:00\"^^xsd:date .",
+                false,
+            ),
+            (
+                "ex:i ex:p \"2026-01-01T00:00:00Z\"^^xsd:dateTime ; ex:q \"2026-01-01T00:00:00+01:00\"^^xsd:dateTime .",
                 false,
             ),
             ("ex:i ex:other \"09:00:00\"^^xsd:time .", false),

@@ -32,7 +32,7 @@ pub const VALUE_COMPONENTS: &[&str] = &[
 ];
 
 /// The XSD datatypes whose lexical forms are checked. `sh:datatype` naming another would accept any text.
-const CHECKED: &[&str] = &[
+pub(crate) const CHECKED: &[&str] = &[
     "string",
     "boolean",
     "decimal",

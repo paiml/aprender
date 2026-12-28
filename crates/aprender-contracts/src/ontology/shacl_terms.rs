@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::ontology::rdf::{Graph, Term, XSD_BOOLEAN, XSD_INTEGER, XSD_STRING};
-use crate::ontology::shapes::{Severity, ShapeError, RDF_NS};
+use crate::ontology::shapes::{well_formed, Severity, ShapeError, RDF_NS, XSD_NS};
 
 /// The SHACL namespace.
 pub const SH_NS: &str = "http://www.w3.org/ns/shacl#";
@@ -135,6 +135,24 @@ impl<'g> Terms<'g> {
             .and_then(|n| usize::try_from(n).ok())
             .map(Some)
             .ok_or_else(|| malformed(&name(node), format!("sh:{local} {v} is not a count")))
+    }
+
+    /// `sh:order` decides nothing, but Jena refuses one that is no `xsd:decimal`.
+    ///
+    /// # Errors
+    /// A second value, or one that is no number.
+    pub fn order(&self, node: &Term) -> Result<(), ShapeError> {
+        let number = |(value, datatype): (&str, &str)| {
+            let local = datatype.strip_prefix(XSD_NS);
+            matches!(local, Some("integer" | "decimal")) && well_formed(value, datatype)
+        };
+        match self.one(node, "order")? {
+            Some(v) if !v.as_literal().is_some_and(number) => Err(malformed(
+                &name(node),
+                format!("sh:order {v} is not a number"),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The members of the RDF list at `head`.

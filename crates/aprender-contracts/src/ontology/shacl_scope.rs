@@ -89,6 +89,16 @@ pub fn targets_of(terms: Terms<'_>, root: &Term) -> Result<(Vec<String>, Vec<Str
         classes.push(Terms::iri_of(root, "targetClass", c)?);
     }
     if implicit_class(terms.graph, root) {
+        let types = terms.graph.objects_of(root, RDF_TYPE);
+        let shape = [sh("NodeShape"), sh("PropertyShape")];
+        if !types
+            .iter()
+            .any(|t| t.as_iri().is_some_and(|i| shape.iter().any(|s| s == i)))
+        {
+            // Apache Jena sees no target here, the specification does
+            let what = "a class that is a shape by a subclass of sh:NodeShape";
+            return Err(unsupported(&name(root), what.into()));
+        }
         classes.push(Terms::iri_of(root, "targetClass", root)?);
     }
     let mut subjects = Vec::new();
