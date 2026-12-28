@@ -31,6 +31,7 @@ pub mod receipts;
 pub(crate) mod run_memo;
 pub mod shapes;
 pub mod shapes_logic;
+pub mod shapes_strict;
 pub mod sigma;
 pub mod sparql;
 pub mod turtle;
