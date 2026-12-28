@@ -146,3 +146,7 @@ fn run(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "turtle_parse_tests.rs"]
+mod tests;
