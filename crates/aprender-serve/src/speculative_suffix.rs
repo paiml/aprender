@@ -32,6 +32,13 @@ use crate::speculative::{SpeculativeError, SpeculativeModel, SpeculativeResult, 
 /// Odd 64-bit multiplier for bidirectional polynomial rolling hashes.
 const ROLLING_HASH_BASE: u64 = 0x9E37_79B9_7F4A_7C15;
 
+/// Default per-bucket cap on retained/scanned continuation positions to bound
+/// pathological repeated-token workloads.
+const DEFAULT_MAX_BUCKET_POSITIONS: usize = 256;
+
+/// Upper bound on eager output buffer preallocation in [`SuffixSpeculativeDecoder::generate`].
+const MAX_PREALLOC_TOKENS: usize = 4096;
+
 /// Configuration for the model-free [`SuffixDrafter`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SuffixDrafterConfig {
@@ -241,7 +248,8 @@ impl SuffixDrafter {
         };
 
         let budget = self.compute_draft_budget(match_len);
-        let mut draft = Vec::with_capacity(budget);
+        let prealloc = budget.min(self.history.len().saturating_sub(match_len));
+        let mut draft = Vec::with_capacity(prealloc);
 
         for step in 0..budget {
             let Some((best_tok, count_top, count_total)) =
@@ -323,7 +331,12 @@ impl SuffixDrafter {
 
             if len >= self.config.min_match_len {
                 let key = SuffixKey { len, hash };
-                self.index.entry(key).or_default().push_back(cont_pos);
+                let cap = self.max_bucket_positions();
+                let bucket = self.index.entry(key).or_default();
+                bucket.push_back(cont_pos);
+                if bucket.len() > cap {
+                    bucket.pop_front();
+                }
             }
         }
     }
@@ -350,6 +363,11 @@ impl SuffixDrafter {
         None
     }
 
+    /// Maximum number of recent positions retained/scanned per suffix bucket.
+    fn max_bucket_positions(&self) -> usize {
+        DEFAULT_MAX_BUCKET_POSITIONS.max(self.config.min_frequency)
+    }
+
     /// Collect all logical continuation positions in the hash bucket that exactly match `suffix`.
     fn collect_exact_matches(&self, suffix: &[u32], hash: u64) -> Vec<u64> {
         let key = SuffixKey {
@@ -359,8 +377,14 @@ impl SuffixDrafter {
         let Some(positions) = self.index.get(&key) else {
             return Vec::new();
         };
+        if positions.len() < self.config.min_frequency {
+            return Vec::new();
+        }
+        let limit = self.max_bucket_positions();
         positions
             .iter()
+            .rev()
+            .take(limit)
             .copied()
             .filter(|&cont_pos| self.matches_suffix(cont_pos, suffix))
             .collect()
@@ -436,9 +460,11 @@ impl SuffixDrafter {
 
     /// Compute `min(max_spec_tokens, ceil(match_len * spec_factor))`, always >= 1.
     fn compute_draft_budget(&self, match_len: usize) -> usize {
-        let scaled = ((match_len as f32) * self.config.spec_factor).ceil();
-        let capped = scaled.clamp(1.0, self.config.max_spec_tokens as f32);
-        capped as usize
+        let scaled = ((match_len as f64) * f64::from(self.config.spec_factor)).ceil();
+        if !scaled.is_finite() || scaled >= (self.config.max_spec_tokens as f64) {
+            return self.config.max_spec_tokens;
+        }
+        (scaled as usize).clamp(1, self.config.max_spec_tokens)
     }
 }
 
@@ -562,7 +588,7 @@ impl<T: SpeculativeModel> SuffixSpeculativeDecoder<T> {
 
         let eos = self.target.eos_token();
         let mut context = prompt.to_vec();
-        let mut generated = Vec::with_capacity(max_tokens);
+        let mut generated = Vec::with_capacity(max_tokens.min(MAX_PREALLOC_TOKENS));
 
         while generated.len() < max_tokens {
             let remaining = max_tokens - generated.len();
@@ -1250,6 +1276,61 @@ mod tests {
         decoder.reset_stats();
         assert_eq!(decoder.drafter().history_len(), hist_before);
         assert_eq!(decoder.stats().iterations, 0);
+    }
+
+    #[test]
+    fn test_suffix_drafter_huge_spec_budget_no_oom_or_roundup() {
+        // Case 1: max_spec_tokens = usize::MAX, spec_factor = f32::MAX must not panic or OOM.
+        let cfg_max = SuffixDrafterConfig {
+            max_spec_tokens: usize::MAX,
+            spec_factor: f32::MAX,
+            ..Default::default()
+        };
+        let mut drafter_max = SuffixDrafter::new(cfg_max).expect("valid config");
+        drafter_max.ingest(&[1, 2, 3, 4, 5, 6]);
+        assert_eq!(drafter_max.compute_draft_budget(2), usize::MAX);
+        assert_eq!(drafter_max.draft(&[1, 2]), vec![3, 4, 5, 6]);
+
+        // Case 2: 16_777_219 is not exactly representable in f32 (rounds up to 16_777_220).
+        // f64 budget calculation must never exceed max_spec_tokens.
+        let cfg_odd = SuffixDrafterConfig {
+            max_spec_tokens: 16_777_219,
+            spec_factor: f32::MAX,
+            ..Default::default()
+        };
+        let drafter_odd = SuffixDrafter::new(cfg_odd).expect("valid config");
+        assert_eq!(drafter_odd.compute_draft_budget(4), 16_777_219);
+    }
+
+    #[test]
+    fn test_suffix_speculative_decoder_huge_max_tokens_with_eos() {
+        let prompt = vec![1, 2, 3, 4, 1, 2];
+        let script = vec![3, 4, 5, 0];
+
+        let target = PatternTargetModel::new(64, 0, prompt.len(), script.clone());
+        let mut decoder =
+            SuffixSpeculativeDecoder::new(target, SuffixDrafterConfig::default()).expect("decoder");
+
+        // Huge max_tokens must not panic on Vec::with_capacity and must stop cleanly at EOS.
+        let out = decoder.generate(&prompt, usize::MAX).expect("generate");
+        assert_eq!(out, script);
+    }
+
+    #[test]
+    fn test_suffix_drafter_repeated_token_bounded_bucket_scan() {
+        let mut drafter = SuffixDrafter::with_defaults();
+        let repeated = vec![42u32; 65_536];
+        drafter.ingest(&repeated);
+
+        assert_eq!(drafter.history_len(), 65_536);
+        let query = vec![42u32; 32];
+        let drafted = drafter.draft(&query);
+        assert_eq!(drafted, vec![42u32; 16]);
+
+        // Every bucket must remain bounded by DEFAULT_MAX_BUCKET_POSITIONS.
+        for positions in drafter.index.values() {
+            assert!(positions.len() <= DEFAULT_MAX_BUCKET_POSITIONS);
+        }
     }
 
     // === Property Tests ===
