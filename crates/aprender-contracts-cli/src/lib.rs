@@ -191,6 +191,9 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             receipt,
         } => commands::hw_matrix::run(&receipt, expected_sha.as_deref()),
         Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
+        Commands::Rdf {
+            command: cli::RdfCommand::Nq { files },
+        } => commands::rdf_nq::run(&files),
         Commands::Coverage {
             contract_dir,
             binding,
