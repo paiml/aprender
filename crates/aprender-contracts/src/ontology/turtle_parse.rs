@@ -7,8 +7,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::ontology::iri_resolve::resolve;
-use crate::ontology::rdf::{BlankAllocator, BlankScope, Graph, Term, RDF_TYPE};
+use crate::ontology::rdf::{
+    BlankAllocator, BlankScope, Graph, Term, RDF_TYPE, XSD_BOOLEAN, XSD_DOUBLE, XSD_INTEGER,
+    XSD_STRING,
+};
 use crate::ontology::turtle::{lex, Punct, Span, Token, TokenKind};
+
+const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
+const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
 /// Why a document was not accepted, and where (1-based; columns count Unicode scalar values).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,13 +241,48 @@ impl<'t> Parser<'t, '_> {
     }
 
     fn object(&mut self) -> Result<Term, Fail> {
-        match self.peek() {
+        let (value, datatype) = match self.peek() {
+            Some(TokenKind::Integer(v)) => (v.as_str(), XSD_INTEGER),
+            Some(TokenKind::Decimal(v)) => (v.as_str(), XSD_DECIMAL),
+            Some(TokenKind::Double(v)) => (v.as_str(), XSD_DOUBLE),
+            Some(TokenKind::Bool(true)) => ("true", XSD_BOOLEAN),
+            Some(TokenKind::Bool(false)) => ("false", XSD_BOOLEAN),
+            Some(TokenKind::StringLit(v)) => return self.string(v),
             Some(TokenKind::BlankNode(label)) => {
                 self.next += 1;
-                Ok(self.blanks.label(label))
+                return Ok(self.blanks.label(label));
             }
-            _ => Ok(Term::Iri(self.iri("an object")?)),
+            _ => return Ok(Term::Iri(self.iri("an object")?)),
+        };
+        self.next += 1;
+        Ok(literal(value, datatype))
+    }
+
+    /// A quoted string with its optional `^^datatype`.
+    fn string(&mut self, value: &str) -> Result<Term, Fail> {
+        self.next += 1;
+        if matches!(self.peek(), Some(TokenKind::LangTag(_))) {
+            return Err((
+                self.next,
+                "a language-tagged literal is not supported".into(),
+            ));
         }
+        if !self.eat(Punct::CaretCaret) {
+            return Ok(literal(value, XSD_STRING));
+        }
+        let at = self.next;
+        let datatype = self.iri("a datatype IRI")?;
+        if datatype.strip_prefix(RDF_NS) == Some("langString") {
+            return Err((at, "rdf:langString without a language tag".into()));
+        }
+        Ok(literal(value, &datatype))
+    }
+}
+
+fn literal(value: &str, datatype: &str) -> Term {
+    Term::Literal {
+        value: value.to_string(),
+        datatype: datatype.to_string(),
     }
 }
 
