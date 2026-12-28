@@ -38,6 +38,7 @@ pub mod proof_gate;
 pub mod proof_status;
 pub mod ptx_audit;
 pub mod query;
+pub mod rdf_nq;
 pub mod roofline;
 pub mod scaffold;
 pub mod score;
