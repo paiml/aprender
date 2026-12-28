@@ -37,13 +37,50 @@ pub(crate) fn iri(iri: &str) -> Result<(), String> {
         Ok(parts) => parts,
         Err(why) => return bad(why),
     };
-    match scheme.as_str() {
-        "http" | "https" | "ftp" if host.is_empty() => bad("no host"),
-        "http" | "https" if user.is_some() => bad("user information"),
-        "http" | "https" | "ftp" if !host_ok(host) => bad("bad host name"),
-        "file" if after.is_none_or(str::is_empty) => bad("not `file://` and a path"),
-        "urn" => urn(rest).or_else(&bad),
-        "uuid" if !uuid(rest) => bad("not a UUID"),
+    if let Err(why) = host_shape(host) {
+        return bad(why);
+    }
+    match scheme_rule(&scheme, rest, (user, host), authority, tail) {
+        Ok(()) => Ok(()),
+        Err(why) => bad(why),
+    }
+}
+
+/// What holds for a host of any scheme.
+fn host_shape(host: &str) -> Result<(), &'static str> {
+    if !octets_ok(host) {
+        return Err("not an IPv4 address");
+    }
+    if host
+        .split('.')
+        .any(|l| l.starts_with('-') || l.ends_with('-'))
+    {
+        return Err("a `-` at the end of a host label");
+    }
+    Ok(())
+}
+
+/// The rules of one `scheme`; `rest` is all after its `:`, that is `//`, `authority` and `tail`, or only `tail`.
+fn scheme_rule(
+    scheme: &str,
+    rest: &str,
+    (user, host): (Option<&str>, &str),
+    authority: &str,
+    tail: &str,
+) -> Result<(), &'static str> {
+    let slashes = rest.starts_with("//");
+    let web = matches!(scheme, "http" | "https" | "ftp");
+    match scheme {
+        _ if web && host.is_empty() => Err("no host"),
+        "http" | "https" if user.is_some() => Err("user information"),
+        _ if web && !host_ok(host) => Err("bad host name"),
+        "file" if !slashes || !tail.starts_with('/') || authority != host => {
+            Err("not `file://`, a host or nothing, and a path")
+        }
+        "mailto" if slashes => Err("an authority"),
+        "news" | "nntp" => Err("the scheme is not supported"),
+        "urn" => urn(rest),
+        "uuid" if !uuid(rest) => Err("not a UUID"),
         _ => Ok(()),
     }
 }
@@ -55,8 +92,10 @@ fn parts(authority: &str) -> Result<(Option<&str>, &str), &'static str> {
         .map_or((None, authority), |(u, h)| (Some(u), h));
     let (host, port) = match host_port.strip_prefix('[') {
         Some(literal) => match literal.split_once(']') {
-            Some((ip, port)) if ip.parse::<Ipv6Addr>().is_ok() => ("::", port),
-            _ => return Err("not an IPv6 address in `[ ]`"),
+            Some((ip, port)) if ip == ip.to_ascii_lowercase() && ip.parse::<Ipv6Addr>().is_ok() => {
+                ("::", port)
+            }
+            _ => return Err("not an IPv6 address in small letters in `[ ]`"),
         },
         None => host_port.split_at(host_port.find(':').unwrap_or(host_port.len())),
     };
@@ -82,18 +121,17 @@ fn unusable(c: char) -> bool {
         )
 }
 
-fn host_ok(host: &str) -> bool {
+/// Four numbers are an IPv4 address: none over 255, none with a zero in front.
+fn octets_ok(host: &str) -> bool {
     let labels: Vec<&str> = host.split('.').collect();
-    let numeric = labels.len() == 4
-        && labels
-            .iter()
-            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()));
-    if numeric {
-        return labels.iter().all(|l| l.parse::<u8>().is_ok());
-    }
-    labels
-        .iter()
-        .all(|l| !l.starts_with('-') && !l.ends_with('-'))
+    let numeric = labels.len() == 4 && labels.iter().all(|l| digits(l));
+    let ok = |l: &&str| l.parse::<u8>().is_ok() && (l.len() == 1 || !l.starts_with('0'));
+    !numeric || labels.iter().all(ok)
+}
+
+/// A name outside ASCII, or with `%`, would need the tables of IDNA to be judged: refused.
+fn host_ok(host: &str) -> bool {
+    host.is_ascii() && !host.contains('%')
 }
 
 /// RFC 8141: `urn:NID:NSS`, a query only as `?+` or `?=`.
@@ -154,6 +192,11 @@ pub(crate) fn literal(value: &str, datatype: &str) -> Result<(), String> {
 
 fn digits(v: &str) -> bool {
     !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// More digits of a second than Apache Jena reads for certain: it fails to load what is over 2147483647.
+pub(crate) fn long_fraction(digits: &str) -> bool {
+    digits.trim_end_matches('0').len() > 9
 }
 
 /// `None` when `name` is no integer datatype.
@@ -256,6 +299,9 @@ fn date_time(v: &str) -> Option<bool> {
         if fraction.is_empty() {
             return None;
         }
+    }
+    if long_fraction(fraction) {
+        return None;
     }
     let midnight = minute == 0 && second == 0 && fraction.bytes().all(|b| b == b'0');
     if hour == 24 && !midnight {

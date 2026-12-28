@@ -45,21 +45,11 @@ fn scheme(iri: &str) -> Option<(&str, &str)> {
 /// rooted path are removed, as §5.2.2 does.
 ///
 /// # Errors
-/// A relative reference without a base, one with a `:` in its first segment, or a base that is itself relative.
+/// A relative reference without a base, one with a `:` in its first segment, a base that is itself relative, or a
+/// dot segment in a path that does not start with `/`.
 pub fn resolve(base: Option<&str>, reference: &str) -> Result<String, String> {
     if let Some((scheme, rest)) = scheme(reference) {
-        let parts = split(rest);
-        if base.is_some() && parts.path.starts_with('/') {
-            let path = remove_dot_segments(parts.path);
-            return Ok(compose(
-                scheme,
-                parts.authority,
-                &path,
-                parts.query,
-                parts.fragment,
-            ));
-        }
-        return Ok(reference.to_string());
+        return absolute(base, reference, scheme, rest);
     }
     let base = base.ok_or_else(|| format!("relative IRI <{reference}> and no base IRI"))?;
     let (scheme, rest) =
@@ -77,13 +67,51 @@ pub fn resolve(base: Option<&str>, reference: &str) -> Result<String, String> {
     } else if r.path.starts_with('/') {
         (b.authority, remove_dot_segments(r.path), r.query)
     } else {
-        (
-            b.authority,
-            remove_dot_segments(&merge(&b, r.path)),
-            r.query,
-        )
+        let merged = merge(&b, r.path);
+        no_rootless_dots(&merged, &merged, reference)?;
+        (b.authority, remove_dot_segments(&merged), r.query)
     };
     Ok(compose(scheme, authority, &path, query, r.fragment))
+}
+
+/// A reference that has a scheme.
+fn absolute(
+    base: Option<&str>,
+    reference: &str,
+    scheme: &str,
+    rest: &str,
+) -> Result<String, String> {
+    // Jena writes this one scheme in small letters, and no other
+    if scheme != "file" && scheme.eq_ignore_ascii_case("file") {
+        return Err(format!("`file:` is not in small letters in <{reference}>"));
+    }
+    let parts = split(rest);
+    if base.is_some() && parts.path.starts_with('/') {
+        let path = remove_dot_segments(parts.path);
+        return Ok(compose(
+            scheme,
+            parts.authority,
+            &path,
+            parts.query,
+            parts.fragment,
+        ));
+    }
+    // `x:../a` stays as written, in Jena too: only what follows the first `/` counts.
+    if let Some((_, later)) = parts.path.split_once('/') {
+        no_rootless_dots(parts.path, later, reference)?;
+    }
+    Ok(reference.to_string())
+}
+
+/// An error when `path` does not start with `/` and `part` of it has a dot segment. Jena drops those by rules of its
+/// own (`x:a/..` is `x:/`, but `..` against `x:a/b` is `x:`): refused, not guessed.
+fn no_rootless_dots(path: &str, part: &str, reference: &str) -> Result<(), String> {
+    if path.starts_with('/') || !part.split('/').any(|s| matches!(s, "." | "..")) {
+        return Ok(());
+    }
+    Err(format!(
+        "dot segment in the rootless path of <{reference}> is not supported"
+    ))
 }
 
 /// RFC 3986 §5.3.

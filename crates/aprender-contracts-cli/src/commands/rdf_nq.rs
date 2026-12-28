@@ -9,9 +9,8 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use provable_contracts::ontology::iri_resolve::resolve;
 use provable_contracts::ontology::rdf::{escape_literal, BlankAllocator, Graph, Term, XSD_STRING};
 use provable_contracts::ontology::turtle_parse::parse_strict;
 
@@ -48,25 +47,46 @@ fn written(result: io::Result<()>) {
 fn load(file: &Path, blanks: &mut BlankAllocator) -> Result<(Graph, String), String> {
     let name = file.display().to_string();
     let named = |e: io::Error| format!("{name}: {e}");
-    let iri = file_iri(&std::path::absolute(file).map_err(named)?)
-        .ok_or_else(|| format!("{name}: the path is not UTF-8"))?;
-    let text = std::fs::read_to_string(file).map_err(named)?;
+    if file.extension() != Some("ttl".as_ref()) {
+        return Err(format!("{name}: not a .ttl file"));
+    }
+    let place = place(file).map_err(named)?;
+    let iri = file_iri(&place)
+        .ok_or_else(|| format!("{name}: the path is not UTF-8, or has a control character"))?;
+    let text = std::fs::read_to_string(&place).map_err(named)?;
     let graph = parse_strict(&text, &name, Some(&iri), blanks).map_err(|e| e.to_string())?;
     Ok((graph, iri))
 }
 
-/// `file://` + the path as given, without dot segments; a character that cannot stand in an IRI path is `%XX`.
+/// The path to read and to name: absolute, and `..` takes back the name before it, also where that is a link, as
+/// Apache Jena does. Otherwise one file could be read under the name of another.
+pub(crate) fn place(path: &Path) -> io::Result<PathBuf> {
+    let mut place = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == Component::ParentDir {
+            place.pop();
+        } else {
+            place.push(part);
+        }
+    }
+    Ok(place)
+}
+
+/// `file://` + a path from [`place`]; a character that Apache Jena encodes in a file name is `%XX`.
+/// `None` for a path that is not UTF-8 or has a control character.
 pub(crate) fn file_iri(path: &Path) -> Option<String> {
     let mut iri = String::from("file://");
     for c in path.to_str()?.chars() {
-        if c <= ' ' || "\u{7f}<>\"{}|^`\\%#?[]".contains(c) {
+        if c.is_control() {
+            return None;
+        }
+        if c == ' ' || "<>\"{}|^`\\%#?[]!$&'()*+,;=@".contains(c) {
             let _ = write!(iri, "%{:02X}", u32::from(c));
         } else {
             iri.push(c);
         }
     }
-    // `.` and `..` leave the path as text, as they do from any IRI.
-    resolve(Some("file:///"), &iri).ok()
+    Some(iri)
 }
 
 fn quads(graph: &Graph, iri: &str, out: &mut String) {

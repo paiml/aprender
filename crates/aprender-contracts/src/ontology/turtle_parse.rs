@@ -89,6 +89,38 @@ fn run(
         message,
     };
     let tokens = lex(text).map_err(|e| fail(e.span, e.message))?;
+    // what a broken file holds in place of a character: two names that differ would be one
+    let lost = |t: &&Token| match &t.kind {
+        TokenKind::BlankNode(name) => name.contains('\u{fffd}'),
+        TokenKind::StringLit(text) => text.contains(['\u{fffe}', '\u{ffff}']),
+        TokenKind::PrefixedName(prefix, name) => {
+            [prefix, name].iter().any(|n| n.contains('\u{fffd}'))
+        }
+        _ => false,
+    };
+    if let Some(token) = tokens.iter().find(lost) {
+        return Err(fail(
+            token.span,
+            "U+FFFD in a name, or a non-character in a string".into(),
+        ));
+    }
+    // `a.5` and `true.5` are one broken word to Jena
+    let glued = tokens.windows(2).find(|w| {
+        let len = match w[0].kind {
+            TokenKind::RdfType => 1,
+            TokenKind::Bool(true) => 4,
+            TokenKind::Bool(false) => 5,
+            _ => return false,
+        };
+        let number = matches!(w[1].kind, TokenKind::Decimal(_) | TokenKind::Double(_));
+        number && w[0].span.line == w[1].span.line && w[0].span.col + len == w[1].span.col
+    });
+    if let Some(pair) = glued {
+        return Err(fail(pair[1].span, "a number joined to a word".into()));
+    }
+    if let Some(why) = base.and_then(|b| turtle_strict::iri(b).err()) {
+        return Err(fail(Span { line: 1, col: 1 }, why));
+    }
     let mut parser = Parser {
         tokens: &tokens,
         next: 0,
@@ -234,7 +266,10 @@ impl<'t> Parser<'t, '_> {
                     .prefixes
                     .get(prefix)
                     .ok_or_else(|| (self.next, format!("undefined prefix `{prefix}:`")))?;
-                let iri = format!("{namespace}{local}");
+                let mut iri = format!("{namespace}{local}");
+                if iri.contains("/.") {
+                    iri = resolve(self.base.as_deref(), &iri).map_err(|e| (self.next, e))?;
+                }
                 self.check_iri(&iri)?;
                 self.next += 1;
                 Ok(iri)
