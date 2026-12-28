@@ -174,8 +174,15 @@ git fetch -q origin main >> "$LOG" 2>&1 || die "fetch failed"
 git merge-base --is-ancestor "$MC" origin/main || die "merge commit $MC not on origin/main"
 rehearsal || git rev-parse -q --verify "refs/tags/$T" > /dev/null || full_run_early "$MC"
 if rehearsal; then
-  [ "$(git rev-parse -q --verify "$MC^" 2>/dev/null)" = "${RELEASE_REHEARSAL_C:-}" ] \
-    || die "rehearsal: the bump commit $MC is not one commit on C ${RELEASE_REHEARSAL_C:-unset}: the night's producers measured another tree"
+  _rc=${RELEASE_REHEARSAL_C:-}
+  _cv=$([ -n "$_rc" ] && git show "$_rc:Cargo.toml" 2>/dev/null \
+    | sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' | head -1)
+  if [ -n "$_rc" ] && [ "$MC" = "$_rc" ] && [ "$_cv" = "$V" ]; then
+    say "rehearsal: main at $MC already carries version $V (bumped main)"
+  else
+    [ -n "$_rc" ] && [ "$(git rev-parse -q --verify "$MC^" 2>/dev/null)" = "$_rc" ] \
+      || die "rehearsal: the bump commit $MC is not one commit on C ${_rc:-unset}: the night's producers measured another tree"
+  fi
 fi
 if [ ! -d "$WT" ] || [ "$(git -C "$WT" rev-parse HEAD 2>/dev/null)" != "$MC" ]; then
   [ -d "$WT" ] && git worktree remove --force "$WT" >> "$LOG" 2>&1
