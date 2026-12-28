@@ -130,3 +130,156 @@ fn bad_directives() {
         (":s :p \"v\"^^zz:t .", 12, "undefined prefix"),
     ]);
 }
+
+#[test]
+fn predicate_and_object_lists() {
+    let two = [":s :p :o", ":s :q :r"];
+    for body in [
+        ":s :p :o ; :q :r .",
+        ":s :p :o ; :q :r ; .",
+        ":s :p :o ;;; :q :r ;; .",
+        ":s :q :r . :s :p :o .",
+    ] {
+        check(body, &two);
+    }
+    check(":s :p :a , :b , :a .", &[":s :p :a", ":s :p :b"]);
+    check(":s a :C .", &[":s rdf:type :C"]);
+    check(":s :p :o . :s :p :o , :o .", &[":s :p :o"]);
+}
+
+#[test]
+fn literals_keep_their_spelling_and_type() {
+    check(
+        ":s :p +5 , 007 , 1.0 , .5 , 1e0 , -1.5E+10 , true , false , 'x' , \"x\"^^xsd:string , \"5\"^^:dt .",
+        &[
+            ":s :p \"+5\"^^xsd:integer",
+            ":s :p \"-1.5E+10\"^^xsd:double",
+            ":s :p \".5\"^^xsd:decimal",
+            ":s :p \"007\"^^xsd:integer",
+            ":s :p \"1.0\"^^xsd:decimal",
+            ":s :p \"1e0\"^^xsd:double",
+            ":s :p \"5\"^^:dt",
+            ":s :p \"false\"^^xsd:boolean",
+            ":s :p \"true\"^^xsd:boolean",
+            ":s :p \"x\"^^xsd:string",
+        ],
+    );
+}
+
+#[test]
+fn the_four_string_forms_and_their_escapes() {
+    let graph = read(
+        "<u:s> <u:p> \"\"\"a\n\"b\" \"\"c\"\"\" , '''d'e''' , \"\\t\\u00e9\\U0001F600\\\\\" .",
+    );
+    let values: Vec<&str> = graph
+        .iter()
+        .filter_map(|t| t.object.as_literal().map(|(v, _)| v))
+        .collect();
+    assert_eq!(values, ["\té😀\\", "a\n\"b\" \"\"c", "d'e"]);
+}
+
+#[test]
+fn blank_node_labels_are_local_to_one_document() {
+    let mut alloc = BlankAllocator::new();
+    let text = "_:x <u:p> _:y . _:y <u:p> _:x .";
+    let one = parse(text, "one", None, &mut alloc).expect("one");
+    let two = parse(text, "two", None, &mut alloc).expect("two");
+    assert_eq!(short(&one), ["_:b0 u:p _:b1", "_:b1 u:p _:b0"]);
+    assert_eq!(short(&two), ["_:b2 u:p _:b3", "_:b3 u:p _:b2"]);
+}
+
+#[test]
+fn comments_line_ends_and_a_byte_order_mark() {
+    check(":s # c <x> \"\n :p # .\r\n :o # c\r . # end", &[":s :p :o"]);
+    assert_eq!(read("\u{feff}<u:s> <u:p> <u:o> .").len(), 1);
+    assert!(read("").is_empty());
+    assert!(read("# nothing\n").is_empty());
+    assert_eq!(error("\u{feff}x"), "1:1 unexpected bare word `x`");
+}
+
+#[test]
+fn what_is_not_a_triple_is_refused_at_its_place() {
+    refused(&[
+        (":s :p :o", 9, "expected `.`, found the end"),
+        (":s :p", 6, "expected an object, found the end"),
+        (":s", 3, "expected a predicate, found the end"),
+        (":s .", 4, "a predicate"),
+        (":s :p .", 7, "an object"),
+        (":s :p :o :x .", 10, "expected `.`"),
+        (":s :p :o . .", 12, "a subject"),
+        (":s :p , :o .", 7, "an object"),
+        (":s :p :o , .", 12, "an object"),
+        (":s ; :p :o .", 4, "a predicate"),
+        ("a :p :o .", 1, "a subject"),
+        (":s :p a .", 7, "an object"),
+        (":s true :o .", 4, "a predicate"),
+        (":s \"p\" :o .", 4, "a predicate"),
+        (":s _:p :o .", 4, "a predicate"),
+        ("\"s\" :p :o .", 1, "a subject"),
+        ("1 :p :o .", 1, "a subject"),
+        ("true :p :o .", 1, "a subject"),
+        (":s :p \"x\"@en .", 10, "language-tagged"),
+        (":s :p \"x\"^^ .", 13, "a datatype IRI"),
+        (":s :p \"x\"^^\"y\" .", 12, "a datatype IRI"),
+        (":s :p \"x\"^^_:d .", 12, "a datatype IRI"),
+        (
+            ":s :p \"x\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString> .",
+            12,
+            "without a language tag",
+        ),
+        (":s :p 5^^xsd:int .", 8, "expected `.`"),
+        (":s :p \"open .", 7, "unterminated"),
+        ("{ :s :p :o . }", 1, "unexpected character"),
+    ]);
+}
+
+#[test]
+fn the_end_of_the_document_is_placed_as_the_lexer_counts() {
+    assert_eq!(
+        error("<u:s> <u:p> <u:o>\r\n# c\r"),
+        "3:1 expected `.`, found the end of the document"
+    );
+}
+
+#[test]
+fn blank_node_property_lists_nest() {
+    check("[] :p [] .", &["_:b0 :p _:b1"]);
+    check("[ :p :o ] .", &["_:b0 :p :o"]);
+    check("[ :p :o ; ] :q :r .", &["_:b0 :p :o", "_:b0 :q :r"]);
+    check(
+        ":s :p [ :q [ :r 1 ] , [] ; a :C ] .",
+        &[
+            "_:b0 :q _:b1",
+            "_:b0 :q _:b2",
+            "_:b0 rdf:type :C",
+            "_:b1 :r \"1\"^^xsd:integer",
+            ":s :p _:b0",
+        ],
+    );
+}
+
+#[test]
+fn collections_are_first_and_rest_chains() {
+    check("() :p () .", &["rdf:nil :p rdf:nil"]);
+    check(
+        ":s :p ( :a [ :q :r ] () ) .",
+        &[
+            "_:b0 rdf:first :a",
+            "_:b0 rdf:rest _:b2",
+            "_:b1 :q :r",
+            "_:b2 rdf:first _:b1",
+            "_:b2 rdf:rest _:b3",
+            "_:b3 rdf:first rdf:nil",
+            "_:b3 rdf:rest rdf:nil",
+            ":s :p _:b0",
+        ],
+    );
+    check(
+        "( 1 ) :p :o .",
+        &[
+            "_:b0 :p :o",
+            "_:b0 rdf:first \"1\"^^xsd:integer",
+            "_:b0 rdf:rest rdf:nil",
+        ],
+    );
+}
