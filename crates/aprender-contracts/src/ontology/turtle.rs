@@ -85,6 +85,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, LexError> {
         pos: 0,
         span: Span { line: 1, col: 1 },
         prev_was_string: false,
+        no_prefix_until: 0,
     };
     let mut tokens = Vec::new();
     while let Some((c, had_ws)) = lx.skip_ws() {
@@ -101,6 +102,8 @@ struct Lexer<'a> {
     pos: usize,
     span: Span,
     prev_was_string: bool,
+    /// No prefixed name starts before this byte: the run up to here has no `:` that could end one.
+    no_prefix_until: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -415,7 +418,12 @@ impl<'a> Lexer<'a> {
 
     fn lex_word_or_pname(&mut self, span: Span) -> Result<TokenKind, LexError> {
         let s = self.rest();
-        if let Some(len) = find_pname_prefix_len(s) {
+        // one look ahead per run, not one per word of it: `a.a.a.…` is linear
+        let found = (self.pos >= self.no_prefix_until).then(|| find_pname_prefix_len(s));
+        if let Some(Err(run)) = found {
+            self.no_prefix_until = self.pos + run;
+        }
+        if let Some(Ok(len)) = found {
             let prefix = s[..len].to_string();
             self.pos += len;
             self.span.col += prefix.chars().count();
@@ -499,15 +507,17 @@ fn is_pn_local_start(c: char) -> bool {
     is_pn_chars_u(c) || c.is_ascii_digit() || matches!(c, ':' | '%' | '\\')
 }
 
-fn find_pname_prefix_len(s: &str) -> Option<usize> {
-    let first = s.chars().next()?;
-    if !is_pn_chars_base(first) {
-        return None;
+/// The length of the prefix before a `:`, or else of the run that was looked through for one.
+fn find_pname_prefix_len(s: &str) -> Result<usize, usize> {
+    if !s.chars().next().is_some_and(is_pn_chars_base) {
+        return Err(0);
     }
-    let len = s
+    let end = s
         .find(|c: char| !(is_pn_chars(c) || c == '.'))
-        .filter(|&i| s.as_bytes()[i] == b':')?;
-    (!s[..len].ends_with('.')).then_some(len)
+        .unwrap_or(s.len());
+    (s[end..].starts_with(':') && !s[..end].ends_with('.'))
+        .then_some(end)
+        .ok_or(end)
 }
 
 fn match_exponent(s: &str) -> Option<usize> {
@@ -609,6 +619,21 @@ mod tests {
                 out.push(p);
             }
         }
+    }
+
+    #[test]
+    fn a_long_run_of_words_and_dots_is_looked_through_once() {
+        // a look ahead from every word would make this take minutes; once per run takes well under a second
+        let src = "a.".repeat(200_000);
+        let start = std::time::Instant::now();
+        assert_eq!(lex(&src).expect("tokens").len(), 400_000);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "{:?}",
+            start.elapsed()
+        );
+        // and a `:` that ends a run is still found after one that has none
+        check_tags("a.a a.b:c a. b:d a.a.", "a . a P:a.b:c a . P:b:d a . a .");
     }
 
     #[test]
