@@ -78,6 +78,9 @@ impl<'t> Parser<'t, '_> {
         let Some(TokenKind::Iri(reference)) = self.peek() else {
             return self.expected(what);
         };
+        if self.texts.is_some() {
+            iri_rules::written(reference).map_err(|e| (self.next, e))?;
+        }
         let iri = resolve(self.base.as_deref(), reference).map_err(|e| (self.next, e))?;
         self.check_iri(&iri)?;
         self.next += 1;
@@ -95,6 +98,7 @@ impl<'t> Parser<'t, '_> {
                     .ok_or_else(|| (self.next, format!("undefined prefix `{prefix}:`")))?;
                 let mut iri = format!("{namespace}{local}");
                 if iri.contains("/.") {
+                    self.check_iri(&iri)?;
                     iri = resolve(self.base.as_deref(), &iri).map_err(|e| (self.next, e))?;
                 }
                 self.check_iri(&iri)?;
