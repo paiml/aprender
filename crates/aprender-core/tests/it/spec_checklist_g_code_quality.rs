@@ -215,25 +215,34 @@ fn g8_simd_operations() {
 #[test]
 fn g9_roofline_efficiency() {
     // Verify operations are compute-bound, not memory-bound
-    use std::time::Instant;
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
 
     let sizes = [32, 64, 128];
-    let mut times = Vec::new();
+    let mut times = Vec::with_capacity(sizes.len());
 
     for &size in &sizes {
         let a = Tensor::ones(&[size, size]);
         let b = Tensor::ones(&[size, size]);
 
-        let start = Instant::now();
-        let _ = a.matmul(&b);
-        times.push(start.elapsed().as_secs_f64());
+        // Warm up once per size before starting the clock so cold-start
+        // allocation/dispatch does not skew the smallest matrix size.
+        let _ = black_box(a.matmul(&b));
+
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let _ = black_box(a.matmul(&b));
+            best = best.min(start.elapsed());
+        }
+        times.push(best.as_secs_f64());
     }
 
     // Larger matrices should take longer (not constant time)
     // This indicates actual computation, not just memory copy
     assert!(
         times[2] > times[0] * 1.5,
-        "G9: Computation scales with size (not memory-bound stub)"
+        "G9: Computation scales with size (not memory-bound stub): times={times:?}"
     );
 }
 
