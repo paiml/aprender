@@ -141,3 +141,7 @@ fn date_time(v: &str) -> Option<bool> {
     }
     zone(rest)
 }
+
+#[cfg(test)]
+#[path = "turtle_strict_tests.rs"]
+mod tests;
