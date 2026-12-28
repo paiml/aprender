@@ -276,6 +276,12 @@ pub fn run_cad_bake_request(req: &CadCliRequest) -> Result<CadCliOutcome, Refusa
     if req.fps_num == 0 || req.fps_den == 0 {
         return refuse("SB-CLI", "fps numerator and denominator must be non-zero");
     }
+    if !req.import.chord_tol_mm.is_finite() || req.import.chord_tol_mm <= 0.0 {
+        return refuse("CAD-INVALID", "chord_tol_mm must be finite and > 0");
+    }
+    if !req.import.angle_tol_deg.is_finite() || req.import.angle_tol_deg <= 0.0 {
+        return refuse("CAD-INVALID", "angle_tol_deg must be finite and > 0");
+    }
     let input_sha256 = sha256_hex(&req.input_bytes);
     let params_tag = cad_params_tag(req);
     let (out1, digest1) = run_cad_once(req, &input_sha256, &params_tag)?;

@@ -4,10 +4,11 @@ use crate::cad::glb::compute_vertex_normals;
 use crate::cad::math::{mat4_decompose_trs, mat4_mul, MAT4_ID};
 use crate::cad::{CanonicalMesh, CanonicalScene, MeshInstance, PbrMaterial};
 use crate::model::{refuse, Refusal};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 
 const MAX_3MF_XML_BYTES: usize = 64 * 1024 * 1024;
+const MAX_3MF_INSTANCES: usize = 16_384;
 
 /// Parse a `.3mf` OPC ZIP package into a [`CanonicalScene`].
 pub fn parse_3mf(name: &str, bytes: &[u8]) -> Result<CanonicalScene, Refusal> {
@@ -53,6 +54,7 @@ pub fn parse_3mf(name: &str, bytes: &[u8]) -> Result<CanonicalScene, Refusal> {
         meshes: Vec::new(),
         instances: Vec::new(),
         mesh_cache: BTreeMap::new(),
+        visiting: BTreeSet::new(),
     };
 
     for (item_idx, item) in build
@@ -203,7 +205,9 @@ fn parse_basematerials(
 /// Convert sRGB `#RRGGBB` or `#RRGGBBAA` to linear-space glTF `[r, g, b, a]`.
 fn parse_hex_color(hex: &str) -> Result<[f32; 4], Refusal> {
     let s = hex.strip_prefix('#').unwrap_or(hex);
-    if s.len() != 6 && s.len() != 8 {
+    let valid =
+        (s.len() == 6 || s.len() == 8) && s.is_ascii() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid {
         return refuse("CAD-INVALID", format!("invalid 3MF hex color '{hex}'"));
     }
     let byte = |i: usize| -> Result<f32, Refusal> {
@@ -403,6 +407,7 @@ struct BuildCtx<'a> {
     meshes: Vec<CanonicalMesh>,
     instances: Vec<MeshInstance>,
     mesh_cache: BTreeMap<(u32, Option<(u32, usize)>), Vec<usize>>,
+    visiting: BTreeSet<u32>,
 }
 
 impl BuildCtx<'_> {
@@ -415,6 +420,12 @@ impl BuildCtx<'_> {
     ) -> Result<(), Refusal> {
         if depth > 32 {
             return refuse("CAD-INVALID", "3MF component nesting exceeds depth 32");
+        }
+        if !self.visiting.insert(obj_id) {
+            return refuse(
+                "CAD-INVALID",
+                format!("3MF component cycle at object {obj_id}"),
+            );
         }
         let obj = self.objects.get(&obj_id).ok_or_else(|| Refusal {
             rule: "CAD-INVALID",
@@ -438,6 +449,9 @@ impl BuildCtx<'_> {
 
             let (t, r, s) = mat4_decompose_trs(&world_mat);
             for (sub_i, mi) in mesh_indices.into_iter().enumerate() {
+                if self.instances.len() >= MAX_3MF_INSTANCES {
+                    return refuse("CAD-INVALID", "3MF exceeds 16384 instances");
+                }
                 let m = &self.meshes[mi];
                 let inst_name = if sub_i == 0 {
                     format!("{label}_{}", obj.name)
@@ -471,6 +485,7 @@ impl BuildCtx<'_> {
                 depth + 1,
             )?;
         }
+        self.visiting.remove(&obj_id);
         Ok(())
     }
 }

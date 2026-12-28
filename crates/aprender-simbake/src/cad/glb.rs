@@ -323,7 +323,8 @@ impl GlbBuilder {
 
     fn push_indices(&mut self, indices: &[u32]) -> usize {
         let max_idx = indices.iter().copied().max().unwrap_or(0);
-        let (idx_comp, idx_bytes) = if u16::try_from(max_idx).is_ok() {
+        // glTF 2.0 §3.7.2.1 reserves 0xFFFF (65535) for primitive restart in UNSIGNED_SHORT.
+        let (idx_comp, idx_bytes) = if max_idx < u32::from(u16::MAX) {
             let mut b = Vec::with_capacity(indices.len() * 2);
             for &i in indices {
                 b.extend_from_slice(&(i as u16).to_le_bytes());
@@ -811,6 +812,15 @@ fn parse_materials(doc: &Value, bin: &[u8]) -> Result<Vec<PbrMaterial>, Refusal>
             .and_then(|p| p.get("roughnessFactor"))
             .and_then(Value::as_f64)
             .unwrap_or(0.6) as f32;
+        if base_color.iter().any(|c| !c.is_finite())
+            || !metallic.is_finite()
+            || !roughness.is_finite()
+        {
+            return refuse(
+                "R-write",
+                format!("non-finite PBR factor in material '{name}'"),
+            );
+        }
         let tex = extract_base_color_texture(doc, bin, pbr)?;
         out.push(PbrMaterial {
             name,
@@ -976,7 +986,7 @@ fn accessor_slice<'a>(
     }
     let slice = buffer_view_slice(doc, bin, bv_idx)?;
     let needed = if count == 0 {
-        0
+        acc_off
     } else {
         acc_off
             .checked_add((count - 1).checked_mul(stride).ok_or_else(|| Refusal {
@@ -1179,12 +1189,18 @@ fn parse_primitive(
         None
     };
 
-    let material = prim
-        .get("material")
-        .and_then(Value::as_u64)
-        .and_then(|i| materials.get(i as usize))
-        .cloned()
-        .unwrap_or_default();
+    let material = if let Some(mat_val) = prim.get("material") {
+        let mi = mat_val.as_u64().ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "primitive material index must be u64".into(),
+        })? as usize;
+        materials.get(mi).cloned().ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: format!("primitive material index {mi} out of bounds"),
+        })?
+    } else {
+        PbrMaterial::default()
+    };
 
     Ok(CanonicalMesh {
         slug,
@@ -1242,18 +1258,7 @@ fn parse_nodes(
     let Some(nodes) = doc.get("nodes").and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
-    let mut parent_of: Vec<Option<usize>> = vec![None; nodes.len()];
-    for (pi, node) in nodes.iter().enumerate() {
-        if let Some(kids) = node.get("children").and_then(Value::as_array) {
-            for k in kids.iter().filter_map(Value::as_u64) {
-                let ki = k as usize;
-                if ki >= nodes.len() {
-                    return refuse("CAD-INVALID", format!("child node {ki} out of bounds"));
-                }
-                parent_of[ki] = Some(pi);
-            }
-        }
-    }
+    let parent_of = resolve_node_parents(nodes)?;
 
     let mut instances = Vec::with_capacity(nodes.len());
     for (ni, node) in nodes.iter().enumerate() {
@@ -1264,11 +1269,19 @@ fn parse_nodes(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("node_{ni}"));
-        let mesh_index = node
-            .get("mesh")
-            .and_then(Value::as_u64)
-            .and_then(|mi| mesh_prim_map.get(mi as usize))
-            .and_then(|prims| prims.first().copied());
+        let mesh_index = if let Some(mesh_val) = node.get("mesh") {
+            let mi = mesh_val.as_u64().ok_or_else(|| Refusal {
+                rule: "CAD-INVALID",
+                detail: format!("node {ni} mesh index must be u64"),
+            })? as usize;
+            let prims = mesh_prim_map.get(mi).ok_or_else(|| Refusal {
+                rule: "CAD-INVALID",
+                detail: format!("node {ni} mesh index {mi} out of bounds"),
+            })?;
+            prims.first().copied()
+        } else {
+            None
+        };
         let color = mesh_index
             .and_then(|mi| meshes.get(mi))
             .map_or([0.8, 0.8, 0.8, 1.0], |m| {
@@ -1319,6 +1332,59 @@ fn parse_nodes(
         }
     }
     Ok(instances)
+}
+
+fn resolve_node_parents(nodes: &[Value]) -> Result<Vec<Option<usize>>, Refusal> {
+    let n = nodes.len();
+    let mut parent_of: Vec<Option<usize>> = vec![None; n];
+    for (pi, node) in nodes.iter().enumerate() {
+        assign_children_parent(pi, node, &mut parent_of)?;
+    }
+    check_parent_cycles(&parent_of)?;
+    Ok(parent_of)
+}
+
+fn assign_children_parent(
+    pi: usize,
+    node: &Value,
+    parent_of: &mut [Option<usize>],
+) -> Result<(), Refusal> {
+    let Some(kids) = node.get("children").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for k in kids {
+        let ki = k.as_u64().ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "child node index must be u64".into(),
+        })? as usize;
+        if ki >= parent_of.len() {
+            return refuse("CAD-INVALID", format!("child node {ki} out of bounds"));
+        }
+        if parent_of[ki].is_some() {
+            return refuse("CAD-INVALID", format!("node {ki} has multiple parents"));
+        }
+        parent_of[ki] = Some(pi);
+    }
+    Ok(())
+}
+
+fn check_parent_cycles(parent_of: &[Option<usize>]) -> Result<(), Refusal> {
+    let n = parent_of.len();
+    for start in 0..n {
+        let mut cur = parent_of[start];
+        let mut steps = 0usize;
+        while let Some(p) = cur {
+            if p == start || steps >= n {
+                return refuse(
+                    "CAD-INVALID",
+                    format!("node hierarchy cycle at node {start}"),
+                );
+            }
+            cur = parent_of[p];
+            steps += 1;
+        }
+    }
+    Ok(())
 }
 
 fn parse_node_trs(node: &Value) -> Result<([f64; 3], [f64; 4], [f64; 3]), Refusal> {
@@ -1479,6 +1545,12 @@ fn parse_anim_channel(
         })? as usize;
 
     let times = read_f32_vec(doc, bin, in_acc, "SCALAR")?;
+    if times.is_empty() || times.windows(2).any(|w| w[1] < w[0]) {
+        return refuse(
+            "CAD-INVALID",
+            "animation timestamps must be non-empty and monotonically non-decreasing",
+        );
+    }
     let out_type = match path {
         AnimPath::Translation | AnimPath::Scale => "VEC3",
         AnimPath::Rotation => "VEC4",

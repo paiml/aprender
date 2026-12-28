@@ -367,6 +367,11 @@ pub fn detect_format(
     let ext_fmt = ext_to_format(&ext, override_fmt)?;
 
     if override_fmt != CadFormat::Auto {
+        // Mixed-format .zip disambiguation: a ZIP container with --format stl|3mf|step|glb
+        // routes to the archive importer, which filters inner entries by opts.format.
+        if magic_fmt == Some(CadFormat::Zip) {
+            return Ok(CadFormat::Zip);
+        }
         return validate_override(override_fmt, magic_fmt);
     }
 
@@ -465,25 +470,36 @@ pub fn finalize_scene(
 
 fn validate_scene_finite(scene: &CanonicalScene) -> Result<(), Refusal> {
     for m in &scene.meshes {
-        if m.positions.iter().flatten().any(|v| !v.is_finite())
-            || m.normals.iter().flatten().any(|v| !v.is_finite())
-            || m.texcoords
-                .iter()
-                .flatten()
-                .flatten()
-                .any(|v| !v.is_finite())
-        {
-            return refuse("R-write", format!("non-finite vertex data in {}", m.slug));
-        }
+        validate_mesh_finite(m)?;
     }
     for inst in &scene.instances {
-        if inst.translation.iter().any(|v| !v.is_finite())
-            || inst.rotation.iter().any(|v| !v.is_finite())
-            || inst.scale.iter().any(|v| !v.is_finite())
-            || inst.color.iter().any(|v| !v.is_finite())
-        {
+        let ok = inst.translation.iter().all(|v| v.is_finite())
+            && inst.rotation.iter().all(|v| v.is_finite())
+            && inst.scale.iter().all(|v| v.is_finite())
+            && inst.color.iter().all(|v| v.is_finite());
+        if !ok {
             return refuse("R-write", format!("non-finite transform in {}", inst.name));
         }
+    }
+    Ok(())
+}
+
+fn validate_mesh_finite(m: &CanonicalMesh) -> Result<(), Refusal> {
+    let mat_ok = m.material.base_color.iter().all(|v| v.is_finite())
+        && m.material.metallic.is_finite()
+        && m.material.roughness.is_finite();
+    let geo_ok = m.positions.iter().flatten().all(|v| v.is_finite())
+        && m.normals.iter().flatten().all(|v| v.is_finite())
+        && m.texcoords
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|v| v.is_finite());
+    if !mat_ok || !geo_ok {
+        return refuse(
+            "R-write",
+            format!("non-finite mesh or material data in {}", m.slug),
+        );
     }
     Ok(())
 }
@@ -505,16 +521,37 @@ fn normalize_units_and_axes(scene: &mut CanonicalScene, opts: &ImportOptions) {
     } else {
         [0.0, 0.0, 0.0, 1.0]
     };
-    let norm_mat = mat4_from_trs([0.0, 0.0, 0.0], rot, [scale, scale, scale]);
 
-    for inst in &mut scene.instances {
-        if inst.parent.is_none() {
-            let local = mat4_from_trs(inst.translation, inst.rotation, inst.scale);
-            let combined = mat4_mul(&norm_mat, &local);
-            let (t, r, s) = mat4_decompose_trs(&combined);
-            inst.translation = t;
-            inst.rotation = quat_normalize(r);
-            inst.scale = s;
+    if !scene.animations.is_empty() {
+        // Wrap root nodes under a synthetic normalization parent so animated root channels
+        // never overwrite the unit/axis transform and existing node indices remain stable.
+        let norm_idx = scene.instances.len();
+        for inst in &mut scene.instances {
+            if inst.parent.is_none() {
+                inst.parent = Some(norm_idx);
+            }
+        }
+        scene.instances.push(MeshInstance {
+            id: "axis_unit_root".into(),
+            name: "axis_unit_root".into(),
+            mesh_index: None,
+            translation: [0.0, 0.0, 0.0],
+            rotation: quat_normalize(rot),
+            scale: [scale, scale, scale],
+            color: [1.0, 1.0, 1.0, 1.0],
+            parent: None,
+        });
+    } else {
+        let norm_mat = mat4_from_trs([0.0, 0.0, 0.0], rot, [scale, scale, scale]);
+        for inst in &mut scene.instances {
+            if inst.parent.is_none() {
+                let local = mat4_from_trs(inst.translation, inst.rotation, inst.scale);
+                let combined = mat4_mul(&norm_mat, &local);
+                let (t, r, s) = mat4_decompose_trs(&combined);
+                inst.translation = t;
+                inst.rotation = quat_normalize(r);
+                inst.scale = s;
+            }
         }
     }
     scene.source_units_m = 1.0;

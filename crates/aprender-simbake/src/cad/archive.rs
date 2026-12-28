@@ -1,6 +1,6 @@
 //! Fail-closed `.zip` CAD archive importer (multi-STL, multi-3MF plates, STEP/GLB bundles).
 
-use crate::cad::math::{mat4_from_trs, mat4_transform_point, Aabb};
+use crate::cad::math::{mat4_decompose_trs, mat4_from_trs, mat4_mul, mat4_transform_point, Aabb};
 use crate::cad::{
     glb::parse_glb, step::parse_step, stl::parse_stl, threemf::parse_3mf, ArchiveLayout, CadFormat,
     CanonicalScene, ImportOptions,
@@ -164,11 +164,18 @@ fn inflate_bounded(
 }
 
 fn validate_zip_entry_path(name: &str) -> Result<(), Refusal> {
-    if name.starts_with('/') || name.starts_with('\\') || name.contains('\\') {
+    if name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(char::is_control)
+    {
         return refuse("F-16", format!("zip-slip path refused: {name}"));
     }
     for comp in name.split('/') {
-        if comp == ".." || comp.contains('\0') {
+        let trimmed = comp.trim_end_matches([' ', '.']);
+        let dot_only = !comp.is_empty() && trimmed.is_empty();
+        if comp == ".." || dot_only {
             return refuse("F-16", format!("zip-slip path component refused: {name}"));
         }
     }
@@ -273,14 +280,34 @@ fn scene_aabb(sc: &CanonicalScene) -> Aabb {
     aabb
 }
 
+fn normalize_sub_scene_to_meters(sc: &mut CanonicalScene) {
+    let s = sc.source_units_m;
+    if (s - 1.0).abs() <= 1e-12 {
+        return;
+    }
+    let scale_mat = mat4_from_trs([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [s, s, s]);
+    for inst in &mut sc.instances {
+        if inst.parent.is_none() {
+            let local = mat4_from_trs(inst.translation, inst.rotation, inst.scale);
+            let combined = mat4_mul(&scale_mat, &local);
+            let (t, r, sc_v) = mat4_decompose_trs(&combined);
+            inst.translation = t;
+            inst.rotation = r;
+            inst.scale = sc_v;
+        }
+    }
+    sc.source_units_m = 1.0;
+}
+
 fn merge_sub_scenes(
     archive_name: &str,
-    sub_scenes: Vec<CanonicalScene>,
+    mut sub_scenes: Vec<CanonicalScene>,
     layout: ArchiveLayout,
 ) -> CanonicalScene {
-    let source_units_m = sub_scenes.first().map_or(0.001, |s| s.source_units_m);
     let source_up_z = sub_scenes.first().map_or(true, |s| s.source_up_z);
-    let unit_scale = 0.001 / source_units_m.max(1e-9);
+    for sc in &mut sub_scenes {
+        normalize_sub_scene_to_meters(sc);
+    }
     let mut meshes = Vec::new();
     let mut instances = Vec::new();
 
@@ -288,7 +315,7 @@ fn merge_sub_scenes(
         ArchiveLayout::Plates => {
             layout_plates(
                 sub_scenes,
-                PLATE_GAP_MM * unit_scale,
+                PLATE_GAP_MM * 0.001,
                 &mut meshes,
                 &mut instances,
             );
@@ -296,7 +323,7 @@ fn merge_sub_scenes(
         ArchiveLayout::Grid => {
             layout_grid(
                 sub_scenes,
-                GRID_GAP_MM * unit_scale,
+                GRID_GAP_MM * 0.001,
                 source_up_z,
                 &mut meshes,
                 &mut instances,
@@ -314,7 +341,7 @@ fn merge_sub_scenes(
         meshes,
         instances,
         animations: Vec::new(),
-        source_units_m,
+        source_units_m: 1.0,
         source_up_z,
         warnings: Vec::new(),
     }
@@ -351,16 +378,23 @@ fn layout_grid(
     let mut items = Vec::new();
     for sc in sub_scenes {
         let mesh_base = meshes.len();
+        let inst_base = items.len();
         meshes.extend(sc.meshes);
         for mut inst in sc.instances {
             inst.mesh_index = inst.mesh_index.map(|mi| mesh_base + mi);
+            inst.parent = inst.parent.map(|p| inst_base + p);
             items.push(inst);
         }
     }
-    let cols = (items.len() as f64).sqrt().ceil().max(1.0) as usize;
-    let aabbs: Vec<Aabb> = items
+    let root_indices: Vec<usize> = items
         .iter()
-        .map(|i| instance_local_aabb(i, meshes))
+        .enumerate()
+        .filter_map(|(i, inst)| inst.parent.is_none().then_some(i))
+        .collect();
+    let cols = (root_indices.len() as f64).sqrt().ceil().max(1.0) as usize;
+    let aabbs: Vec<Aabb> = root_indices
+        .iter()
+        .map(|&ri| instance_world_aabb(&items[ri], meshes))
         .collect();
     let max_w = aabbs.iter().map(|b| b.size()[0]).fold(0.0_f64, f64::max);
     let depth_axis = if source_up_z { 1 } else { 2 };
@@ -371,22 +405,24 @@ fn layout_grid(
     let step_x = max_w + gap_grid;
     let step_d = max_d + gap_grid;
 
-    for (idx, (mut inst, b)) in items.into_iter().zip(aabbs).enumerate() {
+    for (slot, (&ri, b)) in root_indices.iter().zip(aabbs).enumerate() {
         let c = b.center();
-        inst.translation[0] += (idx % cols) as f64 * step_x - c[0];
-        inst.translation[depth_axis] += (idx / cols) as f64 * step_d - c[depth_axis];
-        instances.push(inst);
+        items[ri].translation[0] += (slot % cols) as f64 * step_x - c[0];
+        items[ri].translation[depth_axis] += (slot / cols) as f64 * step_d - c[depth_axis];
     }
+    instances.extend(items);
 }
 
-fn instance_local_aabb(
+fn instance_world_aabb(
     inst: &crate::cad::MeshInstance,
     meshes: &[crate::cad::CanonicalMesh],
 ) -> Aabb {
     let mut b = Aabb::empty();
     if let Some(mi) = inst.mesh_index {
+        let m = mat4_from_trs(inst.translation, inst.rotation, inst.scale);
         for &p in &meshes[mi].positions {
-            b.include([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+            let wp = mat4_transform_point(&m, [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+            b.include(wp);
         }
     }
     b

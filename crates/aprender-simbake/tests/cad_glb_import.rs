@@ -482,3 +482,279 @@ fn zip_archive_security_and_expand_qty_and_repro_bake() {
         "SB-CLI"
     );
 }
+
+#[test]
+fn adversarial_step_parser_and_bspline_bounds() {
+    // 1. Unexpected byte in STEP must refuse cleanly instead of looping infinitely.
+    let bad_tok = b"ISO-10303-21;\nDATA;\n#1=PLANE(@);\nENDSEC;\nEND-ISO-10303-21;\n";
+    assert_eq!(
+        import_cad_bytes("bad.step", bad_tok, &ImportOptions::default())
+            .expect_err("unexpected byte")
+            .rule,
+        "CAD-INVALID"
+    );
+
+    // 2. Deeply nested parentheses must refuse cleanly instead of overflowing the stack.
+    let deep = format!(
+        "ISO-10303-21;\nDATA;\n#1=FOO({}{});\nENDSEC;\nEND-ISO-10303-21;\n",
+        "(".repeat(128),
+        ")".repeat(128)
+    );
+    assert_eq!(
+        import_cad_bytes("deep.step", deep.as_bytes(), &ImportOptions::default())
+            .expect_err("deep nesting")
+            .rule,
+        "CAD-INVALID"
+    );
+
+    // 3. Negative B-spline degree must be refused (never cast to usize).
+    let neg_deg = br#"ISO-10303-21;
+DATA;
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#2=CARTESIAN_POINT('',(0.,0.,0.));
+#3=DIRECTION('',(0.,0.,1.));
+#4=DIRECTION('',(1.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#2,#3,#4);
+#6=PLANE('',#5);
+#10=CARTESIAN_POINT('',(0.,0.,0.));
+#11=CARTESIAN_POINT('',(10.,0.,0.));
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#11);
+#30=B_SPLINE_CURVE_WITH_KNOTS('',-1,(#10,#11),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#31=EDGE_CURVE('',#20,#21,#30,.T.);
+#41=ORIENTED_EDGE('',*,*,#31,.T.);
+#50=EDGE_LOOP('',(#41));
+#51=FACE_OUTER_BOUND('',#50,.T.);
+#60=ADVANCED_FACE('',(#51),#6,.T.);
+#70=CLOSED_SHELL('',(#60));
+#80=MANIFOLD_SOLID_BREP('b',#70);
+#90=ADVANCED_BREP_SHAPE_REPRESENTATION('b',(#80),#1);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+    assert_eq!(
+        import_cad_bytes("negdeg.step", neg_deg, &ImportOptions::default())
+            .expect_err("negative degree")
+            .rule,
+        "CAD-INVALID"
+    );
+
+    // Huge knot multiplicity must be refused.
+    let huge_knot = String::from_utf8_lossy(neg_deg).replace(
+        ",-1,(#10,#11),.UNSPECIFIED.,.F.,.F.,(2,2),",
+        ",1,(#10,#11),.UNSPECIFIED.,.F.,.F.,(1000000,2),",
+    );
+    assert_eq!(
+        import_cad_bytes(
+            "hugeknot.step",
+            huge_knot.as_bytes(),
+            &ImportOptions::default()
+        )
+        .expect_err("huge knot")
+        .rule,
+        "CAD-INVALID"
+    );
+}
+
+#[test]
+fn adversarial_threemf_cycle_and_non_ascii_hex_color() {
+    // Component cycle A(2) -> B(3) -> A(2) refused cleanly.
+    let cyc = br#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="2"><components><component objectid="3"/></components></object>
+    <object id="3"><components><component objectid="2"/></components></object>
+  </resources>
+  <build><item objectid="2"/></build>
+</model>"#;
+    let pkg_cyc = make_zip(&[("3D/3dmodel.model", cyc)]);
+    assert_eq!(
+        import_cad_bytes("cyc.3mf", &pkg_cyc, &ImportOptions::default())
+            .expect_err("3mf cycle")
+            .rule,
+        "CAD-INVALID"
+    );
+
+    // Multi-byte UTF-8 hex color with byte length 6 ("ééé") must not panic on slicing.
+    let bad_hex = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\
+<resources><basematerials id=\"1\"><base name=\"X\" displaycolor=\"#\u{00e9}\u{00e9}\u{00e9}\"/></basematerials></resources>\
+<build/></model>";
+    let pkg_hex = make_zip(&[("3D/3dmodel.model", bad_hex.as_bytes())]);
+    assert_eq!(
+        import_cad_bytes("hex.3mf", &pkg_hex, &ImportOptions::default())
+            .expect_err("non-ascii hex")
+            .rule,
+        "CAD-INVALID"
+    );
+}
+
+#[test]
+fn adversarial_glb_bounds_restart_index_non_finite_and_cycles() {
+    // 1. count=0 with OOB byteOffset must refuse instead of panicking.
+    let oob_zero: serde_json::Value = serde_json::from_str(
+        r#"{
+            "asset":{"version":"2.0"},
+            "buffers":[{"byteLength":16}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}],
+            "accessors":[{"bufferView":0,"byteOffset":64,"componentType":5126,"count":0,"type":"VEC3"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "nodes":[{"mesh":0}]
+        }"#,
+    )
+    .expect("json");
+    let glb_oob = pack_raw_glb(&oob_zero, &[0u8; 16]);
+    assert_eq!(
+        parse_glb("oob", &glb_oob).expect_err("oob zero").rule,
+        "CAD-INVALID"
+    );
+
+    // 2. Index 0xFFFF (65535) must use UNSIGNED_INT (5125) per glTF 2.0 §3.7.2.1.
+    let big_mesh = CanonicalMesh {
+        slug: "big".into(),
+        positions: vec![[0.0, 0.0, 0.0]; 65_536],
+        normals: vec![[0.0, 1.0, 0.0]; 65_536],
+        texcoords: None,
+        indices: vec![0, 1, 65_535],
+        material: PbrMaterial::default(),
+    };
+    let big_glb = write_mesh_glb(&big_mesh).expect("write 65536-vert glb");
+    let jlen = u32::from_le_bytes(big_glb[12..16].try_into().expect("4")) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&big_glb[20..20 + jlen]).expect("json");
+    let idx_acc = doc["meshes"][0]["primitives"][0]["indices"]
+        .as_u64()
+        .expect("idx") as usize;
+    assert_eq!(doc["accessors"][idx_acc]["componentType"], 5125);
+
+    // 3. metallicFactor: 1e40 overflows f32 to Inf and must be refused as R-write.
+    let inf_mat: serde_json::Value = serde_json::from_str(
+        r#"{
+            "asset":{"version":"2.0"},
+            "materials":[{"pbrMetallicRoughness":{"metallicFactor":1e40}}],
+            "meshes":[]
+        }"#,
+    )
+    .expect("json");
+    let glb_inf = pack_raw_glb(&inf_mat, &[]);
+    assert_eq!(
+        parse_glb("inf", &glb_inf).expect_err("inf metallic").rule,
+        "R-write"
+    );
+
+    // 4. Cyclic node hierarchy refused as CAD-INVALID.
+    let cyc_nodes: serde_json::Value = serde_json::from_str(
+        r#"{
+            "asset":{"version":"2.0"},
+            "buffers":[{"byteLength":36}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "nodes":[{"children":[1]},{"children":[0]}]
+        }"#,
+    )
+    .expect("json");
+    let glb_cyc = pack_raw_glb(&cyc_nodes, &[0u8; 36]);
+    assert_eq!(
+        parse_glb("cyc", &glb_cyc).expect_err("node cycle").rule,
+        "CAD-INVALID"
+    );
+
+    // 5. Unsorted animation timestamps refused as CAD-INVALID.
+    let mut anim_bin = Vec::new();
+    for v in [0.0f32; 9] {
+        anim_bin.extend_from_slice(&v.to_le_bytes());
+    }
+    for t in [1.0f32, 0.5f32] {
+        anim_bin.extend_from_slice(&t.to_le_bytes());
+    }
+    for v in [0.0f32; 6] {
+        anim_bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let unsorted_doc: serde_json::Value = serde_json::from_str(&format!(
+        r#"{{
+            "asset":{{"version":"2.0"}},
+            "buffers":[{{"byteLength":{}}}],
+            "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":36}},
+                {{"buffer":0,"byteOffset":36,"byteLength":8}},
+                {{"buffer":0,"byteOffset":44,"byteLength":24}}
+            ],
+            "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},
+                {{"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR"}},
+                {{"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}}
+            ],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+            "nodes":[{{"mesh":0}}],
+            "animations":[{{"channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}}],"samplers":[{{"input":1,"output":2}}]}}]
+        }}"#,
+        anim_bin.len()
+    ))
+    .expect("json");
+    let glb_unsorted = pack_raw_glb(&unsorted_doc, &anim_bin);
+    assert_eq!(
+        parse_glb("unsorted", &glb_unsorted)
+            .expect_err("unsorted times")
+            .rule,
+        "CAD-INVALID"
+    );
+}
+
+#[test]
+fn adversarial_zip_drive_letter_mixed_format_disambiguation_and_nan_tol() {
+    let stl = build_binary_stl(&[(
+        [0.0, 0.0, 1.0],
+        [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+    )]);
+
+    // Windows drive letter in ZIP entry refused as F-16.
+    let drive_zip = make_zip(&[("C:/escape.stl", &stl)]);
+    assert_eq!(
+        import_cad_bytes("drive.zip", &drive_zip, &ImportOptions::default())
+            .expect_err("drive letter")
+            .rule,
+        "F-16"
+    );
+
+    // Mixed-format .zip refused without --format, succeeds with --format stl.
+    let mixed = make_zip(&[("part.stl", &stl), ("other.step", b"ISO-10303-21;\n")]);
+    assert_eq!(
+        import_cad_bytes("mixed.zip", &mixed, &ImportOptions::default())
+            .expect_err("mixed zip")
+            .rule,
+        "CAD-FORMAT"
+    );
+    let stl_only_opts = ImportOptions {
+        format: CadFormat::Stl,
+        ..ImportOptions::default()
+    };
+    let (sc, _) = import_cad_bytes("mixed.zip", &mixed, &stl_only_opts)
+        .expect("mixed zip disambiguated with --format stl");
+    assert_eq!(sc.instances.len(), 1);
+
+    // Non-finite --chord-tol refused cleanly.
+    let bad_tol = CadCliRequest {
+        input_name: "a.stl".into(),
+        input_bytes: stl,
+        import: ImportOptions {
+            chord_tol_mm: f64::NAN,
+            ..ImportOptions::default()
+        },
+        fps_num: 24,
+        fps_den: 1,
+        frames: 6,
+        clip_frames: false,
+        motion: MotionMode::Static,
+        clip: None,
+        no_loop: false,
+        root_velocity: None,
+        camera_follow: false,
+        repro: false,
+    };
+    assert_eq!(
+        run_cad_bake_request(&bad_tol)
+            .expect_err("nan chord tol")
+            .rule,
+        "CAD-INVALID"
+    );
+}

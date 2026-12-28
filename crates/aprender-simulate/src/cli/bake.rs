@@ -182,6 +182,12 @@ fn build_cad_cli_request(
     let up = UpAxis::parse(args.import.up).map_err(fmt_ref)?;
     let layout = ArchiveLayout::parse(args.import.layout).map_err(fmt_ref)?;
     let motion = MotionMode::parse(args.motion.motion).map_err(fmt_ref)?;
+    if !args.import.chord_tol.is_finite() || args.import.chord_tol <= 0.0 {
+        return Err("sim bake refused [CAD-INVALID]: --chord-tol must be finite and > 0".into());
+    }
+    if !args.import.angle_tol.is_finite() || args.import.angle_tol <= 0.0 {
+        return Err("sim bake refused [CAD-INVALID]: --angle-tol must be finite and > 0".into());
+    }
     let root_velocity = args
         .motion
         .root_velocity

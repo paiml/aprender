@@ -7,8 +7,13 @@ use crate::cad::math::{
 use crate::cad::triangulate::triangulate_polygon_with_holes;
 use crate::cad::{CanonicalMesh, CanonicalScene, ImportOptions, MeshInstance, PbrMaterial};
 use crate::model::{refuse, Refusal};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
+
+const MAX_STEP_NESTING_DEPTH: usize = 64;
+const MAX_BSPLINE_DEGREE: usize = 12;
+const MAX_BSPLINE_KNOTS: usize = 4096;
+const MAX_STEP_INSTANCES: usize = 16_384;
 
 /// Parse a STEP (`ISO-10303-21`) payload and tessellate all analytic B-Rep solids.
 pub fn parse_step(
@@ -33,7 +38,7 @@ pub fn parse_step(
     }
 
     let (meshes, rep_to_mesh) = pack_rep_meshes(solid_meshes);
-    let instances = db.build_assembly_instances(&rep_to_mesh, &meshes);
+    let instances = db.build_assembly_instances(&rep_to_mesh, &meshes)?;
 
     Ok(CanonicalScene {
         name: name.to_string(),
@@ -434,7 +439,7 @@ impl StepDb {
         &self,
         rep_to_mesh: &BTreeMap<u32, usize>,
         meshes: &[CanonicalMesh],
-    ) -> Vec<MeshInstance> {
+    ) -> Result<Vec<MeshInstance>, Refusal> {
         // Collect edges from CONTEXT_DEPENDENT_SHAPE_REPRESENTATION:
         // parent_rep -> (child_rep, transform, label)
         let mut edges: Vec<(u32, u32, [f64; 16], String)> = Vec::new();
@@ -472,15 +477,14 @@ impl StepDb {
         }
 
         if edges.is_empty() {
-            return rep_to_mesh
+            return Ok(rep_to_mesh
                 .values()
                 .map(|&mi| make_instance(&meshes[mi].slug, mi, MAT4_ID, &meshes[mi]))
-                .collect();
+                .collect());
         }
 
         // Find root representations (those appearing as parent rep2 but never as child rep1)
-        let children_set: std::collections::BTreeSet<u32> =
-            edges.iter().map(|&(_, child, _, _)| child).collect();
+        let children_set: BTreeSet<u32> = edges.iter().map(|&(_, child, _, _)| child).collect();
         let mut roots: Vec<u32> = edges
             .iter()
             .map(|&(parent, _, _, _)| parent)
@@ -488,24 +492,33 @@ impl StepDb {
             .collect();
         roots.sort_unstable();
         roots.dedup();
+        if roots.is_empty() {
+            return refuse("CAD-INVALID", "STEP assembly contains a cycle with no root");
+        }
 
         let mut adj: BTreeMap<u32, Vec<(u32, [f64; 16], String)>> = BTreeMap::new();
         for (parent, child, xf, label) in edges {
             adj.entry(parent).or_default().push((child, xf, label));
         }
 
-        let mut instances = Vec::new();
+        let mut ctx = AssemblyCtx {
+            adj: &adj,
+            rep_to_mesh,
+            meshes,
+            instances: Vec::new(),
+            visiting: BTreeSet::new(),
+        };
         for root in roots {
-            traverse_assembly(root, MAT4_ID, &adj, rep_to_mesh, meshes, &mut instances, 0);
+            ctx.traverse(root, MAT4_ID, 0)?;
         }
 
-        if instances.is_empty() {
-            return rep_to_mesh
+        if ctx.instances.is_empty() {
+            return Ok(rep_to_mesh
                 .values()
                 .map(|&mi| make_instance(&meshes[mi].slug, mi, MAT4_ID, &meshes[mi]))
-                .collect();
+                .collect());
         }
-        instances
+        Ok(ctx.instances)
     }
 
     fn nauo_name_from_pds(&self, pds_id: u32) -> Option<String> {
@@ -948,70 +961,14 @@ impl StepDb {
         c: &StepEntity,
         opts: &ImportOptions,
     ) -> Result<Vec<[f64; 3]>, Refusal> {
-        // Standalone B_SPLINE_CURVE_WITH_KNOTS(name, deg, ctrl_pts, form, closed, self_int, mults, knots, spec)
-        // Or complex entity with B_SPLINE_CURVE + B_SPLINE_CURVE_WITH_KNOTS + optional RATIONAL_B_SPLINE_CURVE
-        let (deg, ctrl_refs, mults, knots) = if c.kind == "B_SPLINE_CURVE_WITH_KNOTS" {
-            let deg = c.args.get(1).and_then(StepVal::as_i64).unwrap_or(3) as usize;
-            let ctrl = c
-                .args
-                .get(2)
-                .and_then(StepVal::as_list)
-                .ok_or_else(|| Refusal {
-                    rule: "CAD-INVALID",
-                    detail: "B_SPLINE_CURVE_WITH_KNOTS missing control points".into(),
-                })?;
-            let m = c
-                .args
-                .get(6)
-                .and_then(StepVal::as_list)
-                .ok_or_else(|| Refusal {
-                    rule: "CAD-INVALID",
-                    detail: "B_SPLINE_CURVE_WITH_KNOTS missing multiplicities".into(),
-                })?;
-            let k = c
-                .args
-                .get(7)
-                .and_then(StepVal::as_list)
-                .ok_or_else(|| Refusal {
-                    rule: "CAD-INVALID",
-                    detail: "B_SPLINE_CURVE_WITH_KNOTS missing knots".into(),
-                })?;
-            (deg, ctrl, m, k)
-        } else {
-            let bsc = c.find_part("B_SPLINE_CURVE").ok_or_else(|| Refusal {
-                rule: "CAD-INVALID",
-                detail: "complex B-spline missing B_SPLINE_CURVE".into(),
-            })?;
-            let bsk = c
-                .find_part("B_SPLINE_CURVE_WITH_KNOTS")
-                .ok_or_else(|| Refusal {
-                    rule: "CAD-INVALID",
-                    detail: "complex B-spline missing B_SPLINE_CURVE_WITH_KNOTS".into(),
-                })?;
-            let deg = bsc.first().and_then(StepVal::as_i64).unwrap_or(3) as usize;
-            let ctrl = bsc
-                .get(1)
-                .and_then(StepVal::as_list)
-                .ok_or_else(|| Refusal {
-                    rule: "CAD-INVALID",
-                    detail: "complex B_SPLINE_CURVE missing control points".into(),
-                })?;
-            let m = bsk
-                .first()
-                .and_then(StepVal::as_list)
-                .ok_or_else(|| Refusal {
-                    rule: "CAD-INVALID",
-                    detail: "complex B_SPLINE_CURVE_WITH_KNOTS missing multiplicities".into(),
-                })?;
-            let k = bsk
-                .get(1)
-                .and_then(StepVal::as_list)
-                .ok_or_else(|| Refusal {
-                    rule: "CAD-INVALID",
-                    detail: "complex B_SPLINE_CURVE_WITH_KNOTS missing knots".into(),
-                })?;
-            (deg, ctrl, m, k)
-        };
+        let (deg_raw, ctrl_refs, mults, knots) = extract_bspline_parts(c)?;
+        if !(1..=MAX_BSPLINE_DEGREE as i64).contains(&deg_raw) {
+            return refuse(
+                "CAD-INVALID",
+                format!("B-spline degree {deg_raw} out of bounds 1..={MAX_BSPLINE_DEGREE}"),
+            );
+        }
+        let deg = deg_raw as usize;
 
         let mut ctrl = Vec::with_capacity(ctrl_refs.len());
         for cr in ctrl_refs {
@@ -1022,21 +979,8 @@ impl StepDb {
             ctrl.push(self.read_point(cid)?);
         }
 
-        let weights: Vec<f64> = c
-            .find_part("RATIONAL_B_SPLINE_CURVE")
-            .and_then(|a| a.first().and_then(StepVal::as_list))
-            .map(|list| list.iter().filter_map(StepVal::as_f64).collect())
-            .filter(|w: &Vec<f64>| w.len() == ctrl.len())
-            .unwrap_or_else(|| vec![1.0; ctrl.len()]);
-
-        let mut knot_vec = Vec::new();
-        for (m, k) in mults.iter().zip(knots.iter()) {
-            let cnt = m.as_i64().unwrap_or(1).max(0) as usize;
-            let kv = k.as_f64().unwrap_or(0.0);
-            for _ in 0..cnt {
-                knot_vec.push(kv);
-            }
-        }
+        let weights = extract_bspline_weights(c, ctrl.len())?;
+        let knot_vec = expand_bspline_knots(mults, knots)?;
         if knot_vec.len() < ctrl.len() + deg + 1 || ctrl.is_empty() {
             return Ok(ctrl);
         }
@@ -1055,6 +999,141 @@ impl StepDb {
     }
 }
 
+fn extract_bspline_parts(
+    c: &StepEntity,
+) -> Result<(i64, &[StepVal], &[StepVal], &[StepVal]), Refusal> {
+    if c.kind == "B_SPLINE_CURVE_WITH_KNOTS" {
+        let deg = c
+            .args
+            .get(1)
+            .and_then(StepVal::as_i64)
+            .ok_or_else(|| Refusal {
+                rule: "CAD-INVALID",
+                detail: "B_SPLINE_CURVE_WITH_KNOTS missing degree".into(),
+            })?;
+        let ctrl = c
+            .args
+            .get(2)
+            .and_then(StepVal::as_list)
+            .ok_or_else(|| Refusal {
+                rule: "CAD-INVALID",
+                detail: "B_SPLINE_CURVE_WITH_KNOTS missing control points".into(),
+            })?;
+        let m = c
+            .args
+            .get(6)
+            .and_then(StepVal::as_list)
+            .ok_or_else(|| Refusal {
+                rule: "CAD-INVALID",
+                detail: "B_SPLINE_CURVE_WITH_KNOTS missing multiplicities".into(),
+            })?;
+        let k = c
+            .args
+            .get(7)
+            .and_then(StepVal::as_list)
+            .ok_or_else(|| Refusal {
+                rule: "CAD-INVALID",
+                detail: "B_SPLINE_CURVE_WITH_KNOTS missing knots".into(),
+            })?;
+        return Ok((deg, ctrl, m, k));
+    }
+    let bsc = c.find_part("B_SPLINE_CURVE").ok_or_else(|| Refusal {
+        rule: "CAD-INVALID",
+        detail: "complex B-spline missing B_SPLINE_CURVE".into(),
+    })?;
+    let bsk = c
+        .find_part("B_SPLINE_CURVE_WITH_KNOTS")
+        .ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "complex B-spline missing B_SPLINE_CURVE_WITH_KNOTS".into(),
+        })?;
+    let deg = bsc
+        .first()
+        .and_then(StepVal::as_i64)
+        .ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "complex B_SPLINE_CURVE missing degree".into(),
+        })?;
+    let ctrl = bsc
+        .get(1)
+        .and_then(StepVal::as_list)
+        .ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "complex B_SPLINE_CURVE missing control points".into(),
+        })?;
+    let m = bsk
+        .first()
+        .and_then(StepVal::as_list)
+        .ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "complex B_SPLINE_CURVE_WITH_KNOTS missing multiplicities".into(),
+        })?;
+    let k = bsk
+        .get(1)
+        .and_then(StepVal::as_list)
+        .ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "complex B_SPLINE_CURVE_WITH_KNOTS missing knots".into(),
+        })?;
+    Ok((deg, ctrl, m, k))
+}
+
+fn extract_bspline_weights(c: &StepEntity, ctrl_len: usize) -> Result<Vec<f64>, Refusal> {
+    let Some(raw) = c
+        .find_part("RATIONAL_B_SPLINE_CURVE")
+        .and_then(|a| a.first().and_then(StepVal::as_list))
+    else {
+        return Ok(vec![1.0; ctrl_len]);
+    };
+    if raw.len() != ctrl_len {
+        return refuse(
+            "CAD-INVALID",
+            "B-spline weight count != control point count",
+        );
+    }
+    let mut out = Vec::with_capacity(ctrl_len);
+    for v in raw {
+        let w = v.as_f64().ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "non-numeric B-spline weight".into(),
+        })?;
+        if !w.is_finite() || w <= 0.0 {
+            return refuse("R-write", "B-spline weight must be finite and positive");
+        }
+        out.push(w);
+    }
+    Ok(out)
+}
+
+fn expand_bspline_knots(mults: &[StepVal], knots: &[StepVal]) -> Result<Vec<f64>, Refusal> {
+    let mut knot_vec = Vec::new();
+    for (m, k) in mults.iter().zip(knots.iter()) {
+        let cnt_i = m.as_i64().unwrap_or(1);
+        if cnt_i < 0 || cnt_i as usize > MAX_BSPLINE_KNOTS {
+            return refuse(
+                "CAD-INVALID",
+                format!("B-spline knot multiplicity {cnt_i} out of bounds"),
+            );
+        }
+        let cnt = cnt_i as usize;
+        if knot_vec.len().saturating_add(cnt) > MAX_BSPLINE_KNOTS {
+            return refuse("CAD-INVALID", "B-spline knot vector exceeds 4096 entries");
+        }
+        let kv = k.as_f64().ok_or_else(|| Refusal {
+            rule: "CAD-INVALID",
+            detail: "non-numeric B-spline knot".into(),
+        })?;
+        if !kv.is_finite() {
+            return refuse("R-write", "non-finite B-spline knot");
+        }
+        for _ in 0..cnt {
+            knot_vec.push(kv);
+        }
+    }
+    Ok(knot_vec)
+}
+
+/// Iterative Cox-de Boor NURBS evaluation (O(n * deg^2), zero recursion).
 fn eval_nurbs_curve(
     ctrl: &[[f64; 3]],
     weights: &[f64],
@@ -1067,10 +1146,37 @@ fn eval_nurbs_curve(
     if (u - u_max).abs() <= 1e-12 {
         return ctrl[n - 1];
     }
+    let m = knots.len().saturating_sub(1);
+    let mut basis = vec![0.0_f64; m];
+    for i in 0..m {
+        if u >= knots[i] && u < knots[i + 1] {
+            basis[i] = 1.0;
+        }
+    }
+    for p in 1..=deg {
+        let mut next = vec![0.0_f64; m.saturating_sub(p)];
+        for i in 0..next.len() {
+            let d1 = knots[i + p] - knots[i];
+            let d2 = knots[i + p + 1] - knots[i + 1];
+            let left = if d1.abs() > 1e-14 {
+                ((u - knots[i]) / d1) * basis[i]
+            } else {
+                0.0
+            };
+            let right = if d2.abs() > 1e-14 {
+                ((knots[i + p + 1] - u) / d2) * basis[i + 1]
+            } else {
+                0.0
+            };
+            next[i] = left + right;
+        }
+        basis = next;
+    }
+
     let mut num = [0.0; 3];
     let mut den = 0.0;
-    for i in 0..n {
-        let b = cox_de_boor(i, deg, u, knots) * weights[i];
+    for i in 0..n.min(basis.len()) {
+        let b = basis[i] * weights[i];
         num[0] += b * ctrl[i][0];
         num[1] += b * ctrl[i][1];
         num[2] += b * ctrl[i][2];
@@ -1081,29 +1187,6 @@ fn eval_nurbs_curve(
     } else {
         ctrl[0]
     }
-}
-
-fn cox_de_boor(i: usize, p: usize, u: f64, knots: &[f64]) -> f64 {
-    if p == 0 {
-        return if u >= knots[i] && u < knots[i + 1] {
-            1.0
-        } else {
-            0.0
-        };
-    }
-    let d1 = knots[i + p] - knots[i];
-    let d2 = knots[i + p + 1] - knots[i + 1];
-    let left = if d1.abs() > 1e-14 {
-        ((u - knots[i]) / d1) * cox_de_boor(i, p - 1, u, knots)
-    } else {
-        0.0
-    };
-    let right = if d2.abs() > 1e-14 {
-        ((knots[i + p + 1] - u) / d2) * cox_de_boor(i + 1, p - 1, u, knots)
-    } else {
-        0.0
-    };
-    left + right
 }
 
 fn arc_steps(radius: f64, sweep_rad: f64, opts: &ImportOptions) -> usize {
@@ -1451,35 +1534,41 @@ impl MeshBuf {
     }
 }
 
-fn traverse_assembly(
-    rep_id: u32,
-    world_mat: [f64; 16],
-    adj: &BTreeMap<u32, Vec<(u32, [f64; 16], String)>>,
-    rep_to_mesh: &BTreeMap<u32, usize>,
-    meshes: &[CanonicalMesh],
-    instances: &mut Vec<MeshInstance>,
-    depth: usize,
-) {
-    if depth > 32 {
-        return;
-    }
-    if let Some(children) = adj.get(&rep_id) {
-        for (child_rep, local_xf, label) in children {
-            let child_world = mat4_mul(&world_mat, local_xf);
-            if let Some(&mi) = rep_to_mesh.get(child_rep) {
-                instances.push(make_instance(label, mi, child_world, &meshes[mi]));
-            } else {
-                traverse_assembly(
-                    *child_rep,
-                    child_world,
-                    adj,
-                    rep_to_mesh,
-                    meshes,
-                    instances,
-                    depth + 1,
-                );
+struct AssemblyCtx<'a> {
+    adj: &'a BTreeMap<u32, Vec<(u32, [f64; 16], String)>>,
+    rep_to_mesh: &'a BTreeMap<u32, usize>,
+    meshes: &'a [CanonicalMesh],
+    instances: Vec<MeshInstance>,
+    visiting: BTreeSet<u32>,
+}
+
+impl AssemblyCtx<'_> {
+    fn traverse(&mut self, rep_id: u32, world_mat: [f64; 16], depth: usize) -> Result<(), Refusal> {
+        if depth > 32 {
+            return refuse("CAD-INVALID", "STEP assembly nesting exceeds depth 32");
+        }
+        if !self.visiting.insert(rep_id) {
+            return refuse(
+                "CAD-INVALID",
+                format!("STEP assembly cycle at rep #{rep_id}"),
+            );
+        }
+        if let Some(children) = self.adj.get(&rep_id) {
+            for (child_rep, local_xf, label) in children {
+                let child_world = mat4_mul(&world_mat, local_xf);
+                if let Some(&mi) = self.rep_to_mesh.get(child_rep) {
+                    if self.instances.len() >= MAX_STEP_INSTANCES {
+                        return refuse("CAD-INVALID", "STEP assembly exceeds 16384 instances");
+                    }
+                    self.instances
+                        .push(make_instance(label, mi, child_world, &self.meshes[mi]));
+                } else {
+                    self.traverse(*child_rep, child_world, depth + 1)?;
+                }
             }
         }
+        self.visiting.remove(&rep_id);
+        Ok(())
     }
 }
 
@@ -1583,47 +1672,57 @@ fn parse_entity_stmt(stmt: &str) -> Result<Option<(u32, StepEntity)>, Refusal> {
         return Ok(None);
     };
     let mut cur = CursorStr::new(rhs.trim());
-    if cur.peek() == Some(b'(') {
-        cur.next();
-        let mut parts = Vec::new();
-        loop {
-            cur.skip_ws();
-            if cur.peek() == Some(b')') || cur.is_eof() {
-                break;
-            }
-            let kind = cur.read_ident();
-            cur.skip_ws();
-            let args = if cur.peek() == Some(b'(') {
-                cur.parse_paren_list()?
-            } else {
-                Vec::new()
-            };
-            if !kind.is_empty() {
-                parts.push((kind, args));
-            }
-        }
-        let (kind, args) = parts
-            .first()
-            .cloned()
-            .unwrap_or_else(|| (String::new(), Vec::new()));
-        Ok(Some((id, StepEntity { kind, args, parts })))
+    let ent = if cur.peek() == Some(b'(') {
+        parse_complex_entity(&mut cur)?
     } else {
+        parse_simple_entity(&mut cur)?
+    };
+    Ok(Some((id, ent)))
+}
+
+fn parse_complex_entity(cur: &mut CursorStr<'_>) -> Result<StepEntity, Refusal> {
+    cur.next();
+    let mut parts = Vec::new();
+    loop {
+        cur.skip_ws();
+        if cur.peek() == Some(b')') || cur.is_eof() {
+            break;
+        }
+        let before = cur.pos;
         let kind = cur.read_ident();
         cur.skip_ws();
         let args = if cur.peek() == Some(b'(') {
-            cur.parse_paren_list()?
+            cur.parse_paren_list(0)?
         } else {
             Vec::new()
         };
-        Ok(Some((
-            id,
-            StepEntity {
-                kind,
-                args,
-                parts: Vec::new(),
-            },
-        )))
+        if cur.pos == before {
+            return refuse("CAD-INVALID", "unexpected token in STEP complex entity");
+        }
+        if !kind.is_empty() {
+            parts.push((kind, args));
+        }
     }
+    let (kind, args) = parts
+        .first()
+        .cloned()
+        .unwrap_or_else(|| (String::new(), Vec::new()));
+    Ok(StepEntity { kind, args, parts })
+}
+
+fn parse_simple_entity(cur: &mut CursorStr<'_>) -> Result<StepEntity, Refusal> {
+    let kind = cur.read_ident();
+    cur.skip_ws();
+    let args = if cur.peek() == Some(b'(') {
+        cur.parse_paren_list(0)?
+    } else {
+        Vec::new()
+    };
+    Ok(StepEntity {
+        kind,
+        args,
+        parts: Vec::new(),
+    })
 }
 
 struct CursorStr<'a> {
@@ -1672,7 +1771,10 @@ impl<'a> CursorStr<'a> {
         self.s[start..self.pos].to_string()
     }
 
-    fn parse_paren_list(&mut self) -> Result<Vec<StepVal>, Refusal> {
+    fn parse_paren_list(&mut self, depth: usize) -> Result<Vec<StepVal>, Refusal> {
+        if depth > MAX_STEP_NESTING_DEPTH {
+            return refuse("CAD-INVALID", "STEP nesting depth exceeds 64");
+        }
         if self.next() != Some(b'(') {
             return refuse("CAD-INVALID", "STEP expected '('");
         }
@@ -1686,7 +1788,7 @@ impl<'a> CursorStr<'a> {
             if self.is_eof() {
                 break;
             }
-            out.push(self.parse_val()?);
+            out.push(self.parse_val(depth + 1)?);
             self.skip_ws();
             if self.peek() == Some(b',') {
                 self.next();
@@ -1695,7 +1797,7 @@ impl<'a> CursorStr<'a> {
         Ok(out)
     }
 
-    fn parse_val(&mut self) -> Result<StepVal, Refusal> {
+    fn parse_val(&mut self, depth: usize) -> Result<StepVal, Refusal> {
         self.skip_ws();
         match self.peek() {
             Some(b'$') => {
@@ -1706,7 +1808,7 @@ impl<'a> CursorStr<'a> {
                 self.next();
                 Ok(StepVal::Derived)
             }
-            Some(b'(') => Ok(StepVal::List(self.parse_paren_list()?)),
+            Some(b'(') => Ok(StepVal::List(self.parse_paren_list(depth + 1)?)),
             Some(b'\'') => Ok(StepVal::Str(self.parse_string())),
             Some(b'.') => Ok(StepVal::Enum(self.parse_enum())),
             Some(b'#') => {
@@ -1722,7 +1824,7 @@ impl<'a> CursorStr<'a> {
                 let name = self.read_ident();
                 self.skip_ws();
                 if self.peek() == Some(b'(') {
-                    let mut inner = self.parse_paren_list()?;
+                    let mut inner = self.parse_paren_list(depth + 1)?;
                     let val = if inner.len() == 1 {
                         inner.remove(0)
                     } else {
@@ -1733,7 +1835,7 @@ impl<'a> CursorStr<'a> {
                     Ok(StepVal::Enum(name))
                 }
             }
-            _ => Ok(self.parse_number()),
+            _ => self.parse_number(),
         }
     }
 
@@ -1769,7 +1871,7 @@ impl<'a> CursorStr<'a> {
         self.s[start..self.pos].to_string()
     }
 
-    fn parse_number(&mut self) -> StepVal {
+    fn parse_number(&mut self) -> Result<StepVal, Refusal> {
         let start = self.pos;
         while let Some(b) = self.peek() {
             if matches!(b, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E') {
@@ -1778,15 +1880,25 @@ impl<'a> CursorStr<'a> {
                 break;
             }
         }
+        if self.pos == start {
+            let bad = self.peek().map(|b| b as char).unwrap_or('?');
+            return refuse(
+                "CAD-INVALID",
+                format!("unexpected byte '{bad}' in STEP value"),
+            );
+        }
         let tok = &self.s[start..self.pos];
         if !tok.contains(['.', 'e', 'E']) {
             if let Ok(i) = tok.parse::<i64>() {
-                return StepVal::Int(i);
+                return Ok(StepVal::Int(i));
             }
         }
         if let Ok(f) = tok.parse::<f64>() {
-            return StepVal::Float(f);
+            return Ok(StepVal::Float(f));
         }
-        StepVal::Null
+        refuse(
+            "CAD-INVALID",
+            format!("invalid numeric token '{tok}' in STEP"),
+        )
     }
 }
