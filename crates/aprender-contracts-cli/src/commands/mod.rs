@@ -42,6 +42,7 @@ pub mod rdf_nq;
 pub mod roofline;
 pub mod scaffold;
 pub mod score;
+pub mod shacl;
 pub mod shape_validate;
 pub mod status;
 pub mod style;
