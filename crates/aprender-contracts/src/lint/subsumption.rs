@@ -233,6 +233,7 @@ mod tests {
             max_exclusive: None,
             resolves: None,
             severity: crate::ontology::shapes::Severity::Violation,
+            logic: Default::default(),
         }
     }
 
@@ -392,6 +393,7 @@ mod tests {
             or: vec![],
             not: None,
             allow_empty: None,
+            logic: Default::default(),
         }
     }
 

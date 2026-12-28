@@ -1255,6 +1255,7 @@ mod tests {
             or: Vec::new(),
             not: None,
             allow_empty: None,
+            logic: Default::default(),
         }
     }
 
@@ -1844,6 +1845,7 @@ mod tests {
             target_class: crate::ontology::rdf::ont(class),
             target_subjects_of: None,
             allow_empty: allow_empty.map(str::to_string),
+            logic: Default::default(),
             ..kernel_shape(id)
         }
     }

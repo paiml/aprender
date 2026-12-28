@@ -35,6 +35,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ontology::rdf::{ont, Graph, Term, RDF_TYPE};
+use crate::ontology::shapes_logic::{relabel, Logic};
 
 pub const XSD_NS: &str = "http://www.w3.org/2001/XMLSchema#";
 pub const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -197,6 +198,8 @@ pub struct PropertyShape {
     pub max_exclusive: Option<Term>,
     pub resolves: Option<String>,
     pub severity: Severity,
+    /// Logical components, `sh:disjoint`, `sh:message`: empty from YAML.
+    pub logic: Logic,
 }
 
 /// A node shape: a target class, an open/closed switch, and its property shapes.
@@ -220,6 +223,8 @@ pub struct NodeShape {
     /// verdict, but the shape is still named in the gate's `declines[]`. Not SHACL; pv's own key, and it
     /// must carry its reason: an exemption with no reason is a silent one.
     pub allow_empty: Option<String>,
+    /// Logical components, `sh:severity`, `sh:message`: empty from YAML.
+    pub logic: Logic,
 }
 
 /// One `sh:ValidationResult`.
@@ -565,6 +570,7 @@ fn parse_node_shape(
             .map(|v| parse_branch(format!("{id}/not"), v, depth).map(Box::new))
             .transpose()?,
         allow_empty: allow_empty_of(id, map, depth)?,
+        logic: Logic::default(),
     })
 }
 
@@ -864,6 +870,7 @@ fn parse_property(
             ),
         },
         severity,
+        logic: Logic::default(),
     })
 }
 
@@ -1274,34 +1281,93 @@ pub fn validate(graph: &Graph, shapes: &[NodeShape]) -> Report {
     report
 }
 
-fn validate_focus(graph: &Graph, shape: &NodeShape, focus: &Term, out: &mut Vec<ValidationResult>) {
-    let focus_str = focus_label(focus);
-    let mut push =
-        |severity: Severity, path: Option<&str>, component: &'static str, message: String| {
-            out.push(ValidationResult {
-                severity,
-                focus: focus_str.clone(),
-                shape: shape.id.clone(),
-                path: path.map(String::from),
-                component,
-                message,
-            });
-        };
-    for p in &shape.properties {
-        let values = path_values(graph, focus, &p.path);
-        check_counts(p, &values, &mut push);
-        for v in &values {
-            check_value(graph, p, v, &mut push);
-        }
-        check_pairs(graph, focus, p, &values, &mut push);
-        check_equals(graph, focus, p, &values, &mut push);
-        check_has_value(p, &values, &mut push);
-        check_qualified(graph, p, &values, &mut push);
+/// Where the checks of one shape on one focus node put their results.
+fn sink<'a>(
+    out: &'a mut Vec<ValidationResult>,
+    shape: &'a str,
+    focus: &'a str,
+) -> impl FnMut(Severity, Option<&str>, &'static str, String) + 'a {
+    move |severity, path, component, message| {
+        out.push(ValidationResult {
+            severity,
+            focus: focus.to_string(),
+            shape: shape.to_string(),
+            path: path.map(String::from),
+            component,
+            message,
+        });
     }
+}
+
+pub(crate) fn validate_focus(
+    graph: &Graph,
+    shape: &NodeShape,
+    focus: &Term,
+    out: &mut Vec<ValidationResult>,
+) {
+    let focus_str = focus_label(focus);
+    for p in &shape.properties {
+        let start = out.len();
+        check_property(graph, focus, p, &mut sink(out, &shape.id, &focus_str));
+        relabel(&mut out[start..], p.logic.message.as_deref());
+    }
+    let start = out.len();
+    let severity = shape.logic.severity.unwrap_or(Severity::Violation);
+    let mut push = sink(out, &shape.id, &focus_str);
     if shape.closed {
         check_closed(graph, shape, focus, &mut push);
     }
+    for (component, what) in shape.logic.failed(graph, focus) {
+        push(severity, None, component, what.to_string());
+    }
+    drop(push);
+    relabel(&mut out[start..], shape.logic.message.as_deref());
     check_logic(graph, shape, focus, out);
+}
+
+/// Every check of one property shape on one focus node.
+fn check_property(
+    graph: &Graph,
+    focus: &Term,
+    p: &PropertyShape,
+    push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
+) {
+    let values = path_values(graph, focus, &p.path);
+    check_counts(p, &values, push);
+    for v in &values {
+        check_value(graph, p, v, push);
+        for (component, what) in p.logic.failed(graph, v) {
+            let message = format!("{}: {} {what}", short(&p.path), term_short(v));
+            push(p.severity, Some(&p.path), component, message);
+        }
+    }
+    check_pairs(graph, focus, p, &values, push);
+    check_equals(graph, focus, p, &values, push);
+    check_disjoint(graph, focus, p, &values, push);
+    check_has_value(p, &values, push);
+    check_qualified(graph, p, &values, push);
+}
+
+/// `sh:disjoint` (SHACL §4.5.2): one result per value that is also an object of the other predicate.
+fn check_disjoint(
+    graph: &Graph,
+    focus: &Term,
+    p: &PropertyShape,
+    values: &[&Term],
+    push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
+) {
+    for other in &p.logic.disjoint {
+        let others = graph.objects_of(focus, other);
+        for v in values.iter().filter(|v| others.contains(v)) {
+            let message = format!(
+                "{}: {} is also a value of {}",
+                short(&p.path),
+                term_short(v),
+                short(other)
+            );
+            push(p.severity, Some(&p.path), "disjoint", message);
+        }
+    }
 }
 
 /// `sh:minCount` / `sh:maxCount` on one property of one focus node.
@@ -1494,10 +1560,11 @@ fn check_closed(
         .chain(shape.ignored_properties.iter().map(String::as_str))
         .chain(std::iter::once(RDF_TYPE))
         .collect();
+    let severity = shape.logic.severity.unwrap_or(Severity::Violation);
     for pred in graph.predicates_of_term(focus) {
         if !allowed.contains(pred) {
             push(
-                Severity::Violation,
+                severity,
                 Some(pred),
                 "closed",
                 format!(
