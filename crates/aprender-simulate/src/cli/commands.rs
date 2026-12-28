@@ -106,8 +106,9 @@ pub fn run_cli(cli: Cli) -> ExitCode {
             fps_den,
             seed,
             repro,
+            glb,
             json,
-        } => super::bake::run_bake(&sim, &out, frames, fps, fps_den, seed, repro, json),
+        } => super::bake::run_bake(&sim, &out, frames, fps, fps_den, seed, repro, glb, json),
         Commands::Help => {
             print_help();
             ExitCode::SUCCESS

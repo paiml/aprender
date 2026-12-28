@@ -216,7 +216,8 @@ pub enum Commands {
     ListEmc,
     /// Bake a deterministic simulation to FCPXML + receipt (`SIMBAKE S5`, `#8444`)
     Bake {
-        /// Simulation model identifier (e.g. `orbit`).
+        /// Simulation to bake: `orbit`, `kepler`, `nbody`, `lagrange-l4`, `pendulum` or
+        /// `bouncing-balls`. Any other name is refused.
         #[arg(long, default_value = "orbit")]
         sim: String,
         /// Output directory for `project.fcpxml` and `bake-receipt.json`.
@@ -237,6 +238,9 @@ pub enum Commands {
         /// Run a second independent bake and enforce F-3 digest identity.
         #[arg(long)]
         repro: bool,
+        /// Also write `scene.glb`: the baked motion as an animated glTF 2.0 binary.
+        #[arg(long)]
+        glb: bool,
         /// Emit receipt JSON to stdout.
         #[arg(long)]
         json: bool,

@@ -12,6 +12,7 @@ pub mod blob;
 pub mod digest;
 pub mod fcpxml;
 pub mod freeze;
+pub mod glb;
 pub mod model;
 pub mod repro;
 pub mod runner;

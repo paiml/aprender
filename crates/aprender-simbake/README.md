@@ -6,6 +6,7 @@ The base layer of an `org.paiml.project` file: a validated project model, its di
 |--------|--------------|
 | `model` | Project model (lanes, clips, markers, captions, assets), its validation rules and the base digest |
 | `fcpxml` | Writes the model to FCPXML and reads it back, refusing whatever the model refuses |
+| `glb` | Writes a baked simulation as an animated glTF 2.0 binary. A view only: it is `f32`, so the FCPXML digest stays normative |
 | `blob` | Deterministic blob generator for public test fixtures |
 
 ## Use

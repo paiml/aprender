@@ -108,9 +108,17 @@ pub struct BakeCliOutcome {
     pub repro_verified: bool,
 }
 
-/// Executes a validated [`BakeCliRequest`], running a second independent bake when `req.repro` is set
-/// and enforcing F-3 repeatability via [`verify_repro`].
-pub fn run_bake_cli_request(req: &BakeCliRequest) -> Result<BakeCliOutcome, Refusal> {
+/// Bakes any [`Bakeable`] for `req`. `make` must build a fresh simulation on each call: with
+/// `req.repro` it is called twice, and both bakes must agree (F-3, via [`verify_repro`]).
+///
+/// # Errors
+/// Returns [`Refusal`] for an invalid request, a refused bake, or a repeat that differs.
+pub fn run_bake_with<B: Bakeable>(
+    req: &BakeCliRequest,
+    k: u32,
+    proj: (&str, f64),
+    mut make: impl FnMut() -> Result<B, Refusal>,
+) -> Result<BakeCliOutcome, Refusal> {
     req.validate().map_err(|e| Refusal {
         rule: "SB-CLI".into(),
         detail: e,
@@ -119,29 +127,11 @@ pub fn run_bake_cli_request(req: &BakeCliRequest) -> Result<BakeCliOutcome, Refu
         num: req.fps_num,
         den: req.fps_den,
     };
-    let dt = f64::from(req.fps_den) / f64::from(req.fps_num);
-    let mut sim1 = SeededOrbitSim::new(req.sim_id.clone(), req.seed, dt);
-    let (project, fcpxml, scene_sha) = bake_sim(
-        &mut sim1,
-        &req.sim_id,
-        fps,
-        req.frames,
-        1,
-        ("perspective", 45.0),
-    )?;
+    let mut bake = || bake_sim(&mut make()?, &req.sim_id, fps, req.frames, k, proj);
+    let (project, fcpxml, scene_sha) = bake()?;
     let canonical_digest = canonical_bake_digest(req, fcpxml.as_bytes());
-
-    let mut repro_verified = false;
     if req.repro {
-        let mut sim2 = SeededOrbitSim::new(req.sim_id.clone(), req.seed, dt);
-        let (_, fcpxml2, scene_sha2) = bake_sim(
-            &mut sim2,
-            &req.sim_id,
-            fps,
-            req.frames,
-            1,
-            ("perspective", 45.0),
-        )?;
+        let (_, fcpxml2, scene_sha2) = bake()?;
         let digest2 = canonical_bake_digest(req, fcpxml2.as_bytes());
         verify_repro(&canonical_digest, &digest2).map_err(|e| Refusal {
             rule: "F-3".into(),
@@ -153,14 +143,24 @@ pub fn run_bake_cli_request(req: &BakeCliRequest) -> Result<BakeCliOutcome, Refu
                 format!("scene_sha mismatch: {scene_sha} != {scene_sha2}"),
             );
         }
-        repro_verified = true;
     }
-
     Ok(BakeCliOutcome {
         project,
         fcpxml,
         scene_sha,
         canonical_digest,
-        repro_verified,
+        repro_verified: req.repro,
+    })
+}
+
+/// Bakes the built-in [`SeededOrbitSim`]. `req.sim_id` is only a label here: a caller that lets a
+/// person name a simulation must map the name itself and call [`run_bake_with`].
+///
+/// # Errors
+/// As [`run_bake_with`].
+pub fn run_bake_cli_request(req: &BakeCliRequest) -> Result<BakeCliOutcome, Refusal> {
+    let dt = f64::from(req.fps_den) / f64::from(req.fps_num);
+    run_bake_with(req, 1, ("perspective", 45.0), || {
+        Ok(SeededOrbitSim::new(req.sim_id.clone(), req.seed, dt))
     })
 }

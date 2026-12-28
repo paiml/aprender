@@ -87,6 +87,22 @@ falsification_tests:
   test: 'cargo test -p aprender-simbake --test sb_shapes'
   if_fails: malformed sim FCPXML accepted by reader or baker
   mutation: corrupt array sha256 header; sb11_array_sha_mismatch_refused_as_r12_sha must fail with R12
+- id: F-SIMBAKE-005
+  rule: --sim names the simulation that is baked
+  prediction: >-
+    An unknown --sim name is refused as SB-CLI and writes nothing; each known name bakes
+    its own motion, and a seed that moves no body is recorded as "none".
+  test: 'cargo test -p aprender-simulate --lib cli::bake_sims::tests::every_name_bakes_its_own_motion'
+  if_fails: a receipt names a simulation that did not run
+  mutation: dispatch every name to "orbit"; every_name_bakes_its_own_motion must fail
+- id: F-SIMBAKE-006
+  rule: scene.glb is a view of the baked project
+  prediction: >-
+    Each baked position is in the GLB as f32 at its frame time; a primitive with no mesh is
+    refused as GLB, and a dropped colour change is listed.
+  test: 'cargo test -p aprender-simbake --test glb'
+  if_fails: the GLB shows motion that was not baked
+  mutation: shift a sampler time by one frame; every_baked_position_is_in_the_file_at_its_frame_time must fail
 
 proof_obligations:
 - id: SB-INV-001
