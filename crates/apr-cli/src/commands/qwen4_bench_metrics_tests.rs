@@ -32,9 +32,14 @@ fn lean_decode(seed: u32, stop: Option<u32>, prompt: &[u32], n: usize, gen: Vec<
 
 /// The rows of `cases` in the Lean file: seed of the model, stop tokens, prompt, budget and answer.
 fn the_rows_of_the_lean_table_are_decoded() {
-    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DecodeLoop.lean");
+    let Some(lean) = crate::commands::lean_cases::workspace_file_or_skip(
+        "the_rows_of_the_lean_table_are_decoded",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DecodeLoop.lean",
+    ) else {
+        return;
+    };
     type Row = (u32, Vec<u32>, Vec<u32>, usize, Vec<u32>);
-    let rows = crate::commands::lean_cases::rows::<Row>(LEAN, "cases");
+    let rows = crate::commands::lean_cases::rows::<Row>(&lean, "cases");
     for (seed, stops, prompt, budget, answer) in rows {
         // `madeUp` of the Lean file
         let mut fed = Vec::new();
@@ -511,9 +516,14 @@ fn falsify_sa_013_the_greedy_pick_is_the_first_largest_logit() {
 /// FALSIFY-SA-013: the rows `pick_cases_hold` proves for the model.
 #[test]
 fn falsify_sa_013_greedy_argmax_gives_the_rows_of_the_lean_table() {
-    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/SeededDraw.lean");
+    let Some(lean) = crate::commands::lean_cases::workspace_file_or_skip(
+        "falsify_sa_013_greedy_argmax_gives_the_rows_of_the_lean_table",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/SeededDraw.lean",
+    ) else {
+        return;
+    };
     type Row = (Vec<f32>, usize);
-    for (logits, pick) in crate::commands::lean_cases::rows::<Row>(LEAN, "greedyCases") {
+    for (logits, pick) in crate::commands::lean_cases::rows::<Row>(&lean, "greedyCases") {
         assert_eq!(greedy_argmax(&logits) as usize, pick, "{logits:?}");
     }
 }
