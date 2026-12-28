@@ -79,3 +79,7 @@ pub(crate) fn relabel(results: &mut [ValidationResult], message: Option<&str>) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shapes_logic_tests.rs"]
+mod tests;
