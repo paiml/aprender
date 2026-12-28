@@ -1,14 +1,21 @@
 //! `ProvableContracts/Theorems/Inference/ChatHistory.lean` proves the rows these tests read.
 use super::{answer_part, Memory};
-use crate::commands::lean_cases::rows;
+use crate::commands::lean_cases::{rows, workspace_file_or_skip};
 
-const LEAN: &str = include_str!("../../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/ChatHistory.lean");
+const LEAN_REL: &str =
+    "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/ChatHistory.lean";
 
 /// FALSIFY-CHAT-HISTORY-8079: with thinking on the first end mark closes the thinking, and without
 /// one there is no answer. With thinking off the whole reply is the answer.
 #[test]
 fn falsify_chat_history_8079_an_answer_is_that_of_the_lean_table() {
-    for (thinking, reply, answer) in rows::<(bool, String, Vec<String>)>(LEAN, "answerCases") {
+    let Some(lean) = workspace_file_or_skip(
+        "falsify_chat_history_8079_an_answer_is_that_of_the_lean_table",
+        LEAN_REL,
+    ) else {
+        return;
+    };
+    for (thinking, reply, answer) in rows::<(bool, String, Vec<String>)>(&lean, "answerCases") {
         let answer = answer.first().map(String::as_str);
         assert_eq!(answer_part(&reply, Some(thinking)), answer, "{reply:?}");
         if !thinking {
@@ -21,8 +28,14 @@ fn falsify_chat_history_8079_an_answer_is_that_of_the_lean_table() {
 /// decided in `turn`, which needs a model: the tests that type into the binary show it.
 #[test]
 fn falsify_chat_history_8079_a_turn_sends_the_messages_of_the_lean_table() {
+    let Some(lean) = workspace_file_or_skip(
+        "falsify_chat_history_8079_a_turn_sends_the_messages_of_the_lean_table",
+        LEAN_REL,
+    ) else {
+        return;
+    };
     type Row = (Vec<String>, Vec<(String, String)>, Vec<(String, String)>);
-    for row in rows::<Row>(LEAN, "talkCases") {
+    for row in rows::<Row>(&lean, "talkCases") {
         let (system, lines, messages) = row.clone();
         let mut memory = Memory {
             system: system.first().cloned(),

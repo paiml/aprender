@@ -420,9 +420,14 @@ mod arch_resolution_tests {
 
     #[test]
     fn read_hf_config_file_reads_nested_qwen4_exp_text_config_g6() {
+        let Some(raw) = crate::commands::lean_cases::workspace_file_or_skip(
+            "read_hf_config_file_reads_nested_qwen4_exp_text_config_g6",
+            "crates/aprender-serve/tests/fixtures/qwen4_exp/config.json",
+        ) else {
+            return;
+        };
         let dir = tempfile::tempdir().expect("tempdir");
         let p = dir.path().join("config.json");
-        let raw = include_str!("../../../aprender-serve/tests/fixtures/qwen4_exp/config.json");
         std::fs::write(&p, raw).expect("write");
         let cfg = read_hf_config_file(&p).expect("nested text_config must parse");
         assert_eq!((cfg.vocab_size, cfg.hidden_size), (248_320, 2560));

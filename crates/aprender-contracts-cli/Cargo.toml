@@ -7,6 +7,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+exclude = ["/tests/pr_runner_labels.rs"]
 
 [[bin]]
 name = "pv"

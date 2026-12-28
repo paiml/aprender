@@ -1375,7 +1375,12 @@ fn qwen4_server_asks_for_the_key_of_the_environment() {
 #[test]
 fn falsify_qwen4_options_8079_the_rows_of_the_lean_table() {
     use crate::commands::run::{ConstraintArgs, RunOptions};
-    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/RunOptions.lean");
+    let Some(lean) = crate::commands::lean_cases::workspace_file_or_skip(
+        "falsify_qwen4_options_8079_the_rows_of_the_lean_table",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/RunOptions.lean",
+    ) else {
+        return;
+    };
     type Numbers = (f32, Vec<f32>, usize, f32, usize);
     type Texts = (Vec<String>, Vec<String>, Vec<String>, Vec<String>);
     type Trace = (bool, String, Vec<Vec<String>>, bool, Vec<String>);
@@ -1386,7 +1391,7 @@ fn falsify_qwen4_options_8079_the_rows_of_the_lean_table() {
         Trace,
         Vec<String>,
     );
-    for row in crate::commands::lean_cases::rows::<Row>(LEAN, "cases") {
+    for row in crate::commands::lean_cases::rows::<Row>(&lean, "cases") {
         let (numbers, texts, asked, trace, refused) = row.clone();
         let (split_prompt, revalidate, wgpu, output_format) = asked;
         let options = RunOptions {

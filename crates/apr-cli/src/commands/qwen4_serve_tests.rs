@@ -7,24 +7,28 @@ use crate::commands::serve::handlers::{build_qwen4_router, qwen4_chat_prompt};
 use crate::commands::serve::{GpuLayerRequest, ServerConfig};
 use serde_json::{json, Value};
 
-/// The published template, and the one a public Qwen4 GGUF carries.
-const PUBLISHED: &str = include_str!(
-    "../../../aprender-core/src/text/chat_template/golden/qwen4_exp/chat_template.jinja"
-);
-const GGUF: &str =
-    include_str!("../../../aprender-serve/tests/fixtures/qwen4_gguf_unsloth/chat_template.jinja");
-/// Published template: system "Be brief.", user "Hi", thinking off, and the same with it on.
-const OFF: &str =
-    include_str!("../../../aprender-core/src/text/chat_template/golden/qwen4_exp/no_thinking.txt");
-const ON: &str = include_str!(
-    "../../../aprender-core/src/text/chat_template/golden/qwen4_exp/default_system_user.txt"
-);
-/// GGUF template: system, two answered turns and a third question, thinking off.
-const TURNS: &str =
-    include_str!("../../../aprender-serve/tests/fixtures/qwen4_gguf_unsloth/system_two_turns.txt");
-/// GGUF template: one answered turn and a second question, thinking on.
-const EARLIER: &str =
-    include_str!("../../../aprender-serve/tests/fixtures/qwen4_gguf_unsloth/earlier_assistant.txt");
+/// Workspace-relative paths to the published template, public Qwen4 GGUF template, and goldens.
+const PUBLISHED_REL: &str =
+    "crates/aprender-core/src/text/chat_template/golden/qwen4_exp/chat_template.jinja";
+const GGUF_REL: &str =
+    "crates/aprender-serve/tests/fixtures/qwen4_gguf_unsloth/chat_template.jinja";
+const OFF_REL: &str =
+    "crates/aprender-core/src/text/chat_template/golden/qwen4_exp/no_thinking.txt";
+const ON_REL: &str =
+    "crates/aprender-core/src/text/chat_template/golden/qwen4_exp/default_system_user.txt";
+const TURNS_REL: &str =
+    "crates/aprender-serve/tests/fixtures/qwen4_gguf_unsloth/system_two_turns.txt";
+const EARLIER_REL: &str =
+    "crates/aprender-serve/tests/fixtures/qwen4_gguf_unsloth/earlier_assistant.txt";
+
+macro_rules! need_ws {
+    ($test:expr, $rel:expr) => {
+        match crate::commands::lean_cases::workspace_file_or_skip($test, $rel) {
+            Some(text) => text,
+            None => return,
+        }
+    };
+}
 
 /// The router `apr serve run` builds for a small model file on disk.
 fn router(dir: &std::path::Path, chat_template: Option<&str>, ends: Ends) -> axum::Router {
@@ -96,13 +100,15 @@ fn system_and_user() -> Value {
 /// budget of four lets it end.
 #[tokio::test]
 async fn every_message_is_sent_and_the_reason_for_the_end_is_true() {
+    let published = need_ws!("every_message_is_sent", PUBLISHED_REL);
+    let off = need_ws!("every_message_is_sent", OFF_REL);
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     for (max_tokens, why) in [(4, "stop"), (1, "length")] {
         let body = json!({"messages": system_and_user(), "max_tokens": max_tokens});
         let (status, reply) = chat(&app, body).await;
         assert_eq!(status, 200, "{reply}");
-        assert_eq!(tokens_of(OFF), 46);
+        assert_eq!(tokens_of(&off), 46);
         assert_eq!(reply["usage"]["prompt_tokens"], 46, "{reply}");
         assert_eq!(reply["usage"]["completion_tokens"], 1, "{reply}");
         assert_eq!(reply["choices"][0]["message"]["content"], "Z", "{reply}");
@@ -113,9 +119,11 @@ async fn every_message_is_sent_and_the_reason_for_the_end_is_true() {
 /// 251 is `default_system_user.txt`: with thinking on the template writes its effort line.
 #[tokio::test]
 async fn both_spellings_of_thinking_reach_the_template() {
+    let published = need_ws!("both_spellings_of_thinking", PUBLISHED_REL);
+    let on = need_ws!("both_spellings_of_thinking", ON_REL);
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
-    assert_eq!(tokens_of(ON), 251);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
+    assert_eq!(tokens_of(&on), 251);
     for body in [
         json!({"messages": system_and_user(), "think": true}),
         json!({"messages": system_and_user(), "chat_template_kwargs": {"enable_thinking": true}}),
@@ -136,9 +144,12 @@ fn lean_reason(generated: usize, max_tokens: usize, ctx: usize, prompt: usize) -
 /// The rows of `reasonCases` in the Lean file: length of the answer, `max_tokens`, context, length
 /// of the prompt and the reason.
 fn the_rows_of_the_lean_table_have_their_reason(path: &std::path::Path) {
-    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DecodeLoop.lean");
+    let lean = need_ws!(
+        "the_rows_of_the_lean_table_have_their_reason",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DecodeLoop.lean"
+    );
     type Row = (usize, usize, usize, usize, String);
-    let rows = crate::commands::lean_cases::rows::<Row>(LEAN, "reasonCases");
+    let rows = crate::commands::lean_cases::rows::<Row>(&lean, "reasonCases");
     for (generated, max_tokens, ctx, prompt, reason) in rows {
         let session = crate::commands::qwen4_run::Qwen4CpuSession::open_with_ctx(path, ctx)
             .expect("session opens");
@@ -168,8 +179,11 @@ fn falsify_qwen4_reason_8079_the_reason_is_that_of_the_lean_model() {
 /// assistant's included, is in the prompt.
 #[tokio::test]
 async fn earlier_turns_are_sent() {
+    let gguf = need_ws!("earlier_turns_are_sent", GGUF_REL);
+    let turns_txt = need_ws!("earlier_turns_are_sent", TURNS_REL);
+    let earlier_txt = need_ws!("earlier_turns_are_sent", EARLIER_REL);
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(GGUF), Ends::AtZ);
+    let app = router(dir.path(), Some(&gguf), Ends::AtZ);
     let turns = json!([
         {"role": "system", "content": "Be brief."},
         {"role": "user", "content": "Hi"},
@@ -183,7 +197,7 @@ async fn earlier_turns_are_sent() {
         {"role": "assistant", "content": " Hello!\n"},
         {"role": "user", "content": "Bye"},
     ]);
-    assert_eq!((tokens_of(TURNS), tokens_of(EARLIER)), (143, 96));
+    assert_eq!((tokens_of(&turns_txt), tokens_of(&earlier_txt)), (143, 96));
     for (body, prompt_tokens) in [
         (json!({"messages": turns}), 143),
         (json!({"messages": one, "think": true}), 96),
@@ -196,8 +210,9 @@ async fn earlier_turns_are_sent() {
 
 #[tokio::test]
 async fn these_requests_are_refused_by_name() {
+    let published = need_ws!("these_requests_are_refused_by_name", PUBLISHED_REL);
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     let hi = json!([{"role": "user", "content": "Hi"}]);
     let call = json!([{"role": "assistant", "tool_calls": [{"id": "c", "type": "function",
         "function": {"name": "now", "arguments": "{}"}}]}, {"role": "user", "content": "Hi"}]);
@@ -277,8 +292,12 @@ async fn these_requests_are_refused_by_name() {
 
 #[tokio::test]
 async fn the_model_is_listed_under_the_name_of_its_file() {
+    let published = need_ws!(
+        "the_model_is_listed_under_the_name_of_its_file",
+        PUBLISHED_REL
+    );
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     let (status, reply) = send(&app, "GET", "/v1/models", &Value::Null).await;
     assert_eq!(status, 200, "{reply}");
     assert_eq!(reply["object"], "list", "{reply}");
@@ -310,8 +329,9 @@ async fn a_file_without_a_chat_template_completes_a_prompt_and_refuses_chat() {
 /// and an end mark, so only a limit of one token ends the answer as "length".
 #[tokio::test]
 async fn a_field_that_asks_for_nothing_is_no_error() {
+    let published = need_ws!("a_field_that_asks_for_nothing_is_no_error", PUBLISHED_REL);
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     for (fields, why) in [
         (json!({"stream": null, "n": null, "think": null}), "stop"),
         (json!({"temperature": null, "tools": null}), "stop"),
@@ -347,6 +367,10 @@ async fn a_field_that_asks_for_nothing_is_no_error() {
 /// `developer` is read as `system` by both templates.
 #[test]
 fn a_chat_is_sent_as_the_golden_text() {
+    let gguf = need_ws!("a_chat_is_sent_as_the_golden_text", GGUF_REL);
+    let turns_txt = need_ws!("a_chat_is_sent_as_the_golden_text", TURNS_REL);
+    let published = need_ws!("a_chat_is_sent_as_the_golden_text", PUBLISHED_REL);
+    let off = need_ws!("a_chat_is_sent_as_the_golden_text", OFF_REL);
     let dir = tempfile::tempdir().expect("tempdir");
     let turns = json!([
         {"role": "system", "content": "Be brief."},
@@ -356,8 +380,10 @@ fn a_chat_is_sent_as_the_golden_text() {
         {"role": "assistant", "content": "4"},
         {"role": "user", "content": "Bye"},
     ]);
-    for (template, messages, golden) in [(GGUF, turns, TURNS), (PUBLISHED, system_and_user(), OFF)]
-    {
+    for (template, messages, golden) in [
+        (gguf.as_str(), turns, turns_txt.as_str()),
+        (published.as_str(), system_and_user(), off.as_str()),
+    ] {
         let path = write_model(dir.path(), Some(template), Ends::AtZ);
         let session =
             crate::commands::qwen4_run::Qwen4CpuSession::open(&path).expect("session opens");
@@ -375,8 +401,9 @@ fn a_chat_is_sent_as_the_golden_text() {
 /// tokens. And without one the name of a file does not put it in another family's format.
 #[tokio::test]
 async fn a_plain_prompt_stays_as_typed() {
+    let published = need_ws!("a_plain_prompt_stays_as_typed", PUBLISHED_REL);
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     let body = json!({"prompt": "Hi", "max_tokens": 1});
     let (status, reply) = send(&app, "POST", "/v1/completions", &body).await;
     assert_eq!(status, 200, "{reply}");
@@ -410,8 +437,12 @@ async fn assert_refused(app: &axum::Router, path: &str, body: &Value, named: &st
 /// One row for each field the server would drop.
 #[tokio::test]
 async fn each_field_that_is_not_built_is_refused_by_name() {
+    let published = need_ws!(
+        "each_field_that_is_not_built_is_refused_by_name",
+        PUBLISHED_REL
+    );
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     let tool = json!([{"type": "function", "function": {"name": "now"}}]);
     for (field, value) in [
         ("repeat_penalty", json!(1.3)),
@@ -446,9 +477,11 @@ async fn each_field_that_is_not_built_is_refused_by_name() {
 
 /// The rows of a table in the Lean model. There a value stands with its kind in front, `.int 5` or
 /// `.obj [("a", .str "b")]`.
-fn lean_rows<T: serde::de::DeserializeOwned>(name: &str) -> Vec<T> {
-    const LEAN: &str = include_str!("../../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/RequestFields.lean");
-    let mut lean = LEAN.to_string();
+fn lean_rows<T: serde::de::DeserializeOwned>(test: &str, name: &str) -> Option<Vec<T>> {
+    let mut lean = crate::commands::lean_cases::workspace_file_or_skip(
+        test,
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/RequestFields.lean",
+    )?;
     for (kind, json) in [
         (".obj []", r#"["obj"]"#),
         (".obj [", r#"["obj", "#),
@@ -463,16 +496,18 @@ fn lean_rows<T: serde::de::DeserializeOwned>(name: &str) -> Vec<T> {
     ] {
         lean = lean.replace(kind, json);
     }
-    crate::commands::lean_cases::rows(&lean, name)
+    Some(crate::commands::lean_cases::rows(&lean, name))
 }
 
 /// A name, values it takes, and values it does not.
-fn lean_field_cases() -> Vec<(String, Vec<Value>, Vec<Value>)> {
-    let rows: Vec<(String, Vec<Value>, Vec<Value>)> = lean_rows("cases");
+fn lean_field_cases(test: &str) -> Option<Vec<(String, Vec<Value>, Vec<Value>)>> {
+    let rows: Vec<(String, Vec<Value>, Vec<Value>)> = lean_rows(test, "cases")?;
     let values = |list: Vec<Value>| list.into_iter().map(objects).collect();
-    rows.into_iter()
-        .map(|(name, taken, refused)| (name, values(taken), values(refused)))
-        .collect()
+    Some(
+        rows.into_iter()
+            .map(|(name, taken, refused)| (name, values(taken), values(refused)))
+            .collect(),
+    )
 }
 
 /// `["obj", ["a", 1]]` is the object `{"a": 1}`.
@@ -509,18 +544,27 @@ fn names_in_the_source() -> std::collections::BTreeSet<String> {
 /// template with, are those of the Lean model. `/v1/completions` reads `max_tokens` alone.
 #[tokio::test]
 async fn falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model() {
+    let Some(role_cases) = lean_rows::<(String, String)>("falsify_qwen4_limit_8079", "roleCases")
+    else {
+        return;
+    };
+    let Some(limit_cases) =
+        lean_rows::<(Value, Value, usize)>("falsify_qwen4_limit_8079", "limitCases")
+    else {
+        return;
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let roles = "{% for m in messages %}{{ m.role }}{% endfor %}";
     let path = write_model(dir.path(), Some(roles), Ends::Never);
     let session = crate::commands::qwen4_run::Qwen4CpuSession::open(&path).expect("session opens");
-    for (role, read) in lean_rows::<(String, String)>("roleCases") {
+    for (role, read) in role_cases {
         let body = json!({"messages": [{"role": role, "content": "Hi"}]});
         let (text, _) = qwen4_chat_prompt(&session, &body).expect("prompt");
         assert_eq!(text, read, "{role}");
     }
     let plain = tempfile::tempdir().expect("tempdir");
     let app = router(plain.path(), None, Ends::Never);
-    for (tokens, completion, limit) in lean_rows::<(Value, Value, usize)>("limitCases") {
+    for (tokens, completion, limit) in limit_cases {
         let body = json!({"messages": [{"role": "user", "content": "Hi"}],
             "max_tokens": tokens, "max_completion_tokens": completion});
         let (_, found) = qwen4_chat_prompt(&session, &body).expect("prompt");
@@ -538,9 +582,11 @@ async fn falsify_qwen4_limit_8079_limits_and_roles_are_those_of_the_lean_model()
 /// route that reads `prompt` alone, so that every name goes through the table.
 #[tokio::test]
 async fn falsify_qwen4_fields_8079_the_table_is_that_of_the_lean_model() {
+    let Some(table) = lean_field_cases("falsify_qwen4_fields_8079") else {
+        return;
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let app = router(dir.path(), None, Ends::AtZ);
-    let table = lean_field_cases();
     assert_eq!(table.len(), 34, "a row for each name");
     let names = table.iter().map(|row| row.0.clone()).collect();
     assert_eq!(names_in_the_source(), names, "a name only one of them has");
@@ -574,8 +620,9 @@ async fn assert_table_row(app: &axum::Router, name: &str, value: &Value, refused
 /// What asks for nothing the server does not do is accepted: client libraries send it.
 #[tokio::test]
 async fn a_default_that_changes_nothing_is_accepted() {
+    let published = need_ws!("a_default_that_changes_nothing_is_accepted", PUBLISHED_REL);
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     let defaults = json!({"temperature": 0, "top_p": 1, "top_k": 1, "n": 1, "best_of": 1,
         "stream": false, "stream_options": {"include_usage": true}, "user": "u", "stop": [],
         "tools": [], "tool_choice": "none", "response_format": {"type": "text"},
@@ -605,8 +652,12 @@ async fn a_default_that_changes_nothing_is_accepted() {
 /// In an earlier message only `role` and `content` reach the chat template.
 #[tokio::test]
 async fn each_other_field_of_a_message_is_refused_by_name() {
+    let published = need_ws!(
+        "each_other_field_of_a_message_is_refused_by_name",
+        PUBLISHED_REL
+    );
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     for (field, value) in [
         ("function_call", json!({"name": "now", "arguments": "{}"})),
         ("tool_call_id", json!("c")),
@@ -630,8 +681,12 @@ async fn each_other_field_of_a_message_is_refused_by_name() {
 /// The rule of the APR server: the listed name, `apr` or none.
 #[tokio::test]
 async fn a_model_this_server_does_not_serve_is_refused() {
+    let published = need_ws!(
+        "a_model_this_server_does_not_serve_is_refused",
+        PUBLISHED_REL
+    );
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     for (path, mut body) in bodies() {
         body["model"] = json!(5);
         let (status, reply) = send(&app, "POST", path, &body).await;
@@ -653,8 +708,12 @@ async fn a_model_this_server_does_not_serve_is_refused() {
 /// An unreadable budget is the caller's mistake, not a field that is not built.
 #[tokio::test]
 async fn an_unreadable_max_tokens_is_refused_not_replaced() {
+    let published = need_ws!(
+        "an_unreadable_max_tokens_is_refused_not_replaced",
+        PUBLISHED_REL
+    );
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     for (path, mut body) in bodies() {
         body["max_tokens"] = json!("four");
         let (status, reply) = send(&app, "POST", path, &body).await;
@@ -751,8 +810,12 @@ async fn the_server_draws_with_top_k_40_and_seed_42_unless_told() {
 
 #[tokio::test]
 async fn a_sampling_value_that_cannot_be_used_is_refused_by_name() {
+    let published = need_ws!(
+        "a_sampling_value_that_cannot_be_used_is_refused_by_name",
+        PUBLISHED_REL
+    );
     let dir = tempfile::tempdir().expect("tempdir");
-    let app = router(dir.path(), Some(PUBLISHED), Ends::AtZ);
+    let app = router(dir.path(), Some(&published), Ends::AtZ);
     for (field, value) in [
         ("temperature", json!(-1)),
         ("temperature", json!("hot")),
