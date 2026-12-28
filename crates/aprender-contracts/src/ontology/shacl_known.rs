@@ -88,3 +88,7 @@ pub fn unknown(graph: &Graph) -> Option<(Term, String)> {
         named.map(|local| (t.subject.clone(), format!("sh:{local}")))
     })
 }
+
+#[cfg(test)]
+#[path = "shacl_known_tests.rs"]
+mod tests;
