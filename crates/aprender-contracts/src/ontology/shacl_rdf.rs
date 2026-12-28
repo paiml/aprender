@@ -193,3 +193,7 @@ impl Reader<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "shacl_rdf_tests.rs"]
+mod tests;
