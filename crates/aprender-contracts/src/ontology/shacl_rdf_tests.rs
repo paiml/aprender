@@ -321,3 +321,190 @@ fn every_property_component_conforms_and_violates() {
         );
     }
 }
+
+#[test]
+fn logical_components_on_a_node_shape() {
+    let (n, m) = ("ex:i ex:n 1 .", "ex:i ex:m 1 .");
+    // sh:node takes a node shape, which ex:M, with its path, is not
+    let more = format!("{N_AND_M} ex:O sh:property ex:M .");
+    let both = format!("{n} {m}");
+    for (body, good, bad, component) in [
+        ("sh:and ( ex:N ex:M )", both.as_str(), n, "and"),
+        ("sh:or ( ex:N ex:M )", m, "", "or"),
+        ("sh:xone ( ex:N ex:M )", n, both.as_str(), "xone"),
+        ("sh:not ex:N", m, n, "not"),
+        ("sh:node ex:O", m, n, "node"),
+    ] {
+        assert_eq!(components(body, &more, good), [""; 0], "{body}");
+        assert_eq!(components(body, &more, bad), [component], "{body}");
+    }
+    // two declarations of one component are two constraints
+    let twice = "sh:or ( ex:N ) ; sh:or ( ex:M )";
+    assert!(components(twice, N_AND_M, &both).is_empty());
+    assert_eq!(components(twice, N_AND_M, n), ["or"]);
+}
+
+#[test]
+fn xone_of_closed_shapes_inside_a_property_counts_the_matching_branches() {
+    let branch = |name: &str, p: &str| {
+        format!("{name} sh:closed true . {name} sh:property [ sh:path {p} , sh:minCount 1 ] .\n")
+    };
+    let more = branch("ex:A", "ex:a") + &branch("ex:B", "ex:b") + &branch("ex:C", "ex:a");
+    let body = "sh:property [ sh:path ex:block , sh:xone ( ex:A ex:B ex:C ) ]";
+    let data = |inner: &str| format!("ex:i ex:block ex:x . {inner}");
+    assert!(
+        components(body, &more, &data("ex:x ex:b 1 .")).is_empty(),
+        "one"
+    );
+    for none_or_two in [
+        "ex:x ex:a 1 .",
+        "ex:x ex:z 1 .",
+        "ex:x ex:b 1 . ex:x ex:z 1 .",
+    ] {
+        assert_eq!(
+            components(body, &more, &data(none_or_two)),
+            ["xone"],
+            "{none_or_two}"
+        );
+    }
+}
+
+#[test]
+fn closed_counts_rdf_type_and_lists_only_single_predicates() {
+    let body =
+        "sh:closed true ; sh:property [ sh:path ex:p ] ; sh:property [ sh:path ( ex:q ex:r ) ]";
+    assert_eq!(
+        components(body, "", "ex:i ex:p 1 ."),
+        ["closed"],
+        "rdf:type"
+    );
+    let ignoring = format!("{body} ; sh:ignoredProperties ( rdf:type )");
+    assert!(components(&ignoring, "", "ex:i ex:p 1 .").is_empty());
+    assert_eq!(components(&ignoring, "", "ex:i ex:q ex:o ."), ["closed"]);
+}
+
+#[test]
+fn a_sequence_path_and_property_shapes_as_branches() {
+    let body = "sh:or ( [ sh:path ex:flag , sh:hasValue false ] [ sh:path ( ex:lane ex:verdict ) , sh:hasValue \"no\" ] )";
+    assert!(components(body, "", "ex:i ex:flag false .").is_empty());
+    assert!(components(body, "", "ex:i ex:lane ex:l . ex:l ex:verdict \"no\" .").is_empty());
+    assert_eq!(components(body, "", "ex:i ex:flag true ."), ["or"]);
+}
+
+#[test]
+fn targets_named_and_implicit_and_one_shape_with_several() {
+    let run = |shape: &str, data: &str| {
+        let shapes = shapes_from_graph(&graph(shape)).expect(shape);
+        validate(&graph(data), &shapes)
+    };
+    let need = "ex:S sh:property [ sh:path ex:p , sh:minCount 1 ] .";
+    let subclass = "ex:i a ex:Sub . ex:Sub rdfs:subClassOf ex:Item .";
+    let r = run(&format!("ex:S sh:targetClass ex:Item . {need}"), subclass);
+    assert_eq!(
+        (r.focus_nodes_n, r.results.len()),
+        (1, 1),
+        "a subclass instance"
+    );
+    let two = format!("ex:S sh:targetClass ex:A . ex:S sh:targetClass ex:B . ex:S sh:targetSubjectsOf ex:s . {need}");
+    let r = run(&two, "ex:a a ex:A . ex:b a ex:B . ex:c ex:s 1 .");
+    assert_eq!((r.focus_nodes_n, r.results.len()), (3, 3));
+    let implicit = format!("ex:S a sh:NodeShape . ex:S a rdfs:Class . {need}");
+    assert_eq!(run(&implicit, "ex:i a ex:S .").results.len(), 1);
+    let meta =
+        format!("ex:S a sh:NodeShape . ex:S a ex:M . ex:M rdfs:subClassOf rdfs:Class . {need}");
+    assert_eq!(
+        run(&meta, "ex:i a ex:S .").results.len(),
+        1,
+        "a subclass of rdfs:Class"
+    );
+    let owl = format!("ex:S a sh:NodeShape . ex:S a owl:Class . {need}");
+    let error = shapes_from_graph(&graph(&owl)).expect_err("no target");
+    assert!(
+        error.to_string().contains("no shape with a target"),
+        "{error}"
+    );
+    // a property shape with a target of its own
+    let own = "ex:P sh:targetClass ex:Item . ex:P sh:path ex:p . ex:P sh:minCount 1 .";
+    assert_eq!(run(own, "ex:i a ex:Item .").results.len(), 1);
+}
+
+#[test]
+fn severity_message_and_deactivated() {
+    let body =
+        "sh:property [ sh:path ex:p , sh:minCount 1 , sh:severity sh:Info , sh:message \"say\" ]";
+    let r = judge(&shapes(body, "").expect("shape"), "");
+    assert_eq!(r.results[0].severity, Severity::Info);
+    assert_eq!(r.results[0].message, "say");
+    let off = "sh:property [ sh:path ex:p , sh:minCount 1 , sh:deactivated true ] ; sh:closed true ; sh:ignoredProperties ( rdf:type )";
+    assert!(
+        components(off, "", "ex:i ex:p 1 .").is_empty(),
+        "the path stays declared"
+    );
+    let node_off = "sh:node ex:N";
+    let more = "ex:N sh:deactivated true . ex:N sh:property [ sh:path ex:n , sh:minCount 1 ] .";
+    assert!(components(node_off, more, "").is_empty());
+    let dead = shapes("sh:deactivated true", "").expect_err("nothing to judge");
+    assert!(
+        dead.to_string().contains("no shape with a target"),
+        "{dead}"
+    );
+    let words =
+        "sh:name \"n\" ; sh:description \"d\" ; sh:order 1 ; sh:group ex:g ; rdfs:label \"l\"";
+    assert!(components(words, "", "").is_empty());
+}
+
+/// SHACL §2.1.5 deactivates for the value `true`: the term `"1"^^xsd:boolean` is another one.
+#[test]
+fn only_true_itself_deactivates() {
+    let body = "sh:property [ sh:path ex:p , sh:minCount 1 , sh:deactivated \"1\"^^xsd:boolean ]";
+    assert_eq!(components(body, "", ""), ["minCount"]);
+    let root = "sh:deactivated \"1\"^^xsd:boolean ; sh:property [ sh:path ex:p , sh:minCount 1 ]";
+    assert_eq!(components(root, "", ""), ["minCount"]);
+}
+
+#[test]
+fn a_literal_that_is_not_judged_is_named() {
+    for text in [
+        "ex:i ex:p \"NaN\"^^xsd:float .",
+        "ex:i ex:p \"-0.000000000000000000000000000000000000000000000000001\"^^xsd:decimal .",
+        "ex:i ex:p \"-0\"^^xsd:double .",
+        "ex:i ex:p \"1000000000-01-01\"^^xsd:date .",
+        "ex:i ex:p \"-1000000000-01-01T00:00:00\"^^xsd:dateTime .",
+        "ex:i ex:p \"2024-01-01T00:00:00.9999999999Z\"^^xsd:dateTime .",
+        "ex:i ex:p \"00:00:00.1234567890123+01:00\"^^xsd:time .",
+        "ex:i ex:p \"12:00:00\"^^xsd:time .",
+        "ex:i ex:p \"2024\"^^xsd:gYear .",
+        "ex:i ex:p \"x:y\"^^xsd:anyURI .",
+        "ex:i ex:p \"x\"^^xsd:nonsense .",
+        "ex:i ex:p \"PT0.99999999999S\"^^xsd:duration .",
+    ] {
+        assert!(unjudged_literal(&graph(text)).is_some(), "{text}");
+    }
+    for text in [
+        "ex:i ex:p \"0\"^^xsd:double .",
+        "ex:i ex:p \"-1\"^^xsd:float .",
+        "ex:i ex:p \"-0\"^^xsd:integer .",
+        "ex:i ex:p \"999999999-01-01\"^^xsd:date .",
+        "ex:i ex:p \"2024-01-01T00:00:00.12345678900+14:00\"^^xsd:dateTime .",
+        "ex:i ex:p \"0.12345678901\"^^xsd:decimal .",
+        "ex:i ex:p \"notadate-of-any-year\"^^xsd:date .",
+        "ex:i ex:p \"NaN\" .",
+        "ex:i ex:p ex:NaN .",
+    ] {
+        assert_eq!(unjudged_literal(&graph(text)), None, "{text}");
+    }
+    // the words of this test language end at a space, so a space inside a literal is put in by hand
+    for (value, datatype, judged) in [
+        (" 1", XSD_INTEGER, false),
+        ("true ", XSD_BOOLEAN, false),
+        (" 1", XSD_STRING, true),
+    ] {
+        let object = Term::Literal {
+            value: value.to_string(),
+            datatype: datatype.to_string(),
+        };
+        let mut g = Graph::new();
+        g.insert_term(Term::iri(iri("ex:i")), iri("ex:p"), object);
+        assert_eq!(unjudged_literal(&g).is_none(), judged, "{value:?}");
+    }
+}
