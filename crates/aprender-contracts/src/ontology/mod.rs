@@ -29,6 +29,7 @@ pub mod rdf;
 pub mod readme;
 pub mod receipts;
 pub(crate) mod run_memo;
+pub mod shacl_pattern;
 pub mod shacl_terms;
 pub mod shapes;
 pub mod shapes_logic;
