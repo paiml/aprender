@@ -34,6 +34,8 @@ pub mod shapes;
 pub mod sigma;
 pub mod sparql;
 pub mod turtle;
+mod turtle_cursor;
+mod turtle_place;
 pub mod verdict;
 pub mod w3c;
 pub mod witness;
