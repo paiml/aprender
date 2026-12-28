@@ -585,6 +585,11 @@ pub enum Commands {
         /// Path to the `hw-matrix-parity-v1` JSON receipt (must have sibling `.sha256`)
         receipt: PathBuf,
     },
+    /// Read RDF files: `rdf nq` turns Turtle into N-Quads (PVSHACL-001, aprender#8039)
+    Rdf {
+        #[command(subcommand)]
+        command: RdfCommand,
+    },
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).
@@ -859,5 +864,16 @@ pub enum OntologyCommand {
         /// Workspace root: its README.md, and every README.md and Cargo.toml under crates/
         #[arg(default_value = ".")]
         root: PathBuf,
+    },
+}
+
+/// `pv rdf …` (PVSHACL-001, aprender#8039).
+#[derive(Subcommand, Clone, Debug)]
+pub enum RdfCommand {
+    /// Turtle in, N-Quads out, one graph `<file://FILE>` per file. Exit 0, 1 a file does not parse, 2 output not written
+    Nq {
+        /// The Turtle files
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
     },
 }
