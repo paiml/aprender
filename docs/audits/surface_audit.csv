@@ -944,3 +944,4 @@ aprender-rollup,aprender-rollup verify,6,x86_64-linux,NONE,no,12,test-harness,cr
 aprender-rollup,aprender-rollup verify --apply,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:139,high
 aprender-rollup,aprender-rollup fold,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:183,high
 aprender-rollup,aprender-rollup check,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:185,high
+aprender-pr-runner-labels,aprender-pr-runner-labels --version,7,x86_64-linux,NONE,no,12,test-harness,crates/aprender-contracts-cli/src/bin/aprender-pr-runner-labels.rs:25,high

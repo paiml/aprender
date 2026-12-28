@@ -981,6 +981,7 @@
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-pr-runner-labels> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/prov#Entity> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-pr-runner-labels> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/Binary> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-pr-runner-labels> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://ont.paiml.dev/v1alpha1/bin/target/aprender-contracts-cli/aprender-pr-runner-labels> .
+<https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/auditRow> "aprender-pr-runner-labels --version"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/gitSha> "661f72ab3284ac5a139f550c74dc8da277659978"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/helpSha256> "1ad2820d3f3c2a9d3c508898c5ab6e10c7a39897a63642fd5bbc8914daa7536d"^^<http://www.w3.org/2001/XMLSchema#string> .
 <https://ont.paiml.dev/v1alpha1/binary/aprender-contracts-cli/aprender-pr-runner-labels> <https://ont.paiml.dev/v1alpha1/bin/name> "aprender-pr-runner-labels"^^<http://www.w3.org/2001/XMLSchema#string> .
