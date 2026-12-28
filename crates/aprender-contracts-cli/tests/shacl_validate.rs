@@ -340,3 +340,133 @@ fn lengths_and_line_ends_are_read_as_jena_reads_them() {
         assert_eq!(got.0, want, "{constraint} {value}: {got:?}");
     }
 }
+
+/// One shape on the subjects of `<x:p>` with `constraint`, and `<x:a> <x:p> value`: the exit code and both streams.
+fn verdict(constraint: &str, data: &str) -> (i32, String, String) {
+    let prefixes = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n\
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
+    let shapes = format!("{prefixes}<x:S> sh:targetSubjectsOf <x:p> ; {constraint} .\n");
+    let data = format!("{prefixes}<x:a> {data} .\n");
+    run(
+        &[("s.ttl", &shapes), ("d.ttl", &data)],
+        &["--shapes", "s.ttl", "--data", "d.ttl"],
+    )
+}
+
+/// An unordered pair is a result, which `sh:not` turns into a pass, and Jena orders more than this engine does
+/// (`xsd:time`), and dates with and without a zone by another rule. Such a pair gives no verdict.
+#[test]
+fn a_pair_that_jena_may_order_otherwise_exits_2() {
+    let less = "sh:property [ sh:path <x:p> ; sh:lessThan <x:q> ]";
+    let not = format!("sh:not [ {less} ]");
+    let at = |p: &str, q: &str, t: &str| format!("<x:p> \"{p}\"^^xsd:{t} ; <x:q> \"{q}\"^^xsd:{t}");
+    for (constraint, data, why) in [
+        (
+            not.as_str(),
+            at("09:00:00", "17:00:00", "time"),
+            "is not supported",
+        ),
+        (less, at("09:00:00", "17:00:00", "time"), "is not supported"),
+        (
+            not.as_str(),
+            at("2026-01-01Z", "2026-01-02", "date"),
+            "is not judged",
+        ),
+        (
+            less,
+            at("2026-01-01Z", "2026-01-02", "date"),
+            "is not judged",
+        ),
+    ] {
+        let (code, out, err) = verdict(constraint, &data);
+        assert_eq!((code, out.as_str()), (2, ""), "{data}: {err}");
+        assert!(err.contains(why), "{err}");
+    }
+    let both = at("2026-01-01Z", "2026-01-02Z", "date");
+    assert_eq!(verdict(less, &both).0, 0);
+}
+
+/// What Apache Jena fails must not pass, and what both know to be wrong is refused.
+#[test]
+fn terms_and_numbers_are_read_so_that_nothing_jena_fails_passes() {
+    let on = |c: &str| format!("sh:property [ sh:path <x:p> ; {c} ]");
+    let one = "\"1\"^^xsd:boolean";
+    let float = |v: &str| format!("<x:p> \"{v}\"^^xsd:float");
+    for (constraint, data, want) in [
+        // only the term `true` deactivates
+        (
+            on(&format!("sh:minCount 2 ; sh:deactivated {one}")),
+            "<x:p> 1".to_string(),
+            1,
+        ),
+        (
+            format!("sh:node <x:N> . <x:N> sh:deactivated {one} ; sh:property [ sh:path <x:q> ; sh:minCount 1 ]"),
+            "<x:p> 1".to_string(),
+            1,
+        ),
+        (
+            on("sh:minCount 2 ; sh:deactivated true"),
+            "<x:p> 1".to_string(),
+            0,
+        ),
+        // a float is what a float holds
+        (on("sh:maxExclusive 1.0"), float("0.99999999"), 1),
+        (on("sh:minExclusive 1.0"), float("1.00000001"), 1),
+        (
+            on("sh:lessThan <x:q>"),
+            format!("{} ; <x:q> \"1.0\"^^xsd:float", float("0.99999999")),
+            1,
+        ),
+        (on("sh:maxInclusive 16777216"), float("16777217"), 0),
+        // strings are ordered by UTF-16 unit
+        (
+            on("sh:lessThan <x:q>"),
+            "<x:p> \"\\uFFFD\" ; <x:q> \"\\U00010000\"".to_string(),
+            1,
+        ),
+        // the empty list is no path
+        (on("sh:maxCount 0") .replace("sh:path <x:p>", "sh:path ()"), "<x:p> 1".to_string(), 3),
+        (
+            on("sh:maxCount 0").replace("sh:path <x:p>", "sh:path ( <x:p> () )"),
+            "<x:p> 1".to_string(),
+            3,
+        ),
+        // Java folds case in ASCII only, and Java does not read a count with a space in it
+        (
+            on("sh:pattern \"^\\\\w+$\" ; sh:flags \"i\""),
+            "<x:p> \"\\u017F\"".to_string(),
+            3,
+        ),
+        (on("sh:pattern \"^a{ 2 }$\""), "<x:p> \"aa\"".to_string(), 3),
+    ] {
+        let got = verdict(&constraint, &data);
+        assert_eq!(got.0, want, "{constraint} {data}: {got:?}");
+    }
+}
+
+#[test]
+fn a_literal_that_is_not_judged_is_no_verdict() {
+    let not = |c: &str| format!("sh:not [ sh:property [ sh:path <x:p> ; {c} ] ]");
+    for (constraint, value) in [
+        (not("sh:datatype xsd:integer"), "\" 5\"^^xsd:integer"),
+        (not("sh:datatype xsd:boolean"), "\"true\\n\"^^xsd:boolean"),
+        (not("sh:maxInclusive 9"), "\"\\u00A05\"^^xsd:integer"),
+        (not("sh:minInclusive 1"), "\"NaN\"^^xsd:double"),
+        (not("sh:minInclusive 0"), "\"-0.0\"^^xsd:double"),
+        (not("sh:minInclusive 0"), "\"-1e-50\"^^xsd:float"),
+    ] {
+        let (code, out, err) = verdict(&constraint, &format!("<x:p> {value}"));
+        assert_eq!((code, out.as_str()), (2, ""), "{value}: {err}");
+        assert!(err.contains("is not judged"), "{err}");
+    }
+    let bound = "sh:property [ sh:path <x:p> ; sh:maxInclusive \"NaN\"^^xsd:double ]";
+    assert_eq!(verdict(bound, "<x:p> 1").0, 3);
+    // a string keeps its spaces, and a plain zero is a zero
+    let kept = "sh:property [ sh:path <x:p> ; sh:minCount 1 ]";
+    assert_eq!(verdict(kept, "<x:p> \" 5 \", 0.0e0, -0.0, -0").0, 0);
+}
+
+#[test]
+fn help_exits_0() {
+    assert_eq!(run(&[], &["--help"]).0, 0);
+}
