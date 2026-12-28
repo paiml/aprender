@@ -156,3 +156,57 @@ fn severity_and_message_of_a_node_shape_reach_its_results() {
     assert_eq!(r.results[0].message, "needs a");
     assert_eq!(r.violations(), 0);
 }
+
+#[test]
+fn a_strict_closed_shape_does_not_excuse_rdf_type() {
+    let mut s = only("a");
+    let g = graph(&[("i", "a", lit("1"))]);
+    assert!(components(&g, &s).is_empty(), "the YAML dialect excuses it");
+    s.logic.strict = true;
+    assert_eq!(components(&g, &s), ["closed"]);
+    s.ignored_properties.push(RDF_TYPE.to_string());
+    assert!(components(&g, &s).is_empty());
+}
+
+#[test]
+fn strict_in_and_has_value_take_the_term_as_written() {
+    let iri = format!("{EX}x");
+    let mut s = shape(&format!(
+        "  properties:\n    - {{path: {EX}v, in: ['{iri}'], hasValue: '{iri}'}}\n"
+    ));
+    let as_iri = graph(&[("i", "v", Term::iri(iri.clone()))]);
+    let as_text = graph(&[("i", "v", lit(&iri))]);
+    s.properties[0].logic.strict = true;
+    assert!(components(&as_text, &s).is_empty());
+    assert_eq!(components(&as_iri, &s), ["hasValue", "in"]);
+    let entry = InEntry {
+        lexical: iri,
+        datatype: IRI_ENTRY.into(),
+    };
+    s.properties[0].r#in = Some(vec![entry.clone()]);
+    s.properties[0].has_value = Some(entry);
+    assert!(components(&as_iri, &s).is_empty());
+    assert_eq!(components(&as_text, &s), ["hasValue", "in"]);
+}
+
+#[test]
+fn each_node_kind_admits_its_terms() {
+    use NodeKind::{BlankNode, BlankNodeOrIri, BlankNodeOrLiteral, Iri, IriOrLiteral, Literal};
+    let terms = [Term::Blank(1), Term::iri(format!("{EX}x")), lit("x")];
+    for (kind, admitted) in [
+        (BlankNode, [true, false, false]),
+        (Iri, [false, true, false]),
+        (Literal, [false, false, true]),
+        (BlankNodeOrIri, [true, true, false]),
+        (BlankNodeOrLiteral, [true, false, true]),
+        (IriOrLiteral, [false, true, true]),
+    ] {
+        let mut s = shape(&format!("  properties:\n    - {{path: {EX}v}}\n"));
+        s.properties[0].node_kind = Some(kind);
+        for (term, ok) in terms.iter().zip(admitted) {
+            let mut g = graph(&[]);
+            g.insert_term(Term::iri(format!("{EX}i")), format!("{EX}v"), term.clone());
+            assert_eq!(components(&g, &s).is_empty(), ok, "{kind:?} {term}");
+        }
+    }
+}
