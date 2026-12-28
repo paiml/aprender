@@ -283,3 +283,115 @@ fn collections_are_first_and_rest_chains() {
         ],
     );
 }
+
+#[test]
+fn bad_brackets_and_collections() {
+    refused(&[
+        ("[] .", 4, "a predicate"),
+        ("() .", 4, "a predicate"),
+        ("( 1 ) .", 7, "a predicate"),
+        (":s :p [ :q ] .", 12, "an object"),
+        (":s :p [ :q :r .", 15, "expected `]`"),
+        (":s :p [ ; :q :r ] .", 9, "a predicate"),
+        (":s :p [ [ :q :r ] ] .", 9, "a predicate"),
+        (":s :p :o ] .", 10, "expected `.`"),
+        (":s :p ( :a .", 12, "an object"),
+        (":s :p ( :a", 11, "expected `)`, found the end"),
+        (":s :p ( :a , :b ) .", 12, "an object"),
+        (":s :p ( a ) .", 9, "an object"),
+        (":s () :o .", 4, "a predicate"),
+    ]);
+}
+
+#[test]
+fn nesting_has_a_limit_and_a_long_list_does_not() {
+    for (open, inner, close) in [("[ <u:p> ", "<u:o>", " ]"), ("( ", "", " )")] {
+        let at = |depth: usize| {
+            let text = format!(
+                "<u:s> <u:p> {}{inner}{} .",
+                open.repeat(depth),
+                close.repeat(depth)
+            );
+            parse(&text, "t", None, &mut BlankAllocator::new())
+        };
+        assert!(at(MAX_DEPTH).is_ok(), "{open}");
+        let e = at(MAX_DEPTH + 1).expect_err(open);
+        assert!(e.message.contains("nested deeper than 128"), "{e}");
+        assert!(at(100_000).is_err(), "no stack overflow");
+    }
+    let long = format!("<u:s> <u:p> ( {}) .", "1 ".repeat(20_000));
+    assert_eq!(read(&long).len(), 40_001);
+    let many = format!("<u:s> <u:p> {}<u:o> .", "[] , ".repeat(1_000));
+    assert_eq!(read(&many).len(), 1_001, "depth is not a count");
+}
+
+#[test]
+fn strict_refuses_bad_iris_and_bad_lexical_forms_where_they_stand() {
+    let strict = |text: &str| {
+        let text = format!("{PRE}{text}");
+        assert!(
+            parse(&text, "t", None, &mut BlankAllocator::new()).is_ok(),
+            "{text}"
+        );
+        let mut blanks = BlankAllocator::new();
+        read_file(&text, "t", Source::Turtle(None), Texts::Valid, &mut blanks)
+    };
+    for (body, col, want) in [
+        ("<urn:x> :p :o .", 1, "bad IRI <urn:x>"),
+        (":s :p <http:o> .", 7, "no host"),
+        ("@prefix u: <urn:u:> .", 12, "bad IRI <urn:u:>"),
+        ("@base <urn:y> .", 7, "bad IRI"),
+        (
+            "@prefix h: <http://h/> . :s :p h:a\\#b\\#c .",
+            32,
+            "two `#`",
+        ),
+        (":s :p \"x\"^^xsd:integer .", 12, "lexical form 'x'"),
+        (":s :p \"x\"^^xsd:gYear .", 12, "not supported"),
+    ] {
+        let e = strict(body).expect_err(body);
+        assert_eq!((e.line, e.col), (3, col), "{body}: {e}");
+        assert!(e.message.contains(want), "{body}: {e}");
+    }
+    assert!(strict(":s :p 1 , \"2026-01-01T00:00:00Z\"^^xsd:dateTime .").is_ok());
+}
+
+/// Apache Jena resolves these too: `p:c\/..\/d` and `<http://a/b/d>` are one node.
+#[test]
+fn a_prefixed_name_loses_its_dot_segments() {
+    for (namespace, name, want) in [
+        ("http://a/b/", r"c\/..\/d", "http://a/b/d"),
+        ("http://a/b/", r"\.\.", "http://a/"),
+        ("http://a/b/", r"c\/.\/d", "http://a/b/c/d"),
+        ("http://a/b/", "c..d", "http://a/b/c..d"),
+        ("http://a/b/", r"\.c", "http://a/b/.c"),
+    ] {
+        let text = format!("@prefix p: <{namespace}> . <x:s> <x:p> p:{name} .");
+        let graph = parse(
+            &text,
+            "t.ttl",
+            Some("file:///t.ttl"),
+            &mut BlankAllocator::new(),
+        );
+        let graph = graph.unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert!(
+            graph.to_ntriples().contains(&format!("> <{want}> .")),
+            "{text}"
+        );
+    }
+    let text = r"@prefix p: <urn:ab:x/> . <x:s> <x:p> p:c\/..\/d .";
+    assert!(error(text).contains("dot segment"));
+}
+
+#[test]
+fn a_replacement_character_in_a_name_is_refused() {
+    refused(&[
+        ("_:a\u{fffd} :p :o .", 1, "U+FFFD"),
+        (":s :p :o\u{fffd} .", 7, "U+FFFD"),
+        ("@prefix a\u{fffd}: <x:> .", 9, "U+FFFD"),
+        (":s :p \"\u{fffe}\" .", 7, "non-character"),
+        (":s :p \"\\uFFFF\" .", 7, "non-character"),
+        (":s a.5 .", 5, "joined"),
+        (":s :p (true.5e1) .", 12, "joined"),
+    ]);
+}
