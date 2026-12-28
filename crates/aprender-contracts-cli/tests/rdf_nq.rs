@@ -166,6 +166,24 @@ fn a_file_name_is_encoded_as_jena_encodes_it() {
     assert!(!text(&again.stdout).contains("file:////"), "{double}");
 }
 
+#[cfg(unix)]
+#[test]
+fn characters_that_no_iri_has_are_encoded_in_a_file_name() {
+    let dir = dir_with(&[("a<>\"{}|`\\?.ttl", "<x:s> <x:p> 1 .")]);
+    let out = pv(dir.path(), &["a<>\"{}|`\\?.ttl"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let name = "/a%3C%3E%22%7B%7D%7C%60%5C%3F.ttl> .\n";
+    assert!(text(&out.stdout).ends_with(name), "{}", text(&out.stdout));
+}
+
+#[test]
+fn files_before_a_bad_one_are_written() {
+    let dir = dir_with(&[("ok.ttl", "<x:s> <x:p> <x:o> ."), ("bad.ttl", "<x:s>")]);
+    let out = pv(dir.path(), &["ok.ttl", "bad.ttl"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).starts_with("<x:s> <x:p> <x:o> <file://"));
+}
+
 #[test]
 fn only_a_ttl_file_is_read_as_turtle() {
     let dir = dir_with(&[("a.nt", "<x:s> <x:p> 1 ."), ("a", "<x:s> <x:p> 1 .")]);
