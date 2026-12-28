@@ -325,16 +325,18 @@ fn every_property_component_conforms_and_violates() {
 #[test]
 fn logical_components_on_a_node_shape() {
     let (n, m) = ("ex:i ex:n 1 .", "ex:i ex:m 1 .");
+    // sh:node takes a node shape, which ex:M, with its path, is not
+    let more = format!("{N_AND_M} ex:O sh:property ex:M .");
     let both = format!("{n} {m}");
     for (body, good, bad, component) in [
         ("sh:and ( ex:N ex:M )", both.as_str(), n, "and"),
         ("sh:or ( ex:N ex:M )", m, "", "or"),
         ("sh:xone ( ex:N ex:M )", n, both.as_str(), "xone"),
         ("sh:not ex:N", m, n, "not"),
-        ("sh:node ex:M", m, n, "node"),
+        ("sh:node ex:O", m, n, "node"),
     ] {
-        assert_eq!(components(body, N_AND_M, good), [""; 0], "{body}");
-        assert_eq!(components(body, N_AND_M, bad), [component], "{body}");
+        assert_eq!(components(body, &more, good), [""; 0], "{body}");
+        assert_eq!(components(body, &more, bad), [component], "{body}");
     }
     // two declarations of one component are two constraints
     let twice = "sh:or ( ex:N ) ; sh:or ( ex:M )";
@@ -468,6 +470,13 @@ fn a_literal_that_is_not_judged_is_named() {
         "ex:i ex:p \"-0\"^^xsd:double .",
         "ex:i ex:p \"1000000000-01-01\"^^xsd:date .",
         "ex:i ex:p \"-1000000000-01-01T00:00:00\"^^xsd:dateTime .",
+        "ex:i ex:p \"2024-01-01T00:00:00.9999999999Z\"^^xsd:dateTime .",
+        "ex:i ex:p \"00:00:00.1234567890123+01:00\"^^xsd:time .",
+        "ex:i ex:p \"12:00:00\"^^xsd:time .",
+        "ex:i ex:p \"2024\"^^xsd:gYear .",
+        "ex:i ex:p \"x:y\"^^xsd:anyURI .",
+        "ex:i ex:p \"x\"^^xsd:nonsense .",
+        "ex:i ex:p \"PT0.99999999999S\"^^xsd:duration .",
     ] {
         assert!(unjudged_literal(&graph(text)).is_some(), "{text}");
     }
@@ -476,6 +485,8 @@ fn a_literal_that_is_not_judged_is_named() {
         "ex:i ex:p \"-1\"^^xsd:float .",
         "ex:i ex:p \"-0\"^^xsd:integer .",
         "ex:i ex:p \"999999999-01-01\"^^xsd:date .",
+        "ex:i ex:p \"2024-01-01T00:00:00.12345678900+14:00\"^^xsd:dateTime .",
+        "ex:i ex:p \"0.12345678901\"^^xsd:decimal .",
         "ex:i ex:p \"notadate-of-any-year\"^^xsd:date .",
         "ex:i ex:p \"NaN\" .",
         "ex:i ex:p ex:NaN .",
@@ -501,7 +512,8 @@ fn a_literal_that_is_not_judged_is_named() {
 #[test]
 fn every_refusal_names_what_it_refuses() {
     let p = |c: &str| format!("sh:property [ sh:path ex:p , {c} ]");
-    let mut cases: Vec<(String, &str, &str)> = vec![
+    let mut cases: Vec<(String, &str, &str)> =
+        vec![
         ("sh:sparql ex:q".into(), "", "sh:sparql"),
         ("sh:targetNode ex:i".into(), "", "sh:targetNode"),
         ("sh:targetObjectsOf ex:p".into(), "", "sh:targetObjectsOf"),
@@ -602,12 +614,32 @@ fn every_refusal_names_what_it_refuses() {
         (p("sh:pattern \"a$b\""), "", "`$` before the end"),
         (p("sh:pattern \"a\" , sh:flags \"x\""), "", "sh:flags"),
         (p("sh:qualifiedMinCount 1"), "", "go together"),
+        // a deactivated shape has to be well formed too
+        (p("sh:deactivated true , sh:minCount \"1\""), "", "is not a count"),
+        (
+            "sh:not ex:N".into(),
+            "ex:N sh:deactivated true . ex:N sh:property [ sh:path ex:p , sh:datatype \"x\" ] .",
+            "is not an IRI",
+        ),
+        (p("sh:order \"m\""), "", "is not a number"),
+        ("sh:order ex:x".into(), "", "is not a number"),
+        (p("sh:order 1 , sh:order 2"), "", "a second sh:order"),
+        (
+            "sh:closed false".into(),
+            "ex:C a rdfs:Class . ex:C a ex:Kind . ex:Kind rdfs:subClassOf sh:NodeShape .",
+            "by a subclass of sh:NodeShape",
+        ),
         (p("sh:severity ex:Fatal"), "", "sh:severity"),
         ("sh:closed \"yes\"".into(), "", "is not a boolean"),
         ("sh:or ( )".into(), "", "sh:or of no shape"),
         ("sh:node ex:Missing".into(), "", "declares nothing"),
         ("sh:node \"x\"".into(), "", "declares nothing"),
         ("sh:node ex:S".into(), "", "refers to itself"),
+        (
+            "sh:not [ sh:node ex:N ]".into(),
+            "ex:N sh:path ex:p . ex:N sh:minCount 1 .",
+            "sh:node of a property shape",
+        ),
         (
             "sh:not ex:A".into(),
             "ex:A sh:property [ sh:path ex:p , sh:node ex:S ] .",
@@ -635,5 +667,41 @@ fn a_graph_without_a_target_is_not_judged() {
     for text in ["", "ex:S a sh:NodeShape . ex:S sh:closed true ."] {
         let error = shapes_from_graph(&graph(text)).expect_err(text);
         assert!(error.to_string().contains("no shape with a target"));
+    }
+}
+
+/// Every predicate of the SHACL vocabulary (Core, SPARQL, Advanced Features, results). One that gets judged moves to
+/// `JUDGED` here, with rows that compare it to Apache Jena; until then it is refused by its name.
+#[test]
+fn every_term_of_the_vocabulary_is_judged_or_refused_by_name() {
+    const JUDGED: &str = "and class closed datatype deactivated description disjoint equals flags group hasValue \
+        ignoredProperties in lessThan lessThanOrEquals maxCount maxExclusive maxInclusive maxLength message minCount \
+        minExclusive minInclusive minLength name node nodeKind not or order path pattern property \
+        qualifiedMaxCount qualifiedMinCount qualifiedValueShape severity targetClass targetSubjectsOf xone";
+    const REFUSED: &str = "alternativePath annotationProperty annotationValue annotationVarName ask condition \
+        conforms construct declare defaultValue detail editor entailment expression filterShape focusNode inversePath \
+        intersection js jsFunctionName jsLibrary jsLibraryURL labelTemplate languageIn namespace nodeValidator nodes \
+        object oneOrMorePath optional parameter predicate prefix prefixes propertyValidator \
+        qualifiedValueShapesDisjoint result resultAnnotation resultMessage resultPath resultSeverity returnType rule \
+        select shapesGraph shapesGraphWellFormed sourceConstraint sourceConstraintComponent sourceShape sparql \
+        subject suggestedShapesGraph target targetNode targetObjectsOf this union uniqueLang update validator value \
+        viewer zeroOrMorePath zeroOrOnePath notAShaclTerm";
+    let mut judged: Vec<&str> = [ANY, NODE, PROPERTY, VALUE_COMPONENTS].concat();
+    judged.sort_unstable();
+    assert_eq!(
+        judged.join(" "),
+        JUDGED.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    for local in REFUSED.split_whitespace() {
+        // on the shape, and on a node no shape refers to
+        for text in [
+            format!("ex:S sh:targetClass ex:T . ex:S sh:{local} ex:x ."),
+            format!("ex:S sh:targetClass ex:T . ex:other sh:{local} ex:x ."),
+        ] {
+            let error = shapes_from_graph(&graph(&text))
+                .expect_err(local)
+                .to_string();
+            assert!(error.contains(&format!("sh:{local}")), "{local}: {error}");
+        }
     }
 }
