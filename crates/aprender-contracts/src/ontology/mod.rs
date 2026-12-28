@@ -36,6 +36,7 @@ pub mod sparql;
 pub mod turtle;
 mod turtle_cursor;
 mod turtle_place;
+mod turtle_triples;
 pub mod verdict;
 pub mod w3c;
 pub mod witness;
