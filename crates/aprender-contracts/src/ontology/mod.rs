@@ -10,6 +10,7 @@
 //! - [`shapes`] — the in-house SHACL-Core-subset validator and the Turtle export (§3.6; ONT-4b).
 //! - [`sigma`] — Σ, the ontology's own declaration (`contracts/ontology.yaml`; §4.1).
 //! - [`sparql`] — the closed-subset SPARQL 1.1 lexer/engine for SHACL-SPARQL (PVSHACL-001, #8039).
+//! - [`iri_resolve`] — relative IRI references against a base, RFC 3986 §5.2 (PVSHACL-001, #8039).
 //! - [`turtle`] — the in-house W3C Turtle 1.1 lexer/reader (PVSHACL-001, #8039).
 //! - [`verdict`] — the one verdict lattice every `pv lint` gate reports into (§3.4).
 //! - [`witness`] — ONT-5: the Horn graph pv-sat reasons over, the witness it writes, and the checker (F-7: no reasoner).
@@ -18,6 +19,7 @@ pub mod arming;
 pub mod capability_cells;
 pub mod certificate;
 pub mod extract;
+pub mod iri_resolve;
 pub mod liskov;
 pub mod measured_sets;
 pub mod ntriples;
