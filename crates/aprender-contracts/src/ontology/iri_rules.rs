@@ -5,21 +5,45 @@ use std::net::Ipv6Addr;
 
 use crate::ontology::rdf_datatypes::digits;
 
-/// RFC 3987 and the scheme rules of `http`, `https`, `ftp`, `file`, `urn` and `uuid`.
-pub(crate) fn iri(iri: &str) -> Result<(), String> {
-    let bad = |why: &str| Err(format!("bad IRI <{iri}>: {why}"));
+/// What [`parts`] gives as the host for an IPv6 address in `[ ]`.
+const IP_LITERAL: &str = "::";
+
+/// An IRI as it is written, before its dot segments are removed: what they remove is checked too.
+pub(crate) fn written(reference: &str) -> Result<(), String> {
+    let first = reference.split(['/', '?', '#']).next().unwrap_or_default();
+    if first.contains(':') {
+        return iri(reference);
+    }
+    match characters(reference) {
+        Ok(()) if !reference.contains(['[', ']']) => Ok(()),
+        Ok(()) => Err(format!(
+            "bad IRI <{reference}>: `[` or `]` in a relative IRI"
+        )),
+        Err(why) => Err(format!("bad IRI <{reference}>: {why}")),
+    }
+}
+
+/// What holds for the characters of every IRI, absolute or not.
+fn characters(iri: &str) -> Result<(), &'static str> {
     if iri.chars().any(unusable) {
-        return bad("a private-use, non-character, deprecated or space character");
+        return Err("a private-use, non-character, deprecated or space character");
     }
     if iri.matches('#').count() > 1 {
-        return bad("two `#`");
+        return Err("two `#`");
     }
-    if !iri
-        .split('%')
-        .skip(1)
-        .all(|s| s.len() >= 2 && s.bytes().take(2).all(|b| b.is_ascii_hexdigit()))
-    {
-        return bad("`%` without two hex digits");
+    let hex = |s: &str| s.len() >= 2 && s.bytes().take(2).all(|b| b.is_ascii_hexdigit());
+    if !iri.split('%').skip(1).all(hex) {
+        return Err("`%` without two hex digits");
+    }
+    Ok(())
+}
+
+/// RFC 3987 and the rules of a scheme. Jena has rules of its own for `http`, `https`, `file`, `urn` and `mailto`,
+/// which are here, and for `ftp`, `news` and `nntp`, which are refused; for no other.
+pub(crate) fn iri(iri: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("bad IRI <{iri}>: {why}"));
+    if let Err(why) = characters(iri) {
+        return bad(why);
     }
     let Some((scheme, rest)) = iri.split_once(':') else {
         return bad("no scheme");
@@ -44,19 +68,23 @@ pub(crate) fn iri(iri: &str) -> Result<(), String> {
     }
 }
 
-/// What holds for a host of any scheme. A name outside ASCII would need the tables of IDNA to be judged: refused.
+/// A host of any scheme: none, an IP address, or labels of letters, digits and inner `-` (RFC 1123). RFC 3986 has
+/// more, of which Jena reads a part by the rules of IDNA: `h_x` and `my-h_x`, but not `a-b_`. All of that is refused.
 fn host_shape(host: &str) -> Result<(), &'static str> {
-    if !host.is_ascii() {
-        return Err("a host outside ASCII");
+    if host.is_empty() || host == IP_LITERAL {
+        return Ok(());
+    }
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if host.len() > 253 || !host.split('.').all(label) {
+        return Err("a host that is not labels of letters, digits and inner `-`");
     }
     if !octets_ok(host) {
         return Err("not an IPv4 address");
-    }
-    if host
-        .split('.')
-        .any(|l| l.starts_with('-') || l.ends_with('-'))
-    {
-        return Err("a `-` at the end of a host label");
     }
     Ok(())
 }
@@ -70,23 +98,22 @@ fn scheme_rule(
     tail: &str,
 ) -> Result<(), &'static str> {
     let slashes = rest.starts_with("//");
-    let web = matches!(scheme, "http" | "https" | "ftp");
     match scheme {
-        _ if web && host.is_empty() => Err("no host"),
+        "http" | "https" if host.is_empty() => Err("no host"),
         "http" | "https" if user.is_some() => Err("user information"),
-        _ if web && host.contains('%') => Err("`%` in a host name"),
         "file" if !slashes || !tail.starts_with('/') || authority != host => {
             Err("not `file://`, a host or nothing, and a path")
         }
         "mailto" if slashes => Err("an authority"),
-        "news" | "nntp" => Err("the scheme is not supported"),
+        "ftp" | "news" | "nntp" => Err("the scheme is not supported"),
         "urn" => urn(rest),
         "uuid" if !uuid(rest) => Err("not a UUID"),
         _ => Ok(()),
     }
 }
 
-/// The user information and the host of an authority; the port is only checked. An IPv6 address counts as `::`.
+/// The user information and the host of an authority; the port is only checked. An IPv6 address counts as
+/// [`IP_LITERAL`].
 fn parts(authority: &str) -> Result<(Option<&str>, &str), &'static str> {
     let (user, host_port) = authority
         .rsplit_once('@')
@@ -94,7 +121,7 @@ fn parts(authority: &str) -> Result<(Option<&str>, &str), &'static str> {
     let (host, port) = match host_port.strip_prefix('[') {
         Some(literal) => match literal.split_once(']') {
             Some((ip, port)) if ip == ip.to_ascii_lowercase() && ip.parse::<Ipv6Addr>().is_ok() => {
-                ("::", port)
+                (IP_LITERAL, port)
             }
             _ => return Err("not an IPv6 address in small letters in `[ ]`"),
         },
