@@ -66,10 +66,43 @@ impl std::error::Error for ShapeError {}
 pub enum NodeKind {
     Iri,
     Literal,
+    /// This and the three below: the RDF front end only.
+    BlankNode,
+    BlankNodeOrIri,
+    BlankNodeOrLiteral,
+    IriOrLiteral,
+}
+
+impl NodeKind {
+    /// The local name of the `sh:` term.
+    #[must_use]
+    pub fn sh_name(self) -> &'static str {
+        match self {
+            Self::Iri => "IRI",
+            Self::Literal => "Literal",
+            Self::BlankNode => "BlankNode",
+            Self::BlankNodeOrIri => "BlankNodeOrIRI",
+            Self::BlankNodeOrLiteral => "BlankNodeOrLiteral",
+            Self::IriOrLiteral => "IRIOrLiteral",
+        }
+    }
+
+    fn admits(self, v: &Term) -> bool {
+        match self {
+            Self::Iri => v.as_iri().is_some(),
+            Self::Literal => v.as_literal().is_some(),
+            Self::BlankNode => v.is_blank(),
+            Self::BlankNodeOrIri => v.as_literal().is_none(),
+            Self::BlankNodeOrLiteral => v.as_iri().is_none(),
+            Self::IriOrLiteral => !v.is_blank(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
+    /// `sh:Info`: the RDF front end only.
+    Info,
     Warning,
     Violation,
 }
@@ -120,6 +153,8 @@ impl std::fmt::Display for InEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.datatype == XSD_STRING_IRI {
             write!(f, "{:?}", self.lexical)
+        } else if self.datatype.is_empty() {
+            write!(f, "{}", short(&self.lexical))
         } else {
             write!(f, "{:?}^^{}", self.lexical, short(&self.datatype))
         }
@@ -1769,11 +1804,7 @@ fn check_kind_and_type(
 ) {
     let path = Some(p.path.as_str());
     if let Some(kind) = p.node_kind {
-        let ok = match kind {
-            NodeKind::Iri => v.as_iri().is_some(),
-            NodeKind::Literal => v.as_literal().is_some(),
-        };
-        if !ok {
+        if !kind.admits(v) {
             push(
                 p.severity,
                 path,
@@ -2049,13 +2080,7 @@ fn turtle_property(p: &PropertyShape) -> String {
         line(format!("sh:class <{c}>"));
     }
     if let Some(k) = p.node_kind {
-        line(format!(
-            "sh:nodeKind sh:{}",
-            match k {
-                NodeKind::Iri => "IRI",
-                NodeKind::Literal => "Literal",
-            }
-        ));
+        line(format!("sh:nodeKind sh:{}", k.sh_name()));
     }
     if let Some(list) = &p.r#in {
         // Typed, because `sh:in` is term equality: an untyped `"true"` is an xsd:string and would not match
