@@ -4,8 +4,10 @@
 //! [`Logic::strict`]: crate::ontology::shapes_logic::Logic::strict
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
-use crate::ontology::rdf::Term;
+use crate::ontology::rdf::{Graph, Term};
+use crate::ontology::shacl_terms::SH_NS;
 use crate::ontology::shapes::{compare_terms, well_formed, InEntry, XSD_NS};
 
 /// The `datatype` of an [`InEntry`] that names an IRI: no literal carries an empty datatype.
@@ -115,8 +117,26 @@ pub(crate) fn well_formed_as(strict: bool, value: &str, datatype: &str) -> bool 
     }
 }
 
-/// [`compare_terms`], with dates compared as instants when `strict`. A zoned and an unzoned value within 14 hours
-/// of each other are not ordered (XSD §3.2.7.4).
+/// Two numbers of which one is an `xsd:float`: ordered as floats, or as doubles when the other is a double
+/// (XPath type promotion), where [`compare_terms`] reads the float's digits as a double.
+fn compare_floats(a: &Term, b: &Term) -> Option<Ordering> {
+    compare_terms(a, b)?;
+    let ((av, ad), (bv, bd)) = (a.as_literal()?, b.as_literal()?);
+    let is = |d: &str, name: &str| d.strip_prefix(XSD_NS) == Some(name);
+    let double = is(ad, "double") || is(bd, "double");
+    let read = |v: &str, d: &str| {
+        if double && !is(d, "float") {
+            v.parse::<f64>().ok()
+        } else {
+            v.parse::<f32>().ok().map(f64::from)
+        }
+    };
+    read(av, ad)?.partial_cmp(&read(bv, bd)?)
+}
+
+/// [`compare_terms`], with dates compared as instants, floats in their own value space and strings by UTF-16 unit
+/// as Java does when `strict`. A zoned and an unzoned value within 14 hours of each other are not ordered (XSD
+/// §3.2.7.4).
 pub(crate) fn compare_as(strict: bool, a: &Term, b: &Term) -> Option<Ordering> {
     let (Some((av, ad)), Some((bv, bd))) = (a.as_literal(), b.as_literal()) else {
         return None;
@@ -124,6 +144,16 @@ pub(crate) fn compare_as(strict: bool, a: &Term, b: &Term) -> Option<Ordering> {
     let with_time = match ad.strip_prefix(XSD_NS) {
         Some("dateTime") if strict && ad == bd => true,
         Some("date") if strict && ad == bd => false,
+        Some("string") if strict && ad == bd => {
+            return Some(av.encode_utf16().cmp(bv.encode_utf16()))
+        }
+        _ if strict
+            && [ad, bd]
+                .iter()
+                .any(|d| d.strip_prefix(XSD_NS) == Some("float")) =>
+        {
+            return compare_floats(a, b)
+        }
         _ => return compare_terms(a, b),
     };
     let (x, y) = (instant(av, with_time)?, instant(bv, with_time)?);
@@ -131,6 +161,48 @@ pub(crate) fn compare_as(strict: bool, a: &Term, b: &Term) -> Option<Ordering> {
         return Some((x.0, x.1).cmp(&(y.0, y.1)));
     }
     None
+}
+
+/// The first value that leaves `sh:lessThan` or `sh:lessThanOrEquals` of `shapes` without a verdict on `data`.
+/// A pair this engine does not order is a result, which `sh:not` turns into a pass, and Jena orders some of them.
+/// Refused is a value of the compared predicates of a type outside numbers, string, boolean, date and dateTime, and
+/// dates and dateTimes of which some name a time zone and others none, or that are no real day or time. Refused is
+/// an IRI or a blank node too: Jena takes one beside itself as equal. A path that is no IRI compares every value.
+#[must_use]
+pub fn unjudged_pair(shapes: &Graph, data: &Graph) -> Option<String> {
+    let pair = |p: &str| matches!(p.strip_prefix(SH_NS), Some("lessThan" | "lessThanOrEquals"));
+    let path = format!("{SH_NS}path");
+    let mut compared = BTreeSet::new();
+    let mut every = false;
+    for t in shapes.iter().filter(|t| pair(&t.predicate)) {
+        let paths = shapes.objects_of(&t.subject, &path);
+        for end in paths.into_iter().chain([&t.object]) {
+            match end.as_iri() {
+                Some(iri) => {
+                    compared.insert(iri);
+                }
+                None => every = true,
+            }
+        }
+    }
+    let mut zoned = BTreeSet::new();
+    let values = data
+        .iter()
+        .filter(|t| every || compared.contains(t.predicate.as_str()));
+    values
+        .map(|t| &t.object)
+        .find(|o| {
+            let Some((value, datatype)) = o.as_literal() else {
+                return true;
+            };
+            if matches!(datatype.strip_prefix(XSD_NS), Some("date" | "dateTime")) {
+                zoned.insert(zone(value).is_some_and(|(_, offset)| offset.is_some()));
+            }
+            zoned.len() > 1
+                || !well_formed_as(true, value, datatype)
+                || compare_terms(o, o).is_none()
+        })
+        .map(ToString::to_string)
 }
 
 /// What `sh:minLength` and `sh:maxLength` count: characters, and when `strict` UTF-16 units as Java does.
@@ -240,6 +312,79 @@ mod tests {
             compare_as(true, &lit("1", "integer"), &lit("2", "integer")),
             Some(Ordering::Less)
         );
+    }
+
+    #[test]
+    fn a_pair_of_values_that_is_not_ordered_alike_is_named() {
+        let graph = |text: &str| {
+            let text = format!(
+                "@prefix sh: <{SH_NS}> .\n@prefix xsd: <{XSD_NS}> .\n@prefix ex: <urn:x:> .\n{text}"
+            );
+            let mut blanks = crate::ontology::rdf::BlankAllocator::new();
+            crate::ontology::turtle_parse::parse(&text, "t", None, &mut blanks).expect("turtle")
+        };
+        let less = graph("ex:S sh:path ex:p ; sh:lessThan ex:q .");
+        let or_equal = graph("ex:S sh:path ex:p ; sh:lessThanOrEquals ex:q .");
+        let any_path = graph("ex:S sh:path ( ex:a ex:p ) ; sh:lessThan ex:q .");
+        for (data, named) in [
+            ("ex:i ex:p \"09:00:00\"^^xsd:time .", true),
+            ("ex:i ex:q \"2026\"^^xsd:gYear .", true),
+            (
+                "ex:i ex:p \"2026-01-01Z\"^^xsd:date ; ex:q \"2026-01-02\"^^xsd:date .",
+                true,
+            ),
+            (
+                "ex:i ex:p \"2026-01-01\"^^xsd:date . ex:j ex:p \"2026-01-01T00:00:00Z\"^^xsd:dateTime .",
+                true,
+            ),
+            ("ex:i ex:p 1 ; ex:q 2.5 , \"a\" , true .", false),
+            ("ex:i ex:p ex:o ; ex:q ex:o .", true),
+            ("ex:i ex:p 1 ; ex:q _:x .", true),
+            ("ex:i ex:p \"2026-13-01\"^^xsd:date .", true),
+            ("ex:i ex:q \"soon\"^^xsd:date .", true),
+            ("ex:i ex:q \"2026-01-01T99:00:00\"^^xsd:dateTime .", true),
+            (
+                "ex:i ex:p \"2026-01-01Z\"^^xsd:date ; ex:q \"2026-01-02+01:00\"^^xsd:date .",
+                false,
+            ),
+            ("ex:i ex:other \"09:00:00\"^^xsd:time .", false),
+        ] {
+            for shapes in [&less, &or_equal] {
+                assert_eq!(unjudged_pair(shapes, &graph(data)).is_some(), named, "{data}");
+            }
+        }
+        let time = graph("ex:i ex:other \"09:00:00\"^^xsd:time .");
+        assert!(unjudged_pair(&any_path, &time).is_some());
+        let no_pair = graph("ex:S sh:path ex:p ; sh:equals ex:q .");
+        let time = graph("ex:i ex:p \"09:00:00\"^^xsd:time .");
+        assert_eq!(unjudged_pair(&no_pair, &time), None);
+    }
+
+    #[test]
+    fn floats_are_ordered_in_their_own_value_space_and_strings_by_utf16_unit() {
+        use Ordering::{Equal, Greater, Less};
+        for (a, at, b, bt, want) in [
+            ("0.99999999", "float", "1.0", "decimal", Equal),
+            ("1.00000001", "float", "1.0", "float", Equal),
+            ("16777217", "float", "16777216", "integer", Equal),
+            ("16777217", "integer", "16777216", "float", Equal),
+            ("0.99999999", "float", "1.0", "double", Equal),
+            ("0.1", "float", "0.1", "double", Greater),
+            ("INF", "float", "+INF", "double", Equal),
+            ("1", "float", "2", "float", Less),
+            ("\u{FFFD}", "string", "\u{10000}", "string", Greater),
+            ("\u{E000}", "string", "\u{1F600}", "string", Greater),
+            ("a", "string", "ab", "string", Less),
+        ] {
+            let got = compare_as(true, &lit(a, at), &lit(b, bt));
+            assert_eq!(got, Some(want), "{a} {at} {b} {bt}");
+        }
+        assert_eq!(
+            compare_as(true, &lit("x", "float"), &lit("1", "float")),
+            None
+        );
+        let loose = compare_as(false, &lit("0.99999999", "float"), &lit("1.0", "decimal"));
+        assert_eq!(loose, Some(Less), "the YAML dialect's reading is unchanged");
     }
 
     #[test]
