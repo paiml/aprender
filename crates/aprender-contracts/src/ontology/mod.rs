@@ -31,6 +31,7 @@ pub(crate) mod rdf_datatypes;
 pub mod readme;
 pub mod receipts;
 pub(crate) mod run_memo;
+pub mod shacl_known;
 pub mod shapes;
 pub mod sigma;
 pub mod sparql;
