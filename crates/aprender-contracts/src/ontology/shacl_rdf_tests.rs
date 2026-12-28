@@ -136,6 +136,192 @@ fn components(body: &str, more: &str, data: &str) -> Vec<&'static str> {
     report.results.iter().map(|r| r.component).collect()
 }
 
+/// `(constraints of a property shape on ex:p, conforming data, violating data, the component)`.
+const PROPERTY_CASES: &[(&str, &str, &str, &str)] = &[
+    ("sh:minCount 1", "ex:i ex:p 1 .", "", "minCount"),
+    (
+        "sh:maxCount 1",
+        "ex:i ex:p 1 .",
+        "ex:i ex:p 1 . ex:i ex:p 2 .",
+        "maxCount",
+    ),
+    (
+        "sh:datatype xsd:integer",
+        "ex:i ex:p 1 .",
+        "ex:i ex:p \"1\" .",
+        "datatype",
+    ),
+    (
+        "sh:datatype xsd:dateTime",
+        "ex:i ex:p \"2024-02-29T00:00:00Z\"^^xsd:dateTime .",
+        "ex:i ex:p \"2026-02-29T00:00:00Z\"^^xsd:dateTime .",
+        "datatype",
+    ),
+    (
+        "sh:class ex:C",
+        "ex:i ex:p ex:o . ex:o a ex:D . ex:D rdfs:subClassOf ex:C .",
+        "ex:i ex:p ex:o .",
+        "class",
+    ),
+    (
+        "sh:nodeKind sh:IRI",
+        "ex:i ex:p ex:o .",
+        "ex:i ex:p \"o\" .",
+        "nodeKind",
+    ),
+    (
+        "sh:in ( 1 ex:o \"x\" )",
+        "ex:i ex:p ex:o .",
+        "ex:i ex:p \"ex:o\" .",
+        "in",
+    ),
+    (
+        "sh:hasValue \"x\"",
+        "ex:i ex:p \"x\" .",
+        "ex:i ex:p ex:x .",
+        "hasValue",
+    ),
+    (
+        "sh:minLength 2",
+        "ex:i ex:p \"ab\" .",
+        "ex:i ex:p \"a\" .",
+        "minLength",
+    ),
+    (
+        "sh:maxLength 1",
+        "ex:i ex:p \"é\" .",
+        "ex:i ex:p \"ab\" .",
+        "maxLength",
+    ),
+    (
+        "sh:pattern \"^a.$\"",
+        "ex:i ex:p \"ab\" .",
+        "ex:i ex:p \"ba\" .",
+        "pattern",
+    ),
+    (
+        "sh:pattern \"^ab$\" , sh:flags \"i\"",
+        "ex:i ex:p \"AB\" .",
+        "ex:i ex:p \"ABC\" .",
+        "pattern",
+    ),
+    (
+        "sh:minInclusive 2",
+        "ex:i ex:p 2 .",
+        "ex:i ex:p 1 .",
+        "minInclusive",
+    ),
+    (
+        "sh:maxInclusive 2",
+        "ex:i ex:p 2 .",
+        "ex:i ex:p 3 .",
+        "maxInclusive",
+    ),
+    (
+        "sh:minExclusive 2",
+        "ex:i ex:p 3 .",
+        "ex:i ex:p 2 .",
+        "minExclusive",
+    ),
+    (
+        "sh:maxExclusive 2",
+        "ex:i ex:p 1 .",
+        "ex:i ex:p \"1\" .",
+        "maxExclusive",
+    ),
+    (
+        "sh:equals ex:q",
+        "ex:i ex:p 1 . ex:i ex:q 1 .",
+        "ex:i ex:p 1 .",
+        "equals",
+    ),
+    (
+        "sh:disjoint ex:q",
+        "ex:i ex:p 1 . ex:i ex:q 2 .",
+        "ex:i ex:p 1 . ex:i ex:q 1 .",
+        "disjoint",
+    ),
+    (
+        "sh:lessThan ex:q",
+        "ex:i ex:p 1 . ex:i ex:q 2 .",
+        "ex:i ex:p 2 . ex:i ex:q 2 .",
+        "lessThan",
+    ),
+    (
+        "sh:lessThanOrEquals ex:q",
+        "ex:i ex:p 2 . ex:i ex:q 2 .",
+        "ex:i ex:p 3 . ex:i ex:q 2 .",
+        "lessThanOrEquals",
+    ),
+    (
+        "sh:qualifiedValueShape [ sh:path rdf:type , sh:hasValue ex:C ] , sh:qualifiedMinCount 1",
+        "ex:i ex:p ex:o . ex:o a ex:C .",
+        "ex:i ex:p ex:o .",
+        "qualifiedMinCount",
+    ),
+    (
+        "sh:qualifiedValueShape [ sh:path ex:n , sh:minCount 1 ] , sh:qualifiedMaxCount 0",
+        "ex:i ex:p ex:o .",
+        "ex:i ex:p ex:o . ex:o ex:n 1 .",
+        "qualifiedMaxCount",
+    ),
+    (
+        "sh:node ex:N",
+        "ex:i ex:p ex:o . ex:o ex:n 1 .",
+        "ex:i ex:p ex:o .",
+        "node",
+    ),
+    (
+        "sh:not ex:N",
+        "ex:i ex:p ex:o .",
+        "ex:i ex:p ex:o . ex:o ex:n 1 .",
+        "not",
+    ),
+    (
+        "sh:and ( ex:N ex:M )",
+        "ex:i ex:p ex:o . ex:o ex:n 1 . ex:o ex:m 1 .",
+        "ex:i ex:p ex:o . ex:o ex:n 1 .",
+        "and",
+    ),
+    (
+        "sh:or ( ex:N ex:M )",
+        "ex:i ex:p ex:o . ex:o ex:m 1 .",
+        "ex:i ex:p ex:o .",
+        "or",
+    ),
+    (
+        "sh:xone ( ex:N ex:M )",
+        "ex:i ex:p ex:o . ex:o ex:m 1 .",
+        "ex:i ex:p ex:o . ex:o ex:n 1 . ex:o ex:m 1 .",
+        "xone",
+    ),
+];
+
+const N_AND_M: &str =
+    "ex:N sh:property [ sh:path ex:n , sh:minCount 1 ] . ex:M sh:path ex:m . ex:M sh:minCount 1 .";
+
+#[test]
+fn every_property_component_conforms_and_violates() {
+    for (constraint, good, bad, component) in PROPERTY_CASES {
+        let body = format!("sh:property [ sh:path ex:p , {constraint} ]");
+        let more = if constraint.contains("ex:N") {
+            N_AND_M
+        } else {
+            ""
+        };
+        assert_eq!(
+            components(&body, more, good),
+            [""; 0],
+            "{constraint}: {good}"
+        );
+        assert_eq!(
+            components(&body, more, bad),
+            [*component],
+            "{constraint}: {bad}"
+        );
+    }
+}
+
 #[test]
 fn targets_named_and_implicit_and_one_shape_with_several() {
     let run = |shape: &str, data: &str| {
