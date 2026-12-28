@@ -46,6 +46,10 @@ pub enum SpeculativeError {
         /// Position where verification failed
         position: usize,
     },
+
+    /// Invalid configuration parameter
+    #[error("Invalid configuration: {0}")]
+    InvalidConfig(String),
 }
 
 /// Speculative decoding statistics
@@ -183,6 +187,31 @@ pub trait SpeculativeModel {
 
     /// Get EOS token
     fn eos_token(&self) -> u32;
+
+    /// Batched forward pass for speculative verification.
+    ///
+    /// Given `context` and `draft_tokens` of length `k`, returns `k + 1` logit vectors:
+    /// - `result[i]` (`0 <= i < k`): logits predicting the token after `context + draft_tokens[..i]`
+    /// - `result[k]`: bonus logits predicting the token after `context + draft_tokens[..k]`
+    ///
+    /// The default implementation invokes [`Self::forward`] for each prefix. Backends
+    /// supporting batched KV-cache verification can override this to evaluate all `k + 1`
+    /// positions in a single target forward pass.
+    fn forward_batch(
+        &self,
+        context: &[u32],
+        draft_tokens: &[u32],
+    ) -> Result<Vec<Vec<f32>>, SpeculativeError> {
+        let mut all_logits = Vec::with_capacity(draft_tokens.len() + 1);
+        let mut prefix = Vec::with_capacity(context.len() + draft_tokens.len());
+        prefix.extend_from_slice(context);
+        all_logits.push(self.forward(&prefix)?);
+        for &tok in draft_tokens {
+            prefix.push(tok);
+            all_logits.push(self.forward(&prefix)?);
+        }
+        Ok(all_logits)
+    }
 }
 
 /// Speculative decoder with draft and target models
@@ -400,5 +429,9 @@ impl SpeculativeConfig {
         }
     }
 }
+
+pub use crate::speculative_suffix::{
+    greedy_argmax, SuffixDrafter, SuffixDrafterConfig, SuffixSpeculativeDecoder,
+};
 
 include!("speculative_decoder_tests.rs");
