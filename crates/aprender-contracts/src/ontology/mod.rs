@@ -23,6 +23,7 @@ pub mod measured_sets;
 pub mod ntriples;
 pub mod owl;
 pub mod rdf;
+pub(crate) mod rdf_datatypes;
 pub mod readme;
 pub mod receipts;
 pub(crate) mod run_memo;
