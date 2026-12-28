@@ -6,11 +6,12 @@ use std::collections::BTreeSet;
 
 use crate::api::openai_responses::build_response_body;
 
-const KEYSET_FIXTURE: &str =
-    include_str!("../../../../../tests/fixtures/schemas/openai-responses-keyset.json");
-
-fn fixture() -> Value {
-    serde_json::from_str(KEYSET_FIXTURE).expect("keyset fixture is JSON")
+fn fixture(test: &str) -> Option<Value> {
+    let raw = crate::lean_cases::workspace_file_or_skip(
+        test,
+        "tests/fixtures/schemas/openai-responses-keyset.json",
+    )?;
+    Some(serde_json::from_str(&raw).expect("keyset fixture is JSON"))
 }
 
 fn object_keys(v: &Value) -> BTreeSet<String> {
@@ -43,7 +44,9 @@ fn emitted_per_fixture(f: &Value, level: &str) -> BTreeSet<String> {
 
 #[test]
 fn responses_body_key_set_matches_vendored_fixture() {
-    let f = fixture();
+    let Some(f) = fixture("responses_body_key_set_matches_vendored_fixture") else {
+        return;
+    };
     let url = f["source_url"].as_str().expect("source_url is a string");
     assert!(url.starts_with("https://"), "{url}");
     let body = build_response_body("resp_1", "m", "hi", 3, 4);

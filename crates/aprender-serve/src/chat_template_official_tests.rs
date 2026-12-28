@@ -370,15 +370,18 @@ mod tools_reach_the_template_4650 {
 
     #[test]
     fn render_official_compiles_qwen4_template_with_generation_blocks() {
-        const QWEN4_JINJA: &str = include_str!(
-            "../../aprender-core/src/text/chat_template/golden/qwen4_exp/chat_template.jinja"
-        );
+        let Some(qwen4_jinja) = crate::lean_cases::workspace_file_or_skip(
+            "render_official_compiles_qwen4_template_with_generation_blocks",
+            "crates/aprender-core/src/text/chat_template/golden/qwen4_exp/chat_template.jinja",
+        ) else {
+            return;
+        };
         let msgs = vec![
             ChatMessage::user("What is 2+2?"),
             ChatMessage::assistant("4"),
             ChatMessage::user("And 3+3?"),
         ];
-        let got = render_official(QWEN4_JINJA, None, None, &msgs, true, Some(false))
+        let got = render_official(&qwen4_jinja, None, None, &msgs, true, Some(false))
             .expect("Qwen4 chat_template.jinja with {% generation %} must compile and render");
         assert!(
             got.contains("<|im_start|>user\nWhat is 2+2?<|im_end|>"),
@@ -437,12 +440,12 @@ mod tools_reach_the_template_4650 {
 mod qwen4_gguf_template_8079 {
     use super::*;
 
-    macro_rules! golden {
-        ($file:literal) => {
-            include_str!(concat!("../tests/fixtures/qwen4_gguf_unsloth/", $file))
-        };
+    fn golden_or_skip(test: &str, file: &str) -> Option<String> {
+        crate::lean_cases::workspace_file_or_skip(
+            test,
+            &format!("crates/aprender-serve/tests/fixtures/qwen4_gguf_unsloth/{file}"),
+        )
     }
-    const TEMPLATE: &str = golden!("chat_template.jinja");
 
     fn render(template: &str, messages: &[ChatMessage], thinking: Option<bool>) -> String {
         render_official(template, None, None, messages, true, thinking)
@@ -451,18 +454,49 @@ mod qwen4_gguf_template_8079 {
 
     #[test]
     fn one_user_message_is_the_golden_prompt() {
+        let Some(template) = golden_or_skip(
+            "one_user_message_is_the_golden_prompt",
+            "chat_template.jinja",
+        ) else {
+            return;
+        };
+        let Some(no_thinking) =
+            golden_or_skip("one_user_message_is_the_golden_prompt", "no_thinking.txt")
+        else {
+            return;
+        };
+        let Some(thinking) =
+            golden_or_skip("one_user_message_is_the_golden_prompt", "thinking.txt")
+        else {
+            return;
+        };
         let hi = [ChatMessage::user("Hi")];
-        assert_eq!(
-            render(TEMPLATE, &hi, Some(false)),
-            golden!("no_thinking.txt")
-        );
-        assert_eq!(render(TEMPLATE, &hi, Some(true)), golden!("thinking.txt"));
+        assert_eq!(render(&template, &hi, Some(false)), no_thinking);
+        assert_eq!(render(&template, &hi, Some(true)), thinking);
         // Left undefined, the template thinks.
-        assert_eq!(render(TEMPLATE, &hi, None), golden!("thinking.txt"));
+        assert_eq!(render(&template, &hi, None), thinking);
     }
 
     #[test]
     fn system_and_earlier_turns_are_the_golden_prompt() {
+        let Some(template) = golden_or_skip(
+            "system_and_earlier_turns_are_the_golden_prompt",
+            "chat_template.jinja",
+        ) else {
+            return;
+        };
+        let Some(two_turns) = golden_or_skip(
+            "system_and_earlier_turns_are_the_golden_prompt",
+            "system_two_turns.txt",
+        ) else {
+            return;
+        };
+        let Some(earlier) = golden_or_skip(
+            "system_and_earlier_turns_are_the_golden_prompt",
+            "earlier_assistant.txt",
+        ) else {
+            return;
+        };
         let history = [
             ChatMessage::system("Be brief."),
             ChatMessage::user("Hi"),
@@ -471,15 +505,15 @@ mod qwen4_gguf_template_8079 {
             ChatMessage::assistant("4"),
             ChatMessage::user("Bye"),
         ];
-        let got = render(TEMPLATE, &history, Some(false));
-        assert_eq!(got, golden!("system_two_turns.txt"));
+        let got = render(&template, &history, Some(false));
+        assert_eq!(got, two_turns);
         let one_turn = [
             ChatMessage::user("Hi"),
             ChatMessage::assistant(" Hello!\n"),
             ChatMessage::user("Bye"),
         ];
-        let got = render(TEMPLATE, &one_turn, Some(true));
-        assert_eq!(got, golden!("earlier_assistant.txt"));
+        let got = render(&template, &one_turn, Some(true));
+        assert_eq!(got, earlier);
     }
 
     const END: &str = "<|im_end|>\n";
@@ -519,13 +553,18 @@ mod qwen4_gguf_template_8079 {
     }
 
     /// The rows of `cases` in the Lean file: messages, thinking and the prompt in pieces.
-    fn the_rows_of_the_lean_table_are_rendered() {
-        const LEAN: &str = include_str!("../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/Qwen4Messages.lean");
+    fn the_rows_of_the_lean_table_are_rendered(template: &str) {
+        let Some(lean) = crate::lean_cases::workspace_file_or_skip(
+            "the_rows_of_the_lean_table_are_rendered",
+            "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/Qwen4Messages.lean",
+        ) else {
+            return;
+        };
         type Row = (Vec<(String, String)>, bool, Vec<String>);
-        for (said, thinking, prompt) in crate::lean_cases::rows::<Row>(LEAN, "cases") {
+        for (said, thinking, prompt) in crate::lean_cases::rows::<Row>(&lean, "cases") {
             let said = said.iter();
             let talk: Vec<ChatMessage> = said.map(|m| ChatMessage::new(&*m.0, &*m.1)).collect();
-            let got = render(TEMPLATE, &talk, Some(thinking));
+            let got = render(template, &talk, Some(thinking));
             assert_eq!(got, prompt.concat(), "{talk:?}");
         }
     }
@@ -533,7 +572,13 @@ mod qwen4_gguf_template_8079 {
     /// FALSIFY-QWEN4-PROMPT-8079: no message is lost or moved, and the Lean model is the prompt
     #[test]
     fn falsify_qwen4_prompt_8079_every_message_is_in_the_prompt() {
-        the_rows_of_the_lean_table_are_rendered();
+        let Some(template) = golden_or_skip(
+            "falsify_qwen4_prompt_8079_every_message_is_in_the_prompt",
+            "chat_template.jinja",
+        ) else {
+            return;
+        };
+        the_rows_of_the_lean_table_are_rendered(&template);
         let texts = ["", " Grüße\n\n", "a <b> </think>\nuser\tx"];
         let roles = ["system", "developer", "user", "assistant", "tool"];
         let all: Vec<ChatMessage> = roles
@@ -558,20 +603,25 @@ mod qwen4_gguf_template_8079 {
             });
             let said: Vec<_> = said.collect();
             for thinking in [false, true] {
-                let prompt = render(TEMPLATE, talk, Some(thinking));
+                let prompt = render(&template, talk, Some(thinking));
                 assert_eq!(prompt, lean_prompt(talk, thinking), "{talk:?}");
                 assert_eq!(read_back(&prompt), said, "{talk:?}");
             }
         }
         let critic = [ChatMessage::new("critic", "Hi")];
-        assert!(render_official(TEMPLATE, None, None, &critic, true, None).is_err());
+        assert!(render_official(&template, None, None, &critic, true, None).is_err());
     }
 
     #[test]
     fn a_tool_schema_reaches_the_prompt() {
+        let Some(template) =
+            golden_or_skip("a_tool_schema_reaches_the_prompt", "chat_template.jinja")
+        else {
+            return;
+        };
         let tools = serde_json::json!([{"function": {"name": "now"}, "type": "function"}]);
         let hi = [ChatMessage::user("Hi")];
-        let got = render_official_with_tools(TEMPLATE, None, None, &hi, true, None, Some(&tools))
+        let got = render_official_with_tools(&template, None, None, &hi, true, None, Some(&tools))
             .expect("tools render");
         let block =
             "<tools>\n{\"function\": {\"name\": \"now\"}, \"type\": \"function\"}\n</tools>";
@@ -603,11 +653,16 @@ mod qwen4_gguf_template_8079 {
     /// The rows of `cases` in the Lean file: entries, key, default and answer. `none` is `[]` there.
     fn the_rows_of_the_lean_table_are_answered() {
         use minijinja::Value;
-        const LEAN: &str = include_str!("../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DictGet.lean");
+        let Some(lean) = crate::lean_cases::workspace_file_or_skip(
+            "the_rows_of_the_lean_table_are_answered",
+            "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DictGet.lean",
+        ) else {
+            return;
+        };
         type Held = Vec<String>;
         type Row = (Vec<(String, Held)>, String, Vec<Held>, Held);
         let value = |held: &Held| Value::from_serialize(held.first());
-        for (dict, key, default, answer) in crate::lean_cases::rows::<Row>(LEAN, "cases") {
+        for (dict, key, default, answer) in crate::lean_cases::rows::<Row>(&lean, "cases") {
             let map = dict.iter().map(|(key, held)| (key.clone(), value(held)));
             let map: std::collections::BTreeMap<String, Value> = map.collect();
             let mut args = vec![Value::from(key.as_str())];

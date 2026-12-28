@@ -15,3 +15,9 @@ pub(crate) fn rows<T: serde::de::DeserializeOwned>(lean: &str, name: &str) -> Ve
     assert!(!rows.is_empty(), "{name} has no row");
     rows
 }
+
+/// Workspace file contents on the two-sided `#4175` rule: fails in tree when missing, skips by
+/// name out of tree (e.g. unpacked published `.crate` tarball).
+pub(crate) fn workspace_file_or_skip(test: &str, rel: &str) -> Option<String> {
+    provable_contracts::workspace_file_or_skip!(test, rel)
+}

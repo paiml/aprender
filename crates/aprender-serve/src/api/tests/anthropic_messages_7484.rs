@@ -12,12 +12,14 @@ use super::native_routes_2376::{body_string, post};
 use crate::api::anthropic_response::{build_message_body, StopReason};
 use crate::api::{create_router, AppState};
 
-const KEYSET_FIXTURE: &str =
-    include_str!("../../../../../tests/fixtures/schemas/anthropic-messages-keyset.json");
 const MESSAGES_SCHEMA: &str = include_str!("anthropic_messages_response.schema.json");
 
-fn fixture() -> Value {
-    serde_json::from_str(KEYSET_FIXTURE).expect("keyset fixture is JSON")
+fn fixture(test: &str) -> Option<Value> {
+    let raw = crate::lean_cases::workspace_file_or_skip(
+        test,
+        "tests/fixtures/schemas/anthropic-messages-keyset.json",
+    )?;
+    Some(serde_json::from_str(&raw).expect("keyset fixture is JSON"))
 }
 
 fn object_keys(v: &Value) -> BTreeSet<String> {
@@ -155,7 +157,9 @@ async fn post_v1_messages_success_body_through_router_without_gpu() {
 
 #[test]
 fn anthropic_body_key_set_matches_vendored_fixture() {
-    let f = fixture();
+    let Some(f) = fixture("anthropic_body_key_set_matches_vendored_fixture") else {
+        return;
+    };
     let body = build_message_body("msg_1", "m", "hi", StopReason::EndTurn, 3, 4);
     assert_eq!(object_keys(&body), fixture_keys(&f, "response_keys"));
     assert_eq!(object_keys(&body["usage"]), fixture_keys(&f, "usage_keys"));
@@ -167,7 +171,9 @@ fn anthropic_body_key_set_matches_vendored_fixture() {
 
 #[test]
 fn fixture_records_source_url_and_date() {
-    let f = fixture();
+    let Some(f) = fixture("fixture_records_source_url_and_date") else {
+        return;
+    };
     let url = f["source_url"].as_str().expect("source_url is a string");
     assert!(!url.is_empty());
     assert!(url.starts_with("https://"), "{url}");

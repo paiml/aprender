@@ -121,19 +121,18 @@ fn falsify_sa_012_top_p_keeps_nothing_beyond_its_exact_border() {
     }
 }
 
-const DRAW: &str = include_str!(
-    "../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/SeededDraw.lean"
-);
-const SELECT: &str = include_str!(
-    "../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/TopKSelect.lean"
-);
-
 /// Each row gives the weights `exp(logit / T)`, because Lean cannot compute an exponential. The
 /// logits are `T` times their logarithms, so every temperature has to draw the same token.
 #[test]
 fn falsify_sa_012_draw_gives_the_rows_of_the_lean_table() {
+    let Some(draw_lean) = crate::lean_cases::workspace_file_or_skip(
+        "falsify_sa_012_draw_gives_the_rows_of_the_lean_table",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/SeededDraw.lean",
+    ) else {
+        return;
+    };
     type Row = (usize, f32, f32, Vec<(usize, f32)>, u32);
-    for (top_k, top_p, r, weights, token) in rows::<Row>(DRAW, "drawCases") {
+    for (top_k, top_p, r, weights, token) in rows::<Row>(&draw_lean, "drawCases") {
         for temperature in [0.3_f32, 1.0, 2.5] {
             let mut logits = vec![f32::NAN; weights.len()];
             for &(i, weight) in &weights {
@@ -149,9 +148,15 @@ fn falsify_sa_012_draw_gives_the_rows_of_the_lean_table() {
 /// The list `draw` works on, for the rows of the table of the full sort.
 #[test]
 fn falsify_sa_014_the_selection_gives_the_rows_of_the_lean_table() {
+    let Some(select_lean) = crate::lean_cases::workspace_file_or_skip(
+        "falsify_sa_014_the_selection_gives_the_rows_of_the_lean_table",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/TopKSelect.lean",
+    ) else {
+        return;
+    };
     type Row = (Vec<f32>, usize, Vec<usize>);
     let mut selected = 0;
-    for (logits, top_k, tokens) in rows::<Row>(SELECT, "cases") {
+    for (logits, top_k, tokens) in rows::<Row>(&select_lean, "cases") {
         let mut entries: Vec<(usize, f32)> = logits.iter().copied().enumerate().collect();
         sort_best_first(&mut entries, top_k);
         selected += usize::from(entries.len() < logits.len());
