@@ -162,3 +162,7 @@ fn uuid(text: &str) -> bool {
             }
         })
 }
+
+#[cfg(test)]
+#[path = "iri_rules_tests.rs"]
+mod tests;
