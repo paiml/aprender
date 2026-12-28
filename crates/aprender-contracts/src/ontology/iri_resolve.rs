@@ -175,3 +175,7 @@ fn remove_dot_segments(path: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "iri_resolve_tests.rs"]
+mod tests;
