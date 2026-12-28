@@ -15,7 +15,8 @@ struct Rewriter<'a> {
     /// Where in `out` the class starts, and whether its last character is a `-` after another: an open range.
     start: usize,
     dash: bool,
-    depth: usize,
+    /// The open groups, and whether a `^` is in each.
+    groups: Vec<bool>,
     dot_all: bool,
 }
 
@@ -31,7 +32,7 @@ pub fn rewrite(pattern: &str, dot_all: bool) -> Result<String, String> {
         class: false,
         start: 0,
         dash: false,
-        depth: 0,
+        groups: Vec::new(),
         dot_all,
     };
     while let Some(c) = to.chars.next() {
@@ -88,7 +89,8 @@ impl Rewriter<'_> {
             }
             // `{ 2 }` is a count here and an error in Java
             '{' => counted(self.chars.clone())?,
-            ')' => self.depth = self.depth.saturating_sub(1),
+            '^' => self.start_of_text()?,
+            ')' => self.close_group()?,
             '*' | '+' | '?' | '}' if self.repeats_again() => {
                 return Err("a quantifier of a quantifier".into());
             }
@@ -111,13 +113,32 @@ impl Rewriter<'_> {
     }
 
     fn open_group(&mut self) -> Result<(), String> {
-        self.depth += 1;
+        self.groups.push(false);
         self.out.push('(');
         if self.chars.next_if_eq(&'?').is_some() {
             if self.chars.next_if_eq(&':').is_none() {
                 return Err("a `(?` group other than `(?:`".into());
             }
             self.out.push_str("?:");
+        }
+        Ok(())
+    }
+
+    fn close_group(&mut self) -> Result<(), String> {
+        match self.groups.pop() {
+            Some(true) => self.start_of_text(),
+            _ => Ok(()),
+        }
+    }
+
+    /// After a `^`, or a group with one: Java ends a repetition at the first round that takes no character, and this
+    /// engine does not. Without a `^` in it that decides nothing.
+    fn start_of_text(&mut self) -> Result<(), String> {
+        if matches!(self.chars.peek(), Some('*' | '+' | '?' | '{')) {
+            return Err("a `^` that is repeated".into());
+        }
+        if let Some(group) = self.groups.last_mut() {
+            *group = true;
         }
         Ok(())
     }
@@ -134,7 +155,7 @@ impl Rewriter<'_> {
         let closes = self.chars.clone().take_while(|c| *c == ')').count();
         match self.chars.clone().nth(closes) {
             None => true,
-            Some(next) => next == '|' && closes == self.depth,
+            Some(next) => next == '|' && closes == self.groups.len(),
         }
     }
 }
