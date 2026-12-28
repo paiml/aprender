@@ -177,6 +177,21 @@ fn orpo_analytical_gradients_match_finite_differences() {
     }
 }
 
+#[test]
+fn orpo_gradient_lambda_zero_and_subnormal_logp() {
+    // lambda == 0.0 early-returns exact SFT-only gradient (-1.0, 0.0) even for subnormal logp
+    let orpo_zero = OrpoLoss::new(OrpoConfig { lambda: 0.0 }).expect("cfg");
+    let (gw0, gl0) = orpo_zero.gradient(-1e-320, -1.0).expect("lambda=0");
+    assert_eq!(gw0, -1.0);
+    assert_eq!(gl0, 0.0);
+
+    // lambda > 0.0 with subnormal negative log_p (-1e-320) stays finite (no 0.0 * inf = NaN)
+    let orpo = OrpoLoss::new(OrpoConfig { lambda: 0.1 }).expect("cfg");
+    let (gw, gl) = orpo.gradient(-1e-320, -1.0).expect("subnormal grad");
+    assert!(gw.is_finite() && gw < -1.0, "got gw={gw}");
+    assert!(gl.is_finite() && gl >= 0.0, "got gl={gl}");
+}
+
 // ============================================================================
 // KTO tests
 // ============================================================================
@@ -288,8 +303,11 @@ fn kto_analytical_gradients_match_finite_differences() {
 #[test]
 fn ipo_validation_and_zero_loss_at_target_margin() {
     assert!(IpoLoss::new(IpoConfig::default()).is_ok());
-    for bad in [0.0, -0.2, f64::NAN, f64::INFINITY] {
-        assert!(IpoLoss::new(IpoConfig { beta: bad }).is_err());
+    for bad in [0.0, -0.2, 1e-320, f64::NAN, f64::INFINITY] {
+        assert!(
+            IpoLoss::new(IpoConfig { beta: bad }).is_err(),
+            "beta={bad} must fail"
+        );
     }
 
     let ipo = IpoLoss::new(IpoConfig { beta: 0.25 }).expect("cfg");

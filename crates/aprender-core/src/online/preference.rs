@@ -297,14 +297,18 @@ impl OrpoLoss {
     pub fn gradient(&self, mean_logp_w: f64, mean_logp_l: f64) -> Result<(f64, f64)> {
         Self::validate_log_prob(mean_logp_w, "mean_logp_w")?;
         Self::validate_log_prob(mean_logp_l, "mean_logp_l")?;
+        if self.config.lambda == 0.0 {
+            return Ok((-1.0, 0.0));
+        }
         let log_or = Self::log_odds(mean_logp_w)? - Self::log_odds(mean_logp_l)?;
         ensure_finite(log_or, "orpo log_or")?;
-        let s_neg = sigmoid(-log_or);
-        // d(log_odds(lp))/d(lp) = 1 / (1 - exp(lp)) = 1 / (-exp_m1(lp))
-        let d_odds_w = 1.0 / (-mean_logp_w.exp_m1());
-        let d_odds_l = 1.0 / (-mean_logp_l.exp_m1());
-        let grad_w = -1.0 - self.config.lambda * s_neg * d_odds_w;
-        let grad_l = self.config.lambda * s_neg * d_odds_l;
+        // Compute sigmoid(-log_or) / (1 - exp(lp)) in log space to avoid 0.0 * inf = NaN
+        // on subnormal negative log-probabilities near 0.
+        let log_s_neg = log_sigmoid(-log_or);
+        let term_w = (log_s_neg - log1mexp(mean_logp_w)).exp();
+        let term_l = (log_s_neg - log1mexp(mean_logp_l)).exp();
+        let grad_w = -1.0 - self.config.lambda * term_w;
+        let grad_l = self.config.lambda * term_l;
         ensure_finite(grad_w, "orpo grad_w")?;
         ensure_finite(grad_l, "orpo grad_l")?;
         Ok((grad_w, grad_l))
@@ -495,6 +499,7 @@ impl IpoConfig {
     /// Validate hyperparameters, failing closed on invalid values.
     pub fn validate(&self) -> Result<()> {
         ensure_positive_finite(self.beta, "beta")?;
+        ensure_finite(0.5 / self.beta, "ipo target_margin (0.5 / beta)")?;
         Ok(())
     }
 }

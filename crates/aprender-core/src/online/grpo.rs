@@ -441,7 +441,11 @@ fn dr_grpo_advantages(rewards: &[f64]) -> Result<Vec<f64>> {
     if !mean.is_finite() {
         return Err(err("reward mean overflowed f64"));
     }
-    Ok(rewards.iter().map(|r| r - mean).collect())
+    let adv: Vec<f64> = rewards.iter().map(|r| r - mean).collect();
+    if !all_finite(&adv) {
+        return Err(err("Dr. GRPO advantages overflowed f64"));
+    }
+    Ok(adv)
 }
 
 fn rloo_advantages(rewards: &[f64]) -> Result<Vec<f64>> {
@@ -453,7 +457,11 @@ fn rloo_advantages(rewards: &[f64]) -> Result<Vec<f64>> {
         return Err(err("reward sum overflowed f64"));
     }
     let denom = (rewards.len() - 1) as f64;
-    Ok(rewards.iter().map(|&r| r - (total - r) / denom).collect())
+    let adv: Vec<f64> = rewards.iter().map(|&r| r - (total - r) / denom).collect();
+    if !all_finite(&adv) {
+        return Err(err("RLOO advantages overflowed f64"));
+    }
+    Ok(adv)
 }
 
 fn validate_rollouts(rollouts: &[GroupRollout], require_ref: bool) -> Result<()> {
@@ -551,6 +559,22 @@ fn kl_term(rollout: &GroupRollout, t: usize, kl_coeff: f64) -> (f64, f64) {
     }
 }
 
+fn checked_grad(grad: f64) -> Result<f64> {
+    if !grad.is_finite() {
+        return Err(err("policy gradient overflowed f64"));
+    }
+    Ok(grad)
+}
+
+fn ppo_clipped_surrogate(ratio: f64, adv: f64, lo: f64, hi: f64) -> (f64, f64, bool) {
+    let is_clipped = (adv > 0.0 && ratio > hi) || (adv < 0.0 && ratio < lo);
+    if is_clipped {
+        (ratio.clamp(lo, hi) * adv, 0.0, true)
+    } else {
+        (ratio * adv, -ratio * adv, false)
+    }
+}
+
 fn step_token_ppo(
     rollouts: &[GroupRollout],
     advantages: &[f64],
@@ -574,16 +598,11 @@ fn step_token_ppo(
         let mut grads = Vec::with_capacity(rollout.log_probs.len());
         for t in 0..rollout.log_probs.len() {
             let ratio = checked_ratio(rollout.log_probs[t] - rollout.old_log_probs[t])?;
-            let is_clipped = (adv > 0.0 && ratio > hi) || (adv < 0.0 && ratio < lo);
-            let (surr, pg_grad) = if is_clipped {
-                clipped_count += 1;
-                (ratio.clamp(lo, hi) * adv, 0.0)
-            } else {
-                (ratio * adv, -ratio * adv)
-            };
+            let (surr, pg_grad, is_clipped) = ppo_clipped_surrogate(ratio, adv, lo, hi);
+            clipped_count += usize::from(is_clipped);
             let (kl_loss, kl_grad) = kl_term(rollout, t, config.kl_coeff);
             total_loss += scale * (-surr + kl_loss);
-            grads.push(scale * (pg_grad + kl_grad));
+            grads.push(checked_grad(scale * (pg_grad + kl_grad))?);
         }
         token_grads.push(grads);
     }
@@ -630,12 +649,10 @@ fn step_cispo(
             let log_diff = rollout.log_probs[t] - rollout.old_log_probs[t];
             let ratio = checked_ratio(log_diff)?;
             let (phi, weight, clipped) = cispo_phi(log_diff, ratio, lo, hi);
-            if clipped {
-                clipped_count += 1;
-            }
+            clipped_count += usize::from(clipped);
             let (kl_loss, kl_grad) = kl_term(rollout, t, config.kl_coeff);
             total_loss += scale * (-phi * adv + kl_loss);
-            grads.push(scale * (-weight * adv + kl_grad));
+            grads.push(checked_grad(scale * (-weight * adv + kl_grad))?);
         }
         token_grads.push(grads);
     }
@@ -675,19 +692,15 @@ fn step_gspo(
             .sum::<f64>()
             * inv_len;
         let seq_ratio = checked_ratio(mean_log_ratio)?;
-        let is_clipped = (adv > 0.0 && seq_ratio > hi) || (adv < 0.0 && seq_ratio < lo);
-        let (surr, pg_token_grad) = if is_clipped {
-            clipped_seqs += 1;
-            (seq_ratio.clamp(lo, hi) * adv, 0.0)
-        } else {
-            (seq_ratio * adv, -inv_g * (seq_ratio * inv_len) * adv)
-        };
+        let (surr, pg_seq_grad, is_clipped) = ppo_clipped_surrogate(seq_ratio, adv, lo, hi);
+        clipped_seqs += usize::from(is_clipped);
+        let pg_token_grad = inv_g * inv_len * pg_seq_grad;
         let mut kl_sum = 0.0;
         let mut grads = Vec::with_capacity(seq_len);
         for t in 0..seq_len {
             let (kl_loss, kl_grad) = kl_term(rollout, t, config.kl_coeff);
             kl_sum += kl_loss * inv_len;
-            grads.push(pg_token_grad + inv_g * inv_len * kl_grad);
+            grads.push(checked_grad(pg_token_grad + inv_g * inv_len * kl_grad)?);
         }
         total_loss += inv_g * (-surr + kl_sum);
         token_grads.push(grads);
@@ -720,7 +733,7 @@ fn step_rloo(
         for t in 0..rollout.log_probs.len() {
             let (kl_loss, kl_grad) = kl_term(rollout, t, config.kl_coeff);
             total_loss += scale * (-adv * rollout.log_probs[t] + kl_loss);
-            grads.push(scale * (-adv + kl_grad));
+            grads.push(checked_grad(scale * (-adv + kl_grad))?);
         }
         token_grads.push(grads);
     }

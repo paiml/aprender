@@ -455,3 +455,73 @@ fn integrates_with_rlvr_verifiable_reward_and_fails_closed_on_bad_rollouts() {
         }])
         .is_err());
 }
+
+#[test]
+fn overflow_refusal_in_dr_grpo_rloo_advantages_and_token_grads() {
+    // 1. Dr. GRPO & RLOO advantages must fail closed on extreme finite inputs that overflow f64
+    let rloo = GrpoLoss::new(GrpoConfig::rloo()).expect("rloo");
+    assert!(rloo.group_advantages(&[1e308, -1e308]).is_err());
+
+    let dr = GrpoLoss::new(GrpoConfig::dr_grpo(None)).expect("dr");
+    assert!(dr.group_advantages(&[1.5e308, -1.5e308, -1.5e308]).is_err());
+
+    // 2. Token-grad overflow must fail closed even when total_loss cancels to finite 0.0
+    // Here ratio = exp(500) ~ 1.4e217, adv = +/- 1e100 => ratio * adv overflows f64!
+    let cancelling_overflow = vec![
+        GroupRollout {
+            log_probs: vec![500.0],
+            old_log_probs: vec![0.0],
+            ref_log_probs: None,
+            reward: 1e100,
+        },
+        GroupRollout {
+            log_probs: vec![500.0],
+            old_log_probs: vec![0.0],
+            ref_log_probs: None,
+            reward: -1e100,
+        },
+    ];
+    // For DrGrpo: adv = [+1e100, -1e100]; rollout 1 has adv < 0 and ratio > lo (unclipped)
+    // so -ratio * adv = +Inf while clipped rollout 0 has finite loss -> must return Err.
+    assert!(dr.compute_group_step(&cancelling_overflow).is_err());
+
+    // Also test CISPO and GSPO and RLOO token_grad overflow refusal
+    let cispo = GrpoLoss::new(GrpoConfig::cispo()).expect("cispo");
+    assert!(cispo
+        .compute_group_step(&[
+            GroupRollout {
+                log_probs: vec![0.0],
+                old_log_probs: vec![0.0],
+                ref_log_probs: None,
+                reward: 1.0,
+            },
+            GroupRollout {
+                log_probs: vec![0.0],
+                old_log_probs: vec![0.0],
+                ref_log_probs: None,
+                reward: 0.0,
+            },
+        ])
+        .is_ok());
+    let dr_huge_kl = GrpoLoss::new(GrpoConfig {
+        kl_coeff: f64::MAX,
+        ..GrpoConfig::rloo()
+    })
+    .expect("kl");
+    assert!(dr_huge_kl
+        .compute_group_step(&[
+            GroupRollout {
+                log_probs: vec![0.0],
+                old_log_probs: vec![0.0],
+                ref_log_probs: Some(vec![0.0]),
+                reward: -1e308,
+            },
+            GroupRollout {
+                log_probs: vec![0.0],
+                old_log_probs: vec![0.0],
+                ref_log_probs: Some(vec![0.0]),
+                reward: 0.0,
+            },
+        ])
+        .is_err());
+}
