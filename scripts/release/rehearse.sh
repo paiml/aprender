@@ -1388,14 +1388,14 @@ selftest_seams() {
     got_dv=$(PATH="$dv/bin:$PATH" REHEARSE_CRATES_NEWEST=0.82.0 default_version "$dv" 2>/dev/null) || got_dv=""
     [ -z "$got_dv" ] && pass=$((pass + 1)) || { printf '  BROKE default_version_already_tagged got=%s\n' "$got_dv"; fail=$((fail + 1)); }
     # handoff_bump + stage_summary on already-bumped main
-    local hbb="$s/hb-bumped" hb_c; mkdir -p "$hbb/ap"
+    local hbb="$s/hb-bumped" hb_c hb_v="0.83.0"; mkdir -p "$hbb/ap"
     g clone -q --bare "$dv" "$hbb/origin.git" && g clone -q "$hbb/origin.git" "$hbb/clone" && g -C "$hbb/clone" worktree add -q --detach "$hbb/ap/bump" HEAD
     hb_c=$(g -C "$hbb/clone" rev-parse HEAD); : > "$hbb/env"
-    handoff_bump "$hbb" "$hbb/env" "$hb_c" "0.83.0" && grep -qx "export RELEASE_REHEARSAL_MC=$hb_c" "$hbb/env" && pass=$((pass + 1)) || { printf '  BROKE handoff_already_bumped_accepts_c\n'; fail=$((fail + 1)); }
-    printf '# C\n## [0.83.0] - 2026-12-23\n\nSummary.\n' > "$hbb/ap/bump/CHANGELOG.md"
-    (cd "$hbb/clone" && RELEASE_AP="$hbb/ap" V="0.83.0" stage_summary >/dev/null 2>&1) && [ -s "$hbb/ap/release_notes.md" ] && pass=$((pass + 1)) || { printf '  BROKE stage_summary_bumped_with_section\n'; fail=$((fail + 1)); }
+    handoff_bump "$hbb" "$hbb/env" "$hb_c" "$hb_v" && grep -qx "export RELEASE_REHEARSAL_MC=$hb_c" "$hbb/env" && pass=$((pass + 1)) || { printf '  BROKE handoff_already_bumped_accepts_c\n'; fail=$((fail + 1)); }
+    printf '# C\n## [%s] - 2026-12-23\n\nSummary.\n' "$hb_v" > "$hbb/ap/bump/CHANGELOG.md"
+    (cd "$hbb/clone" && RELEASE_AP="$hbb/ap" V="$hb_v" stage_summary >/dev/null 2>&1) && [ -s "$hbb/ap/release_notes.md" ] && pass=$((pass + 1)) || { printf '  BROKE stage_summary_bumped_with_section\n'; fail=$((fail + 1)); }
     printf '# C\n## [Unreleased]\n' > "$hbb/ap/bump/CHANGELOG.md"
-    ! (cd "$hbb/clone" && RELEASE_AP="$hbb/ap" V="0.83.0" stage_summary >/dev/null 2>&1) && pass=$((pass + 1)) || { printf '  BROKE stage_summary_bumped_without_section\n'; fail=$((fail + 1)); }
+    ! (cd "$hbb/clone" && RELEASE_AP="$hbb/ap" V="$hb_v" stage_summary >/dev/null 2>&1) && pass=$((pass + 1)) || { printf '  BROKE stage_summary_bumped_without_section\n'; fail=$((fail + 1)); }
     # cascade-publish.sh --rehearse outside a rehearsal is refused before it reads anything (exit 2).
     # A missing cascade script is a BROKE row, never a skip.
     local cas=${REHEARSE_CASCADE:-$SCRIPT_DIR/../cascade-publish.sh} o
