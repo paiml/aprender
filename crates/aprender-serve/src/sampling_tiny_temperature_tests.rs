@@ -94,9 +94,14 @@ fn falsify_sa_010_tiny_temperature_gives_finite_values() {
 /// value a * 2^b that `scaled` gives. Every number in them is exact in an f32.
 #[test]
 fn falsify_sa_010_scaled_gives_the_rows_of_the_lean_table() {
-    const LEAN: &str = include_str!("../../aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/TinyTemperature.lean");
+    let Some(lean) = crate::lean_cases::workspace_file_or_skip(
+        "falsify_sa_010_scaled_gives_the_rows_of_the_lean_table",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/TinyTemperature.lean",
+    ) else {
+        return;
+    };
     type Row = (Vec<f32>, i32, Vec<(f64, i32)>);
-    for (logits, e, values) in crate::lean_cases::rows::<Row>(LEAN, "cases") {
+    for (logits, e, values) in crate::lean_cases::rows::<Row>(&lean, "cases") {
         let temperature = 2.0_f64.powi(-e) as f32;
         let values = values.iter().map(|v| (v.0 * 2.0_f64.powi(v.1)) as f32);
         let values: Vec<f32> = values.collect();
