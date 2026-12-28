@@ -158,8 +158,9 @@ impl Terms<'_> {
     ) -> Result<Option<(String, regex::Regex)>, ShapeError> {
         let source = self.text(node, "pattern")?;
         if let Some(f) = flags {
-            // `m` is not read: XPath and Java do not end a line in the same places
-            if source.is_none() || !f.chars().all(|c| "is".contains(c)) {
+            // `m` is not read: XPath and Java do not end a line in the same places. `i` is not read: Java folds
+            // only ASCII and leaves `\w` alone, this engine folds more
+            if source.is_none() || !f.chars().all(|c| c == 's') {
                 return Err(unsupported(&name(node), format!("sh:flags {f:?}")));
             }
         }
@@ -170,7 +171,6 @@ impl Terms<'_> {
         let text = rewrite(&source, has('s'))
             .map_err(|what| unsupported(&name(node), format!("{what} in sh:pattern")))?;
         regex::RegexBuilder::new(&text)
-            .case_insensitive(has('i'))
             .dot_matches_new_line(has('s'))
             .build()
             .map(|re| Some((source, re)))
