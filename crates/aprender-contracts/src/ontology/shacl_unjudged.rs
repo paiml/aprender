@@ -97,3 +97,7 @@ pub fn unjudged_pair(shapes: &Graph, data: &Graph) -> Option<String> {
         })
         .map(ToString::to_string)
 }
+
+#[cfg(test)]
+#[path = "shacl_unjudged_tests.rs"]
+mod tests;
