@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ontology::rdf::{ont, Graph, Term, RDF_TYPE};
 use crate::ontology::shapes_logic::{relabel, Logic};
+use crate::ontology::shapes_strict::{compare_as, found_as, length_as, well_formed_as};
 
 pub const XSD_NS: &str = "http://www.w3.org/2001/XMLSchema#";
 pub const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -1434,7 +1435,7 @@ fn check_range(
     ];
     for (bound, component, op, allowed) in facets {
         let Some(bound) = bound else { continue };
-        let in_range = compare_terms(v, bound).is_some_and(|o| allowed.contains(&o));
+        let in_range = compare_as(p.logic.strict, v, bound).is_some_and(|o| allowed.contains(&o));
         if !in_range {
             push(
                 p.severity,
@@ -1491,7 +1492,11 @@ fn check_has_value(
     let Some(wanted) = &p.has_value else {
         return;
     };
-    let term = wanted.term();
+    let term = if p.logic.strict {
+        wanted.strict_term()
+    } else {
+        wanted.term()
+    };
     if !values.iter().any(|v| **v == term) {
         push(
             p.severity,
@@ -1521,7 +1526,7 @@ fn check_pairs(
         let others = graph.objects_of(focus, other);
         for v in values {
             for w in &others {
-                let ordered = match compare_terms(v, w) {
+                let ordered = match compare_as(p.logic.strict, v, w) {
                     Some(std::cmp::Ordering::Less) => true,
                     Some(std::cmp::Ordering::Equal) => !strict,
                     _ => false,
@@ -1558,7 +1563,7 @@ fn check_closed(
         .iter()
         .map(|p| p.path.as_str())
         .chain(shape.ignored_properties.iter().map(String::as_str))
-        .chain(std::iter::once(RDF_TYPE))
+        .chain((!shape.logic.strict).then_some(RDF_TYPE))
         .collect();
     let severity = shape.logic.severity.unwrap_or(Severity::Violation);
     for pred in graph.predicates_of_term(focus) {
@@ -1882,7 +1887,7 @@ fn check_kind_and_type(
     }
     if let Some(dt) = &p.datatype {
         match v.as_literal() {
-            Some((value, actual)) if actual == dt && well_formed(value, dt) => {}
+            Some((value, actual)) if actual == dt && well_formed_as(p.logic.strict, value, dt) => {}
             Some((value, actual)) if actual == dt => push(
                 p.severity,
                 path,
@@ -1923,6 +1928,7 @@ fn check_lexical(
     };
     if let Some(allowed) = &p.r#in {
         let ok = match v {
+            _ if p.logic.strict => allowed.iter().any(|a| a.strict_term() == *v),
             Term::Blank(_) => false,
             Term::Iri(i) => allowed.iter().any(|a| a.matches_iri(i)),
             Term::Literal { value, datatype } => {
@@ -1950,7 +1956,7 @@ fn check_lexical(
         }
     }
     if let Some((src, re)) = &p.pattern {
-        if !lexical.is_some_and(|s| re.is_match(s)) {
+        if !lexical.is_some_and(|s| found_as(p.logic.strict, re, s)) {
             let shown = lexical.map_or_else(|| term_short(v), |s| format!("{s:?}"));
             push(
                 p.severity,
@@ -1960,7 +1966,7 @@ fn check_lexical(
             );
         }
     }
-    let len = lexical.map(|s| s.chars().count());
+    let len = lexical.map(|s| length_as(p.logic.strict, s));
     for (limit, cmp, comp, dir) in [
         (p.min_length, true, "minLength", "below"),
         (p.max_length, false, "maxLength", "above"),
