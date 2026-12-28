@@ -190,6 +190,9 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             expected_sha,
             receipt,
         } => commands::hw_matrix::run(&receipt, expected_sha.as_deref()),
+        Commands::Shacl {
+            command: cli::ShaclCommand::Validate { shapes, data },
+        } => commands::shacl::run(&shapes, &data),
         Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
         Commands::Rdf {
             command: cli::RdfCommand::Nq { files },
