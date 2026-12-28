@@ -395,3 +395,34 @@ fn a_replacement_character_in_a_name_is_refused() {
         (":s :p (true.5e1) .", 12, "joined"),
     ]);
 }
+
+/// What a dot segment removes is part of the document all the same.
+#[test]
+fn an_iri_is_checked_as_it_is_written() {
+    let read = |text: &str| {
+        let (base, blanks) = (Some("file:///d/t.ttl"), &mut BlankAllocator::new());
+        super::read(text, "t.ttl", Source::Turtle(base), Texts::Valid, blanks)
+            .map_err(|e| e.to_string())
+    };
+    for bad in ["\u{e000}", "%4g", "a[1]"] {
+        for text in [
+            format!("<x:s> <x:p> <x://h/{bad}/../a> ."),
+            format!("<x:s> <x:p> <{bad}/../a> ."),
+            format!("<x:s> <x:p> </{bad}/../a> ."),
+            format!("@prefix p: <x://h/{bad}/..> ."),
+            format!("@base <x://h/{bad}/../> ."),
+        ] {
+            assert!(read(&text).is_err_and(|e| e.contains("bad IRI")), "{text}");
+        }
+    }
+    for good in [
+        "<x://h/é/../a>",
+        "<%41/../a>",
+        "<../a:b?c:[#d>",
+        "<#d:e>",
+        "<>",
+    ] {
+        let text = format!("<x:s> <x:p> {good} .");
+        assert_eq!(read(&text).is_ok(), !good.contains('['), "{text}");
+    }
+}

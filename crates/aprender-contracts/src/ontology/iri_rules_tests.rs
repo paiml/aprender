@@ -17,7 +17,7 @@ fn iris_that_follow_their_scheme() {
         "http://h:/p",
         "http://1.2.3.4/",
         "http://[::1]:8/",
-        "http://h_x/a:b@c!$&'()*+,;=",
+        "http://h-x.y1/a:b@c!$&'()*+,;=",
         "http://example.org/%41",
         "http://1.2.3.0/",
         "http://1.2.3.04a/",
@@ -54,6 +54,8 @@ fn iris_that_break_a_rule() {
         "http:///p",
         "https:x",
         "ftp://",
+        "ftp://h/p",
+        "FTP://h/p",
         "http://u@h/",
         "http://-h/",
         "http://a.b-/",
@@ -84,6 +86,21 @@ fn iris_that_break_a_rule() {
         "x://u[@h/",
         "x://u]@h/",
         "x://a]b/",
+        "x://::/",
+        "x://[::1]x/",
+        "http://h_x/",
+        "x://a-b_/p",
+        "x://a%41/",
+        "x://a!b/",
+        "x://a~b/",
+        "x://a..b/",
+        "x://a./",
+        "x://.a/",
+        "HTTP:x",
+        "https://u@h/",
+        "urn:abc:#f",
+        "uuid:1234567-81234-1234-1234-123456789012",
+        "uuid:g2345678-1234-1234-1234-123456789012",
         "urn:a_b:x",
         "http://1.2.3.04/",
         "x://01.2.3.4/",
@@ -133,4 +150,15 @@ fn characters_that_no_iri_has() {
     ] {
         assert_eq!(iri(&format!("x:a{c}b")), Ok(()), "{c:?}");
     }
+}
+
+#[test]
+fn a_label_of_a_host_has_at_most_63_characters_and_the_host_253() {
+    let host = |labels: &[usize]| {
+        let labels: Vec<String> = labels.iter().map(|n| "a".repeat(*n)).collect();
+        iri(&format!("x://{}/", labels.join(".")))
+    };
+    assert_eq!(host(&[63, 63, 63, 61]), Ok(()));
+    assert!(host(&[64]).is_err());
+    assert!(host(&[63, 63, 63, 62]).is_err());
 }
