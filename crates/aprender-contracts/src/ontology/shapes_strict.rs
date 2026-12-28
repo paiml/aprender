@@ -133,6 +133,25 @@ pub(crate) fn compare_as(strict: bool, a: &Term, b: &Term) -> Option<Ordering> {
     None
 }
 
+/// What `sh:minLength` and `sh:maxLength` count: characters, and when `strict` UTF-16 units as Java does.
+pub(crate) fn length_as(strict: bool, value: &str) -> usize {
+    if strict {
+        value.encode_utf16().count()
+    } else {
+        value.chars().count()
+    }
+}
+
+/// `sh:pattern` on a value. When `strict`, `$` is Java's: the end, or just before one final line end.
+pub(crate) fn found_as(strict: bool, pattern: &regex::Regex, value: &str) -> bool {
+    pattern.is_match(value)
+        || strict
+            && value
+                .strip_suffix("\r\n")
+                .or_else(|| value.strip_suffix(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']))
+                .is_some_and(|line| pattern.is_match(line))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +254,25 @@ mod tests {
             datatype: IRI_ENTRY.into(),
         };
         assert_eq!(iri.strict_term(), Term::iri("urn:x"));
+    }
+
+    #[test]
+    fn strict_lengths_count_utf16_units_and_dollar_allows_one_final_line_end() {
+        assert_eq!(
+            (
+                length_as(true, "\u{1F600}é"),
+                length_as(false, "\u{1F600}é")
+            ),
+            (3, 2)
+        );
+        let re = regex::Regex::new("^a$").expect("compiles");
+        for end in ["\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let value = format!("a{end}");
+            assert!(found_as(true, &re, &value), "{end:?}");
+            assert!(!found_as(false, &re, &value), "{end:?}");
+        }
+        for value in ["a\n\n", "a\n\r", "\na", "ab"] {
+            assert!(!found_as(true, &re, value), "{value:?}");
+        }
     }
 }

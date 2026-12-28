@@ -542,6 +542,8 @@ fn every_refusal_names_what_it_refuses() {
         (p("sh:pattern \"[a&&b]\""), "", "a doubled operator"),
         (p("sh:pattern 1"), "", "is not a string"),
         (p("sh:flags \"i\""), "", "sh:flags"),
+        (p("sh:pattern \"a\" , sh:flags \"m\""), "", "sh:flags"),
+        (p("sh:pattern \"a$b\""), "", "`$` before the end"),
         (p("sh:pattern \"a\" , sh:flags \"x\""), "", "sh:flags"),
         (p("sh:qualifiedMinCount 1"), "", "go together"),
         (p("sh:severity ex:Fatal"), "", "sh:severity"),

@@ -158,7 +158,8 @@ impl Terms<'_> {
     ) -> Result<Option<(String, regex::Regex)>, ShapeError> {
         let source = self.text(node, "pattern")?;
         if let Some(f) = flags {
-            if source.is_none() || !f.chars().all(|c| "ism".contains(c)) {
+            // `m` is not read: XPath and Java do not end a line in the same places
+            if source.is_none() || !f.chars().all(|c| "is".contains(c)) {
                 return Err(unsupported(&name(node), format!("sh:flags {f:?}")));
             }
         }
@@ -168,12 +169,9 @@ impl Terms<'_> {
         let has = |c: char| flags.is_some_and(|f| f.contains(c));
         let text = rewrite(&source, has('s'))
             .map_err(|what| unsupported(&name(node), format!("{what} in sh:pattern")))?;
-        // `crlf`: with `m`, a line ends at `\r` too
         regex::RegexBuilder::new(&text)
-            .crlf(true)
             .case_insensitive(has('i'))
             .dot_matches_new_line(has('s'))
-            .multi_line(has('m'))
             .build()
             .map(|re| Some((source, re)))
             .map_err(|e| malformed(&name(node), format!("sh:pattern does not compile: {e}")))
