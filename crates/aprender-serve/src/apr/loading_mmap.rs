@@ -324,6 +324,32 @@ impl AprV2Model {
         self.tensors.iter().find(|t| t.name == name)
     }
 
+    fn resolve_tied_embed_name(&self, name: &str, entry: &TensorEntry) -> Option<&'static str> {
+        let valid_tied = matches!(name, "lm_head.weight" | "output.weight")
+            && entry.shape.len() == 2
+            && self.metadata.vocab_size.is_none_or(|v| entry.shape[0] == v)
+            && self
+                .metadata
+                .hidden_size
+                .is_none_or(|h| entry.shape[1] == h);
+        if !valid_tied {
+            return None;
+        }
+        const EMBEDS: &[&str] = &[
+            "model.embed_tokens.weight",
+            "embed_tokens.weight",
+            "token_embd.weight",
+            "tok_embeddings.weight",
+            "transformer.wte.weight",
+            "wte.weight",
+            "embeddings.word_embeddings.weight",
+        ];
+        EMBEDS.iter().copied().find(|&c| {
+            self.get_tensor(c)
+                .is_some_and(|e| e.size > 0 && e.shape == entry.shape)
+        })
+    }
+
     /// Get tensor data as f32 slice
     pub fn get_tensor_f32(&self, name: &str) -> Result<Vec<f32>> {
         let entry = self
@@ -350,29 +376,8 @@ impl AprV2Model {
         // Tied 0-byte lm_head.weight / output.weight placeholder: resolve from the
         // canonical embedding table; refuse any other 0-byte non-empty tensor by name.
         if bytes.is_empty() && num_elements > 0 {
-            let valid_tied = matches!(name, "lm_head.weight" | "output.weight")
-                && entry.shape.len() == 2
-                && self.metadata.vocab_size.is_none_or(|v| entry.shape[0] == v)
-                && self
-                    .metadata
-                    .hidden_size
-                    .is_none_or(|h| entry.shape[1] == h);
-            if valid_tied {
-                const EMBEDS: &[&str] = &[
-                    "model.embed_tokens.weight",
-                    "embed_tokens.weight",
-                    "token_embd.weight",
-                    "tok_embeddings.weight",
-                    "transformer.wte.weight",
-                    "wte.weight",
-                    "embeddings.word_embeddings.weight",
-                ];
-                if let Some(embed_name) = EMBEDS.iter().copied().find(|&c| {
-                    self.get_tensor(c)
-                        .is_some_and(|e| e.size > 0 && e.shape == entry.shape)
-                }) {
-                    return self.get_tensor_f32(embed_name);
-                }
+            if let Some(embed_name) = self.resolve_tied_embed_name(name, entry) {
+                return self.get_tensor_f32(embed_name);
             }
             return Err(RealizarError::FormatError {
                 reason: format!(

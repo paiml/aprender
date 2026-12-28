@@ -51,25 +51,35 @@ impl Scan<'_> {
         let c = self.at(0);
         match c {
             b' ' | 0x09..=0x0d => self.skip_while(|c| matches!(c, b' ' | 0x09..=0x0d)),
-            b'/' if self.at(1) == b'/' => self.skip_while(|c| c != b'\n'),
-            b'/' if self.at(1) == b'*' => return self.block_comment(),
+            b'/' => return self.lex_slash(),
             b'(' => self.delimiter(b')'),
             b'[' => self.delimiter(b']'),
             b'{' => self.delimiter(b'}'),
-            b')' | b']' | b'}' => {
-                if self.open.pop() != Some(c) {
-                    return None;
-                }
-                self.i += 1;
-            }
+            b')' | b']' | b'}' => return self.close_delimiter(c),
             b'"' => return self.quoted(1, false),
             b'\'' => return self.char_or_lifetime(),
             b'0'..=b'9' => return self.number(),
             _ if is_word(c) => return self.word(),
-            b'~' | b'!' | b'@' | b'#' | b'$' | b'%' | b'^' | b'&' | b'*' | b'-' | b'=' | b'+'
-            | b'|' | b';' | b':' | b',' | b'<' | b'.' | b'>' | b'/' | b'?' => self.i += 1,
+            _ if is_punct(c) => self.i += 1,
             _ => return None,
         }
+        Some(())
+    }
+
+    fn lex_slash(&mut self) -> Option<()> {
+        match self.at(1) {
+            b'/' => self.skip_while(|c| c != b'\n'),
+            b'*' => return self.block_comment(),
+            _ => self.i += 1,
+        }
+        Some(())
+    }
+
+    fn close_delimiter(&mut self, c: u8) -> Option<()> {
+        if self.open.pop() != Some(c) {
+            return None;
+        }
+        self.i += 1;
         Some(())
     }
 
@@ -284,6 +294,10 @@ impl Scan<'_> {
         self.skip_while(is_word);
         self.at(0).is_ascii().then_some(())
     }
+}
+
+fn is_punct(c: u8) -> bool {
+    b"~!@#$%^&*-=+|;:,<.>/?".contains(&c)
 }
 
 #[cfg(test)]

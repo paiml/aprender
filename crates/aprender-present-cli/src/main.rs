@@ -881,6 +881,26 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
     // Compute scores based on manifest analysis
     let score = analyze_manifest_quality(&manifest);
 
+    emit_score_output(&manifest, &score, format, badge_path);
+
+    // Generate badge if requested
+    if let Some(p) = badge_path {
+        if format != "badge" {
+            let badge = generate_badge(&score);
+            fs::write(p, badge).expect("write badge");
+            if !raw {
+                println!("Badge written to: {}", p.display());
+            }
+        }
+    }
+}
+
+fn emit_score_output(
+    manifest: &presentar_yaml::Manifest,
+    score: &QualityScore,
+    format: &str,
+    badge_path: Option<&PathBuf>,
+) {
     match format {
         "json" => {
             println!(
@@ -896,7 +916,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             );
         }
         "badge" => {
-            let badge = generate_badge(&score);
+            let badge = generate_badge(score);
             if let Some(p) = badge_path {
                 fs::write(p, badge).expect("write badge");
                 println!("Badge written to: {}", p.display());
@@ -905,7 +925,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             }
         }
         "svg" => {
-            let (s, d) = render_score_svg(&score).unwrap_or_else(|e| {
+            let (s, d) = render_score_svg(score).unwrap_or_else(|e| {
                 eprintln!("SVG error: {e}");
                 std::process::exit(1);
             });
@@ -913,18 +933,18 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             println!("{s}");
         }
         "ppm" => {
-            let ppm = render_score_ppm(&score).unwrap_or_else(|e| {
+            let ppm = render_score_ppm(score).unwrap_or_else(|e| {
                 eprintln!("PPM error: {e}");
                 std::process::exit(1);
             });
             print!("{ppm}");
         }
         "trace-json" => {
-            let (json, meta) = render_score_trace_json(&manifest, &score);
+            let (json, meta) = render_score_trace_json(manifest, score);
             eprintln!("{meta}");
             println!("{json}");
         }
-        "cockpit-svg" => match render_score_cockpit_svg(&manifest, &score) {
+        "cockpit-svg" => match render_score_cockpit_svg(manifest, score) {
             Ok((svg, digest)) => {
                 eprintln!("{}", format_fnv1a(digest));
                 println!("{svg}");
@@ -935,7 +955,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             }
         },
         "scene3d-svg" => {
-            let (s, d) = render_score_scene3d_svg(&score).unwrap_or_else(|e| {
+            let (s, d) = render_score_scene3d_svg(score).unwrap_or_else(|e| {
                 eprintln!("Scene3D SVG error: {e}");
                 std::process::exit(1);
             });
@@ -953,17 +973,6 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             println!("  Data Quality:   {:.1}/15", score.data);
             println!("  Documentation:  {:.1}/10", score.documentation);
             println!("  Consistency:    {:.1}/10", score.consistency);
-        }
-    }
-
-    // Generate badge if requested
-    if let Some(p) = badge_path {
-        if format != "badge" {
-            let badge = generate_badge(&score);
-            fs::write(p, badge).expect("write badge");
-            if !raw {
-                println!("Badge written to: {}", p.display());
-            }
         }
     }
 }

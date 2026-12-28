@@ -116,6 +116,8 @@ fn dispatch_microkernel(
             return;
         }
     }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (mr_block, nr_block);
     microkernel_scalar(kc, a_panel, b_panel, c_micro, MR);
 }
 
