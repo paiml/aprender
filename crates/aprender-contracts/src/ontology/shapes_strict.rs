@@ -179,3 +179,7 @@ pub(crate) fn found_as(strict: bool, pattern: &regex::Regex, value: &str) -> boo
                 .or_else(|| value.strip_suffix(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']))
                 .is_some_and(|line| pattern.is_match(line))
 }
+
+#[cfg(test)]
+#[path = "shapes_strict_tests.rs"]
+mod tests;
