@@ -3,9 +3,35 @@ use super::*;
 const PRE: &str =
     "@prefix : <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n";
 
+/// The graph's triples, shortened: `:x` for the example namespace, `xsd:x`, `rdf:x`.
+fn short(graph: &Graph) -> Vec<String> {
+    graph
+        .to_ntriples()
+        .lines()
+        .map(|line| {
+            let mut line = line.strip_suffix(" .").expect("a triple").to_string();
+            for (long, prefix) in [
+                ("http://example.org/", ":"),
+                ("http://www.w3.org/2001/XMLSchema#", "xsd:"),
+            ] {
+                line = line.replace(&format!("<{long}"), &format!("<{prefix}"));
+            }
+            line.replace(['<', '>'], "")
+        })
+        .collect()
+}
+
 fn read(text: &str) -> Graph {
     parse(text, "t.ttl", None, &mut BlankAllocator::new())
         .unwrap_or_else(|e| panic!("{text:?}: {e}"))
+}
+
+fn triples(body: &str) -> Vec<String> {
+    short(&read(&format!("{PRE}{body}")))
+}
+
+fn check(body: &str, want: &[&str]) {
+    assert_eq!(triples(body), want, "{body:?}");
 }
 
 /// The error for `text`, as `line:col message`.
@@ -35,6 +61,43 @@ fn directives_alone_are_an_empty_graph() {
 }
 
 #[test]
+fn directives_in_both_spellings() {
+    for text in [
+        "@prefix e: <http://example.org/> . e:s e:p e:o .",
+        "PREFIX e: <http://example.org/> e:s e:p e:o .",
+        "prefix e: <http://example.org/> e:s e:p e:o .",
+        "@base <http://example.org/> . <s> <p> <o> .",
+        "BASE <http://example.org/x> <s> <p> <o> .",
+        "@base <http://example.org/a/> . @base <b/> . <../../s> <../../p> <../../o> .",
+        "@base <http://example.org/> . @prefix e: <x/> . <../s> <../p> <../o> .",
+    ] {
+        assert_eq!(short(&read(text)), [":s :p :o"], "{text}");
+    }
+    check(
+        "@prefix a.b: <u:ab#> . @prefix : <u:two#> . a.b:x :y a.b: .",
+        &["u:ab#x u:two#y u:ab#"],
+    );
+}
+
+#[test]
+fn a_redeclared_prefix_takes_effect_from_there_on() {
+    check(
+        ":s :p :o . @prefix : <u:n#> . :s :p :o .",
+        &[":s :p :o", "u:n#s u:n#p u:n#o"],
+    );
+}
+
+#[test]
+fn relative_iris_use_the_base_of_the_call() {
+    let mut alloc = BlankAllocator::new();
+    let graph = parse("<> <#p> <o> .", "t", Some("file:///d/f.ttl"), &mut alloc).expect("parsed");
+    assert_eq!(
+        short(&graph),
+        ["file:///d/f.ttl file:///d/f.ttl#p file:///d/o"]
+    );
+}
+
+#[test]
 fn bad_directives() {
     refused(&[
         ("@prefix e: <u:x>", 17, "expected `.`, found the end"),
@@ -42,7 +105,82 @@ fn bad_directives() {
         ("@prefix e:a <u:x> .", 9, "a prefix name ending in `:`"),
         ("@prefix <u:x> .", 9, "a prefix name"),
         ("@prefix e: e:x .", 12, "the namespace `<IRI>`"),
+        ("PREFIX e: <u:x> .", 17, "a subject"),
         ("@base e: .", 7, "the base `<IRI>`"),
+        ("BASE <u:x> .", 12, "a subject"),
         ("@prefix e: <rel> .", 12, "no base"),
+        ("<rel> :p :o .", 1, "relative IRI <rel> and no base"),
+        (":s :p <#x> .", 7, "no base"),
+        ("zz:s :p :o .", 1, "undefined prefix `zz:`"),
+        (":s zz:p :o .", 4, "undefined prefix"),
+        (":s :p zz:o .", 7, "undefined prefix"),
     ]);
+}
+
+#[test]
+fn predicate_and_object_lists() {
+    let two = [":s :p :o", ":s :q :r"];
+    for body in [
+        ":s :p :o ; :q :r .",
+        ":s :p :o ; :q :r ; .",
+        ":s :p :o ;;; :q :r ;; .",
+        ":s :q :r . :s :p :o .",
+    ] {
+        check(body, &two);
+    }
+    check(":s :p :a , :b , :a .", &[":s :p :a", ":s :p :b"]);
+    check(":s :p :o . :s :p :o , :o .", &[":s :p :o"]);
+}
+
+#[test]
+fn blank_node_labels_are_local_to_one_document() {
+    let mut alloc = BlankAllocator::new();
+    let text = "_:x <u:p> _:y . _:y <u:p> _:x .";
+    let one = parse(text, "one", None, &mut alloc).expect("one");
+    let two = parse(text, "two", None, &mut alloc).expect("two");
+    assert_eq!(short(&one), ["_:b0 u:p _:b1", "_:b1 u:p _:b0"]);
+    assert_eq!(short(&two), ["_:b2 u:p _:b3", "_:b3 u:p _:b2"]);
+}
+
+#[test]
+fn comments_line_ends_and_a_byte_order_mark() {
+    check(":s # c <x> \"\n :p # .\r\n :o # c\r . # end", &[":s :p :o"]);
+    assert_eq!(read("\u{feff}<u:s> <u:p> <u:o> .").len(), 1);
+    assert!(read("").is_empty());
+    assert!(read("# nothing\n").is_empty());
+    assert_eq!(error("\u{feff}x"), "1:1 unexpected bare word `x`");
+}
+
+#[test]
+fn what_is_not_a_triple_is_refused_at_its_place() {
+    refused(&[
+        (":s :p :o", 9, "expected `.`, found the end"),
+        (":s :p", 6, "expected an object, found the end"),
+        (":s", 3, "expected a predicate, found the end"),
+        (":s .", 4, "a predicate"),
+        (":s :p .", 7, "an object"),
+        (":s :p :o :x .", 10, "expected `.`"),
+        (":s :p :o . .", 12, "a subject"),
+        (":s :p , :o .", 7, "an object"),
+        (":s :p :o , .", 12, "an object"),
+        (":s ; :p :o .", 4, "a predicate"),
+        ("a :p :o .", 1, "a subject"),
+        (":s :p a .", 7, "an object"),
+        (":s true :o .", 4, "a predicate"),
+        (":s \"p\" :o .", 4, "a predicate"),
+        (":s _:p :o .", 4, "a predicate"),
+        ("\"s\" :p :o .", 1, "a subject"),
+        ("1 :p :o .", 1, "a subject"),
+        ("true :p :o .", 1, "a subject"),
+        (":s :p \"open .", 7, "unterminated"),
+        ("{ :s :p :o . }", 1, "unexpected character"),
+    ]);
+}
+
+#[test]
+fn the_end_of_the_document_is_placed_as_the_lexer_counts() {
+    assert_eq!(
+        error("<u:s> <u:p> <u:o>\r\n# c\r"),
+        "3:1 expected `.`, found the end of the document"
+    );
 }
