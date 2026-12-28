@@ -173,3 +173,7 @@ impl<'t> Parser<'t> {
         Ok(iri)
     }
 }
+
+#[cfg(test)]
+#[path = "turtle_parse_tests.rs"]
+mod tests;
