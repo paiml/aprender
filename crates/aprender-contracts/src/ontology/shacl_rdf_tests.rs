@@ -323,6 +323,73 @@ fn every_property_component_conforms_and_violates() {
 }
 
 #[test]
+fn logical_components_on_a_node_shape() {
+    let (n, m) = ("ex:i ex:n 1 .", "ex:i ex:m 1 .");
+    let both = format!("{n} {m}");
+    for (body, good, bad, component) in [
+        ("sh:and ( ex:N ex:M )", both.as_str(), n, "and"),
+        ("sh:or ( ex:N ex:M )", m, "", "or"),
+        ("sh:xone ( ex:N ex:M )", n, both.as_str(), "xone"),
+        ("sh:not ex:N", m, n, "not"),
+        ("sh:node ex:M", m, n, "node"),
+    ] {
+        assert_eq!(components(body, N_AND_M, good), [""; 0], "{body}");
+        assert_eq!(components(body, N_AND_M, bad), [component], "{body}");
+    }
+    // two declarations of one component are two constraints
+    let twice = "sh:or ( ex:N ) ; sh:or ( ex:M )";
+    assert!(components(twice, N_AND_M, &both).is_empty());
+    assert_eq!(components(twice, N_AND_M, n), ["or"]);
+}
+
+#[test]
+fn xone_of_closed_shapes_inside_a_property_counts_the_matching_branches() {
+    let branch = |name: &str, p: &str| {
+        format!("{name} sh:closed true . {name} sh:property [ sh:path {p} , sh:minCount 1 ] .\n")
+    };
+    let more = branch("ex:A", "ex:a") + &branch("ex:B", "ex:b") + &branch("ex:C", "ex:a");
+    let body = "sh:property [ sh:path ex:block , sh:xone ( ex:A ex:B ex:C ) ]";
+    let data = |inner: &str| format!("ex:i ex:block ex:x . {inner}");
+    assert!(
+        components(body, &more, &data("ex:x ex:b 1 .")).is_empty(),
+        "one"
+    );
+    for none_or_two in [
+        "ex:x ex:a 1 .",
+        "ex:x ex:z 1 .",
+        "ex:x ex:b 1 . ex:x ex:z 1 .",
+    ] {
+        assert_eq!(
+            components(body, &more, &data(none_or_two)),
+            ["xone"],
+            "{none_or_two}"
+        );
+    }
+}
+
+#[test]
+fn closed_counts_rdf_type_and_lists_only_single_predicates() {
+    let body =
+        "sh:closed true ; sh:property [ sh:path ex:p ] ; sh:property [ sh:path ( ex:q ex:r ) ]";
+    assert_eq!(
+        components(body, "", "ex:i ex:p 1 ."),
+        ["closed"],
+        "rdf:type"
+    );
+    let ignoring = format!("{body} ; sh:ignoredProperties ( rdf:type )");
+    assert!(components(&ignoring, "", "ex:i ex:p 1 .").is_empty());
+    assert_eq!(components(&ignoring, "", "ex:i ex:q ex:o ."), ["closed"]);
+}
+
+#[test]
+fn a_sequence_path_and_property_shapes_as_branches() {
+    let body = "sh:or ( [ sh:path ex:flag , sh:hasValue false ] [ sh:path ( ex:lane ex:verdict ) , sh:hasValue \"no\" ] )";
+    assert!(components(body, "", "ex:i ex:flag false .").is_empty());
+    assert!(components(body, "", "ex:i ex:lane ex:l . ex:l ex:verdict \"no\" .").is_empty());
+    assert_eq!(components(body, "", "ex:i ex:flag true ."), ["or"]);
+}
+
+#[test]
 fn targets_named_and_implicit_and_one_shape_with_several() {
     let run = |shape: &str, data: &str| {
         let shapes = shapes_from_graph(&graph(shape)).expect(shape);
@@ -357,6 +424,31 @@ fn targets_named_and_implicit_and_one_shape_with_several() {
     // a property shape with a target of its own
     let own = "ex:P sh:targetClass ex:Item . ex:P sh:path ex:p . ex:P sh:minCount 1 .";
     assert_eq!(run(own, "ex:i a ex:Item .").results.len(), 1);
+}
+
+#[test]
+fn severity_message_and_deactivated() {
+    let body =
+        "sh:property [ sh:path ex:p , sh:minCount 1 , sh:severity sh:Info , sh:message \"say\" ]";
+    let r = judge(&shapes(body, "").expect("shape"), "");
+    assert_eq!(r.results[0].severity, Severity::Info);
+    assert_eq!(r.results[0].message, "say");
+    let off = "sh:property [ sh:path ex:p , sh:minCount 1 , sh:deactivated true ] ; sh:closed true ; sh:ignoredProperties ( rdf:type )";
+    assert!(
+        components(off, "", "ex:i ex:p 1 .").is_empty(),
+        "the path stays declared"
+    );
+    let node_off = "sh:node ex:N";
+    let more = "ex:N sh:deactivated true . ex:N sh:property [ sh:path ex:n , sh:minCount 1 ] .";
+    assert!(components(node_off, more, "").is_empty());
+    let dead = shapes("sh:deactivated true", "").expect_err("nothing to judge");
+    assert!(
+        dead.to_string().contains("no shape with a target"),
+        "{dead}"
+    );
+    let words =
+        "sh:name \"n\" ; sh:description \"d\" ; sh:order 1 ; sh:group ex:g ; rdfs:label \"l\"";
+    assert!(components(words, "", "").is_empty());
 }
 
 #[test]
