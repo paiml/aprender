@@ -155,3 +155,7 @@ fn counted(mut after: Peekable<Chars<'_>>) -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "shacl_pattern_tests.rs"]
+mod tests;
