@@ -482,6 +482,20 @@ fn a_literal_that_is_not_judged_is_named() {
     ] {
         assert_eq!(unjudged_literal(&graph(text)), None, "{text}");
     }
+    // the words of this test language end at a space, so a space inside a literal is put in by hand
+    for (value, datatype, judged) in [
+        (" 1", XSD_INTEGER, false),
+        ("true ", XSD_BOOLEAN, false),
+        (" 1", XSD_STRING, true),
+    ] {
+        let object = Term::Literal {
+            value: value.to_string(),
+            datatype: datatype.to_string(),
+        };
+        let mut g = Graph::new();
+        g.insert_term(Term::iri(iri("ex:i")), iri("ex:p"), object);
+        assert_eq!(unjudged_literal(&g).is_none(), judged, "{value:?}");
+    }
 }
 
 #[test]
