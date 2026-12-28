@@ -101,3 +101,55 @@ fn a_relative_reference_needs_an_absolute_base() {
     assert!(relative.contains("not absolute"));
     assert_eq!(resolve(None, "urn:a").as_deref(), Ok("urn:a"));
 }
+
+/// Apache Jena reads these as `tag:/b`, `urn:isbn:a/b`, `x:/` and `x:/b`: kept as written they were other nodes.
+#[test]
+fn a_dot_segment_in_a_rootless_path_is_refused() {
+    for reference in [
+        "tag:e,2000:a/../b",
+        "urn:isbn:a/./b",
+        "x:a/..",
+        "x:../a/../b?q#f",
+        "x:a/.",
+    ] {
+        for base in [None, Some(BASE)] {
+            let error = resolve(base, reference).unwrap_err();
+            assert!(error.contains("dot segment"), "{reference}: {error}");
+        }
+    }
+    for reference in [
+        "x:..",
+        "x:./a",
+        "urn:x:a/.b/..c/d..",
+        "mailto:a?x/../y#z/./",
+    ] {
+        assert_eq!(resolve(Some(BASE), reference).as_deref(), Ok(reference));
+    }
+}
+
+#[test]
+fn the_file_scheme_is_in_small_letters() {
+    assert!(resolve(None, "File:///a").is_err());
+    assert_eq!(resolve(None, "HTTP://h/a").as_deref(), Ok("HTTP://h/a"));
+}
+
+/// Apache Jena reads `../c` against `x:a/b` as `x:c`, the RFC as `x:/c`.
+#[test]
+fn a_dot_segment_against_a_rootless_base_is_refused() {
+    for (base, reference) in [
+        ("x:a/b", "../c"),
+        ("x:a/b", ".."),
+        ("x:../a", "b"),
+        ("tag:e,2000:a/b", "../c"),
+    ] {
+        let error = resolve(Some(base), reference).unwrap_err();
+        assert!(error.contains("dot segment"), "{base} {reference}: {error}");
+    }
+    for (base, reference, want) in [
+        ("x:a/b", "c", "x:a/c"),
+        ("x:../a", "", "x:../a"),
+        ("x:a/b", "/c/../d", "x:/d"),
+    ] {
+        assert_eq!(resolve(Some(base), reference).as_deref(), Ok(want));
+    }
+}

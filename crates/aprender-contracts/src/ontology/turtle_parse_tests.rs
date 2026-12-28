@@ -343,3 +343,43 @@ fn strict_refuses_bad_iris_and_bad_lexical_forms_where_they_stand() {
     }
     assert!(strict(":s :p 1 , \"2026-01-01T00:00:00Z\"^^xsd:dateTime .").is_ok());
 }
+
+/// Apache Jena resolves these too: `p:c\/..\/d` and `<http://a/b/d>` are one node.
+#[test]
+fn a_prefixed_name_loses_its_dot_segments() {
+    for (namespace, name, want) in [
+        ("http://a/b/", r"c\/..\/d", "http://a/b/d"),
+        ("http://a/b/", r"\.\.", "http://a/"),
+        ("http://a/b/", r"c\/.\/d", "http://a/b/c/d"),
+        ("http://a/b/", "c..d", "http://a/b/c..d"),
+        ("http://a/b/", r"\.c", "http://a/b/.c"),
+    ] {
+        let text = format!("@prefix p: <{namespace}> . <x:s> <x:p> p:{name} .");
+        let graph = parse(
+            &text,
+            "t.ttl",
+            Some("file:///t.ttl"),
+            &mut BlankAllocator::new(),
+        );
+        let graph = graph.unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert!(
+            graph.to_ntriples().contains(&format!("> <{want}> .")),
+            "{text}"
+        );
+    }
+    let text = r"@prefix p: <urn:ab:x/> . <x:s> <x:p> p:c\/..\/d .";
+    assert!(error(text).contains("dot segment"));
+}
+
+#[test]
+fn a_replacement_character_in_a_name_is_refused() {
+    refused(&[
+        ("_:a\u{fffd} :p :o .", 1, "U+FFFD"),
+        (":s :p :o\u{fffd} .", 7, "U+FFFD"),
+        ("@prefix a\u{fffd}: <x:> .", 9, "U+FFFD"),
+        (":s :p \"\u{fffe}\" .", 7, "non-character"),
+        (":s :p \"\\uFFFF\" .", 7, "non-character"),
+        (":s a.5 .", 5, "joined"),
+        (":s :p (true.5e1) .", 12, "joined"),
+    ]);
+}

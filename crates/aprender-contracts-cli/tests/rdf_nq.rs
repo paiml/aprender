@@ -151,3 +151,50 @@ fn a_reader_that_stops_early_is_not_exit_0() {
     let status = child.wait().expect("pv ends");
     assert_eq!(status.code(), Some(2));
 }
+
+/// Apache Jena names `v1+2 (a)/t.ttl` so; one name for a file, whoever reads it.
+#[test]
+fn a_file_name_is_encoded_as_jena_encodes_it() {
+    let dir = dir_with(&[("a!$&'()*+,;=@~:_-é.ttl", "<> <x:p> <#f> .")]);
+    let out = pv(dir.path(), &["a!$&'()*+,;=@~:_-é.ttl"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let name = "/a%21%24%26%27%28%29%2A%2B%2C%3B%3D%40~:_-é.ttl#f> <file://";
+    assert!(text(&out.stdout).contains(name), "{}", text(&out.stdout));
+    let double = format!("/{}", dir.path().join("a!$&'()*+,;=@~:_-é.ttl").display());
+    let again = pv(dir.path(), &[&double]);
+    assert!(text(&again.stdout).starts_with("<file:///"), "{double}");
+    assert!(!text(&again.stdout).contains("file:////"), "{double}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_file_that_is_read_is_the_file_that_is_named() {
+    let dir = dir_with(&[("f.ttl", "<x:s> <x:p> 1 .")]);
+    let real = dir.path().join("real/sub");
+    std::fs::create_dir_all(&real).expect("folders");
+    std::fs::write(dir.path().join("real/f.ttl"), "<x:s> <x:p> 2 .").expect("written");
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).expect("link");
+    let out = pv(dir.path(), &["link/../f.ttl"]);
+    assert_eq!(out.stdout, pv(dir.path(), &["f.ttl"]).stdout);
+    assert!(text(&out.stdout).contains("\"1\""), "{}", text(&out.stdout));
+}
+
+#[test]
+fn a_file_name_that_is_no_iri_is_refused() {
+    for name in ["a\u{1}.ttl", "a\u{e000}.ttl", "a\u{2028}.ttl"] {
+        let dir = dir_with(&[(name, "<x:s> <x:p> <x:o> .")]);
+        let out = pv(dir.path(), &[name]);
+        assert_eq!(out.status.code(), Some(1), "{name:?}");
+        assert!(out.stdout.is_empty(), "{name:?}");
+    }
+}
+
+#[test]
+fn only_a_ttl_file_is_read_as_turtle() {
+    let dir = dir_with(&[("a.nt", "<x:s> <x:p> 1 ."), ("a", "<x:s> <x:p> 1 .")]);
+    for name in ["a.nt", "a"] {
+        let out = pv(dir.path(), &[name]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(text(&out.stderr).contains("not a .ttl file"), "{name}");
+    }
+}
