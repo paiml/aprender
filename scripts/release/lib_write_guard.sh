@@ -188,7 +188,7 @@ wg_curl_loopback() { [[ $1 =~ ^https?://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+
 #  proxies/sockets/DoH, redirects (-L/--location*), host overrides (--resolve/--connect-to),
 #  non-POST methods, and -F/--form disable loopback)
 wg_curl() {
-    local a skip=0 why="" unsafe=0 urls=0 ext=0 eoo=0 ch i rest
+    local a skip=0 why="" unsafe=0 urls=0 ext=0 eoo=0 ch i rest name has_eq opt matched
     for a in "$@"; do
         if [ "$eoo" = 1 ]; then urls=$((urls + 1)); wg_curl_loopback "$a" || ext=1; continue; fi
         case $skip in
@@ -214,7 +214,43 @@ wg_curl() {
             --url) skip=u ;;
             --url=*) urls=$((urls + 1)); wg_curl_loopback "${a#--url=}" || ext=1 ;;
             -o|--output|-w|--write-out|-H|--header|-m|--max-time|--connect-timeout|-A|--user-agent|-e|--referer|-u|--user|--cacert|--cert|--key|-D|--dump-header|-c|--cookie-jar|-b|--cookie) skip=v ;;
-            --*) ;;
+            --*)
+                name=${a%%=*}; has_eq=0; [[ $a == *=* ]] && has_eq=1; matched=0
+                if [[ $name == --expand* || --expand- == "$name"* ]]; then
+                    unsafe=1; [ -n "$why" ] || why="WRITE curl $name (expand)"; matched=1
+                fi
+                if [ "$matched" = 0 ]; then
+                    for opt in --config --form --upload-file; do
+                        if [ "$name" != "$opt" ] && [[ $opt == "$name"* ]]; then
+                            unsafe=1; [ -n "$why" ] || why="WRITE curl $name (a body or an upload)"
+                            [ "$has_eq" = 1 ] || skip=v; matched=1; break
+                        fi
+                    done
+                fi
+                if [ "$matched" = 0 ]; then
+                    for opt in --data --json; do
+                        if [ "$name" != "$opt" ] && [[ $opt == "$name"* ]]; then
+                            [ -n "$why" ] || why="WRITE curl $name (a body or an upload)"
+                            [ "$has_eq" = 1 ] || skip=v; matched=1; break
+                        fi
+                    done
+                fi
+                if [ "$matched" = 0 ] && [[ --request == "$name"* ]]; then
+                    matched=1
+                    if [ "$has_eq" = 1 ]; then
+                        rest=$(printf '%s' "${a#*=}" | tr '[:lower:]' '[:upper:]')
+                        case $rest in GET|HEAD) ;; POST) [ -n "$why" ] || why="WRITE curl $a" ;; *) [ -n "$why" ] || why="WRITE curl $a"; unsafe=1 ;; esac
+                    else skip=m; fi
+                fi
+                if [ "$matched" = 0 ]; then
+                    for opt in --proxy --preproxy --proxy1.0 --socks4 --socks4a --socks5 --socks5-hostname --resolve --connect-to --unix-socket --abstract-unix-socket --doh-url; do
+                        if [[ $opt == "$name"* ]]; then unsafe=1; [ "$has_eq" = 1 ] || skip=v; matched=1; break; fi
+                    done
+                fi
+                if [ "$matched" = 0 ] && [[ --location == "$name"* || --location-trusted == "$name"* ]]; then unsafe=1; matched=1; fi
+                if [ "$matched" = 0 ] && [[ --url == "$name"* ]]; then
+                    if [ "$has_eq" = 1 ]; then urls=$((urls + 1)); wg_curl_loopback "${a#*=}" || ext=1; else skip=u; fi
+                fi ;;
             -?*)
                 for ((i = 1; i < ${#a}; i++)); do
                     ch=${a:i:1}; rest=${a:i+1}

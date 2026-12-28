@@ -306,13 +306,13 @@ crates_io_newest() {
 # else the lowest V above the workspace version with an open "EPIC: release train V" issue.
 default_version() {
     local cur newest
-    cur=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$1/Cargo.toml" | head -1)
+    cur=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$1/Cargo.toml" | head -1)
     [[ $cur =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
-    if ! git -C "$1" rev-parse -q --verify "refs/tags/v$cur" >/dev/null 2>&1 \
-        && newest=$(crates_io_newest) \
-        && [ "$cur" != "$newest" ] \
-        && [ "$(printf '%s\n%s\n' "$newest" "$cur" | sort -V | tail -n 1)" = "$cur" ]; then
-        printf '%s\n' "$cur"; return 0
+    if ! git -C "$1" rev-parse -q --verify "refs/tags/v$cur" >/dev/null 2>&1; then
+        newest=$(crates_io_newest) || { echo "STOP default_version: v$cur is untagged and crates.io index is unreadable" >&2; return 1; }
+        if [ "$cur" != "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$cur" | sort -V | tail -n 1)" = "$cur" ]; then
+            printf '%s\n' "$cur"; return 0
+        fi
     fi
     gh issue list --repo "$REPO" --label epic --state open --limit 200 --json title --jq '.[].title' 2>/dev/null \
         | sed -nE 's/^EPIC: release train ([0-9]+\.[0-9]+\.[0-9]+)( .*)?$/\1/p' | { cat; printf '%s\n' "$cur"; } \
@@ -1232,6 +1232,17 @@ selftest() {
     c READ curl "$st/clone" -H 'If-None-Match: x' -o "$st/tmp/f" https://x
     c READ curl "$st/clone" -sSf -D "$st/tmp/h" https://x
     c READ curl "$st/clone" -sS -o "$st/tmp/b" -H 'Content-Type: application/json' -d '{"a":1}' http://127.0.0.1:32560/api/chat
+    c READ curl "$st/clone" --connect-timeout 5 -d '{"a":1}' http://127.0.0.1:32560/api/chat
+    c WRITE curl "$st/clone" --dat x https://evil.com
+    c WRITE curl "$st/clone" --jso '{}' https://evil.com
+    c WRITE curl "$st/clone" --upload f http://127.0.0.1:8080/
+    c WRITE curl "$st/clone" --req POST https://evil.com
+    c WRITE curl "$st/clone" --req=DELETE http://127.0.0.1:8080/
+    c WRITE curl "$st/clone" --loc -d x http://127.0.0.1:8080/
+    c WRITE curl "$st/clone" --expand-data x http://127.0.0.1:8080/
+    c WRITE curl "$st/clone" --conf f http://127.0.0.1:8080/
+    c WRITE curl "$st/clone" --pro http://p:8080 -d x http://127.0.0.1:8080/
+    c WRITE curl "$st/clone" --ur https://evil.com -d x http://127.0.0.1:8080/
     printf '  %s guard rows\n' "$((pass))"
     selftest_runner
     selftest_stub
@@ -1372,21 +1383,23 @@ selftest_seams() {
     hb handoff_one_bump_commit_becomes_main 0 1
     hb handoff_no_bump_commit_refuses 1 0
     hb handoff_two_commits_on_c_refuses 1 2
-    # default_version: untagged workspace version above crates.io wins; tagged or <= crates.io falls back
-    local dv="$s/dv" got_dv; mkdir -p "$dv/bin"
-    printf '#!/usr/bin/env bash\nexit 1\n' > "$dv/bin/gh" && chmod +x "$dv/bin/gh"
+    # default_version: untagged workspace version above crates.io wins; unreadable stops loudly (no fallthrough)
+    local dv="$s/dv" got_dv err_dv; mkdir -p "$dv/bin"
+    printf '#!/usr/bin/env bash\nprintf "EPIC: release train 0.84.0\\n"\n' > "$dv/bin/gh" && chmod +x "$dv/bin/gh"
     g() { git -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
     printf '[workspace.package]\nversion = "0.83.0"\n' > "$dv/Cargo.toml"
     g -C "$dv" init -q -b main && g -C "$dv" add Cargo.toml && g -C "$dv" commit -q -m init
     got_dv=$(PATH="$dv/bin:$PATH" REHEARSE_CRATES_NEWEST=0.82.0 default_version "$dv") || got_dv=""
     [ "$got_dv" = "0.83.0" ] && pass=$((pass + 1)) || { printf '  BROKE default_version_bumped_untagged got=%s\n' "$got_dv"; fail=$((fail + 1)); }
     got_dv=$(PATH="$dv/bin:$PATH" REHEARSE_CRATES_NEWEST=0.83.0 default_version "$dv" 2>/dev/null) || got_dv=""
-    [ -z "$got_dv" ] && pass=$((pass + 1)) || { printf '  BROKE default_version_not_above_crates got=%s\n' "$got_dv"; fail=$((fail + 1)); }
-    got_dv=$(PATH="$dv/bin:$PATH" REHEARSE_CRATES_NEWEST=UNREADABLE default_version "$dv" 2>/dev/null) || got_dv=""
-    [ -z "$got_dv" ] && pass=$((pass + 1)) || { printf '  BROKE default_version_unreadable_crates got=%s\n' "$got_dv"; fail=$((fail + 1)); }
+    [ "$got_dv" = "0.84.0" ] && pass=$((pass + 1)) || { printf '  BROKE default_version_not_above_crates got=%s\n' "$got_dv"; fail=$((fail + 1)); }
+    rc=0; got_dv=$(PATH="$dv/bin:$PATH" REHEARSE_CRATES_NEWEST=UNREADABLE default_version "$dv" 2>"$dv/err") || rc=$?
+    err_dv=$(cat "$dv/err")
+    if [ "$rc" != 0 ] && [ -z "$got_dv" ] && [[ $err_dv == *unreadable* ]]; then pass=$((pass + 1))
+    else printf '  BROKE default_version_unreadable_crates rc=%s got=%s err=%s\n' "$rc" "$got_dv" "$err_dv"; fail=$((fail + 1)); fi
     g -C "$dv" tag v0.83.0
     got_dv=$(PATH="$dv/bin:$PATH" REHEARSE_CRATES_NEWEST=0.82.0 default_version "$dv" 2>/dev/null) || got_dv=""
-    [ -z "$got_dv" ] && pass=$((pass + 1)) || { printf '  BROKE default_version_already_tagged got=%s\n' "$got_dv"; fail=$((fail + 1)); }
+    [ "$got_dv" = "0.84.0" ] && pass=$((pass + 1)) || { printf '  BROKE default_version_already_tagged got=%s\n' "$got_dv"; fail=$((fail + 1)); }
     # handoff_bump + stage_summary on already-bumped main
     local hbb="$s/hb-bumped" hb_c hb_v="0.83.0"; mkdir -p "$hbb/ap"
     g clone -q --bare "$dv" "$hbb/origin.git" && g clone -q "$hbb/origin.git" "$hbb/clone" && g -C "$hbb/clone" worktree add -q --detach "$hbb/ap/bump" HEAD
@@ -1396,6 +1409,39 @@ selftest_seams() {
     (cd "$hbb/clone" && RELEASE_AP="$hbb/ap" V="$hb_v" stage_summary >/dev/null 2>&1) && [ -s "$hbb/ap/release_notes.md" ] && pass=$((pass + 1)) || { printf '  BROKE stage_summary_bumped_with_section\n'; fail=$((fail + 1)); }
     printf '# C\n## [Unreleased]\n' > "$hbb/ap/bump/CHANGELOG.md"
     ! (cd "$hbb/clone" && RELEASE_AP="$hbb/ap" V="$hb_v" stage_summary >/dev/null 2>&1) && pass=$((pass + 1)) || { printf '  BROKE stage_summary_bumped_without_section\n'; fail=$((fail + 1)); }
+    # rehearse.sh + real autopilot.sh join on bumped main, plus 3 autopilot MC/C cases
+    local aj="$s/ap-join" aj_bin="$s/ap-join-bin" aj_v="9.9.9" aj_c aj_uc aj_mc2 aj_o
+    mkdir -p "$aj/scripts/release" "$aj/scripts/lib" "$aj/evidence/crux/$aj_v" "$aj/src" "$aj_bin"
+    cp "$SCRIPT_DIR/autopilot.sh" "$SCRIPT_DIR/lib_release_params.sh" "$SCRIPT_DIR/lib_rehearsal.sh" "$aj/scripts/release/"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$aj/scripts/release/nightly_train.sh"
+    printf '#!/usr/bin/env bash\nmkdir -p "$RELEASE_AP"\necho "$RELEASE_REHEARSAL_C" > "$RELEASE_AP/preflight.commit"\necho "GO $RELEASE_REHEARSAL_C" > "$RELEASE_AP/preflight-$RELEASE_REHEARSAL_C.verdict"\n' > "$aj/scripts/release/t2_preflight.sh"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$aj/scripts/bump-version.sh"
+    printf 'release_policy_ladder() { RP_APPLIES=1; return 0; }\n' > "$aj/scripts/lib/release_policy.sh"
+    printf '#!/usr/bin/env bash\nprintf "1\\n"\n' > "$aj_bin/gh"
+    chmod +x "$aj_bin/gh" "$aj/scripts/bump-version.sh" "$aj/scripts/release/nightly_train.sh" "$aj/scripts/release/t2_preflight.sh"
+    printf '[workspace]\n[workspace.package]\nversion = "%s"\n[package]\nname = "aj"\nversion.workspace = true\nedition = "2021"\n' "$aj_v" > "$aj/Cargo.toml"
+    : > "$aj/src/lib.rs"
+    printf '# Changelog\n\n## [Unreleased]\n\n## [%s] - 2026-12-28\n\nSummary.\n' "$aj_v" > "$aj/CHANGELOG.md"
+    printf '{}\n' > "$aj/evidence/crux/$aj_v/prompt-certification.json"
+    g -C "$aj" init -q -b main && g -C "$aj" add -A && g -C "$aj" commit -q -m bumped && aj_c=$(g -C "$aj" rev-parse HEAD)
+    aj_o=$(PATH="$aj_bin:$PATH" RELEASE_EPIC=1 run_night --state "$s/aj-st" --source "$aj" --commit "$aj_c" --version "$aj_v" --stages t2,bump,summary,ship,ap:dogfood 2>&1) || true
+    if [ "$(cat "$s/aj-st/bump.commit" 2>/dev/null)" = "$aj_c" ] \
+        && awk -F'\t' '$1=="ship" && $2==0 { s=1 } $1=="ap:dogfood" && $2==0 { d=1 } END { exit !(s && d) }' "$s/aj-st/stages.tsv" \
+        && grep -q "already carries version $aj_v" "$s/aj-st/ap/STATUS"; then pass=$((pass + 1))
+    else printf '  BROKE bumped_main_rehearse_autopilot_join st=%s status=%s\n' "$(tr '\n' '|' < "$s/aj-st/stages.tsv" 2>/dev/null)" "$(tr '\n' '|' < "$s/aj-st/ap/STATUS" 2>/dev/null)"; fail=$((fail + 1)); fi
+    local au="$s/ap-unb"; mkdir -p "$au/ap" "$au/ap2"
+    g clone -q "$aj" "$au/repo" && sed -i "s/$aj_v/9.9.8/" "$au/repo/Cargo.toml"
+    g -C "$au/repo" add Cargo.toml && g -C "$au/repo" commit -q -m unbumped && aj_uc=$(g -C "$au/repo" rev-parse HEAD)
+    g clone -q --bare "$au/repo" "$au/origin.git" && g -C "$au/repo" remote set-url origin "$au/origin.git"
+    rc=0; aj_o=$(cd "$au/repo" && PATH="$aj_bin:$PATH" RELEASE_EPIC=1 RELEASE_REHEARSAL=1 RELEASE_REHEARSAL_C="$aj_uc" RELEASE_REHEARSAL_MC="$aj_uc" RELEASE_AP="$au/ap" bash scripts/release/autopilot.sh "$aj_v" rehearsal dogfood dogfood 2>&1) || rc=$?
+    if [ "$rc" != 0 ] && grep -q "not one commit on C" "$au/ap/STATUS"; then pass=$((pass + 1))
+    else printf '  BROKE autopilot_mc_eq_c_unbumped_stops rc=%s status=%s\n' "$rc" "$(tr '\n' '|' < "$au/ap/STATUS" 2>/dev/null)"; fail=$((fail + 1)); fi
+    sed -i "s/9.9.8/$aj_v/" "$au/repo/Cargo.toml"
+    g -C "$au/repo" add Cargo.toml && g -C "$au/repo" commit -q -m bump1 && g -C "$au/repo" commit -q --allow-empty -m bump2
+    aj_mc2=$(g -C "$au/repo" rev-parse HEAD) && g -C "$au/repo" push -q origin HEAD:main
+    rc=0; aj_o=$(cd "$au/repo" && PATH="$aj_bin:$PATH" RELEASE_EPIC=1 RELEASE_REHEARSAL=1 RELEASE_REHEARSAL_C="$aj_uc" RELEASE_REHEARSAL_MC="$aj_mc2" RELEASE_AP="$au/ap2" bash scripts/release/autopilot.sh "$aj_v" rehearsal dogfood dogfood 2>&1) || rc=$?
+    if [ "$rc" != 0 ] && grep -q "not one commit on C" "$au/ap2/STATUS"; then pass=$((pass + 1))
+    else printf '  BROKE autopilot_mc_two_commits_on_c_stops rc=%s status=%s\n' "$rc" "$(tr '\n' '|' < "$au/ap2/STATUS" 2>/dev/null)"; fail=$((fail + 1)); fi
     # cascade-publish.sh --rehearse outside a rehearsal is refused before it reads anything (exit 2).
     # A missing cascade script is a BROKE row, never a skip.
     local cas=${REHEARSE_CASCADE:-$SCRIPT_DIR/../cascade-publish.sh} o
@@ -2211,7 +2257,7 @@ mutants() {
     mdir() { # mdir -> DIR/scripts/release of a fresh copy of what the case table reads
         local d
         d=$(mktemp -d "${tmp:?}/m.XXXXXX") && mkdir -p "$d/scripts/release" "$d/.github/workflows" \
-            && cp -- "$SCRIPT_PATH" "$SCRIPT_DIR/lib_write_guard.sh" "$SCRIPT_DIR/lib_rehearsal.sh" "$SCRIPT_DIR/nightly_greens.sh" \
+            && cp -- "$SCRIPT_PATH" "$SCRIPT_DIR/lib_write_guard.sh" "$SCRIPT_DIR/lib_rehearsal.sh" "$SCRIPT_DIR/lib_release_params.sh" "$SCRIPT_DIR/nightly_greens.sh" \
                 "$SCRIPT_DIR/release_lanes.sh" "$SCRIPT_DIR/autopilot.sh" "$TRAIN_SCRIPT" "$d/scripts/release/" \
             && cp -- "$REHEARSAL_WF" "$d/.github/workflows/" && printf '%s/scripts/release' "$d"
     }
