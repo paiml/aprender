@@ -214,12 +214,54 @@ pub enum Commands {
     },
     /// List available EMCs in the library
     ListEmc,
-    /// Bake a deterministic simulation to FCPXML + receipt (`SIMBAKE S5`, `#8444`)
+    /// Bake a deterministic simulation or 3D/CAD model to FCPXML + receipt (`SIMBAKE S5`, `#8444`, `#10018`)
     Bake {
-        /// Simulation model identifier (e.g. `orbit`).
+        /// Simulation model identifier (e.g. `orbit`) when not using `--input`.
         #[arg(long, default_value = "orbit")]
         sim: String,
-        /// Output directory for `project.fcpxml` and `bake-receipt.json`.
+        /// Input 3D/CAD or glTF 2.0 file (`.glb`, `.stl`, `.3mf`, `.step`, `.zip`).
+        #[arg(long)]
+        input: Option<PathBuf>,
+        /// Input format override (`auto|glb|stl|3mf|step|zip`).
+        #[arg(long, default_value = "auto")]
+        format: String,
+        /// Motion mode (`auto|clip|turntable|static|exploded|clip+turntable`).
+        #[arg(long, default_value = "auto")]
+        motion: String,
+        /// Animation clip name to bake (defaults to first clip in `.glb`).
+        #[arg(long)]
+        clip: Option<String>,
+        /// Clamp animation at clip end instead of looping modulo clip duration.
+        #[arg(long)]
+        no_loop: bool,
+        /// Auto-fit frame count to `round(clip_duration * fps)` (requires animated input).
+        #[arg(long)]
+        clip_frames: bool,
+        /// World-space root translation velocity `vx,vy,vz` in m/s.
+        #[arg(long)]
+        root_velocity: Option<String>,
+        /// Translate camera with `--root-velocity` to track the moving assembly.
+        #[arg(long)]
+        camera_follow: bool,
+        /// Multi-file `.zip` layout (`auto|plates|grid|native`).
+        #[arg(long, default_value = "auto")]
+        layout: String,
+        /// Expand `-xN` filename quantity suffixes in multi-STL `.zip` archives.
+        #[arg(long)]
+        expand_qty: bool,
+        /// Physical units override (`auto|mm|cm|m|in`).
+        #[arg(long, default_value = "auto")]
+        units: String,
+        /// Source up-axis override (`auto|y|z`).
+        #[arg(long, default_value = "auto")]
+        up: String,
+        /// STEP B-Rep tessellation chord tolerance in mm.
+        #[arg(long, default_value_t = 0.25)]
+        chord_tol: f64,
+        /// STEP B-Rep tessellation angular tolerance in degrees.
+        #[arg(long, default_value_t = 15.0)]
+        angle_tol: f64,
+        /// Output directory for `project.fcpxml`, `.glb` assets, and `bake-receipt.json`.
         #[arg(long, default_value = ".")]
         out: PathBuf,
         /// Frame count to bake (`>= 1`).

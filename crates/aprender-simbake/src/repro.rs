@@ -82,3 +82,45 @@ pub fn verify_repro(first_digest: &str, second_digest: &str) -> Result<(), Strin
         ))
     }
 }
+
+/// Compute a deterministic SHA-256 hex digest binding a CAD/glTF `--input` bake request,
+/// `input_sha256`, every emitted content-addressed `.glb` asset, `scene.glb`, and `project.fcpxml`.
+#[cfg(feature = "cad")]
+pub fn canonical_cad_bake_digest(
+    input_sha256: &str,
+    fps_num: u32,
+    fps_den: u32,
+    frames: u64,
+    params_tag: &str,
+    asset_glbs: &[(&str, &[u8])],
+    scene_glb: &[u8],
+    fcpxml: &[u8],
+) -> String {
+    let mut h = Sha256::new();
+    h.update(b"SIMBAKE-CAD-REPRO-1\0");
+    h.update((input_sha256.len() as u64).to_le_bytes());
+    h.update(input_sha256.as_bytes());
+    h.update(fps_num.to_le_bytes());
+    h.update(fps_den.to_le_bytes());
+    h.update(frames.to_le_bytes());
+    h.update((params_tag.len() as u64).to_le_bytes());
+    h.update(params_tag.as_bytes());
+    h.update((asset_glbs.len() as u64).to_le_bytes());
+    for (rel_path, bytes) in asset_glbs {
+        h.update((rel_path.len() as u64).to_le_bytes());
+        h.update(rel_path.as_bytes());
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    }
+    h.update((scene_glb.len() as u64).to_le_bytes());
+    h.update(scene_glb);
+    h.update((fcpxml.len() as u64).to_le_bytes());
+    h.update(fcpxml);
+
+    let digest = h.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}

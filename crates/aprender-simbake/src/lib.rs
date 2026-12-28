@@ -9,6 +9,8 @@
 
 pub mod bake;
 pub mod blob;
+#[cfg(feature = "cad")]
+pub mod cad;
 pub mod digest;
 pub mod fcpxml;
 pub mod freeze;

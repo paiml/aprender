@@ -184,6 +184,13 @@ Frame `n` is at `n/fps` s; its sample is the state after `n·k` steps. Nothing i
 ### 4.6 Shading
 `shading` = `{"model":"lambert-1","light_dir":[…],"light_rgb":[…],"ambient_rgb":[…],"shadows":false}`. `Unlit` ignores light; `Lambert = ambient + base·max(0, n·l)·light`. Not yet compared with the site's shaders (S5).
 
+#### 4.6.1 Mesh entities and CAD/glTF 2.0 ingestion (`#10018`)
+- `kind = "mesh"` extends the closed primitive vocabulary without changing `profile_version = "1-draft"` or the `OPSD1` digest layout.
+- Every `kind = "mesh"` entity MUST set `look = "mesh:<sha256>"` where `<sha256>` is 64 lowercase hex characters matching an entry in `BaseProject::assets` (`root_id = "bake"`, `rel_path = "assets/<sha12>-<slug>.glb"`). Missing or malformed mesh references are refused with `R12`.
+- `apr sim bake --input <path>` ingests `.glb` (including `animations[]`), `.stl`, `.3mf`, `.step` (analytic B-Rep surfaces: `PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`, `TOROIDAL_SURFACE`), and fail-closed `.zip` bundles, normalizing to `+Y`-up right-handed meters and deduplicating identical `.glb` geometry by SHA-256.
+- Refusal rules: extension/magic mismatch or ambiguous mixed-format `.zip` (`CAD-FORMAT`), truncated/out-of-bounds/empty payloads or `--clip-frames` on non-animated inputs (`CAD-INVALID`), unsupported extensions (`KHR_draco_mesh_compression`, `EXT_meshopt_compression`), morph-target `weights` animations, nested `.zip`, or non-analytic STEP surfaces such as `B_SPLINE_SURFACE_WITH_KNOTS` (`CAD-UNSUPPORTED`), external buffer/image URIs or zip-slip paths (`F-16`), and non-finite coordinates (`R-write`).
+- `--repro` binds `input_sha256`, every deduplicated `.glb` asset, `scene.glb`, and `project.fcpxml` into `canonical_digest` (F-3).
+
 ### 4.7 Projection and reference values
 Right-handed, +y up. Perspective: symmetric, `fov_y_deg`, aspect from format. Orthographic: `ortho_height`. Computed in `f64`. For a consumer's render checks, the bake facts carry per entity per frame-fold: the projected centre, the projected radius, and `onscreen_full` (the projected bounding circle lies wholly inside the frame). These are arithmetic, not verdicts.
 
@@ -327,6 +334,7 @@ R3 is per bake host class. `sin`/`cos`/`exp` may differ across architectures or 
 | S3p | **Portable tier (deferred, D52).** First a measurement in Resolve Studio: keyframes lost on import or on export; transform keyframes on a video clip; opacity; a stock generator. Only if one encoding survives: §4.4, thinning (R8), lanes, SB-3, F-6/F-7, and F-8a's keyframe clause, as a new profile revision. If none survives, the tier is dropped by a spec revision. Blocks nothing. | S3 |
 | S4 | Orbit opts in (fixed-step Yoshida; adaptive refused); F-9; F-15; sizes measured → D39 freeze proposal to Noah. | S3 |
 | S5 | `apr sim bake` + `--repro`, `sim-bake-v1` complete (report-only), mutation tests, shading comparison with the site. | S4 |
+| S5-CAD | `apr sim bake --input` 3D/CAD & glTF 2.0 (`.glb` + `animations[]`, `.stl`, `.3mf`, `.step`, `.zip`), `kind = "mesh"` (`look = "mesh:<sha256>"`), deduplicated `.glb` assets + `scene.glb`, F-3 `--repro` binding (`#10018`). | S5 |
 | S7 | `aprender-simbake-read` (wasm-safe), digests, F-11/F-20. | S5 |
 | S6 / S6b | Site: `cloud-web` opts in; then 2D sims, one ticket per crate. Wasm size delta recorded (report-only). | S5 + crates.io publication (D38 quorum) |
 | S8 | Site build-time bakes (§9.1). | S6 |

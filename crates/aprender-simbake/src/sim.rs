@@ -125,9 +125,10 @@ pub fn validate(p: &SimProject) -> Result<(), Refusal> {
     let cam_ok = p.camera.len() == 10 && p.camera.iter().all(|c| fin_n(c, frames));
     req!(cam_ok, "R-write", "cam");
     req!(!p.entities.is_empty(), "R12", "entities");
+    let asset_shas: BTreeSet<&str> = p.base.assets.iter().map(|a| a.sha256.as_str()).collect();
     let mut seen = BTreeSet::new();
     for e in &p.entities {
-        val_ent(e, p.base.frames, &mut seen)?;
+        val_ent(e, p.base.frames, &asset_shas, &mut seen)?;
     }
     Ok(())
 }
@@ -138,11 +139,23 @@ fn check_strs(v: &[String], life: usize, f: &str) -> Result<(), Refusal> {
     req!(v.len() == life, "R12", f);
     v.iter().try_for_each(|s| check_text(f, s))
 }
-fn val_ent<'a>(e: &'a SimEntity, frames: u64, seen: &mut BTreeSet<&'a str>) -> Result<(), Refusal> {
+fn val_ent<'a>(
+    e: &'a SimEntity,
+    frames: u64,
+    asset_shas: &BTreeSet<&str>,
+    seen: &mut BTreeSet<&'a str>,
+) -> Result<(), Refusal> {
     check_text("id", &e.id)?;
     check_text("look", &e.look)?;
-    let ks = "sphere box cylinder plane polyline label";
+    let ks = "sphere box cylinder plane polyline label mesh";
     req!(ks.split(' ').any(|x| x == e.kind), "R7", "kind");
+    if e.kind == "mesh" {
+        let mesh_ok = e
+            .look
+            .strip_prefix("mesh:")
+            .is_some_and(|hex| is_sha256_hex(hex) && asset_shas.contains(hex));
+        req!(mesh_ok, "R12", "missing mesh asset");
+    }
     req!(e.shading == "lambert-1" || e.shading == "unlit", "R7", "sh");
     let lf = e.spawn < e.despawn && u64::from(e.despawn) <= frames;
     let id_ok = !e.id.is_empty() && !e.id.contains(['.', ',']) && seen.insert(&e.id);
