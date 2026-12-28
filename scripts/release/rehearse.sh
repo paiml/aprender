@@ -1243,6 +1243,7 @@ selftest() {
     c WRITE curl "$st/clone" --conf f http://127.0.0.1:8080/
     c WRITE curl "$st/clone" --pro http://p:8080 -d x http://127.0.0.1:8080/
     c WRITE curl "$st/clone" --ur https://evil.com -d x http://127.0.0.1:8080/
+    c WRITE curl "$st/clone" --data-r -o https://evil.com http://127.0.0.1:8080/
     printf '  %s guard rows\n' "$((pass))"
     selftest_runner
     selftest_stub
@@ -1409,7 +1410,7 @@ selftest_seams() {
     (cd "$hbb/clone" && RELEASE_AP="$hbb/ap" V="$hb_v" stage_summary >/dev/null 2>&1) && [ -s "$hbb/ap/release_notes.md" ] && pass=$((pass + 1)) || { printf '  BROKE stage_summary_bumped_with_section\n'; fail=$((fail + 1)); }
     printf '# C\n## [Unreleased]\n' > "$hbb/ap/bump/CHANGELOG.md"
     ! (cd "$hbb/clone" && RELEASE_AP="$hbb/ap" V="$hb_v" stage_summary >/dev/null 2>&1) && pass=$((pass + 1)) || { printf '  BROKE stage_summary_bumped_without_section\n'; fail=$((fail + 1)); }
-    # rehearse.sh + real autopilot.sh join on bumped main, plus 3 autopilot MC/C cases
+    # rehearse.sh + real autopilot.sh join on bumped main (3 autopilot MC/C cases total)
     local aj="$s/ap-join" aj_bin="$s/ap-join-bin" aj_v="9.9.9" aj_c aj_uc aj_mc2 aj_o
     mkdir -p "$aj/scripts/release" "$aj/scripts/lib" "$aj/evidence/crux/$aj_v" "$aj/src" "$aj_bin"
     cp "$SCRIPT_DIR/autopilot.sh" "$SCRIPT_DIR/lib_release_params.sh" "$SCRIPT_DIR/lib_rehearsal.sh" "$aj/scripts/release/"

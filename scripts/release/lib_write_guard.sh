@@ -210,7 +210,7 @@ wg_curl() {
             -d|-d?*|--data*|--json*|-F|-F?*|--form*|-T|-T?*|--upload-file*)
                 [ -n "$why" ] || why="WRITE curl ${a%%=*} (a body or an upload)"
                 case $a in -F|-F?*|--form*|-T|-T?*|--upload-file*) unsafe=1 ;; esac
-                case $a in -d|--data|--data-ascii|--data-binary|--data-raw|--data-urlencode|--json|-F|--form|--form-string|-T|--upload-file) skip=v ;; esac ;;
+                case $a in -d|-F|-T) skip=v ;; --data*|--json*|--form*|--upload-file*) [[ $a == *=* ]] || skip=v ;; esac ;;
             --url) skip=u ;;
             --url=*) urls=$((urls + 1)); wg_curl_loopback "${a#--url=}" || ext=1 ;;
             -o|--output|-w|--write-out|-H|--header|-m|--max-time|--connect-timeout|-A|--user-agent|-e|--referer|-u|--user|--cacert|--cert|--key|-D|--dump-header|-c|--cookie-jar|-b|--cookie) skip=v ;;
