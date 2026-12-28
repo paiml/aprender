@@ -452,6 +452,127 @@ fn severity_message_and_deactivated() {
 }
 
 #[test]
+fn every_refusal_names_what_it_refuses() {
+    let p = |c: &str| format!("sh:property [ sh:path ex:p , {c} ]");
+    let mut cases: Vec<(String, &str, &str)> = vec![
+        ("sh:sparql ex:q".into(), "", "sh:sparql"),
+        ("sh:targetNode ex:i".into(), "", "sh:targetNode"),
+        ("sh:targetObjectsOf ex:p".into(), "", "sh:targetObjectsOf"),
+        (p("sh:languageIn ( \"en\" )"), "", "sh:languageIn"),
+        (p("sh:uniqueLang true"), "", "sh:uniqueLang"),
+        (
+            p("sh:qualifiedValueShapesDisjoint true"),
+            "",
+            "sh:qualifiedValueShapesDisjoint",
+        ),
+        (String::new(), "ex:S owl:imports ex:other .", "owl:imports"),
+        (String::new(), "ex:other sh:minLenght 1 .", "sh:minLenght"),
+        ("sh:minCount 1".into(), "", "sh:minCount on a node shape"),
+        (
+            "sh:datatype xsd:string".into(),
+            "",
+            "sh:datatype on a node shape",
+        ),
+        (p("sh:closed true"), "", "sh:closed on a property shape"),
+        (
+            p("sh:property [ sh:path ex:q ]"),
+            "",
+            "sh:property on a property shape",
+        ),
+        ("sh:property [ sh:minCount 1 ]".into(), "", "no sh:path"),
+        (
+            "sh:property [ sh:path [ sh:inversePath ex:p ] ]".into(),
+            "",
+            "sh:inversePath",
+        ),
+        (
+            "sh:property [ sh:path ( ex:p ) ]".into(),
+            "",
+            "neither a predicate",
+        ),
+        (
+            "sh:property [ sh:path \"p\" ]".into(),
+            "",
+            "not a predicate",
+        ),
+        (
+            "sh:property [ sh:path ex:p , sh:path ex:q ]".into(),
+            "",
+            "a second sh:path",
+        ),
+        (p("sh:in _:l"), "_:l rdf:first 1 .", "broken RDF list"),
+        (
+            p("sh:in _:l"),
+            "_:l rdf:first 1 . _:l rdf:rest _:l .",
+            "broken RDF list",
+        ),
+        (p("sh:in ex:nowhere"), "", "broken RDF list"),
+        (p("sh:minCount \"1\""), "", "is not a count"),
+        (p("sh:maxCount -1"), "", "is not a count"),
+        (p("sh:hasValue [ ex:a 1 ]"), "", "blank node as a value"),
+        (
+            p("sh:hasValue 1 , sh:hasValue 2"),
+            "",
+            "a second sh:hasValue",
+        ),
+        (p("sh:class \"C\""), "", "is not an IRI"),
+        (p("sh:datatype xsd:time"), "", "sh:datatype xsd:time"),
+        (p("sh:datatype xsd:anyURI"), "", "sh:datatype xsd:anyURI"),
+        (p("sh:nodeKind sh:Thing"), "", "sh:nodeKind"),
+        (
+            p("sh:minInclusive \"2026-01-01\"^^xsd:date"),
+            "",
+            "non-numeric bound",
+        ),
+        (p("sh:maxInclusive \"x\""), "", "non-numeric bound"),
+        (p("sh:pattern \"(\""), "", "does not compile"),
+        (p("sh:pattern \"^\\s+$\""), "", "\\s in sh:pattern"),
+        (p("sh:pattern \"a\\b\""), "", "\\b in sh:pattern"),
+        (
+            p("sh:datatype rdf:XMLLiteral"),
+            "",
+            "sh:datatype rdf:XMLLiteral",
+        ),
+        (p("sh:pattern \"a++\""), "", "a quantifier of a quantifier"),
+        (
+            p("sh:pattern \"[[:alpha:]]\""),
+            "",
+            "a class inside a class",
+        ),
+        (p("sh:pattern \"[a&&b]\""), "", "a doubled operator"),
+        (p("sh:pattern 1"), "", "is not a string"),
+        (p("sh:flags \"i\""), "", "sh:flags"),
+        (p("sh:pattern \"a\" , sh:flags \"x\""), "", "sh:flags"),
+        (p("sh:qualifiedMinCount 1"), "", "go together"),
+        (p("sh:severity ex:Fatal"), "", "sh:severity"),
+        ("sh:closed \"yes\"".into(), "", "is not a boolean"),
+        ("sh:or ( )".into(), "", "sh:or of no shape"),
+        ("sh:node ex:Missing".into(), "", "declares nothing"),
+        ("sh:node \"x\"".into(), "", "declares nothing"),
+        ("sh:node ex:S".into(), "", "refers to itself"),
+        (
+            "sh:not ex:A".into(),
+            "ex:A sh:property [ sh:path ex:p , sh:node ex:S ] .",
+            "refers to itself",
+        ),
+        (
+            "sh:xone ( ex:A )".into(),
+            "ex:A sh:or ( ex:A ) .",
+            "refers to itself",
+        ),
+    ];
+    let chain: String = (0..70)
+        .map(|i| format!("ex:n{i} sh:node ex:n{} .\n", i + 1))
+        .collect::<String>()
+        + "ex:n70 sh:closed false .";
+    cases.push(("sh:node ex:n0".into(), &chain, "that many nested shapes"));
+    for (body, more, want) in &cases {
+        let error = shapes(body, more).expect_err(want).to_string();
+        assert!(error.contains(want), "{body} {more}: {error}");
+    }
+}
+
+#[test]
 fn a_graph_without_a_target_is_not_judged() {
     for text in ["", "ex:S a sh:NodeShape . ex:S sh:closed true ."] {
         let error = shapes_from_graph(&graph(text)).expect_err(text);
