@@ -44,8 +44,11 @@ pub(crate) fn iri(iri: &str) -> Result<(), String> {
     }
 }
 
-/// What holds for a host of any scheme.
+/// What holds for a host of any scheme. A name outside ASCII would need the tables of IDNA to be judged: refused.
 fn host_shape(host: &str) -> Result<(), &'static str> {
+    if !host.is_ascii() {
+        return Err("a host outside ASCII");
+    }
     if !octets_ok(host) {
         return Err("not an IPv4 address");
     }
@@ -71,7 +74,7 @@ fn scheme_rule(
     match scheme {
         _ if web && host.is_empty() => Err("no host"),
         "http" | "https" if user.is_some() => Err("user information"),
-        _ if web && !host_ok(host) => Err("bad host name"),
+        _ if web && host.contains('%') => Err("`%` in a host name"),
         "file" if !slashes || !tail.starts_with('/') || authority != host => {
             Err("not `file://`, a host or nothing, and a path")
         }
@@ -125,11 +128,6 @@ fn octets_ok(host: &str) -> bool {
     let numeric = labels.len() == 4 && labels.iter().all(|l| digits(l));
     let ok = |l: &&str| l.parse::<u8>().is_ok() && (l.len() == 1 || !l.starts_with('0'));
     !numeric || labels.iter().all(ok)
-}
-
-/// A name outside ASCII, or with `%`, would need the tables of IDNA to be judged: refused.
-fn host_ok(host: &str) -> bool {
-    host.is_ascii() && !host.contains('%')
 }
 
 /// RFC 8141: `urn:NID:NSS`, a query only as `?+` or `?=`.
