@@ -34,6 +34,7 @@ pub mod sigma;
 pub mod sparql;
 pub mod turtle;
 pub mod turtle_parse;
+pub(crate) mod turtle_strict;
 pub mod verdict;
 pub mod w3c;
 pub mod witness;

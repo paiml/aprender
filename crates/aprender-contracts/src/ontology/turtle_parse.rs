@@ -13,6 +13,7 @@ use crate::ontology::rdf::{
     XSD_STRING,
 };
 use crate::ontology::turtle::{lex, Punct, Span, Token, TokenKind};
+use crate::ontology::turtle_strict;
 
 const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -56,6 +57,30 @@ pub fn parse(
     base: Option<&str>,
     alloc: &mut BlankAllocator,
 ) -> Result<Graph, ParseError> {
+    run(text, file, base, alloc, false)
+}
+
+/// [`parse`], and also refuse an IRI that breaks the rules of its scheme and a literal whose text is not valid for
+/// its datatype, or whose datatype is not supported: what a validator of data must not read as if it were fine.
+///
+/// # Errors
+/// The first lexical, syntax, IRI or literal error.
+pub fn parse_strict(
+    text: &str,
+    file: &str,
+    base: Option<&str>,
+    alloc: &mut BlankAllocator,
+) -> Result<Graph, ParseError> {
+    run(text, file, base, alloc, true)
+}
+
+fn run(
+    text: &str,
+    file: &str,
+    base: Option<&str>,
+    alloc: &mut BlankAllocator,
+    strict: bool,
+) -> Result<Graph, ParseError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let fail = |span: Span, message: String| ParseError {
         file: file.to_string(),
@@ -72,6 +97,7 @@ pub fn parse(
         blanks: alloc.scope(),
         graph: Graph::new(),
         depth: 0,
+        strict,
     };
     match parser.document() {
         Ok(()) => Ok(parser.graph),
@@ -110,6 +136,7 @@ struct Parser<'t, 'a> {
     blanks: BlankScope<'a>,
     graph: Graph,
     depth: usize,
+    strict: bool,
 }
 
 impl<'t> Parser<'t, '_> {
@@ -287,6 +314,9 @@ impl<'t> Parser<'t, '_> {
         let datatype = self.iri("a datatype IRI")?;
         if datatype.strip_prefix(RDF_NS) == Some("langString") {
             return Err((at, "rdf:langString without a language tag".into()));
+        }
+        if self.strict {
+            turtle_strict::literal(value, &datatype).map_err(|e| (at, e))?;
         }
         Ok(literal(value, &datatype))
     }
