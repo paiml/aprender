@@ -142,3 +142,72 @@ fn a_path_with_a_space_is_refused() {
         assert_eq!(got.is_ok(), good, "{path}");
     }
 }
+
+#[test]
+fn the_severity_of_both_kinds_of_shape() {
+    for (name, severity) in [
+        ("Violation", Severity::Violation),
+        ("Warning", Severity::Warning),
+        ("Info", Severity::Info),
+    ] {
+        let of_property = format!(
+            ":S sh:targetClass :T ; sh:property [ sh:path :p ; sh:minCount 1 ; sh:severity sh:{name} ] ."
+        );
+        let of_node = format!(
+            ":S sh:targetClass :T ; sh:severity sh:{name} ; sh:not [ sh:property [ sh:path :p ; sh:maxCount 1 ] ] ."
+        );
+        let of_closed = format!(
+            ":S sh:targetClass :T ; sh:severity sh:{name} ; sh:closed true ; sh:property [ sh:path :p ] ."
+        );
+        for shapes in [of_property, of_node, of_closed] {
+            assert_eq!(judge(&shapes, ":x a :T ."), Ok(vec![severity]), "{shapes}");
+        }
+    }
+}
+
+#[test]
+fn every_node_kind_takes_its_own_terms() {
+    for (kind, results) in [
+        ("IRI", [0, 1, 1]),
+        ("Literal", [1, 0, 1]),
+        ("BlankNode", [1, 1, 0]),
+        ("BlankNodeOrIRI", [0, 1, 0]),
+        ("BlankNodeOrLiteral", [1, 0, 0]),
+        ("IRIOrLiteral", [0, 0, 1]),
+    ] {
+        let body = format!("sh:nodeKind sh:{kind}");
+        let got = [":p :i", ":p 1", ":p []"].map(|value| property(&body, value));
+        assert_eq!(got, results, "{kind}");
+    }
+}
+
+#[test]
+fn what_is_not_well_formed_is_refused() {
+    let shape = |body: &str| format!(":S sh:targetClass :T ; {body} .");
+    let on_p = |body: &str| shape(&format!("sh:property [ sh:path :p ; {body} ]"));
+    let list = |cells: &str| format!("{} _:l {cells} .", on_p("sh:in _:l"));
+    for (shapes, why) in [
+        (list("rdf:first 1, 2 ; rdf:rest ()"), "a broken RDF list"),
+        (list("rdf:rest ()"), "a broken RDF list"),
+        (
+            list("rdf:first 1 ; rdf:rest (), ( 2 )"),
+            "a broken RDF list",
+        ),
+        (shape("sh:order \"x\"^^xsd:decimal"), "is not a number"),
+        (shape("sh:order \"1\""), "is not a number"),
+        (
+            shape("sh:closed true ; sh:ignoredProperties ( \"p\" )"),
+            "is not an IRI",
+        ),
+        (
+            on_p("sh:qualifiedValueShape [ sh:class :C ]"),
+            "go together",
+        ),
+        (on_p("sh:qualifiedMinCount 1"), "go together"),
+        (on_p("sh:flags \"s\""), "sh:flags"),
+    ] {
+        refused(&shapes, why);
+    }
+    assert_eq!(node("sh:order 1.5", ":p 1"), 0);
+    assert_eq!(property("sh:datatype rdf:langString", ":p \"a\""), 1);
+}
