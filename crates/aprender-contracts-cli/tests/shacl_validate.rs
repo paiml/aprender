@@ -151,3 +151,192 @@ fn a_report_that_can_not_be_written_is_not_a_verdict() {
         .expect("pv runs");
     assert_eq!(status.code(), Some(2));
 }
+
+/// A relative IRI resolves against the path as given. Resolving a link to its target would move the class a
+/// shape targets, the shape would judge nothing, and the run would pass.
+#[cfg(unix)]
+#[test]
+fn a_linked_shapes_file_resolves_against_the_link() {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    std::fs::create_dir(dir.path().join("real")).expect("folder");
+    let shapes = SHAPES.replace("sh:targetClass ex:Page", "sh:targetClass <Page>, ex:Other");
+    std::fs::write(dir.path().join("real/s.ttl"), shapes).expect("input is written");
+    let data =
+        "<x> a <Page> .\n<y> a <http://example.org/Other> ; <http://example.org/title> 1 .\n";
+    std::fs::write(dir.path().join("d.ttl"), data).expect("input is written");
+    std::os::unix::fs::symlink("real/s.ttl", dir.path().join("s.ttl")).expect("link");
+    let out = Command::new(env!("CARGO_BIN_EXE_pv"))
+        .current_dir(dir.path())
+        .args(["shacl", "validate", "--shapes", "s.ttl", "--data", "d.ttl"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("pv runs");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+/// The exit codes of `pv rdf nq FILE`, and of `pv shacl validate` with FILE as data and with FILE as shapes.
+fn both_commands(dir: &std::path::Path, file: &str) -> [Option<i32>; 3] {
+    [
+        vec!["rdf", "nq", file],
+        vec!["shacl", "validate", "--shapes", "s.ttl", "--data", file],
+        vec!["shacl", "validate", "--shapes", file, "--data", "d.nt"],
+    ]
+    .map(|args| {
+        let pv = Command::new(env!("CARGO_BIN_EXE_pv"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("pv runs");
+        assert!(pv.stdout.is_empty() || pv.status.success(), "{file}");
+        pv.status.code()
+    })
+}
+
+/// A folder with shapes and data that conform.
+fn conforming() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("scratch dir");
+    std::fs::write(dir.path().join("s.ttl"), SHAPES).expect("shapes");
+    std::fs::write(dir.path().join("d.nt"), format!("{PAGE}{TITLE}")).expect("data");
+    dir
+}
+
+/// One text that is good as shapes and as data that conform, and then `more`.
+fn both_and(more: &str) -> String {
+    format!("{SHAPES}{PAGE}{TITLE}{more}\n")
+}
+
+/// Both commands have one reader: the same planted text is refused by both, whatever it is planted as.
+#[test]
+fn a_text_that_is_refused_is_refused_by_both_commands() {
+    let dir = conforming();
+    let bad = [
+        "<x:s> <x:p> \"abc\"^^<http://w3id.org/awslabs/neptune/SPARQL-CDTs/List> .",
+        "<x:s> <x:p> \"a\"^^<x:dt> .",
+        "<x:s> <x:p> \"2026\"^^<http://www.w3.org/2001/XMLSchema#gYear> .",
+        "@base <news:> .",
+        "@base <http://e/%zz> .",
+        "@prefix e: <http:x> .",
+        "<x:s> <x:p> <http://[zz]/> .",
+        "<x:s> <x:p> <mailto://h> .",
+        "<x:s> <x:p> <x:a/../b> .",
+        "<x:s> <x:p> <File:///a> .",
+        "<x:s> <x:p> \"\u{ffff}\" .",
+        "<x:s> <x:p\u{fffd} .",
+        "<x:s> a.5 .",
+        "<x:s> <x:p> <x:o>",
+    ];
+    for text in bad {
+        for mark in ["", "\u{feff}"] {
+            let text = format!("{mark}{}", both_and(text));
+            std::fs::write(dir.path().join("x.ttl"), &text).expect("written");
+            let codes = both_commands(dir.path(), "x.ttl");
+            assert_eq!(codes, [Some(1), Some(2), Some(2)], "{text}");
+        }
+    }
+    let good = both_and("<x:s> <x:p> <o>, 1, true, \"a\" .");
+    std::fs::write(dir.path().join("x.ttl"), good).expect("written");
+    assert_eq!(both_commands(dir.path(), "x.ttl"), [Some(0); 3]);
+    // the one difference: `sh:datatype` judges a text that is not valid for its datatype
+    let number = format!("<x:s> <x:p> \"a\"^^<{XSD}integer> .");
+    std::fs::write(dir.path().join("x.ttl"), both_and(&number)).expect("written");
+    let codes = both_commands(dir.path(), "x.ttl");
+    assert_eq!(codes[..2], [Some(1), Some(0)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_that_is_refused_is_refused_by_both_commands() {
+    let dir = conforming();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::create_dir_all(at("other/deep")).expect("folders");
+    std::os::unix::fs::symlink("other/deep", at("link")).expect("link");
+    let bad = [
+        "b:c.ttl",
+        "x#.ttl",
+        "x%41.ttl",
+        "x\u{1}.ttl",
+        "x\u{e000}.ttl",
+        "x",
+        "x.TTL",
+    ];
+    for name in bad.into_iter().chain(["x.ttl", "other/x.ttl"]) {
+        std::fs::write(at(name), both_and("<x:s> <x:p> <o> .")).expect("written");
+    }
+    for path in bad
+        .into_iter()
+        .chain(["x.ttl/", "link/../x.ttl", "nosuch/../x.ttl", "nosuch.ttl"])
+    {
+        let codes = both_commands(dir.path(), path);
+        assert_eq!(codes, [Some(1), Some(2), Some(2)], "{path:?}");
+    }
+    for path in ["x.ttl", "./b:c.ttl", "other/../x.ttl", "other/x.ttl"] {
+        assert_eq!(both_commands(dir.path(), path), [Some(0); 3], "{path}");
+    }
+}
+
+#[test]
+fn a_file_of_n_triples_is_not_read_as_turtle() {
+    for text in [
+        "@prefix e: <http://e/> .\n",
+        "<x:s> a <x:T> .\n",
+        "<x:s> <x:p> <x:o> ; <x:q> <x:o> .\n",
+        "<x:s> <x:p> <x:o> , <x:q> .\n",
+        "<x:s> <x:p> [] .\n",
+        "<x:s> <x:p> ( ) .\n",
+        "<x:s> <x:p> 1 .\n",
+        "<x:s> <x:p> \"\"\"x\"\"\" .\n",
+        "<x:s> <x:p> 'x' .\n",
+        "<x:s> <x:p> <o> .\n",
+        "<x:s> <x:p> \"\\r\" .\r\n<x:s> <x:p> true .\n",
+    ] {
+        for mark in ["", "\u{feff}"] {
+            let data = format!("{mark}{PAGE}{TITLE}{text}");
+            let (code, out, err) = run(&[("s.ttl", SHAPES), ("d.nt", &data)], ONE);
+            assert_eq!((code, out.as_str()), (2, ""), "{text}{err}");
+        }
+    }
+    let fine =
+        format!("# a\r\n{PAGE}\r{TITLE}<x:s> <x:p> \"\\\"\" . _:b <x:p> \"\"^^<{XSD}string> . # b");
+    assert_eq!(run(&[("s.ttl", SHAPES), ("d.nt", &fine)], ONE).0, 0);
+}
+
+/// Apache Jena counts a character outside the BMP as two, and lets `$` match before one final line end. Reading
+/// either differently would pass what it fails: at the top level for the length, under `sh:not` for the pattern.
+#[test]
+fn lengths_and_line_ends_are_read_as_jena_reads_them() {
+    let emoji = "\"\\U0001F600\"";
+    for (constraint, value, want) in [
+        ("sh:property [ sh:path <x:p> ; sh:maxLength 1 ]", emoji, 1),
+        ("sh:property [ sh:path <x:p> ; sh:minLength 2 ]", emoji, 0),
+        (
+            "sh:property [ sh:path <x:p> ; sh:pattern \"^abc$\" ]",
+            "\"abc\\n\"",
+            0,
+        ),
+        (
+            "sh:property [ sh:path <x:p> ; sh:pattern \"^abc$\" ]",
+            "\"abc\\r\\n\"",
+            0,
+        ),
+        (
+            "sh:property [ sh:path <x:p> ; sh:pattern \"^abc$\" ]",
+            "\"abc\\n\\n\"",
+            1,
+        ),
+        (
+            "sh:not [ sh:property [ sh:path <x:p> ; sh:pattern \"^abc$\" ] ]",
+            "\"abc\\n\"",
+            1,
+        ),
+    ] {
+        let shapes = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n<x:S> sh:targetSubjectsOf <x:p> ; {constraint} .\n"
+        );
+        let data = format!("<x:a> <x:p> {value} .\n");
+        let got = run(
+            &[("s.ttl", &shapes), ("d.ttl", &data)],
+            &["--shapes", "s.ttl", "--data", "d.ttl"],
+        );
+        assert_eq!(got.0, want, "{constraint} {value}: {got:?}");
+    }
+}
