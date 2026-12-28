@@ -33,6 +33,7 @@ pub mod receipts;
 pub(crate) mod run_memo;
 pub mod shacl_known;
 pub mod shacl_pattern;
+pub mod shacl_scope;
 pub mod shacl_terms;
 pub mod shacl_values;
 pub mod shapes;
