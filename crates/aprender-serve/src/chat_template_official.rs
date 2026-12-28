@@ -40,7 +40,7 @@ fn official_template_method(
     method: &str,
     args: &[minijinja::Value],
 ) -> Result<minijinja::Value, minijinja::Error> {
-    use minijinja::{Error, ErrorKind, Value};
+    use minijinja::{Error, ErrorKind};
     if value.kind() == minijinja::value::ValueKind::Map {
         return match method {
             "get" => dict_get(value, args),
@@ -56,6 +56,15 @@ fn official_template_method(
             format!("{method} is only provided on strings here"),
         ));
     };
+    official_str_method(s, method, args)
+}
+
+fn official_str_method(
+    s: &str,
+    method: &str,
+    args: &[minijinja::Value],
+) -> Result<minijinja::Value, minijinja::Error> {
+    use minijinja::{Error, ErrorKind, Value};
     let chars_of = |i: usize| str_arg(args, i).map(|c| c.chars().collect::<Vec<char>>());
     match method {
         "startswith" => str_affix_any(method, args, &|p| s.starts_with(p)),
