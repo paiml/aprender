@@ -13,19 +13,16 @@ cargo-memcap: WARNING: no systemd user bus at /run/user/1000/bus — this job ru
    Compiling aprender-present-core v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-present-core)
    Compiling aprender-core v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-core)
    Compiling aprender-present-terminal v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-present-terminal)
-   Compiling aprender-rag v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-rag)
+   Compiling aprender-train v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-train)
 warning: aprender-compute@0.83.0: [contract] PARTIAL: CONTRACT_WGPU_FORWARD_PASS_V1_RMSNORM_CORRECTNESS — #4369: #[contract] site at crates/aprender-compute/src/backends/gpu/device/linalg/wgsl_forward.rs:753 had no binding row, and contracts/wgpu-forward-pass-v1.yaml does not exist in-tree: the annotation cites no contract
 warning: aprender-compute@0.83.0: [contract] AllImplemented: 41/42 implemented, 1 partial, 0 gaps
+   Compiling aprender-rag v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-rag)
    Compiling aprender-db v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-db)
-   Compiling aprender-train v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-train)
    Compiling aprender-serve v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-serve)
 warning: aprender-present-core@0.83.0: [contract] Assertions: 18 preconditions, 12 postconditions from YAML
 warning: aprender-present-core@0.83.0: [contract] AllImplemented: 20/41 implemented, 0 partial, 21 gaps
 warning: aprender-present-core@0.83.0: [contract] AllImplemented: 21 binding(s) are not_implemented — implement before next release
    Compiling aprender-train-protocol v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-train-protocol)
-warning: aprender-core@0.83.0: [contract] AllImplemented: 221/233 implemented, 0 partial, 12 allowed gaps
-warning: aprender-core@0.83.0: [contract] L2: 64 bound function(s) not found in source (soft warning)
-   Compiling aprender-contracts v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-contracts)
 warning: aprender-train@0.83.0: [contract] PARTIAL: CONTRACT_BACKWARD_PASS_V1_BACKWARD — #4369: #[contract] site at crates/aprender-train/src/transformer/cuda_block.rs:1275 (feature cuda) had no binding row, and contracts/backward-pass-v1.yaml does not exist in-tree: the annotation cites no contract
 warning: aprender-train@0.83.0: [contract] UNKNOWN STATUS 'pending': CONTRACT_CUDA_CLASSIFY_TRAINING_V1_WEIGHT_ROUNDTRIP
 warning: aprender-train@0.83.0: [contract] UNKNOWN STATUS 'pending': CONTRACT_DISTRIBUTED_TRAINING_V1_LORA_GRADIENT_SIZE
@@ -36,15 +33,16 @@ warning: aprender-train@0.83.0: [contract] PARTIAL: CONTRACT_QLORA_HYPERPARAMETE
 warning: aprender-train@0.83.0: [contract] PARTIAL: CONTRACT_QLORA_HYPERPARAMETERS_V1_WARMUP_FRACTION — warmup_steps = (warmup_fraction * total_steps) as usize, computed inline in train
 warning: aprender-train@0.83.0: [contract] AllImplemented: 42/47 implemented, 5 partial, 0 gaps
 warning: aprender-train@0.83.0: [contract] Assertions: 79 preconditions, 60 postconditions from YAML
-   Compiling aprender-rag-cli v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-rag-cli)
-   Compiling aprender-ptx-debug v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-ptx-debug)
-   Compiling aprender-cgp v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-cgp)
-   Compiling aprender-train-lora v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-train-lora)
+warning: aprender-core@0.83.0: [contract] AllImplemented: 221/233 implemented, 0 partial, 12 allowed gaps
+warning: aprender-core@0.83.0: [contract] L2: 64 bound function(s) not found in source (soft warning)
+   Compiling aprender-contracts v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-contracts)
    Compiling aprender-data v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-data)
-   Compiling aprender-profile v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-profile)
    Compiling aprender-zram-cli v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-zram-cli)
+   Compiling aprender-profile v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-profile)
+   Compiling aprender-rag-cli v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-rag-cli)
+   Compiling aprender-cgp v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-cgp)
+   Compiling aprender-ptx-debug v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-ptx-debug)
    Compiling aprender-train-distill v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-train-distill)
-   Compiling aprender-orchestrate v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-orchestrate)
 warning: aprender-serve@0.83.0: [PMAT-228] Generated arch_requirements from YAML (14 weight roles, 4 constraint cells)
 warning: aprender-serve@0.83.0: [GH-323] Generated arch_constraints from YAML (30 architectures)
 warning: aprender-serve@0.83.0: [contract] PARTIAL: CONTRACT_FORWARD_PASS_V1_RMS_NORM — #4369: #[contract] site at crates/aprender-serve/src/gguf/ops.rs:128 had no binding row, and contracts/forward-pass-v1.yaml does not exist in-tree: the annotation cites no contract
@@ -57,23 +55,25 @@ warning: aprender-serve@0.83.0: [contract] AllImplemented: 95/101 implemented, 6
 warning: aprender-serve@0.83.0: [contract] L2: 20 bound function(s) not found in source (soft warning)
 warning: aprender-serve@0.83.0: [contract] Assertions: 0 preconditions, 0 postconditions from YAML
    Compiling aprender-simulate v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-simulate)
+   Compiling aprender-orchestrate v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-orchestrate)
+   Compiling aprender-train-lora v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-train-lora)
    Compiling aprender-profile-core v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-profile-core)
    Compiling aprender-mcp v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-mcp)
    Compiling aprender-test-lib v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-test-lib)
    Compiling aprender-contracts-cli v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-contracts-cli)
+warning: aprender-orchestrate@0.83.0: [contract] Assertions: 0 preconditions, 0 postconditions from YAML
 warning: aprender-simulate@0.83.0: [contract] Assertions: 2 preconditions, 1 postconditions from YAML
 warning: aprender-simulate@0.83.0: [contract] AllImplemented: 20/20 implemented, 0 gaps
-warning: aprender-orchestrate@0.83.0: [contract] Assertions: 0 preconditions, 0 postconditions from YAML
    Compiling aprender-registry v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-registry)
    Compiling apr-cli v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/apr-cli)
    Compiling aprender-simbake v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-simbake)
    Compiling aprender-zram-core v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-zram-core)
-   Compiling aprender-train-common v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-train-common)
    Compiling aprender-pv-grade v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/pv-grade)
+   Compiling aprender-train-common v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-train-common)
    Compiling aprender-update v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-update)
    Compiling aprender-bio v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-bio)
    Compiling aprender-graph v0.83.0 (/mnt/nvme-raid0/models-nightly/work/wt/crates/aprender-graph)
-    Finished `release` profile [optimized] target(s) in 2m 50s
+    Finished `release` profile [optimized] target(s) in 2m 48s
 crux_sweep_shards: plan for lambda (gpu lane, scope controls) -> /mnt/nvme-raid0/models-nightly/work/out/lambda-crux/lambda-gpu.plan.tsv
   RUN	00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4	off	/home/noah/models/Qwen3.5-4B-Q4_K_M.gguf	ctl-2plus2,ctl-recall-7,ctl-code-add
   RUN	00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4	on	/home/noah/models/Qwen3.5-4B-Q4_K_M.gguf	ctl-2plus2,ctl-code-add

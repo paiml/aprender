@@ -112,7 +112,7 @@
   ],
   "merged_shards": 5,
   "schema": "crux-inference-receipt/v1",
-  "judged_at": "2026-12-28T10:04Z",
+  "judged_at": "2026-12-28T11:24Z",
   "cells": [
     {
       "key": {
@@ -171,9 +171,9 @@
             "reported_by": "apr",
             "prompt_tokens": 30,
             "completion_tokens": 8,
-            "decode_rate": 9.0,
+            "decode_rate": 16.8,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 56045.89
+            "inference_ms": 23224.99
           },
           "backend": {
             "requested": "gpu",
@@ -224,8 +224,8 @@
           "answer": "<answer>4</answer>",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 402.3,
-            "decode_rate": 63.9,
+            "prompt_rate": 424.2,
+            "decode_rate": 63.7,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
@@ -378,9 +378,9 @@
             "reported_by": "apr",
             "prompt_tokens": 42,
             "completion_tokens": 18,
-            "decode_rate": 11.4,
+            "decode_rate": 16.0,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 27842.41
+            "inference_ms": 22981.13
           },
           "backend": {
             "requested": "gpu",
@@ -443,8 +443,8 @@
           "answer": "```python\ndef add(a, b):\n    return a + b\n```",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 528.9,
-            "decode_rate": 65.7,
+            "prompt_rate": 577.0,
+            "decode_rate": 64.9,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
@@ -6890,9 +6890,9 @@
             "reported_by": "apr",
             "prompt_tokens": 28,
             "completion_tokens": 163,
-            "decode_rate": 27.6,
+            "decode_rate": 32.4,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 18177.66
+            "inference_ms": 15737.81
           },
           "backend": {
             "requested": "gpu",
@@ -6942,8 +6942,8 @@
           "answer": "<think>\n\nThinking Process:\n\n1.  **Analyze the Request:** The user is asking for the sum of 2 and 2. They want the final answer enclosed in specific tags: `<answer></answer>`.\n\n2.  **Calculate the Answer:** 2 + 2 = 4.\n\n3.  **Format the Output:** The user explicitly requested the format `<answer>4</answer>`.\n\n4.  **Final Verification:** Does the output match the constraint? Yes. Is the math correct? Yes.\n\n5.  **Construct Final Response:**\n    <answer>4</answer>\n</think>\n\n<answer>4</answer>",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 380.0,
-            "decode_rate": 70.5,
+            "prompt_rate": 394.4,
+            "decode_rate": 68.9,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
@@ -7092,9 +7092,9 @@
             "reported_by": "apr",
             "prompt_tokens": 40,
             "completion_tokens": 347,
-            "decode_rate": 34.4,
+            "decode_rate": 33.0,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 27226.44
+            "inference_ms": 27002.59
           },
           "backend": {
             "requested": "gpu",
@@ -7156,7 +7156,7 @@
           "answer": "<think>\n\nThinking Process:\n\n1.  **Analyze the Request:**\n    *   Task: Write a Python function named `add(a, b)` that returns the sum of `a` and `b`.\n    *   Constraint: Put *only* the function in a single ```python code block.\n    *   Output format: Markdown code block with Python syntax highlighting.\n\n2.  **Draft the Code:**\n    *   Function definition: `def add(a, b):`\n    *   Return statement: `return a + b`\n    *   Combine: `def add(a, b): return a + b`\n\n3.  **Check Constraints:**\n    *   Is it a function? Yes.\n    *   Does it return the sum? Yes.\n    *   Is it in a single code block? Yes.\n    *   Are there any extra explanations outside the code block? The prompt says \"Put only the function in a single ```python code block.\" This usually implies I should minimize or exclude any surrounding text, but typically a brief introduction is acceptable unless strictly forbidden. However, \"Put only the function...\" suggests I should avoid extra chatter. I will provide just the code block to be safe and precise.\n\n4.  **Final Polish:**\n    *   Ensure the code is valid Python.\n    *   Ensure the block language is `python`.\n\n    ```python\n    def add(a, b):\n        return a + b\n    ```\n\n5.  **Final Output Generation:** (Matches the drafted code block).\n</think>\n\n```python\ndef add(a, b):\n    return a + b\n```",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 571.3,
+            "prompt_rate": 530.5,
             "decode_rate": 69.1,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
@@ -10507,9 +10507,9 @@
             "reported_by": "apr",
             "prompt_tokens": 30,
             "completion_tokens": 8,
-            "decode_rate": 35.2,
+            "decode_rate": 36.4,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 10864.01
+            "inference_ms": 8824.89
           },
           "backend": {
             "requested": "gpu",
@@ -10560,8 +10560,8 @@
           "answer": "<answer>4</answer>",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 657.7,
-            "decode_rate": 127.4,
+            "prompt_rate": 635.6,
+            "decode_rate": 119.1,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
@@ -10714,9 +10714,9 @@
             "reported_by": "apr",
             "prompt_tokens": 42,
             "completion_tokens": 18,
-            "decode_rate": 23.1,
+            "decode_rate": 24.7,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 7764.41
+            "inference_ms": 7960.25
           },
           "backend": {
             "requested": "gpu",
@@ -10779,8 +10779,8 @@
           "answer": "```python\ndef add(a, b):\n    return a + b\n```",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 954.5,
-            "decode_rate": 125.9,
+            "prompt_rate": 849.4,
+            "decode_rate": 125.5,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
@@ -17209,9 +17209,9 @@
             "reported_by": "apr",
             "prompt_tokens": 30,
             "completion_tokens": 8,
-            "decode_rate": 15.1,
+            "decode_rate": 12.1,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 31160.01
+            "inference_ms": 26861.96
           },
           "backend": {
             "requested": "gpu",
@@ -17262,8 +17262,8 @@
           "answer": "<answer>4</answer>",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 148.1,
-            "decode_rate": 57.7,
+            "prompt_rate": 171.0,
+            "decode_rate": 55.4,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
@@ -17416,9 +17416,9 @@
             "reported_by": "apr",
             "prompt_tokens": 42,
             "completion_tokens": 18,
-            "decode_rate": 14.4,
+            "decode_rate": 12.7,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 16955.56
+            "inference_ms": 19341.71
           },
           "backend": {
             "requested": "gpu",
@@ -17481,8 +17481,8 @@
           "answer": "```python\ndef add(a, b):\n    return a + b\n```",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 247.4,
-            "decode_rate": 63.0,
+            "prompt_rate": 252.4,
+            "decode_rate": 63.4,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
@@ -23945,9 +23945,9 @@
             "reported_by": "apr",
             "prompt_tokens": 28,
             "completion_tokens": 213,
-            "decode_rate": 29.6,
+            "decode_rate": 29.5,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 18170.89
+            "inference_ms": 17195.99
           },
           "backend": {
             "requested": "gpu",
@@ -23997,8 +23997,8 @@
           "answer": "<think>\n\nThinking Process:\n\n1.  **Analyze the Request:** The user is asking for the sum of 2 and 2 (\"What is 2+2?\"). They have specified a formatting constraint: \"Reply with the final answer inside <answer></answer>.\"\n\n2.  **Determine the Answer:** The mathematical sum of 2 and 2 is 4.\n\n3.  **Format the Output:** The user explicitly requested the final answer to be enclosed in specific tags: `<answer>` and `</answer>`.\n\n4.  **Construct the Final String:**\n    *   Content: 4\n    *   Tags: <answer>4</answer>\n\n5.  **Review Constraints:**\n    *   Did I answer the question? Yes (2+2=4).\n    *   Did I follow the formatting constraint? Yes (inside <answer></answer>).\n\n6.  **Final Output Generation:** <answer>4</answer>\n</think>\n\n<answer>4</answer>",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 182.0,
-            "decode_rate": 65.9,
+            "prompt_rate": 174.9,
+            "decode_rate": 65.4,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
@@ -24149,9 +24149,9 @@
             "reported_by": "apr",
             "prompt_tokens": 40,
             "completion_tokens": 356,
-            "decode_rate": 30.4,
+            "decode_rate": 30.3,
             "rate_unit": "tokens per second, as the engine reported it",
-            "inference_ms": 29880.82
+            "inference_ms": 31378.37
           },
           "backend": {
             "requested": "gpu",
@@ -24213,8 +24213,8 @@
           "answer": "<think>\n\nThinking Process:\n\n1.  **Analyze the Request:**\n    *   Task: Write a Python function named `add(a, b)` that returns the sum of `a` and `b`.\n    *   Constraint: Put *only* the function in a single ```python code block.\n    *   Output Format: Markdown code block with Python syntax highlighting.\n\n2.  **Draft the Code:**\n    *   Function definition: `def add(a, b):`\n    *   Return statement: `return a + b`\n    *   Combine: `def add(a, b): return a + b`\n\n3.  **Check Constraints:**\n    *   Is it a Python function? Yes.\n    *   Does it return the sum? Yes.\n    *   Is it in a single code block? Yes.\n    *   Are there any extra explanations outside the block? The prompt says \"Put only the function in a single ```python code block.\" This usually implies I should avoid conversational filler before or after the block, or at least keep it minimal. However, standard AI behavior often includes a brief intro. But the instruction \"Put only the function...\" suggests strict adherence. I will output just the code block to be safe and precise.\n\n4.  **Final Polish:**\n    *   Ensure the code is valid Python.\n    *   Ensure the block language is specified as `python`.\n\n    ```python\n    def add(a, b):\n        return a + b\n    ```\n\n5.  **Final Decision:** Output the code block directly.cw\n</think>\n\n```python\ndef add(a, b):\n    return a + b\n```",
           "reported": {
             "reported_by": "llama.cpp",
-            "prompt_rate": 261.1,
-            "decode_rate": 67.7,
+            "prompt_rate": 232.0,
+            "decode_rate": 65.9,
             "rate_unit": "tokens per second, as the engine reported it",
             "prompt_tokens": null,
             "completion_tokens": null
