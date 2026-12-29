@@ -131,10 +131,17 @@ impl<'a> KernelBuilder<'a> {
     /// Integer division u32 (immediate divisor)
     ///
     /// Strength-reduces power-of-two immediate divisors to logical right shift
-    /// (`shr.b32`) and `b == 1` to identity, avoiding slow integer division.
+    /// (`shr.b32`) and `b == 1` to a fresh-register `mov.u32` (preserving
+    /// non-aliasing semantics), avoiding slow integer division.
     pub fn div_u32(&mut self, a: VirtualReg, b: u32) -> VirtualReg {
         if b == 1 {
-            return a;
+            let dst = self.registers.allocate_virtual(PtxType::U32);
+            self.instructions.push(
+                PtxInstruction::new(PtxOp::Mov, PtxType::U32)
+                    .dst(Operand::Reg(dst))
+                    .src(Operand::Reg(a)),
+            );
+            return dst;
         }
         if b.is_power_of_two() {
             return self.shr_u32_imm(a, b.trailing_zeros());

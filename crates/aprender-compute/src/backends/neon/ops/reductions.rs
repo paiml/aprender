@@ -6,55 +6,48 @@ use std::arch::aarch64::*;
 #[cfg(target_arch = "arm")]
 use std::arch::arm::*;
 
-/// NEON dot product using 4 independent accumulators (16 f32/iter) to hide
-/// the 4-cycle FMA pipeline latency.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn fma_f32(acc: float32x4_t, a: float32x4_t, b: float32x4_t) -> float32x4_t {
+    #[cfg(target_arch = "aarch64")]
+    {
+        vfmaq_f32(acc, a, b)
+    }
+    #[cfg(target_arch = "arm")]
+    {
+        vmlaq_f32(acc, a, b)
+    }
+}
+
+/// NEON dot product using 4 independent accumulators (16 f32/iter) when
+/// `a.len() >= 16`, with a single-accumulator fast path for `a.len() < 16`.
+///
+/// # Safety
+/// Caller must ensure NEON is supported and `b.len() >= a.len()`.
 #[inline]
 #[target_feature(enable = "neon")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub unsafe fn dot(a: &[f32], b: &[f32]) -> f32 {
     let len = a.len();
+    debug_assert!(b.len() >= len);
     let mut i = 0;
-    let mut acc0 = vdupq_n_f32(0.0);
-    let mut acc1 = vdupq_n_f32(0.0);
-    let mut acc2 = vdupq_n_f32(0.0);
-    let mut acc3 = vdupq_n_f32(0.0);
-    while i + 16 <= len {
-        let va0 = vld1q_f32(a.as_ptr().add(i));
-        let vb0 = vld1q_f32(b.as_ptr().add(i));
-        let va1 = vld1q_f32(a.as_ptr().add(i + 4));
-        let vb1 = vld1q_f32(b.as_ptr().add(i + 4));
-        let va2 = vld1q_f32(a.as_ptr().add(i + 8));
-        let vb2 = vld1q_f32(b.as_ptr().add(i + 8));
-        let va3 = vld1q_f32(a.as_ptr().add(i + 12));
-        let vb3 = vld1q_f32(b.as_ptr().add(i + 12));
-        #[cfg(target_arch = "aarch64")]
-        {
-            acc0 = vfmaq_f32(acc0, va0, vb0);
-            acc1 = vfmaq_f32(acc1, va1, vb1);
-            acc2 = vfmaq_f32(acc2, va2, vb2);
-            acc3 = vfmaq_f32(acc3, va3, vb3);
+    let mut acc = vdupq_n_f32(0.0);
+    if len >= 16 {
+        let (mut acc0, mut acc1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (mut acc2, mut acc3) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        while i + 16 <= len {
+            let (pa, pb) = (a.as_ptr().add(i), b.as_ptr().add(i));
+            acc0 = fma_f32(acc0, vld1q_f32(pa), vld1q_f32(pb));
+            acc1 = fma_f32(acc1, vld1q_f32(pa.add(4)), vld1q_f32(pb.add(4)));
+            acc2 = fma_f32(acc2, vld1q_f32(pa.add(8)), vld1q_f32(pb.add(8)));
+            acc3 = fma_f32(acc3, vld1q_f32(pa.add(12)), vld1q_f32(pb.add(12)));
+            i += 16;
         }
-        #[cfg(target_arch = "arm")]
-        {
-            acc0 = vmlaq_f32(acc0, va0, vb0);
-            acc1 = vmlaq_f32(acc1, va1, vb1);
-            acc2 = vmlaq_f32(acc2, va2, vb2);
-            acc3 = vmlaq_f32(acc3, va3, vb3);
-        }
-        i += 16;
+        acc = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
     }
-    let mut acc = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
     while i + 4 <= len {
-        let va = vld1q_f32(a.as_ptr().add(i));
-        let vb = vld1q_f32(b.as_ptr().add(i));
-        #[cfg(target_arch = "aarch64")]
-        {
-            acc = vfmaq_f32(acc, va, vb);
-        }
-        #[cfg(target_arch = "arm")]
-        {
-            acc = vmlaq_f32(acc, va, vb);
-        }
+        let (va, vb) = (vld1q_f32(a.as_ptr().add(i)), vld1q_f32(b.as_ptr().add(i)));
+        acc = fma_f32(acc, va, vb);
         i += 4;
     }
     let mut result = horizontal_sum(acc);
@@ -64,26 +57,28 @@ pub unsafe fn dot(a: &[f32], b: &[f32]) -> f32 {
     result
 }
 
-/// NEON vector sum using 4 independent accumulators (16 f32/iter) to hide
-/// the 4-cycle floating-point add latency.
+/// NEON vector sum using 4 independent accumulators (16 f32/iter) when
+/// `a.len() >= 16`, with a single-accumulator fast path for `a.len() < 16`.
 #[inline]
 #[target_feature(enable = "neon")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub unsafe fn sum(a: &[f32]) -> f32 {
     let len = a.len();
     let mut i = 0;
-    let mut acc0 = vdupq_n_f32(0.0);
-    let mut acc1 = vdupq_n_f32(0.0);
-    let mut acc2 = vdupq_n_f32(0.0);
-    let mut acc3 = vdupq_n_f32(0.0);
-    while i + 16 <= len {
-        acc0 = vaddq_f32(acc0, vld1q_f32(a.as_ptr().add(i)));
-        acc1 = vaddq_f32(acc1, vld1q_f32(a.as_ptr().add(i + 4)));
-        acc2 = vaddq_f32(acc2, vld1q_f32(a.as_ptr().add(i + 8)));
-        acc3 = vaddq_f32(acc3, vld1q_f32(a.as_ptr().add(i + 12)));
-        i += 16;
+    let mut acc = vdupq_n_f32(0.0);
+    if len >= 16 {
+        let (mut acc0, mut acc1) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (mut acc2, mut acc3) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        while i + 16 <= len {
+            let pa = a.as_ptr().add(i);
+            acc0 = vaddq_f32(acc0, vld1q_f32(pa));
+            acc1 = vaddq_f32(acc1, vld1q_f32(pa.add(4)));
+            acc2 = vaddq_f32(acc2, vld1q_f32(pa.add(8)));
+            acc3 = vaddq_f32(acc3, vld1q_f32(pa.add(12)));
+            i += 16;
+        }
+        acc = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
     }
-    let mut acc = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
     while i + 4 <= len {
         acc = vaddq_f32(acc, vld1q_f32(a.as_ptr().add(i)));
         i += 4;

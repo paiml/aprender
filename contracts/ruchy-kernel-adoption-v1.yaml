@@ -3,16 +3,16 @@ metadata:
   created: '2026-12-29'
   author: PAIML Engineering
   references:
-  - 'paiml/ruchy — bidirectional kernel optimization and parity loop'
-  - 'crates/aprender-gpu/src/ptx/builder/misc_ops.rs — pow2 div_u32/rem_u32 strength reduction'
-  - 'crates/aprender-compute/src/backends/neon/ops/reductions.rs — 4-accumulator NEON dot/sum'
+  - 'paiml/ruchy — ruchy replace kernel generation and bidirectional parity loop'
   description: >
-    Defines the three mandatory adoption gates for porting kernel optimizations
-    discovered in paiml/ruchy into paiml/aprender (and validating parity in the
-    reverse direction). Every candidate kernel change must satisfy all three
-    gates before merge: measured speedup without short-slice regression,
-    verified numeric parity with formal/simulator proof, and zero new runtime
-    dependencies.
+    Defines the three mandatory adoption gates for importing `ruchy replace`-
+    generated kernels from paiml/ruchy into paiml/aprender (and validating
+    parity in the reverse direction). Scope is strictly limited to imported
+    `ruchy replace`-generated kernels; hand-written Rust refactors are governed
+    by standard crate unit/benchmark suites. Every imported generated kernel
+    must satisfy all three gates before merge: measured speedup without
+    short-slice regression, verified numeric parity with formal/simulator proof,
+    and zero new runtime dependencies.
 
 equations:
   measurement_rigor_v2_speedup:
@@ -43,8 +43,8 @@ equations:
     - 'Floating-point reassociation (such as multi-accumulator SIMD reductions)
        must stay within the explicitly declared contract error bound and pass
        edge-case tests (NaN, Inf, -0.0, subnormals, unaligned tails).'
-    - 'Every adopted optimization must carry a machine-checked proof or
-       PTX-emission/simulator verification test.'
+    - 'Every adopted generated kernel must carry a lean4, ptx-sim, or
+       exhaustive-test verification artifact.'
 
   zero_new_runtime_deps:
     formula: |
