@@ -1302,3 +1302,7 @@ mod bench_split_tests;
 #[cfg(test)]
 #[path = "bench_fallback_tests.rs"]
 mod bench_fallback_tests;
+
+#[cfg(all(test, feature = "inference"))]
+#[path = "bench_fail_closed_tests.rs"]
+mod bench_fail_closed_tests;
