@@ -10,6 +10,15 @@ pub enum PublishSovereignCommands {
         #[arg(long, value_name = "CONTRACT")]
         contract: Option<FreeText>,
     },
+    /// Deterministically render Hugging Face `README.md` from verified receipts (`PV-PUB-002`)
+    Card {
+        /// Release bundle directory containing `provenance.receipt.json`
+        #[arg(long, value_name = "DIR")]
+        dir: DirPath,
+        /// Output path for generated `README.md`
+        #[arg(long, value_name = "README")]
+        out: OutputPath,
+    },
 }
 
 #[derive(Subcommand, Debug)]

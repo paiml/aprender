@@ -8,39 +8,31 @@ use aprender::publish_sovereign::{
 use clap::Parser;
 use std::path::PathBuf;
 
-const HEX64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const RECEIPT_HEX64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-fn sample_manifest(kind: HubRepoKind, repo_id: &str) -> PublishManifest {
-    let artifact = match kind {
-        HubRepoKind::Model => ArtifactEntry {
-            rel_path: PathBuf::from("model.apr"),
-            format: ArtifactFormat::AprCanonical,
-            size_bytes: 16,
-            sha256: HEX64.to_string(),
-            blake3: HEX64.to_string(),
-            min_vram_mib: Some(4096),
-            calibrated_from_bf16: true,
-        },
-        HubRepoKind::Dataset => ArtifactEntry {
-            rel_path: PathBuf::from("train-00000.parquet"),
-            format: ArtifactFormat::ParquetShard,
-            size_bytes: 16,
-            sha256: HEX64.to_string(),
-            blake3: HEX64.to_string(),
-            min_vram_mib: None,
-            calibrated_from_bf16: true,
-        },
-        HubRepoKind::StaticSpace => ArtifactEntry {
-            rel_path: PathBuf::from("index.html"),
-            format: ArtifactFormat::WasmStaticBundle,
-            size_bytes: 16,
-            sha256: HEX64.to_string(),
-            blake3: HEX64.to_string(),
-            min_vram_mib: None,
-            calibrated_from_bf16: true,
-        },
+fn write_bundle_fixture(dir: &Path, kind: HubRepoKind, repo_id: &str) -> PublishManifest {
+    let (filename, format, bytes): (&str, ArtifactFormat, &[u8]) = match kind {
+        HubRepoKind::Model => (
+            "model.apr",
+            ArtifactFormat::AprCanonical,
+            b"APR2_PAYLOAD_V1",
+        ),
+        HubRepoKind::Dataset => (
+            "train-00000.parquet",
+            ArtifactFormat::ParquetShard,
+            b"PAR1_SHARD_DATA",
+        ),
+        HubRepoKind::StaticSpace => (
+            "index.html",
+            ArtifactFormat::WasmStaticBundle,
+            b"<!doctype html>",
+        ),
     };
-    PublishManifest {
+    let artifact_path = dir.join(filename);
+    fs::write(&artifact_path, bytes).expect("write artifact");
+    let (size_bytes, sha256, blake3) = hash_file_streaming(&artifact_path).expect("hash artifact");
+
+    let manifest = PublishManifest {
         schema: PUBLISH_MANIFEST_SCHEMA.to_string(),
         repo_id: repo_id.to_string(),
         repo_kind: kind,
@@ -50,7 +42,15 @@ fn sample_manifest(kind: HubRepoKind, repo_id: &str) -> PublishManifest {
         pipeline_tag: Some("text-generation".to_string()),
         base_model: None,
         dataset_repos: vec![],
-        artifacts: vec![artifact],
+        artifacts: vec![ArtifactEntry {
+            rel_path: PathBuf::from(filename),
+            format,
+            size_bytes,
+            sha256,
+            blake3,
+            min_vram_mib: Some(4096),
+            calibrated_from_bf16: true,
+        }],
         receipts: ReceiptBundle {
             pv_contracts_passed: vec!["PV-PUB-001".to_string()],
             pv_contracts_failed: vec![],
@@ -62,10 +62,16 @@ fn sample_manifest(kind: HubRepoKind, repo_id: &str) -> PublishManifest {
                 dataset_repo_id: "paiml/apr-code-eval".to_string(),
                 metric_name: "pass@1".to_string(),
                 value: 0.75,
-                receipt_blake3: HEX64.to_string(),
+                receipt_blake3: RECEIPT_HEX64.to_string(),
             }],
         },
-    }
+    };
+    fs::write(
+        dir.join("provenance.receipt.json"),
+        manifest.to_json_pretty().expect("json"),
+    )
+    .expect("write manifest");
+    manifest
 }
 
 fn parse_cli(args: Vec<&'static str>) -> Result<crate::Cli, clap::error::Error> {
@@ -78,19 +84,23 @@ fn parse_cli(args: Vec<&'static str>) -> Result<crate::Cli, clap::error::Error> 
 }
 
 #[test]
-fn publish_sovereign_check_roundtrip_and_unknown_contract_rejected() {
+fn publish_sovereign_check_card_and_tampered_artifact_detection() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let manifest = sample_manifest(HubRepoKind::Model, "paiml/test-model");
-    fs::write(
-        dir.path().join("provenance.receipt.json"),
-        manifest.to_json_pretty().expect("json"),
-    )
-    .expect("write manifest");
+    write_bundle_fixture(dir.path(), HubRepoKind::Model, "paiml/test-model");
+
+    let readme = dir.path().join("README.md");
+    run_card(dir.path(), &readme, false).expect("card generation must succeed");
+    assert!(readme.exists());
 
     run_check(dir.path(), Some("PV-PUB-001"), true).expect("check must pass");
     let bad = run_check(dir.path(), Some("PV-UNKNOWN-999"), false)
         .expect_err("unknown contract must fail loudly");
     assert!(bad.to_string().contains("unknown --contract"));
+
+    // Tamper artifact bytes -> PV-PUB-004 lineage mismatch
+    fs::write(dir.path().join("model.apr"), b"TAMPERED_BYTES!").expect("tamper");
+    let err = run_check(dir.path(), None, false).expect_err("tampered artifact must fail");
+    assert!(err.to_string().contains("PV-PUB-004"));
 }
 
 #[test]
@@ -125,6 +135,26 @@ fn publish_sovereign_cli_parse_subcommands_and_rejects_legacy_flag_mix() {
         crate::Commands::Extended(crate::ExtendedCommands::Tools(
             crate::ToolCommands::Publish {
                 action: Some(crate::PublishSovereignCommands::Check { .. }),
+                ..
+            }
+        ))
+    ));
+
+    let card = parse_cli(vec![
+        "apr",
+        "publish",
+        "card",
+        "--dir",
+        "./bundle",
+        "--out",
+        "README.md",
+    ])
+    .expect("publish card must parse");
+    assert!(matches!(
+        *card.command,
+        crate::Commands::Extended(crate::ExtendedCommands::Tools(
+            crate::ToolCommands::Publish {
+                action: Some(crate::PublishSovereignCommands::Card { .. }),
                 ..
             }
         ))

@@ -3,10 +3,14 @@
 use crate::error::CliError;
 use crate::PublishSovereignCommands;
 use aprender::publish_sovereign::{
-    check_no_python_loaders, eval_publish_gate, validate_manifest, verify_card_matches,
-    PublishError, PublishManifest,
+    check_no_python_loaders, eval_publish_gate, is_safe_rel_path, validate_manifest,
+    verify_card_matches, verify_lineage_pin, HubReleasePin, ModelCardRenderer, PublishError,
+    PublishManifest,
 };
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::path::Path;
 
 fn map_err(err: PublishError) -> CliError {
@@ -49,6 +53,78 @@ fn validate_contract_filter(contract: Option<&str>) -> Result<&str, CliError> {
     Ok(label)
 }
 
+fn hash_file_streaming(path: &Path) -> Result<(u64, String, String), CliError> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        CliError::ValidationFailed(format!(
+            "PV-PUB-004 halt: missing artifact {}: {e}",
+            path.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(CliError::ValidationFailed(format!(
+            "PV-PUB-004 halt: artifact must be a regular non-symlink file: {}",
+            path.display()
+        )));
+    }
+    let mut file = fs::File::open(path).map_err(|e| {
+        CliError::ValidationFailed(format!("failed to open {}: {e}", path.display()))
+    })?;
+    let mut sha = Sha256::new();
+    let mut b3 = blake3::Hasher::new();
+    let mut buf = [0u8; 65_536];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|e| {
+            CliError::ValidationFailed(format!("failed to read {}: {e}", path.display()))
+        })?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+        b3.update(&buf[..n]);
+        total += n as u64;
+    }
+    let mut sha_hex = String::with_capacity(64);
+    for byte in sha.finalize() {
+        let _ = write!(sha_hex, "{byte:02x}");
+    }
+    Ok((total, sha_hex, b3.finalize().to_hex().to_string()))
+}
+
+fn verify_bundle_artifacts(dir: &Path, manifest: &PublishManifest) -> Result<(), CliError> {
+    for artifact in &manifest.artifacts {
+        if !is_safe_rel_path(&artifact.rel_path) {
+            return Err(map_err(PublishError::InvalidManifest(format!(
+                "unsafe artifact path '{}'",
+                artifact.rel_path.display()
+            ))));
+        }
+        let full = dir.join(&artifact.rel_path);
+        let (bytes, sha256, blake3) = hash_file_streaming(&full)?;
+        if bytes != artifact.size_bytes {
+            return Err(map_err(PublishError::LineageMismatch(format!(
+                "size mismatch for {}: manifest={} disk={bytes}",
+                artifact.rel_path.display(),
+                artifact.size_bytes
+            ))));
+        }
+        if blake3 != artifact.blake3 {
+            return Err(map_err(PublishError::LineageMismatch(format!(
+                "BLAKE3 mismatch for {}",
+                artifact.rel_path.display()
+            ))));
+        }
+        let pin = HubReleasePin {
+            expected_model_hash: artifact.sha256.clone(),
+            uploaded_apr_hash: sha256,
+            receipt_model_hash: artifact.sha256.clone(),
+            tag_immutable: true,
+        };
+        verify_lineage_pin(&pin).map_err(map_err)?;
+    }
+    Ok(())
+}
+
 /// Dispatch `apr publish {check, card, ...}` subcommands, rejecting mixed legacy flags.
 pub(crate) fn dispatch_checked(
     action: &PublishSovereignCommands,
@@ -64,6 +140,7 @@ pub(crate) fn dispatch_checked(
         PublishSovereignCommands::Check { dir, contract } => {
             run_check(dir, contract.as_deref(), json)
         }
+        PublishSovereignCommands::Card { dir, out } => run_card(dir, out, json),
     }
 }
 
@@ -73,6 +150,7 @@ pub(crate) fn run_check(dir: &Path, contract: Option<&str>, json: bool) -> Resul
     let manifest = load_manifest(dir)?;
     let check = validate_manifest(&manifest).map_err(map_err)?;
     check_no_python_loaders(dir).map_err(map_err)?;
+    verify_bundle_artifacts(dir, &manifest)?;
     let readme = dir.join("README.md");
     if readme.exists() {
         verify_card_matches(&manifest, &read_text(&readme)?).map_err(map_err)?;
@@ -88,6 +166,32 @@ pub(crate) fn run_check(dir: &Path, contract: Option<&str>, json: bool) -> Resul
         println!(
             "PASS: {} ({contract_label}) verdict={verdict:?}",
             manifest.repo_id
+        );
+    }
+    Ok(())
+}
+
+/// Execute `apr publish card --dir <DIR> --out <README.md>`.
+pub(crate) fn run_card(dir: &Path, out: &Path, json: bool) -> Result<(), CliError> {
+    let manifest = load_manifest(dir)?;
+    let rendered = ModelCardRenderer::render_verified_card(&manifest).map_err(map_err)?;
+    fs::write(out, &rendered).map_err(|e| {
+        CliError::ValidationFailed(format!("failed to write {}: {e}", out.display()))
+    })?;
+    if json {
+        let payload = serde_json::json!({
+            "repo_id": manifest.repo_id, "out": out.display().to_string(), "bytes": rendered.len(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+    } else {
+        println!(
+            "Wrote verified Model Card for {} to {} ({} bytes)",
+            manifest.repo_id,
+            out.display(),
+            rendered.len()
         );
     }
     Ok(())
