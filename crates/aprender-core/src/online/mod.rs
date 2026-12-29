@@ -37,6 +37,7 @@ pub mod rlvr_timing;
 pub mod rlvr_verifier;
 pub mod tokenizer_surgery;
 
+pub use grpo::{GrpoConfig, GrpoLoss, GrpoVariant};
 pub use preference::{
     IpoConfig, IpoLoss, KtoConfig, KtoExample, KtoLoss, OrpoConfig, OrpoLoss, SimPoConfig,
     SimPoLoss,

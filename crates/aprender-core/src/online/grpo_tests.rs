@@ -1,6 +1,6 @@
-//! Unit tests for GRPO loss (SRL-01a, Refs #9394 / #8016).
+//! Unit tests for GRPO and reasoning RLVR objectives.
 
-use super::{GrpoConfig, GrpoLoss};
+use super::{GrpoConfig, GrpoLoss, GrpoVariant};
 
 #[test]
 fn config_validation_fails_closed_on_invalid_hyperparameters() {
@@ -32,6 +32,29 @@ fn config_validation_fails_closed_on_invalid_hyperparameters() {
         };
         assert!(GrpoLoss::new(cfg).is_err(), "std_eps={bad_eps} must fail");
     }
+    for bad_hi in [-0.01, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let cfg = GrpoConfig {
+            clip_eps_high: Some(bad_hi),
+            ..GrpoConfig::default()
+        };
+        assert!(
+            GrpoLoss::new(cfg).is_err(),
+            "clip_eps_high={bad_hi} must fail"
+        );
+    }
+    assert!(GrpoLoss::new(GrpoConfig::dr_grpo(Some(0))).is_err());
+    assert!(GrpoLoss::new(GrpoConfig {
+        overlong_max_len: Some(10),
+        overlong_cache_len: None,
+        ..GrpoConfig::dapo()
+    })
+    .is_err());
+    assert!(GrpoLoss::new(GrpoConfig {
+        overlong_max_len: Some(10),
+        overlong_cache_len: Some(11),
+        ..GrpoConfig::dapo()
+    })
+    .is_err());
 }
 
 #[test]
@@ -42,6 +65,7 @@ fn group_advantages_pin_exact_literals_zero_mean_and_zero_variance() {
         clip_eps: 0.2,
         kl_coeff: 0.0,
         std_eps: 0.25,
+        ..GrpoConfig::default()
     })
     .expect("cfg");
     let adv = grpo.group_advantages(&[0.0, 2.0]).expect("advantages");
@@ -80,6 +104,7 @@ fn compute_loss_pins_unclipped_clipped_and_kl_penalty_exact_literals() {
         clip_eps: 0.2,
         kl_coeff: 0.5,
         std_eps: 0.25,
+        ..GrpoConfig::default()
     })
     .expect("cfg");
     let loss_unclipped = grpo
@@ -98,6 +123,7 @@ fn compute_loss_pins_unclipped_clipped_and_kl_penalty_exact_literals() {
         clip_eps: 0.2,
         kl_coeff: 0.0,
         std_eps: 0.25,
+        ..GrpoConfig::default()
     })
     .expect("cfg");
     let loss_clip_hi = grpo_no_kl
@@ -146,4 +172,28 @@ fn compute_loss_fails_closed_on_empty_mismatched_non_finite_and_overflow() {
     assert!(grpo
         .compute_loss(&[1000.0], &[0.0], &[0.0], &[1.0])
         .is_err());
+}
+
+#[test]
+fn dr_grpo_and_rloo_advantages_and_presets() {
+    assert_eq!(GrpoConfig::vanilla().variant, GrpoVariant::Vanilla);
+    assert_eq!(GrpoConfig::dapo().clip_bounds(), (0.8, 1.28));
+    assert_eq!(GrpoConfig::cispo().variant, GrpoVariant::Cispo);
+    assert_eq!(GrpoConfig::gspo().variant, GrpoVariant::Gspo);
+
+    let dr = GrpoLoss::new(GrpoConfig::dr_grpo(Some(10))).expect("dr");
+    assert_eq!(dr.config().kl_coeff, 0.0);
+    assert_eq!(
+        dr.group_advantages(&[0.0, 4.0]).expect("adv"),
+        vec![-2.0, 2.0]
+    );
+    assert!(dr.group_advantages(&[1.5e308, -1.5e308, -1.5e308]).is_err());
+
+    let rloo = GrpoLoss::new(GrpoConfig::rloo()).expect("rloo");
+    assert!(rloo.group_advantages(&[1.0]).is_err());
+    assert!(rloo.group_advantages(&[1e308, -1e308]).is_err());
+    let adv = rloo.group_advantages(&[1.0, 0.0, 0.5, 2.5]).expect("adv");
+    assert!(adv.iter().sum::<f64>().abs() < 1e-12);
+    assert!((adv[0] - 0.0).abs() < 1e-12);
+    assert!((adv[3] - 2.0).abs() < 1e-12);
 }
