@@ -4,8 +4,11 @@ use super::manifest::{
     is_valid_hex_digest, ArtifactFormat, HubRepoKind, LicensePolicy, PublishManifest,
     PUBLISH_MANIFEST_SCHEMA,
 };
+use super::validators::{validate_artifact_and_metric_fields, validate_manifest_identifiers};
 use super::PublishError;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
 
 /// Boolean/count gate summary mirroring `AprenderLean.Core.AprPublish.PV001.PublishCheck`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +154,9 @@ fn validate_metric_digests(manifest: &PublishManifest) -> Result<(), PublishErro
 /// Enforce core manifest-level Jidoka gates (`PV-PUB-001`, `PV-PUB-002`, `PV-PUB-003`, `PV-PUB-005`).
 pub fn validate_manifest(manifest: &PublishManifest) -> Result<PublishCheck, PublishError> {
     validate_receipt_status(manifest)?;
+    validate_manifest_identifiers(manifest)?;
     validate_primary_and_calibration(manifest)?;
+    validate_artifact_and_metric_fields(manifest)?;
     validate_metric_digests(manifest)?;
     let check = check_from_manifest(manifest);
     if eval_publish_gate(&check) != PublishVerdict::AllowUpload {
@@ -161,3 +166,58 @@ pub fn validate_manifest(manifest: &PublishManifest) -> Result<PublishCheck, Pub
     }
     Ok(check)
 }
+
+fn read_sorted_entries(
+    dir: &Path,
+) -> Result<Vec<(std::path::PathBuf, fs::FileType)>, PublishError> {
+    let entries = fs::read_dir(dir).map_err(|e| {
+        PublishError::HubTransport(format!("failed to read {}: {e}", dir.display()))
+    })?;
+    let mut items = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            PublishError::HubTransport(format!("failed to read entry in {}: {e}", dir.display()))
+        })?;
+        let ft = entry.file_type().map_err(|e| {
+            PublishError::HubTransport(format!("failed to stat {}: {e}", entry.path().display()))
+        })?;
+        items.push((entry.path(), ft));
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(items)
+}
+
+/// Recursively scan `dir` using `lstat`, rejecting symlinks and `.py` loaders (`PV-PUB-005`).
+pub fn check_no_python_loaders(dir: &Path) -> Result<(), PublishError> {
+    let root_meta = fs::symlink_metadata(dir).map_err(|e| {
+        PublishError::HubTransport(format!("failed to inspect {}: {e}", dir.display()))
+    })?;
+    if root_meta.file_type().is_symlink() {
+        return Err(PublishError::InvalidManifest(format!(
+            "symlink forbidden in release bundle: {}",
+            dir.display()
+        )));
+    }
+    for (path, ft) in read_sorted_entries(dir)? {
+        if ft.is_symlink() {
+            return Err(PublishError::InvalidManifest(format!(
+                "symlink forbidden in release bundle: {}",
+                path.display()
+            )));
+        }
+        if ft.is_dir() {
+            check_no_python_loaders(&path)?;
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+        {
+            return Err(PublishError::PythonLoaderScriptForbidden(path));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "receipt_gate_tests.rs"]
+mod tests;

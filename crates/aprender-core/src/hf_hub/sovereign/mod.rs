@@ -16,7 +16,8 @@ pub use manifest::{
     PublishManifest, ReceiptBundle, Sha256Hex, VerifiedMetric, PUBLISH_MANIFEST_SCHEMA,
 };
 pub use receipt_gate::{
-    check_from_manifest, eval_publish_gate, validate_manifest, PublishCheck, PublishVerdict,
+    check_from_manifest, check_no_python_loaders, eval_publish_gate, validate_manifest,
+    PublishCheck, PublishVerdict,
 };
 pub use validators::{
     has_no_control_chars, is_safe_rel_path, is_valid_hf_repo_id, is_valid_pipeline_tag,
