@@ -17,6 +17,7 @@ CI helpers ported from `scripts/**/*.py` to Rust (C301: no Python in the build).
 | `llama-fit-verdict TOOL_FOUND PIN RC FREE_MIB VERSION_FILE STDOUT_FILE MODEL` | `scripts/lib/llama_fit_verdict.py` (kept: `scripts/model_ladder.sh` calls it on the certification path, and `scripts/check_model_ladder.sh` mutates copies of it) |
 | `ladder-cells-produce gpumem` · `enrich --apr --inventory --models --out` · `measure ...` (same flags as the original) | `scripts/lib/model_ladder_cells_produce.py` (kept: `scripts/model_ladder.sh` calls it on the certification path and `scripts/check_ladder_cells_producer.sh` checks it; the judge functions it imports are ported too, and `scripts/lib/model_ladder_cells_judge.py` stays) |
 | `nextest-fail-fast [--reader library\|fallback] TOML` | the inline Python judge in `scripts/check_nextest_ci_profile_no_fail_fast.sh` (kept: the guard runs it inline and switches once a released `aprender-ci-tools` carries the port, N-1) |
+| `speed-ab OLD NEW MODEL` (runs `apr bench` of two programs by turns; exit 0 not slower, 1 slower, 2 not decided) | no script, written here |
 
 Each port must print the same stdout as its original and agree with it on success
 or failure. `scripts/tests/ci_tools_py_parity_test.sh` checks this. The Python
