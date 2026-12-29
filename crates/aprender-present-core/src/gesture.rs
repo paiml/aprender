@@ -11,7 +11,39 @@
 use crate::event::{Event, GestureState, PointerId, PointerType, TouchId};
 use crate::geometry::Point;
 use std::collections::HashMap;
+#[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
+#[cfg(all(target_arch = "wasm32", feature = "browser-time"))]
 use web_time::{Duration, Instant};
+
+#[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Instant(u64);
+
+#[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+impl Instant {
+    /// Monotonic tick fallback for bare `wasm32` targets without `browser-time`.
+    #[must_use]
+    pub fn now() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TICKS: AtomicU64 = AtomicU64::new(0);
+        Self(TICKS.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Elapsed monotonic ticks since `self`.
+    #[must_use]
+    pub fn elapsed(&self) -> Duration {
+        Self::now().duration_since(*self)
+    }
+
+    /// Duration since an earlier `Instant` (saturating at zero).
+    #[must_use]
+    pub fn duration_since(&self, earlier: Self) -> Duration {
+        Duration::from_nanos(self.0.saturating_sub(earlier.0))
+    }
+}
 
 /// Configuration for gesture recognition.
 #[derive(Debug, Clone)]
