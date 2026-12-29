@@ -1,80 +1,159 @@
 #!/usr/bin/env bash
-# sync_apr_cookbook.sh — Sync paiml/apr-cookbook aprender-* pins to a published
-# aprender crates.io version after SMOKE_RESULT PASS.
-# Pure bash/awk (zero Python). Supports --verify-sync, --dry-run, --non-blocking.
+# sync_apr_cookbook.sh — Sync paiml/apr-cookbook and active sibling repos to a
+# published aprender crates.io version after SMOKE_RESULT PASS.
+# Pure bash/awk (zero Python). Supports --self-test / --verify-sync, --dry-run, --non-blocking.
 set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 SCRATCH=()
 cleanup() {
-    local d
+    local d tmp_root
+    tmp_root="${TMPDIR:-/tmp}"
+    tmp_root="${tmp_root%/}"
+    [ -n "$tmp_root" ] || tmp_root="/tmp"
     for d in "${SCRATCH[@]}"; do
-        [ -n "$d" ] && rm -rf -- "$d"
+        if [ -n "$d" ] && [ -d "$d" ]; then
+            case "$d" in
+                /tmp/?*|"${tmp_root}"/?*) rm -rf -- "${d:?}" ;;
+            esac
+        fi
     done
 }
 trap cleanup EXIT
 
+err() { printf 'sync_apr_cookbook: error: %s\n' "$*" >&2; return 1; }
 die() { printf 'sync_apr_cookbook: error: %s\n' "$*" >&2; exit 1; }
+require_arg() { [ "$2" -ge 2 ] || die "option $1 requires a value"; }
+norm_tmp_base() {
+    local base="${TMPDIR:-/tmp}"
+    base="${base%/}"
+    printf '%s\n' "${base:-/tmp}"
+}
 
 valid_semver() {
     grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' <<< "$1"
 }
 
-# Bumps all active aprender-* dependency pins in Cargo.toml to $1.
-# Prints the number of bumped lines to stdout; refuses if 0 lines bumped (anti-vacuity).
+# Bumps all active aprender / aprender-* dependency pins in Cargo.toml to $1.
+# Optional $3 pin_kind: semver (default, preserves "=" if present) | exact | crates_exact.
+# Optional $4 allow_zero: 0 (default, anti-vacuity) | 1 (caller enforces repo-level anti-vacuity).
 bump_cargo_toml() {
-    local target_ver="$1" cargo_toml="$2"
-    [ -f "$cargo_toml" ] || die "missing Cargo.toml: $cargo_toml"
-    local tmp_out="${cargo_toml}.sync.tmp" count_file="${cargo_toml}.sync.cnt"
-    awk -v ver="$target_ver" -v cf="$count_file" '
-        BEGIN { n = 0; in_apr_tbl = 0 }
+    local target_ver="$1" cargo_toml="$2" pin_kind="${3:-semver}" allow_zero="${4:-0}"
+    [ -f "$cargo_toml" ] || { err "missing Cargo.toml: $cargo_toml"; return 1; }
+    local force_exact=0
+    case "$pin_kind" in
+        exact|crates_exact) force_exact=1 ;;
+        semver) force_exact=0 ;;
+        *) err "invalid pin_kind: $pin_kind"; return 1 ;;
+    esac
+    local tmp_out="${cargo_toml}.sync.tmp" count_file="${cargo_toml}.sync.cnt" bumped
+    awk -v ver="$target_ver" -v exact="$force_exact" -v cf="$count_file" '
+        function fmt_ver(ex) { return (exact == 1 || substr(ex, 1, 1) == "=") ? "=" ver : ver }
+        function repl_q(s,   b, oldv, a) {
+            if (match(s, /"[^"]+"/)) {
+                b = substr(s, 1, RSTART - 1); oldv = substr(s, RSTART + 1, RLENGTH - 2)
+                a = substr(s, RSTART + RLENGTH); return b "\"" fmt_ver(oldv) "\"" a
+            }
+            return s
+        }
+        function repl_vk(s,   b, seg, a, oldv) {
+            if (match(s, /version[[:space:]]*=[[:space:]]*"[^"]+"/)) {
+                b = substr(s, 1, RSTART - 1); seg = substr(s, RSTART, RLENGTH); a = substr(s, RSTART + RLENGTH)
+                if (match(seg, /"[^"]+"/)) {
+                    oldv = substr(seg, RSTART + 1, RLENGTH - 2)
+                    return b "version = \"" fmt_ver(oldv) "\"" a
+                }
+            }
+            return s
+        }
+        BEGIN { n = 0; in_deps = 0; in_apr_tbl = 0 }
         /^[[:space:]]*#/ { print; next }
         /^[[:space:]]*\[/ {
-            in_apr_tbl = ($0 ~ /^[[:space:]]*\[[^]]*dependencies\.aprender-[A-Za-z0-9_-]+[[:space:]]*\]/) ? 1 : 0
-            print
-            next
+            in_apr_tbl = ($0 ~ /^[[:space:]]*\[[^]]*dependencies\.aprender(-[A-Za-z0-9_-]+)?[[:space:]]*\]/) ? 1 : 0
+            in_deps = ($0 ~ /^[[:space:]]*\[((dev-|build-|workspace\.)?dependencies|target\.[^]]+\.(dev-|build-)?dependencies)[[:space:]]*\]/) ? 1 : 0
+            print; next
         }
-        in_apr_tbl && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]+"/ {
-            sub(/"[^"]+"/, "\"" ver "\"")
-            n++
-            print
-            next
-        }
-        /^[[:space:]]*aprender-[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*"[^"]+"/ {
-            sub(/"[^"]+"/, "\"" ver "\"")
-            n++
-            print
-            next
-        }
-        /^[[:space:]]*aprender-[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*\{/ {
-            if (sub(/version[[:space:]]*=[[:space:]]*"[^"]+"/, "version = \"" ver "\"")) {
-                n++
+        in_apr_tbl && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]+"/ { $0 = repl_q($0); n++; print; next }
+        !in_deps { print; next }
+        /^[[:space:]]*[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*\{.*package[[:space:]]*=[[:space:]]*"/ {
+            if ($0 ~ /package[[:space:]]*=[[:space:]]*"aprender(-[A-Za-z0-9_-]+)?"/ && $0 ~ /version[[:space:]]*=[[:space:]]*"[^"]+"/) {
+                $0 = repl_vk($0); n++
             }
-            print
-            next
+            print; next
         }
-        /^[[:space:]]*[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*\{.*package[[:space:]]*=[[:space:]]*"aprender-[A-Za-z0-9_-]+"/ {
-            if (sub(/version[[:space:]]*=[[:space:]]*"[^"]+"/, "version = \"" ver "\"")) {
-                n++
-            }
-            print
-            next
+        /^[[:space:]]*aprender(-[A-Za-z0-9_-]+)?[[:space:]]*=[[:space:]]*"[^"]+"/ { $0 = repl_q($0); n++; print; next }
+        /^[[:space:]]*aprender(-[A-Za-z0-9_-]+)?[[:space:]]*=[[:space:]]*\{/ {
+            if ($0 ~ /version[[:space:]]*=[[:space:]]*"[^"]+"/) { $0 = repl_vk($0); n++ }
+            print; next
         }
         { print }
         END { printf "%d\n", n > cf }
-    ' "$cargo_toml" > "$tmp_out"
+    ' "$cargo_toml" > "$tmp_out" || { rm -f -- "$tmp_out" "$count_file"; return 1; }
     bumped=$(cat "$count_file")
     rm -f -- "$count_file"
-    if [ "${bumped:-0}" -eq 0 ]; then
+    if [ "${bumped:-0}" -eq 0 ] && [ "$allow_zero" -eq 0 ]; then
         rm -f -- "$tmp_out"
-        die "anti-vacuity: 0 aprender-* pins found in $cargo_toml"
+        err "anti-vacuity: 0 aprender-* pins found in $cargo_toml"
+        return 1
     fi
     mv -- "$tmp_out" "$cargo_toml"
     printf '%s\n' "$bumped"
 }
 
+# Extract unique sorted aprender / aprender-* crate names from dependency sections.
+extract_aprender_crates() {
+    local crates
+    crates=$(awk '
+        BEGIN { in_deps = 0 }
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*\[/ {
+            if ($0 ~ /^[[:space:]]*\[[^]]*dependencies\.aprender(-[A-Za-z0-9_-]+)?[[:space:]]*\]/) {
+                s = $0; sub(/.*dependencies\./, "", s); sub(/[[:space:]]*\].*$/, "", s)
+                print s; in_deps = 0; next
+            }
+            in_deps = ($0 ~ /^[[:space:]]*\[((dev-|build-|workspace\.)?dependencies|target\.[^]]+\.(dev-|build-)?dependencies)[[:space:]]*\]/) ? 1 : 0
+            next
+        }
+        !in_deps { next }
+        /^[[:space:]]*[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*\{.*package[[:space:]]*=[[:space:]]*"/ {
+            if (match($0, /package[[:space:]]*=[[:space:]]*"aprender(-[A-Za-z0-9_-]+)?"/)) {
+                s = substr($0, RSTART, RLENGTH); gsub(/^package[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, "", s); print s
+            }
+            next
+        }
+        /^[[:space:]]*aprender(-[A-Za-z0-9_-]+)?[[:space:]]*=/ {
+            if (match($0, /^[[:space:]]*aprender(-[A-Za-z0-9_-]+)?/)) {
+                s = substr($0, RSTART, RLENGTH); gsub(/^[[:space:]]*/, "", s); print s
+            }
+            next
+        }
+    ' "$@" | sort -u)
+    [ -n "$crates" ] || { err "anti-vacuity: 0 aprender-* crates found for scoped cargo update"; return 1; }
+    printf '%s\n' "$crates"
+}
+
+# Run `cargo update` ALWAYS scoped with `-p <crate>` for bumped aprender crates.
+run_scoped_cargo_update() {
+    local cargo_bin="$1" target_dir="$2"
+    shift 2
+    [ "$#" -gt 0 ] || { err "anti-vacuity: no Cargo.toml files provided for scoped cargo update"; return 1; }
+    local crates crate
+    crates=$(extract_aprender_crates "$@") || return 1
+    local p_flags=()
+    while IFS= read -r crate; do
+        [ -n "$crate" ] || continue
+        p_flags+=("-p" "$crate")
+    done <<< "$crates"
+    [ "${#p_flags[@]}" -gt 0 ] || { err "anti-vacuity: 0 -p flags built for scoped cargo update"; return 1; }
+    CARGO_TARGET_DIR="$target_dir" "$cargo_bin" update --quiet "${p_flags[@]}"
+}
+
 run_self_test() {
-    local td
-    td=$(mktemp -d "${TMPDIR:-/mnt/nvme-raid0/tmp}/sync-cookbook-st.XXXXXX")
+    local work_base td
+    work_base=$(norm_tmp_base)
+    mkdir -p "$work_base"
+    td=$(mktemp -d "${work_base}/sync-cookbook-st.XXXXXX")
     SCRATCH+=("$td")
 
     # 1. Valid mixed-form Cargo.toml (both direct aprender-* and package="aprender-*")
@@ -83,12 +162,16 @@ run_self_test() {
 name = "apr-cookbook"
 version = "0.1.0"
 
+[features]
+aprender-gpu = ["aprender-compute/cuda"]
+
 [dependencies]
 # aprender-core = "0.76.1"
 aprender = { version = "0.76.1", package = "aprender-core", features = ["format-compression"] }
 aprender-compute = "0.76.1"
-aprender-train = { version = "0.76.1", features = ["cuda"] }
+aprender-train = { version = "=0.76.1", features = ["cuda"] }
 alimentar = { version = "0.76.1", package = "aprender-data", features = ["doctest"] }
+aprender-fake = { version = "1.0.0", package = "other-crate" }
 ndarray = "0.16"
 
 [dependencies.aprender-shell]
@@ -100,8 +183,10 @@ EOF
     grep -Fq 'version = "0.1.0"' "$td/Cargo.toml" || die "selftest: package version mutated"
     grep -Fq 'ndarray = "0.16"' "$td/Cargo.toml" || die "selftest: unrelated dep mutated"
     grep -Fq '# aprender-core = "0.76.1"' "$td/Cargo.toml" || die "selftest: comment mutated"
+    grep -Fq 'aprender-gpu = ["aprender-compute/cuda"]' "$td/Cargo.toml" || die "selftest: features mutated"
+    grep -Fq 'aprender-fake = { version = "1.0.0", package = "other-crate" }' "$td/Cargo.toml" || die "selftest: non-aprender pkg mutated"
     grep -Fq 'aprender-compute = "0.77.0"' "$td/Cargo.toml" || die "selftest: direct pin not bumped"
-    grep -Fq 'aprender-train = { version = "0.77.0", features = ["cuda"] }' "$td/Cargo.toml" || die "selftest: inline aprender-* pin not bumped"
+    grep -Fq 'aprender-train = { version = "=0.77.0", features = ["cuda"] }' "$td/Cargo.toml" || die "selftest: exact pin prefix not preserved"
     grep -Fq 'version = "0.77.0", package = "aprender-core"' "$td/Cargo.toml" || die "selftest: package pin not bumped"
     awk '/^\[dependencies\.aprender-shell\]/{f=1;next} f && /version = "0\.77\.0"/{ok=1} END{exit !ok}' "$td/Cargo.toml" || die "selftest: table aprender-* pin not bumped"
 
@@ -117,7 +202,27 @@ EOF
     fi
     valid_semver "0.78.0" || die "selftest: rejected valid semver 0.78.0"
 
-    printf 'sync_apr_cookbook self-test: PASS (3/3)\n'
+    # 4. Exact pin_kind, scoped cargo update, CLI arity, and trailing-slash cleanup
+    cnt=$(bump_cargo_toml "0.84.0" "$td/Cargo.toml" "exact")
+    [ "$cnt" = "5" ] || die "selftest: expected 5 exact bumps, got $cnt"
+    grep -Fq 'aprender-compute = "=0.84.0"' "$td/Cargo.toml" || die "selftest: exact mode missed ="
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "${MOCK_CARGO_LOG}"\n' > "$td/mock_cargo.sh"
+    chmod +x "$td/mock_cargo.sh"
+    MOCK_CARGO_LOG="$td/cargo_args.log" run_scoped_cargo_update "$td/mock_cargo.sh" "$td/target" "$td/Cargo.toml"
+    [ "$(cat "$td/cargo_args.log")" = "update --quiet -p aprender-compute -p aprender-core -p aprender-data -p aprender-shell -p aprender-train" ] \
+        || die "selftest: unexpected scoped cargo update args: '$(cat "$td/cargo_args.log")'"
+    if MOCK_CARGO_LOG="$td/cargo_args.log" run_scoped_cargo_update "$td/mock_cargo.sh" "$td/target" "$td/empty.toml" >/dev/null 2>&1; then
+        die "selftest: expected anti-vacuity failure on 0-crate scoped cargo update"
+    fi
+    if bash "${SCRIPT_DIR}/sync_apr_cookbook.sh" --repo >/dev/null 2>&1; then
+        die "selftest: expected failure on trailing --repo without value"
+    fi
+    local trail_dir
+    trail_dir=$(mktemp -d "${work_base}/sync-trail.XXXXXX")
+    ( TMPDIR="${work_base}/"; SCRATCH=("$trail_dir"); cleanup )
+    [ ! -d "$trail_dir" ] || die "selftest: cleanup failed with trailing slash"
+
+    printf 'sync_apr_cookbook self-test: PASS (4/4)\n'
     exit 0
 }
 
@@ -127,10 +232,10 @@ NON_BLOCKING=0
 REPO="paiml/apr-cookbook"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --verify-sync) run_self_test ;;
+        --verify-sync|--self-test) run_self_test ;;
         --dry-run) DRY_RUN=1; shift ;;
         --non-blocking) NON_BLOCKING=1; shift ;;
-        --repo) REPO="${2:-}"; shift 2 ;;
+        --repo) require_arg "$1" "$#"; REPO="$2"; shift 2 ;;
         -h|--help)
             printf 'Usage: %s <version> [--dry-run] [--non-blocking] [--repo owner/name] | --verify-sync\n' "$0"
             exit 0
@@ -146,14 +251,14 @@ valid_semver "$VERSION" || die "invalid semver: '$VERSION'"
 GH_BIN="${GH:-$(command -v gh || true)}"
 [ -n "$GH_BIN" ] || die "gh CLI not found in PATH"
 
-WORK_BASE="${TMPDIR:-/mnt/nvme-raid0/tmp}"
+WORK_BASE=$(norm_tmp_base)
 mkdir -p "$WORK_BASE"
 WORK=$(mktemp -d "${WORK_BASE}/sync-cookbook-${VERSION}.XXXXXX")
 SCRATCH+=("$WORK")
-TARGET_DIR="${CARGO_TARGET_DIR:-$WORK/target}"
+TARGET_DIR="${CARGO_TARGET_DIR:-"$WORK/target"}"
 
 git clone --depth=50 "https://github.com/${REPO}.git" "$WORK/repo" --quiet
-cd "$WORK/repo"
+cd "$WORK/repo" || die "failed to enter $WORK/repo"
 
 BUMPED=$(bump_cargo_toml "$VERSION" "$WORK/repo/Cargo.toml")
 printf 'sync_apr_cookbook: bumped %s aprender-* pin(s) to %s\n' "$BUMPED" "$VERSION"
@@ -167,10 +272,14 @@ BRANCH="chore/sync-aprender-${VERSION}"
 git checkout -b "$BRANCH" --quiet
 
 check_rc=0
-CARGO_TARGET_DIR="$TARGET_DIR" cargo update --quiet 2>"$WORK/check.log" || check_rc=$?
-if [ "$check_rc" -eq 0 ]; then
-    CARGO_TARGET_DIR="$TARGET_DIR" cargo check --examples --tests --quiet >>"$WORK/check.log" 2>&1 || check_rc=$?
-fi
+set +e
+(
+    set -euo pipefail
+    run_scoped_cargo_update "${CARGO:-cargo}" "$TARGET_DIR" "$WORK/repo/Cargo.toml"
+    CARGO_TARGET_DIR="$TARGET_DIR" cargo check --examples --tests --quiet
+) >"$WORK/check.log" 2>&1
+check_rc=$?
+set -e
 
 if [ "$DRY_RUN" -eq 1 ]; then
     printf 'COOKBOOK_SYNC_STATUS=DRY_RUN version=%s bumped=%s check_rc=%s\n' "$VERSION" "$BUMPED" "$check_rc"
