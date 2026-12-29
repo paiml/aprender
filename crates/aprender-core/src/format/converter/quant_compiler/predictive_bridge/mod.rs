@@ -1,5 +1,6 @@
 //! Pillar XVIII Predictive Bridge, 4-Tier Screening Gate, Loop Detector, and Zero-Leak Scanner.
 
+mod boilerplate;
 mod goodhart;
 mod loop_detector;
 mod phase;
