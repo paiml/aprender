@@ -6,6 +6,7 @@ mod clip;
 mod convergence_tests; // Tests split into convergence_tests/ directory
 pub mod dp;
 pub mod hpo;
+mod hybrid_util;
 mod optimizer;
 mod scheduler;
 mod sgd;
