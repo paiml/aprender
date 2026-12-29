@@ -1,10 +1,15 @@
 pub mod baseline;
 pub mod bench;
+pub mod bundle;
 pub mod compare;
 pub mod compete;
 pub mod contracts;
 pub mod diff;
 pub mod explain;
+pub mod fit;
+pub mod header_probe;
+mod header_probe_gguf;
 pub mod muda;
+pub mod placement;
 pub mod regression;
 pub mod roofline;

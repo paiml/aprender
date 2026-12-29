@@ -11,5 +11,6 @@ pub mod analysis;
 pub mod cli;
 pub mod doctor;
 pub mod metrics;
+pub mod pitfalls;
 pub mod profilers;
 mod rfc3339;

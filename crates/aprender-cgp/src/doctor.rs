@@ -5,6 +5,8 @@
 //! Must complete in < 2 seconds (FALSIFY-CGP-061).
 //! Must degrade gracefully when tools are missing (FALSIFY-CGP-012).
 
+use crate::pitfalls::ledger::{DisprovenEntry, DisprovenLedger};
+use crate::pitfalls::{PitfallFinding, Severity};
 use anyhow::Result;
 use serde::Serialize;
 use std::process::Command;
@@ -35,6 +37,8 @@ pub struct DoctorReport {
     pub total_required: usize,
     pub operational: bool,
     pub elapsed_ms: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pitfalls: Vec<PitfallFinding>,
 }
 
 impl std::fmt::Display for ToolStatus {
@@ -310,6 +314,7 @@ pub fn build_report() -> DoctorReport {
         }
     }
 
+    let pitfalls = crate::pitfalls::run_all_checks();
     let elapsed = start.elapsed();
     DoctorReport {
         checks,
@@ -317,7 +322,14 @@ pub fn build_report() -> DoctorReport {
         total_required: total,
         operational: ok_count >= total,
         elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+        pitfalls,
     }
+}
+
+/// Check a CLI/runtime flag against a disproven-optimizations YAML ledger.
+pub fn check_disproven_flag(flag: &str, yaml: &str) -> Result<Vec<DisprovenEntry>> {
+    let ledger = DisprovenLedger::from_yaml(yaml)?;
+    Ok(ledger.check_flag(flag).into_iter().cloned().collect())
 }
 
 /// Run all doctor checks and print results.
@@ -347,6 +359,18 @@ pub fn run_doctor(json: bool) -> Result<()> {
             println!("         Fix: sudo sysctl kernel.perf_event_paranoid=2");
             println!("         Or run cgp with sudo for perf stat features.\n");
         }
+    }
+
+    for pitfall in report
+        .pitfalls
+        .iter()
+        .filter(|p| p.severity >= Severity::Warn)
+    {
+        println!(
+            "  \x1b[33m[{}]\x1b[0m {}: {}",
+            pitfall.severity, pitfall.id, pitfall.summary
+        );
+        println!("         Fix: {}", pitfall.remediation);
     }
 
     if report.operational {
@@ -477,5 +501,34 @@ mod tests {
                 c.path
             );
         }
+    }
+
+    #[test]
+    fn test_doctor_report_omits_empty_pitfalls_in_json() {
+        let report = DoctorReport {
+            checks: vec![],
+            ok_count: 0,
+            total_required: 0,
+            operational: true,
+            elapsed_ms: 1.0,
+            pitfalls: vec![],
+        };
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("pitfalls"));
+    }
+
+    #[test]
+    fn test_check_disproven_flag_helper() {
+        let yaml = r#"
+version: "1.0"
+entries:
+  - id: D1
+    name: "Bad flag"
+    flags: ["--bad-opt"]
+"#;
+        let hits = check_disproven_flag("--bad-opt", yaml).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "D1");
+        assert!(check_disproven_flag("--good-opt", yaml).unwrap().is_empty());
     }
 }
