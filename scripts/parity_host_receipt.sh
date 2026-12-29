@@ -401,10 +401,10 @@ run_band_body() { # run_band_body <klass> <apr-gpu-layers> <llama-ngl> <c>
         printf '  config    : curl -s http://127.0.0.1:%s/v1/effective-config  (404 -> absent)\n' "$APORT"
         local k
         for k in $(seq 1 "$REPLICATES"); do
-            printf '  r%-2s A    : %s test llm bench --url http://127.0.0.1:%s --concurrency %s --runtime-name apr-%s (r%s)\n' \
+            printf '  r%-2s A    : %s test llm bench --url http://127.0.0.1:%s --concurrency %s --vary-prompts --runtime-name apr-%s (r%s)\n' \
                 "$k" "$APR" "$APORT" "$c" "$tag" "$k"
             printf '  r%-2s cool : %ss\n' "$k" "$COOLDOWN"
-            printf '  r%-2s B    : %s test llm bench --url http://127.0.0.1:%s --concurrency %s --runtime-name llamacpp-%s (r%s)\n' \
+            printf '  r%-2s B    : %s test llm bench --url http://127.0.0.1:%s --concurrency %s --vary-prompts --runtime-name llamacpp-%s (r%s)\n' \
                 "$k" "$APR" "$LPORT" "$c" "$tag" "$k"
             printf '  r%-2s cool : %ss\n' "$k" "$COOLDOWN"
         done
@@ -498,19 +498,23 @@ run_band_body() { # run_band_body <klass> <apr-gpu-layers> <llama-ngl> <c>
     # INTERLEAVED: A, B, A, B, … inside one invocation (§4.3). The cooldown sits
     # between LANES, not only between replicates, because the drift being
     # cancelled is between the two measurements being divided.
+    #
+    # EVERY REQUEST ITS OWN PROMPT (--vary-prompts). With one repeated prompt
+    # llama.cpp answered from its prompt cache (19 ms for 144 tokens) what apr
+    # computed anew (5.7 s): prefill, TTFT and totals compared unequal work.
     local k
     for k in $(seq 1 "$REPLICATES"); do
         res_begin "$apid"
         "$APR" test llm bench --url "http://127.0.0.1:$APORT" --model "$MODEL_NAME" \
             --profile "$PROFILE" --warmup "$WARMUP" --duration "$DURATION" --runs 1 \
-            --cooldown "$COOLDOWN" --concurrency "$c" --stream --runtime-name "apr-$tag" \
+            --cooldown "$COOLDOWN" --concurrency "$c" --stream --vary-prompts --runtime-name "apr-$tag" \
             --output "$WORK/apr-$tag-r$k.json" >/dev/null 2>&1 || true
         res_end "$apid" "$WORK/res-apr-$tag-r$k.json"
         sleep "$COOLDOWN"
         res_begin "$lpid"
         "$APR" test llm bench --url "http://127.0.0.1:$LPORT" --model "$MODEL_NAME" \
             --profile "$PROFILE" --warmup "$WARMUP" --duration "$DURATION" --runs 1 \
-            --cooldown "$COOLDOWN" --concurrency "$c" --stream --runtime-name "llamacpp-$tag" \
+            --cooldown "$COOLDOWN" --concurrency "$c" --stream --vary-prompts --runtime-name "llamacpp-$tag" \
             --output "$WORK/llama-$tag-r$k.json" >/dev/null 2>&1 || true
         res_end "$lpid" "$WORK/res-llama-$tag-r$k.json"
         sleep "$COOLDOWN"
@@ -679,12 +683,17 @@ resources_by_band() {
                     # window also spans the bench's --warmup, so no per-token
                     # CPU figure is derived here: it would charge warmup CPU
                     # to measured tokens, unequally across the two lanes.
-                    local toks
+                    local toks cached
+                    cached=$(jq -c '[.runs[]? | {prompt: .prompt_tokens_total, cached: .cached_prompt_tokens_total}]
+                        | {prompt_tokens: (map(.prompt) | add),
+                           cached_prompt_tokens: (if length == 0 or any(.[]; .cached == null) then null else map(.cached) | add end)}' \
+                        "$WORK/$pfx-$tag-r$k.json" 2>/dev/null) || cached='{}'
+                    [ -n "$cached" ] || cached='{}'
                     toks=$(jq '[.runs[]?.completion_tokens_total] | if length == 0 then null else add end' \
                         "$WORK/$pfx-$tag-r$k.json" 2>/dev/null) || toks=null
                     [ -n "$toks" ] || toks=null
-                    jq -c --arg t "$tag" --arg l "$lane" --argjson k "$k" --argjson toks "$toks" \
-                        '{band: $t, lane: $l, replicate: $k, window: (. + {completion_tokens: $toks,
+                    jq -c --arg t "$tag" --arg l "$lane" --argjson k "$k" --argjson toks "$toks" --argjson cached "$cached" \
+                        '{band: $t, lane: $l, replicate: $k, window: (. + $cached + {completion_tokens: $toks,
                           completion_tokens_scope: "measured runs only; the window also includes warmup"})}' \
                         "$WORK/res-$pfx-$tag-r$k.json" \
                     || { echo "parity_host_receipt: unreadable resource file res-$pfx-$tag-r$k.json" >&2
