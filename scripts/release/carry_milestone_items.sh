@@ -39,30 +39,38 @@ def rows(name):
                 out.append(json.loads(raw))
     return out
 def semver(t):
-    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", t or "")
-    return tuple(int(x) for x in m.groups()) if m else None
+    t = t or ""
+    m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", t)
+    if m:
+        return tuple(int(x) for x in m.groups())
+    m = re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) — ([^ ]+) ([^ ]+)", t)
+    if m and not {m.group(4).lower(), m.group(5).lower()} & {"misc", "backlog"}:
+        return tuple(int(m.group(i)) for i in (1, 2, 3))
+    return None
 ms = rows("milestones.jsonl")
-cur = [m for m in ms if m.get("title") == title]
+v = semver(title)
+if v is None:
+    print("ENV milestone title %s is not X.Y.Z or vX.Y.Z — <Two Words>" % title); sys.exit(0)
+ver_s = "%d.%d.%d" % v
+cur = [m for m in ms if m.get("title") == title or semver(m.get("title")) == v]
 if len(cur) != 1:
     print("ENV milestone %s matches %d milestone(s)" % (title, len(cur))); sys.exit(0)
 if not any(m.get("title") == backlog for m in ms):
     print("ENV no '%s' milestone to carry into" % backlog); sys.exit(0)
-v = semver(title)
-if v is None:
-    print("ENV milestone title %s is not X.Y.Z" % title); sys.exit(0)
 later = sorted((semver(m["title"]), m["title"]) for m in ms
                if m.get("state") == "open" and semver(m.get("title")) and semver(m["title"]) > v)
 if not later:
     print("ENV no open milestone after %s" % title); sys.exit(0)
-nxt = later[0][1]
+nxt_v, nxt = later[0]
+nxt_ver = "%d.%d.%d" % nxt_v
 listed = set()
 for e in rows("next_epics.jsonl"):
     names = [l.get("name") for l in (e.get("labels") or [])]
     t = e.get("title", "")
-    rest = t[len("EPIC: release train " + nxt):]
-    if "epic" in names and t.startswith("EPIC: release train " + nxt) and (rest == "" or rest[0].isspace()):
+    rest = t[len("EPIC: release train " + nxt_ver):]
+    if "epic" in names and t.startswith("EPIC: release train " + nxt_ver) and (rest == "" or rest[0].isspace()):
         listed |= {int(n) for n in re.findall(r"#(\d+)\b", e.get("body") or "")}
-epic_prefix = "EPIC: release train " + title
+epic_prefix = "EPIC: release train " + ver_s
 for it in sorted(rows("items.jsonl"), key=lambda i: i.get("number", 0)):
     n = it.get("number")
     kind = "pr" if "pull_request" in it else "issue"
@@ -74,17 +82,24 @@ for it in sorted(rows("items.jsonl"), key=lambda i: i.get("number", 0)):
     if kind == "issue" and "must-carry" in labels:
         print("BLOCK %s" % n); continue
     if n in listed:
-        print("MOVE %s %s %s the %s epic lists it" % (kind, n, nxt, nxt))
+        print("MOVE\t%s\t%s\t%s\tthe %s epic lists it" % (kind, n, nxt, nxt_ver))
     else:
-        print("MOVE %s %s %s not must-carry, and not listed by the %s epic" % (kind, n, backlog, nxt))
+        print("MOVE\t%s\t%s\t%s\tnot must-carry, and not listed by the %s epic" % (kind, n, backlog, nxt_ver))
 PY
 }
 
 fetch() { # REPO TITLE DIR -> milestones.jsonl, items.jsonl, next_epics.jsonl
     local repo=$1 title=$2 dir=$3 number
     gh api --paginate --jq '.[]' "repos/${repo}/milestones?state=all&per_page=100" > "$dir/milestones.jsonl" || return 1
-    number=$(python3 -c 'import json,sys
-n=[json.loads(l)["number"] for l in open(sys.argv[1]) if l.strip() and json.loads(l).get("title")==sys.argv[2]]
+    number=$(python3 -c 'import json,re,sys
+def sv(t):
+    t = t or ""
+    m = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", t)
+    if m: return tuple(int(x) for x in m.groups())
+    m = re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) — ([^ ]+) ([^ ]+)", t)
+    return tuple(int(m.group(i)) for i in (1,2,3)) if (m and not {m.group(4).lower(),m.group(5).lower()}&{"misc","backlog"}) else None
+tv = sv(sys.argv[2])
+n=[json.loads(l)["number"] for l in open(sys.argv[1]) if l.strip() and (json.loads(l).get("title")==sys.argv[2] or (tv is not None and sv(json.loads(l).get("title"))==tv))]
 print(n[0] if len(n)==1 else "")' "$dir/milestones.jsonl" "$title") || return 1
     [ -n "$number" ] || { : > "$dir/items.jsonl"; : > "$dir/next_epics.jsonl"; return 0; }
     gh api --paginate --jq '.[]' "repos/${repo}/issues?milestone=${number}&state=open&per_page=100" > "$dir/items.jsonl" || return 1
@@ -103,7 +118,7 @@ carry() { # REPO TITLE DRY
             "$(grep -c '^BLOCK ' <<< "$p")" "$title" "$(sed -n 's/^BLOCK /#/p' <<< "$p" | tr '\n' ' ')"
         return 1
     fi
-    while read -r _ kind n target why; do
+    while IFS=$'\t' read -r _ kind n target why; do
         [ -n "${n:-}" ] || continue
         if [ "$dry" = 1 ]; then printf 'WOULD CARRY %s #%s -> %s (%s)\n' "$kind" "$n" "$target" "$why"; continue; fi
         if gh "$kind" edit "$n" --repo "$repo" --milestone "$target" > /dev/null \
@@ -113,7 +128,7 @@ carry() { # REPO TITLE DRY
         else
             failed="$failed #$n"; rc=2
         fi
-    done < <(grep '^MOVE ' <<< "$p")
+    done < <(grep '^MOVE	' <<< "$p")
     if [ "$rc" -ne 0 ]; then printf 'PARTIAL: %s carried, FAILED:%s -- the strict gate will be RED\n' "$moved" "$failed" >&2; return 2; fi
     printf 'DONE  %s item(s) carried out of %s\n' "$moved" "$title"
     return 0
@@ -192,6 +207,17 @@ STUB
     if [ "$rc" = 0 ] && grep -q '^issue edit 10 --repo o/r --milestone backlog$' "$d/writes" && grep -q '^issue edit 12 --repo o/r --milestone backlog$' "$d/writes"; then
         ok "another train's epic (prefix 0.71.0x) lists nothing for 0.71.0"
     else nok "a prefix-matching epic was read as the next release's (rc=$rc)"; fi
+
+    fixture; { ms "v0.70.0 — Final Cut" 7 open; ms "v0.71.0 — Arm Rescue" 9 open; ms backlog 11 open; } > "$d/milestones.jsonl"; run; rc=$?
+    if [ "$rc" = 0 ] && grep -q '^issue edit 12 --repo o/r --milestone v0\.71\.0 — Arm Rescue$' "$d/writes" \
+       && grep -q '^issue edit 10 --repo o/r --milestone backlog$' "$d/writes"; then
+        ok "v3 named milestones carry listed items to full v3 title"
+    else nok "v3 named milestones failed to carry (rc=$rc)"; cat "$d/writes"; fi
+
+    fixture; { ms "v0.70.0 — Final Cut" 7 open; ms "v0.71.0 — One" 9 open; ms "v0.71.0 — One Two Three" 10 open; ms "v0.71.0 — misc work" 12 open; ms backlog 11 open; } > "$d/milestones.jsonl"; run; rc=$?
+    if [ "$rc" = 2 ] && [ ! -s "$d/writes" ] && grep -q 'no open milestone after 0.70.0' "$d/out"; then
+        ok "invalid v3 next milestone titles fail closed (rc=2)"
+    else nok "invalid v3 next milestone titles did not fail closed (rc=$rc)"; fi
 
     rm -rf -- "${d:?}"
     [ "$bad" -eq 0 ] && { echo "SELF-TEST PASSED"; return 0; }
