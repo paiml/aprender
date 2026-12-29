@@ -13,3 +13,4 @@
 //!   boilerplate-masked zero-leak scanner.
 
 pub mod allocator;
+pub mod gauge;
