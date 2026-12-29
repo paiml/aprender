@@ -208,21 +208,54 @@ KFV=$(kv "$(printf '<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\n- [ ]
 # (the readers keep only two-field lines), or a backslash in the row name (awk -v reads it as an escape, so it
 # would skip the wrong old ticket).
 TB=$(printf '\t')
-KFV=$(kv "$(nm "models-nightly@$A
-- [ ] fx-1 on gx10: boom$TB tail")") \
-    kf kf-row-tab-in-why-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
-KFV=$(kv "$(nm "models-nightly@$A
-- [ ] fx-1$TB on gx10: why")") \
-    kf kf-row-tab-in-name-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
-KFV=$(kv "$(nm "models-nightly@$A
-- [ ] fx-1 on gx10: why$TB")") \
-    kf kf-row-trailing-tab-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
-KFV=$(kv "$(nm "models-nightly@$A
-- [ ] a\\nb on gx10: why")") \
-    kf kf-row-backslash-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
-KFV=$(kv "$(nm "models-nightly@$A
-- [ ] a\\nb on gx10: why")") \
-    kf kf-row-backslash-keeps-old-ticket 0 "$NK" '[{"number":12,"title":"models-nightly red: a"}]' "" '^- a: red in the models nightly, #12$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1 on gx10: boom%s tail' "$A" "$TB")")") kf kf-row-tab-in-why-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1%s on gx10: why' "$A" "$TB")")") kf kf-row-tab-in-name-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1 on gx10: why%s' "$A" "$TB")")") kf kf-row-trailing-tab-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] a\\nb on gx10: why' "$A")")") kf kf-row-backslash-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] a\\nb on gx10: why' "$A")")") kf kf-row-backslash-keeps-old-ticket 0 "$NK" '[{"number":12,"title":"models-nightly red: a"}]' "" '^- a: red in the models nightly, #12$'
+# Multi-row dedup exercises multiline keys in awk -v ks="$keys"; missing/bad rollup_ticket fails closed with no stderr leak.
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1 on gx10: w1\n- [x] fx-2 on mini: w2' "$A")")") \
+    kf kf-rollup-multi-row-dedup 0 "$NK" '[{"number":12,"title":"models-nightly red: fx-1 on gx10"},{"number":13,"title":"models-nightly red: fx-2 on mini"},{"number":14,"title":"models-nightly red: fx-3 on host3"}]' "" '^- fx-3 on host3: red in the models nightly, #14$' '#12|#13|not measured'
+kf kf-rollup-missing-ticket 0 "$(plant rmiss '/^    rollup_ticket: /d')" '[]' "" "$NOT" 'rollup_ticket|^- none$'
+kf kf-rollup-bad-ticket     0 "$(plant rbad 's/^    rollup_ticket: .*$/    rollup_ticket: "#0"/')" '[]' "" "$NOT" 'rollup_ticket|^- none$'
+
+# rp_rollup_ticket: rc 0 stdout, rc 2 + RP_WHY, zero stderr.
+rt() {
+    local out err="$tmp/rt.err.$((++n))" rc got
+    out=$(rp_rollup_ticket "$3" 2> "$err") && rc=0 || rc=$?
+    rp_rollup_ticket "$3" > /dev/null 2>> "$err" || true
+    if [ "$rc" != "$2" ] || [ -s "$err" ] || { [ "$rc" = 0 ] && got="$out" || got="$RP_WHY"; ! grep -qE -- "$4" <<< "$got"; }; then
+        printf 'FAIL %s: rc %s (want %s), out "%s", why "%s", err "%s"\n' "$1" "$rc" "$2" "$out" "$RP_WHY" "$(cat "$err")"; fail=$((fail + 1)); return 0
+    fi
+    printf 'ok   %s (rc %s%s)\n' "$1" "$rc" "${RP_WHY:+: $RP_WHY}"
+}
+rt rollup-real           0 "$ladder" '^#9392$'
+rt rollup-single-quoted  0 "$(plant rsq "s/^    rollup_ticket: .*\$/    rollup_ticket: '#42'/")" '^#42$'
+rt rollup-missing        2 "$(plant rtmiss '/^    rollup_ticket: /d')" 'release_policy has no rollup_ticket'
+rt rollup-zero           2 "$(plant rtzero 's/^    rollup_ticket: .*$/    rollup_ticket: "#0"/')" "rollup_ticket '#0' is not #N"
+rt rollup-name           2 "$(plant rtname 's/^    rollup_ticket: .*$/    rollup_ticket: models-team/')" "rollup_ticket 'models-team' is not #N"
+rt rollup-no-block       2 "$(plant rtnopol '/^  release_policy:/,/^    release_notes:/d')" 'no release_policy block, so no rollup ticket'
+rt rollup-ladder-missing 2 "$tmp/none.yaml" 'cannot read the ladder'
+
+# rp_reds: CRLF, duplicate/out-of-order markers, duplicate none-red, empty name/reason, ERR row name.
+reds() {
+    local out rc got; n=$((n + 1))
+    if out=$(rp_reds "$3" 2>&1); then rc=0; else rc=$?; fi
+    rp_reds "$3" > /dev/null 2>&1 || true
+    if [ "$rc" != "$2" ] || { [ "$rc" = 0 ] && got="$out" || got="$RP_WHY"; ! grep -qE -- "$4" <<< "$got"; }; then
+        printf 'FAIL %s: rc %s (want %s), out "%s", why "%s"\n' "$1" "$rc" "$2" "$out" "$RP_WHY"; fail=$((fail + 1)); return 0
+    fi
+    printf 'ok   %s (rc %s%s)\n' "$1" "$rc" "${RP_WHY:+: $RP_WHY}"
+}
+reds reds-crlf-red          0 "$(printf '<!-- models-nightly-reds:begin -->\r\nmodels-nightly@%s\r\n- [ ] fx-1 on gx10: why\r\n<!-- models-nightly-reds:end -->\r\n' "$A")" '^fx-1 on gx10	why$'
+reds reds-crlf-green        0 "$(printf '<!-- models-nightly-reds:begin -->\r\nmodels-nightly@%s\r\nnone red at %s\r\n<!-- models-nightly-reds:end -->\r\n' "$A" "$A")" '^$'
+reds reds-dup-begin         2 "$(printf '<!-- models-nightly-reds:begin -->\n<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\nnone red at %s\n<!-- models-nightly-reds:end -->\n' "$A" "$A")" 'begin marker is duplicated'
+reds reds-end-before-begin  2 "$(printf '<!-- models-nightly-reds:end -->\n<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\nnone red at %s\n<!-- models-nightly-reds:end -->\n' "$A" "$A")" 'end marker is out of order'
+reds reds-dup-end           2 "$(printf '<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\nnone red at %s\n<!-- models-nightly-reds:end -->\n<!-- models-nightly-reds:end -->\n' "$A" "$A")" 'end marker is out of order'
+reds reds-dup-none-red      2 "$(nm "$(printf 'models-nightly@%s\nnone red at %s\nnone red at %s' "$A" "$A" "$A")")" 'repeats none red'
+reds reds-empty-row-name    2 "$(nm "$(printf 'models-nightly@%s\n- [ ] : why' "$A")")" 'unreadable checklist row'
+reds reds-empty-reason      2 "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1 on gx10: ' "$A")")" 'has no reason'
+reds reds-err-row-then-fail 2 "$(nm "$(printf 'models-nightly@%s\n- [ ] ERR: ok\nbogus line' "$A")")" 'unknown line in the block: bogus line'
 
 # rp_ticket_owner: the one owner every nightly red-row ticket names. No owner, no ticket.
 # own NAME WANT_RC LADDER PATTERN  (rc 0: PATTERN matches stdout; rc 2: PATTERN matches RP_WHY)

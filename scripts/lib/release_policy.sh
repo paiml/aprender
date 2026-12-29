@@ -100,13 +100,14 @@ rp_ticket_owner() {
 # the key is absent, or the value is not #N. Missing or malformed: nothing is written, and known failures say so.
 rp_rollup_ticket() {
     local blk ticket
-    [ -r "$1" ] || { echo "cannot read the ladder $1" >&2; return 2; }
-    rp_block "$1" || { echo "$RP_WHY" >&2; return 2; }
+    RP_WHY=""
+    [ -r "$1" ] || { RP_WHY="cannot read the ladder $1"; return 2; }
+    rp_block "$1" || return 2
     blk="$RP_BLK"
-    [ -n "$blk" ] || { echo "the ladder $1 has no release_policy block, so no rollup ticket" >&2; return 2; }
+    [ -n "$blk" ] || { RP_WHY="the ladder $1 has no release_policy block, so no rollup ticket"; return 2; }
     ticket=$(rp_unq "$(rp_get rollup_ticket)")
-    [ -n "$ticket" ] || { echo "release_policy has no rollup_ticket" >&2; return 2; }
-    [[ "$ticket" =~ ^#[1-9][0-9]*$ ]] || { echo "release_policy.rollup_ticket '$ticket' is not #N" >&2; return 2; }
+    [ -n "$ticket" ] || { RP_WHY="release_policy has no rollup_ticket"; return 2; }
+    [[ "$ticket" =~ ^#[1-9][0-9]*$ ]] || { RP_WHY="release_policy.rollup_ticket '$ticket' is not #N"; return 2; }
     printf '%s\n' "$ticket"
 }
 
@@ -117,27 +118,28 @@ rp_rollup_ticket() {
 rp_reds() {
     local out
     RP_WHY=""
-    out=$(awk -v b="$RP_BEG" -v e="$RP_END" '
-        function fail(m) { print "ERR\t" m; exit 2 }
+    if ! out=$(awk -v b="$RP_BEG" -v e="$RP_END" '
+        function fail(m) { bad = 1; print "ERR\t" m; exit 2 }
         { l = $0; sub(/\r$/, "", l) }
         l == b { if (ph != 0) fail("the begin marker is duplicated or out of order"); ph = 1; next }
         l == e { if (ph != 1) fail("the end marker is out of order, duplicated or has no begin"); ph = 2; next }
         ph != 1 || l ~ /^[ \t]*$/ { next }
         cm == "" { if (l !~ /^models-nightly@[0-9a-f]+$/ || length(l) != 55) fail("the block does not start with models-nightly@<40-hex>: " l); cm = substr(l, 16); next }
-        l == "none red at " cm { nn++; next }
+        l == "none red at " cm { if (nn) fail("the block repeats none red at " cm); nn++; next }
         l ~ /^none red at / { fail("the block says none red at another commit: " l) }
         /^- \[[ x]\] / { s = substr(l, 7); i = index(s, ": ")
             if (l ~ /\t/) fail("a checklist row holds a TAB")
             if (i < 2) fail("unreadable checklist row: " l)
+            if (substr(s, i + 2) ~ /^[ \t]*$/) fail("a checklist row has no reason: " l)
             if (substr(s, 1, i - 1) ~ /\\/) fail("a checklist row name holds a backslash")
             nr++; printf "%s\t%s\n", substr(s, 1, i - 1), substr(s, i + 2); next }
         { fail("unknown line in the block: " l) }
-        END { if (ph != 2) fail("the models nightly block is absent or not closed")
+        END { if (bad) exit 2
+            if (ph != 2) fail("the models nightly block is absent or not closed")
             if (cm == "") fail("the block has no models-nightly@<40-hex> line")
             if (nn && nr) fail("the block holds both none red and checklist rows")
-            if (!nn && !nr) fail("the block names neither none red nor a row") }' <<< "$1" 2>&1)
-    if [ $? != 0 ]; then
-        RP_WHY=$(printf '%s\n' "$out" | awk -F '\t' '$1 == "ERR" { print $2; exit }'); RP_WHY=${RP_WHY:-the models nightly block could not be read}; return 2
+            if (!nn && !nr) fail("the block names neither none red nor a row") }' <<< "$1" 2>&1); then
+        RP_WHY=$(printf '%s\n' "$out" | awk -F '\t' '$1 == "ERR" { m = $2 } END { print m }'); RP_WHY=${RP_WHY:-the models nightly block could not be read}; return 2
     fi
     [ -z "$out" ] || printf '%s\n' "$out"
 }
@@ -218,8 +220,10 @@ rp_known_failures() {
     [ -z "$kr" ] || printf '%s\n' "$kr"
     # The rows of the rollup ticket's checklist, then the open per-row tickets of earlier nightlies. A row both
     # name is listed once, under the checklist's ticket. A part that cannot be read is said, never left out.
-    local rn body reds rows="" keys="" old="" bad=0
-    if rn=$(rp_rollup_ticket "$ladder") && body=$("${RP_GH:-gh}" issue view "${rn#\#}" --repo "$repo" --json body 2> /dev/null | jq -j '.body' 2> /dev/null) \
+    local rn view body reds rows="" keys="" old="" bad=0
+    if rn=$(rp_rollup_ticket "$ladder") \
+        && view=$("${RP_GH:-gh}" issue view "${rn#\#}" --repo "$repo" --json body 2> /dev/null) \
+        && body=$(printf '%s' "$view" | jq -j '.body' 2> /dev/null) \
         && reds=$(rp_reds "$body"); then
         rows=$(printf '%s\n' "$reds" | awk -F '\t' -v n="$rn" 'NF == 2 { print "- " $1 ": red in the models nightly, " n }')
         keys=$(printf '%s\n' "$reds" | awk -F '\t' 'NF == 2 { print $1 }')
@@ -227,10 +231,11 @@ rp_known_failures() {
     # --limit 1000 is gh's ceiling; a search that fills it may have been cut, so it is not measured.
     if nightly=$("${RP_GH:-gh}" issue list --repo "$repo" --state open --limit 1000 --search '"models-nightly red:" in:title' --json number,title 2> /dev/null) \
         && [ "$(printf '%s' "$nightly" | jq 'length' 2> /dev/null)" -lt 1000 ] 2> /dev/null \
-        && old=$(printf '%s' "$nightly" | jq -r '[.[] | select(.title | startswith("models-nightly red: "))] | sort_by(.number)[] | "- \(.title | ltrimstr("models-nightly red: ")): red in the models nightly, #\(.number)"' 2> /dev/null); then
-        [ -z "$old" ] || old=$(printf '%s\n' "$old" | awk -v ks="$keys" '
+        && old=$(printf '%s' "$nightly" | jq -r '[.[] | select(.title | startswith("models-nightly red: "))] | sort_by(.number)[] | "- \(.title | ltrimstr("models-nightly red: ")): red in the models nightly, #\(.number)"' 2> /dev/null) \
+        && { [ -z "$old" ] || old=$(printf '%s\n' "$old" | awk -v ks="$keys" '
             BEGIN { n = split(ks, a, "\n"); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
-            { k = $0; sub(/^- /, "", k); sub(/: red in the models nightly, #[0-9]+$/, "", k); if (!(k in skip)) print }')
+            { k = $0; sub(/^- /, "", k); sub(/: red in the models nightly, #[0-9]+$/, "", k); if (!(k in skip)) print }'); }; then
+        :
     else bad=1; fi
     [ "$bad" = 0 ] || printf -- '- the models nightly'"'"'s red rows could not be read when this release was cut (not measured): see the rollup ticket and the open issues titled "models-nightly red:"\n'
     if [ -n "$rows$old" ]; then printf '%s\n' "$rows" "$old" | awk 'NF'
