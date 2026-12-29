@@ -4,6 +4,7 @@
 //! without requiring the optional `hf-hub-integration` network feature.
 
 pub mod manifest;
+pub mod receipt_gate;
 pub mod validators;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,9 @@ use std::path::PathBuf;
 pub use manifest::{
     is_valid_hex_digest, ArtifactEntry, ArtifactFormat, Blake3Hex, HubRepoKind, LicensePolicy,
     PublishManifest, ReceiptBundle, Sha256Hex, VerifiedMetric, PUBLISH_MANIFEST_SCHEMA,
+};
+pub use receipt_gate::{
+    check_from_manifest, eval_publish_gate, validate_manifest, PublishCheck, PublishVerdict,
 };
 pub use validators::{
     has_no_control_chars, is_safe_rel_path, is_valid_hf_repo_id, is_valid_pipeline_tag,
