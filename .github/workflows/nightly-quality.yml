@@ -1301,6 +1301,9 @@ jobs:
           set -o pipefail
           cargo test -p aprender-core --release \
             --test beat_hf_inference_coldstart_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: The check of the measurements can say why it is red
+        if: ${{ !cancelled() }}
+        run: setsid --wait bash scripts/tests/check_beat_measurements_test.sh
       - name: Every beat must have reported a measurement
         if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_beat_measurements.sh "$BEAT_LOG"

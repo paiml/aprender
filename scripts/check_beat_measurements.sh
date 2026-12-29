@@ -23,8 +23,15 @@ cd "$REPO_ROOT" || exit 2
 
 # Every speed beat the nightly workflow invokes, as `--test <name>` references.
 # Same extraction idiom as scripts/check_beats_gated.sh.
-INVOKED=$(grep -ohE '\-\-test[[:space:]]+beat_[A-Za-z0-9_]+' \
-              .github/workflows/beat-speed-nightly.yml 2>/dev/null \
+WORKFLOW=.github/workflows/nightly-quality.yml
+if [ ! -f "$WORKFLOW" ]; then
+    echo "::error::check_beat_measurements: $WORKFLOW is missing" >&2
+    echo "  The speed beats moved to another file: name it here." >&2
+    exit 2
+fi
+# A grep without a match ends in 1, and under `set -e` that ends this script before
+# it can say why. So no match is no error here; the count below judges it.
+INVOKED=$({ grep -oE '\-\-test[[:space:]]+beat_[A-Za-z0-9_]+' "$WORKFLOW" || true; } \
           | sed -E 's/--test[[:space:]]+//' | sort -u)
 
 n_invoked=$(printf '%s\n' "$INVOKED" | grep -c '[^[:space:]]' || true)
@@ -53,7 +60,7 @@ while IFS= read -r test_name; do
         missing=$((missing + 1))
         continue
     fi
-    marker=$(grep -ohE 'BEAT-[A-Z0-9-]+' "$src" | head -1)
+    marker=$(grep -m1 -oE 'BEAT-[A-Z0-9-]+' "$src" | sed -n 1p || true)
     if [ -z "$marker" ]; then
         echo "✗ ${test_name}: no BEAT-* marker string in ${src} - it cannot report a measurement" >&2
         missing=$((missing + 1))
