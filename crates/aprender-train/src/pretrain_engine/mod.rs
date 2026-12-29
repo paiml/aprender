@@ -10,11 +10,13 @@ use thiserror::Error;
 
 pub mod aprtok;
 mod aprtok_header;
+mod aprtok_writer;
 pub mod config;
 mod config_validate;
 pub mod cursor;
 
 pub use aprtok::{AprtokHeader, AprtokShard, TokenDtype, APRTOK_HEADER_BYTES};
+pub use aprtok_writer::write_aprtok;
 pub use config::{PretrainManifest, SCHEMA_VERSION};
 pub use cursor::{PretrainCursor, ShardSpec, Xoshiro256PlusPlus};
 
