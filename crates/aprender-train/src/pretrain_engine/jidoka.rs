@@ -33,7 +33,7 @@ impl DefaultJidokaGuard {
         let max_mtp_gap = checked_pos_f32(spec.max_mtp_gap, "max_mtp_gap")?;
         let min_expert_load_ratio =
             checked_pos_f32(spec.min_expert_load_ratio, "min_expert_load_ratio")?;
-        if min_expert_load_ratio > 1.0 {
+        if spec.min_expert_load_ratio > 1.0 {
             return Err(PretrainError::InvalidConfig(
                 "min_expert_load_ratio must be in (0.0, 1.0]".into(),
             ));

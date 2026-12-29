@@ -120,7 +120,14 @@ pub(crate) fn dispatch_subcommand(sub: &PretrainSubcommand, json_output: bool) -
         PretrainSubcommand::Validate { config } => {
             let manifest = PretrainManifest::from_yaml_file(config)
                 .map_err(|e| CliError::ValidationFailed(e.to_string()))?;
-            let total_tokens: u64 = manifest.data.stages.iter().map(|s| s.tokens).sum();
+            let total_tokens = manifest
+                .data
+                .stages
+                .iter()
+                .try_fold(0u64, |acc, s| acc.checked_add(s.tokens))
+                .ok_or_else(|| {
+                    CliError::ValidationFailed("cumulative stage tokens overflow u64".into())
+                })?;
             if json_output {
                 let payload = serde_json::json!({
                     "status": "valid",

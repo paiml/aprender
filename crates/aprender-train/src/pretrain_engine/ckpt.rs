@@ -108,7 +108,11 @@ impl CheckpointStore for AtomicCheckpointStore {
         }
         let final_dir = self.step_dir(manifest.step);
         if final_dir.exists() {
-            fs::remove_dir_all(&final_dir)?;
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(PretrainError::InvalidConfig(format!(
+                "checkpoint step {} already committed",
+                manifest.step
+            )));
         }
         fs::rename(&temp_dir, &final_dir)?;
         sync_dir(&self.root_dir)

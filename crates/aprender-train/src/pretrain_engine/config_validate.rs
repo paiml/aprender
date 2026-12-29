@@ -53,7 +53,15 @@ impl PretrainManifest {
             "global_batch_tokens must be a positive multiple of seq_len",
         )?;
         ensure(!self.data.stages.is_empty(), "data.stages must contain at least one stage")?;
-        self.data.stages.iter().try_for_each(validate_stage)
+        let mut total = 0u64;
+        for stage in &self.data.stages {
+            validate_stage(stage)?;
+            total = total.checked_add(stage.tokens).ok_or_else(|| {
+                PretrainError::InvalidConfig("cumulative stage tokens overflow".into())
+            })?;
+        }
+        let _ = total;
+        Ok(())
     }
 
     fn validate_optim(&self) -> Result<()> {
@@ -137,12 +145,14 @@ fn validate_mtp(mtp: &MtpSpec) -> Result<()> {
 }
 
 fn validate_stage(stage: &StageSpec) -> Result<()> {
+    ensure(!stage.name.trim().is_empty(), "stage.name must be non-empty")?;
     ensure(
         stage.tokens > 0 && !stage.mixture.is_empty(),
         format!("stage '{}' must have positive tokens and non-empty mixture", stage.name),
     )?;
     let mut sum = 0.0_f64;
     for (domain, &w) in &stage.mixture {
+        ensure(!domain.trim().is_empty(), "stage mixture domain key must be non-empty")?;
         ensure(
             w.is_finite() && w >= 0.0,
             format!("stage '{}' domain '{domain}' weight {w} must be finite and >= 0", stage.name),

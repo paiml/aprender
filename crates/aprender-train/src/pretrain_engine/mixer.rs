@@ -13,6 +13,7 @@ use super::{Blake3Digest, PretrainError, Result};
 pub struct StageMixerLoader {
     domains: BTreeMap<String, Vec<AprtokShard>>,
     stages: Vec<StageSpec>,
+    stage_ends: Vec<u64>,
     vocab_hash: Blake3Digest,
     seq_len: usize,
     global_batch_tokens: usize,
@@ -37,12 +38,11 @@ impl StageMixerLoader {
             return Err(PretrainError::InvalidConfig("invalid batch geometry or stages".into()));
         }
         let (domains, vocab_hash, max_shards, max_toks) = collect_domains(domain_sets, seq_len)?;
-        if stages.iter().any(|st| st.mixture.keys().any(|d| !domains.contains_key(d))) {
-            return Err(PretrainError::InvalidConfig("unknown stage domain".into()));
-        }
+        let stage_ends = validate_stages(&stages, &domains)?;
         Ok(Self {
             domains,
             stages,
+            stage_ends,
             vocab_hash,
             seq_len,
             global_batch_tokens,
@@ -104,14 +104,16 @@ impl DataLoader for StageMixerLoader {
         };
         for _ in 0..batch_size {
             let shards = &self.domains[self.sample_domain(stage, &mut rng)];
-            let shard = &shards[(linear as usize / self.seq_len) % shards.len()];
-            push_sequence(shard, linear as usize, self.seq_len, &mut b)?;
+            let shard_idx = ((linear / self.seq_len as u64) % shards.len() as u64) as usize;
+            push_sequence(&shards[shard_idx], linear, self.seq_len, &mut b)?;
             linear = linear
                 .checked_add(self.seq_len as u64)
                 .ok_or_else(|| PretrainError::CursorOutOfBounds("linear batch overflow".into()))?;
         }
         let mut next = self.cursor_spec.of_linear(linear, self.cursor.stage_idx, rng.state());
-        if linear >= stage.tokens && next.stage_idx + 1 < self.stages.len() {
+        while next.stage_idx + 1 < self.stage_ends.len()
+            && linear >= self.stage_ends[next.stage_idx]
+        {
             next.stage_idx += 1;
         }
         b.cursor_after = next.clone();
@@ -122,17 +124,17 @@ impl DataLoader for StageMixerLoader {
 
 fn push_sequence(
     shard: &AprtokShard,
-    linear: usize,
+    linear: u64,
     seq_len: usize,
     b: &mut TokenBatch,
 ) -> Result<()> {
     let usable = shard.token_count() - 1;
-    let start = linear % usable;
+    let start = (linear % usable as u64) as usize;
     let (mut prev_raw, mut seq_doc) = (shard.doc_id_at(start), 0u32);
     for offset in 0..seq_len {
         let idx = (start + offset) % usable;
         let cur_raw = shard.doc_id_at(idx);
-        if cur_raw != prev_raw {
+        if (offset > 0 && idx == 0) || cur_raw != prev_raw {
             seq_doc += 1;
             prev_raw = cur_raw;
         }
@@ -140,6 +142,37 @@ fn push_sequence(
         b.target_ids.push(shard.token_at(idx + 1)?);
         b.doc_ids.push(seq_doc);
         b.target_valid.push(shard.doc_id_at(idx + 1) == cur_raw);
+    }
+    Ok(())
+}
+
+fn validate_stages(
+    stages: &[StageSpec],
+    domains: &BTreeMap<String, Vec<AprtokShard>>,
+) -> Result<Vec<u64>> {
+    let mut ends = Vec::with_capacity(stages.len());
+    let mut acc = 0u64;
+    for st in stages {
+        validate_one_stage(st, domains)?;
+        acc = acc.checked_add(st.tokens).ok_or_else(|| {
+            PretrainError::InvalidConfig("cumulative stage tokens overflow".into())
+        })?;
+        ends.push(acc);
+    }
+    Ok(ends)
+}
+
+fn validate_one_stage(st: &StageSpec, domains: &BTreeMap<String, Vec<AprtokShard>>) -> Result<()> {
+    if st.tokens == 0 || st.mixture.is_empty() {
+        return Err(PretrainError::InvalidConfig("stage tokens/mixture invalid".into()));
+    }
+    let bad =
+        st.mixture.iter().any(|(d, &w)| !domains.contains_key(d) || !w.is_finite() || w < 0.0);
+    if bad {
+        return Err(PretrainError::InvalidConfig("unknown domain or invalid weight".into()));
+    }
+    if st.mixture.values().sum::<f64>() <= 0.0 {
+        return Err(PretrainError::InvalidConfig("stage mixture sum must be > 0".into()));
     }
     Ok(())
 }

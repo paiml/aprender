@@ -141,3 +141,48 @@ fn rejects_duplicate_domains_and_marks_cross_doc_targets() {
     assert!(!batch.target_valid[3]);
     assert!(batch.target_valid[0]);
 }
+
+#[test]
+fn cumulative_stage_budget_wrap_around_doc_id_and_empty_mixture_rejected() {
+    let dir = TempDir::new().unwrap();
+    let vh = *blake3::hash(b"vocab-v3").as_bytes();
+    let p = dir.path().join("single_doc.aprtok");
+    write_aprtok(&p, TokenDtype::U16, vh, &(0..10).collect::<Vec<u32>>(), &[0]).unwrap();
+
+    // Empty stage mixture rejected
+    let bad_stage = StageSpec { name: "empty".into(), tokens: 16, mixture: BTreeMap::new() };
+    assert!(StageMixerLoader::new(
+        vec![DomainShardSet { domain: "w".into(), shards: vec![AprtokShard::open(&p).unwrap()] }],
+        vec![bad_stage],
+        8,
+        8,
+        1,
+    )
+    .is_err());
+
+    // 3-stage curriculum: stage 0 = 16, stage 1 = 16, stage 2 = 16
+    let mut mix = BTreeMap::new();
+    mix.insert("w".into(), 1.0);
+    let stages = vec![
+        StageSpec { name: "s0".into(), tokens: 16, mixture: mix.clone() },
+        StageSpec { name: "s1".into(), tokens: 16, mixture: mix.clone() },
+        StageSpec { name: "s2".into(), tokens: 16, mixture: mix },
+    ];
+    let mut loader = StageMixerLoader::new(
+        vec![DomainShardSet { domain: "w".into(), shards: vec![AprtokShard::open(&p).unwrap()] }],
+        stages,
+        8,
+        8,
+        1,
+    )
+    .unwrap();
+    assert_eq!(loader.next_batch().unwrap().cursor_after.stage_idx, 0);
+    let b2 = loader.next_batch().unwrap();
+    assert_eq!(b2.cursor_after.stage_idx, 1);
+    // Batch 2 started at linear=8 on usable=9, so offset 0 is idx=8 and offset 1 wraps to idx=0
+    assert_ne!(b2.doc_ids[0], b2.doc_ids[1]);
+    // Batch 3 is inside stage 1 (linear=24 < 32), must NOT skip straight to stage 2!
+    assert_eq!(loader.next_batch().unwrap().cursor_after.stage_idx, 1);
+    // Batch 4 reaches linear=32 -> advances to stage 2
+    assert_eq!(loader.next_batch().unwrap().cursor_after.stage_idx, 2);
+}
