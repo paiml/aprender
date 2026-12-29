@@ -1,4 +1,4 @@
-# measured 2026-12-29T14:12:55Z
+# measured 2026-12-29T14:27:56Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.83.0@8d5bf9b)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.83.0@8d5bf9b)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.39.0@3ae98eb)
@@ -23,7 +23,14 @@ gx10	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.
 gx10	rmedia-courier	RED	behind (installed v-rmedia-cli-0.9.8@9305f25, target v-rmedia-cli-0.9.20@b5d9370)
 gx10	ollama	GREEN	ok (installed 0.40.26, target v0.40.26)
 gx10	llama.cpp	GREEN	lag (installed b13800, target b13801)
-yoga	*	RED	unreachable (installed -, target -)
+yoga	apr	RED	behind (installed nightly@fe07cac, target v0.83.0@8d5bf9b)
+yoga	pv	RED	behind (installed v0.82.0@5073d36, target v0.83.0@8d5bf9b)
+yoga	forjar	RED	behind (installed v1.35.1@2d1881a, target v1.39.0@3ae98eb)
+yoga	bashrs	RED	behind (installed v8.0.0@3750358, target v8.3.0@7e77458)
+yoga	pmat	RED	behind (installed v3.75.0@f993751, target v3.76.0@1da3c26)
+yoga	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
+yoga	copia	GREEN	no-sha (installed nightly@eb45c3d, target nightly@eb45c3d)
+yoga	apex	RED	behind (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.2@f2e20b6)
 intel	apex	GREEN	ok (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.4@7f503e9)
 intel	ollama	GREEN	ok (installed 0.40.26, target v0.40.26)
 mini	apr	GREEN	ok (installed nightly@8d5bf9b, target nightly@8d5bf9b)
