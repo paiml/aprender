@@ -222,6 +222,10 @@ printf "rollup_ticket: '#42'\n" > "$tmp/rollup-sq.conf"
 printf 'rollup_ticket: models-team\n' > "$tmp/rollup-name.conf"
 printf 'rollup_ticket: "#9392"\nrollup_ticket: "#9393"\n' > "$tmp/rollup-dup.conf"
 printf 'other_key: "#9392"\n' > "$tmp/rollup-unk.conf"
+printf 'rollup_ticket: "#9392"\r\n' > "$tmp/rollup-crlf.conf"
+printf 'rollup_ticket: ""\n' > "$tmp/rollup-empty-val.conf"
+printf 'rollup_ticket: "#9392" # note\n' > "$tmp/rollup-inline.conf"
+printf 'rollup_ticket: ERR\tspoof\nother_key: "#9392"\n' > "$tmp/rollup-err-spoof.conf"
 RP_ROLLUP_CONF="$tmp/rollup-empty.conf" kf kf-rollup-missing-ticket 0 "$ladder" '[]' "" "$NOT" 'rollup_ticket|^- none$'
 RP_ROLLUP_CONF="$tmp/rollup-zero.conf"  kf kf-rollup-bad-ticket     0 "$ladder" '[]' "" "$NOT" 'rollup_ticket|^- none$'
 RP_ROLLUP_CONF="$tmp/rollup-none.conf"  kf kf-rollup-missing-conf   0 "$ladder" '[]' "" "$NOT" 'rollup_ticket|^- none$'
@@ -237,13 +241,19 @@ rt() {
     printf 'ok   %s (rc %s%s)\n' "$1" "$rc" "${RP_WHY:+: $RP_WHY}"
 }
 rt rollup-real           0 "$ladder" '^#9392$'
-RP_ROLLUP_CONF="$tmp/rollup-sq.conf"    rt rollup-single-quoted  0 "$ladder" '^#42$'
-RP_ROLLUP_CONF="$tmp/rollup-empty.conf" rt rollup-missing        2 "$ladder" 'rollup config has no rollup_ticket'
-RP_ROLLUP_CONF="$tmp/rollup-none.conf"  rt rollup-conf-missing   2 "$ladder" 'cannot read rollup config'
-RP_ROLLUP_CONF="$tmp/rollup-dup.conf"   rt rollup-conf-dup       2 "$ladder" 'duplicate rollup_ticket'
-RP_ROLLUP_CONF="$tmp/rollup-unk.conf"   rt rollup-conf-unknown   2 "$ladder" 'unrecognised line in rollup config'
-RP_ROLLUP_CONF="$tmp/rollup-zero.conf"  rt rollup-zero           2 "$ladder" "rollup_ticket '#0' is not #N"
-RP_ROLLUP_CONF="$tmp/rollup-name.conf"  rt rollup-name           2 "$ladder" "rollup_ticket 'models-team' is not #N"
+RP_ROLLUP_CONF="$tmp/rollup-sq.conf"        rt rollup-single-quoted  0 "$ladder" '^#42$'
+RP_ROLLUP_CONF="$tmp/rollup-crlf.conf"      rt rollup-conf-crlf      0 "$ladder" '^#9392$'
+RP_ROLLUP_CONF="$tmp/rollup-empty.conf"     rt rollup-missing        2 "$ladder" 'rollup config has no rollup_ticket'
+RP_ROLLUP_CONF="$tmp/rollup-empty-val.conf" rt rollup-conf-empty-val 2 "$ladder" 'rollup config has no rollup_ticket'
+RP_ROLLUP_CONF="$tmp/rollup-inline.conf"    rt rollup-conf-inline    2 "$ladder" 'rollup_config\.rollup_ticket .* is not #N'
+RP_ROLLUP_CONF="$tmp/rollup-err-spoof.conf" rt rollup-conf-err-spoof 2 "$ladder" 'unrecognised line in rollup config'
+RP_ROLLUP_CONF="$tmp/rollup-none.conf"      rt rollup-conf-missing   2 "$ladder" 'cannot read rollup config'
+RP_ROLLUP_CONF="$tmp/rollup-dup.conf"       rt rollup-conf-dup       2 "$ladder" 'duplicate rollup_ticket'
+RP_ROLLUP_CONF="$tmp/rollup-unk.conf"       rt rollup-conf-unknown   2 "$ladder" 'unrecognised line in rollup config'
+RP_ROLLUP_CONF="$tmp/rollup-zero.conf"      rt rollup-zero           2 "$ladder" "rollup_ticket '#0' is not #N"
+RP_ROLLUP_CONF="$tmp/rollup-name.conf"      rt rollup-name           2 "$ladder" "rollup_ticket 'models-team' is not #N"
+rt rollup-ladder-override 0 "$(plant rlov '/^    ticket_owner:/a\    rollup_ticket: "#77"')" '^#77$'
+rt rollup-ladder-empty    2 "$(plant rlemp '/^    ticket_owner:/a\    rollup_ticket: ""')" 'release_policy has no rollup_ticket'
 rt rollup-no-block       2 "$(plant rtnopol '/^  release_policy:/,/^    release_notes:/d')" 'no release_policy block, so no rollup ticket'
 rt rollup-ladder-missing 2 "$tmp/none.yaml" 'cannot read the ladder'
 

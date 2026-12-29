@@ -102,16 +102,20 @@ rp_ticket_owner() {
 # the ladder, its block, or the rollup config cannot be read, the key is absent/duplicated, or the value
 # is not #N. Missing or malformed: nothing is written, and known failures say so.
 rp_rollup_ticket() {
-    local blk ticket conf="$RP_ROLLUP_CONF" out rc
+    local blk raw ticket conf="${RP_ROLLUP_CONF:-}" out rc=0 src="release_policy"
     RP_WHY=""
     [ -r "$1" ] || { RP_WHY="cannot read the ladder $1"; return 2; }
     rp_block "$1" || return 2
     blk="$RP_BLK"
     [ -n "$blk" ] || { RP_WHY="the ladder $1 has no release_policy block, so no rollup ticket"; return 2; }
-    ticket=$(rp_unq "$(rp_get rollup_ticket)")
-    if [ -z "$ticket" ]; then
+    raw=$(rp_get rollup_ticket)
+    if [ -n "$raw" ]; then
+        ticket=$(rp_unq "$raw")
+        [ -n "$ticket" ] || { RP_WHY="release_policy has no rollup_ticket"; return 2; }
+    else
+        src="rollup_config"
         [ -r "$conf" ] || { RP_WHY="cannot read rollup config $conf"; return 2; }
-        out=$(awk '
+        out=$(awk -- '
             function fail(m) { bad = 1; print "ERR\t" m; exit 2 }
             { l = $0; sub(/\r$/, "", l) }
             l ~ /^[[:space:]]*$/ || l ~ /^[[:space:]]*#/ { next }
@@ -119,22 +123,25 @@ rp_rollup_ticket() {
                 if (seen) fail("duplicate rollup_ticket in rollup config")
                 seen = 1
                 v = l; sub(/^rollup_ticket:[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v)
-                print v
+                val = v
                 next
             }
             { fail("unrecognised line in rollup config: " l) }
-            END { if (!bad && !seen) fail("rollup config has no rollup_ticket") }
-        ' "$conf" 2>&1)
-        rc=$?
+            END {
+                if (bad) exit 2
+                if (!seen) fail("rollup config has no rollup_ticket")
+                print val
+            }
+        ' "$conf" 2>&1) || rc=$?
         if [ "$rc" != 0 ]; then
-            RP_WHY=$(printf '%s\n' "$out" | awk -F '\t' '$1 == "ERR" { print $2; exit }')
+            RP_WHY=$(printf '%s\n' "$out" | awk -F '\t' '$1 == "ERR" { m = $2 } END { print m }')
             [ -n "$RP_WHY" ] || RP_WHY="rollup config $conf could not be read"
             return 2
         fi
         ticket=$(rp_unq "$out")
+        [ -n "$ticket" ] || { RP_WHY="rollup config has no rollup_ticket"; return 2; }
     fi
-    [ -n "$ticket" ] || { RP_WHY="rollup config has no rollup_ticket"; return 2; }
-    [[ "$ticket" =~ ^#[1-9][0-9]*$ ]] || { RP_WHY="release_policy.rollup_ticket '$ticket' is not #N"; return 2; }
+    [[ "$ticket" =~ ^#[1-9][0-9]*$ ]] || { RP_WHY="${src}.rollup_ticket '$ticket' is not #N"; return 2; }
     printf '%s\n' "$ticket"
 }
 
