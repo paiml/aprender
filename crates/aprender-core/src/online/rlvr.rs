@@ -269,46 +269,40 @@ impl RlvrMetrics {
 pub struct MathReward;
 
 impl MathReward {
+    fn parse_leading_number(rest: &str) -> Option<f64> {
+        let num_str: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+            .collect();
+        num_str.parse::<f64>().ok()
+    }
+
     /// Extract the last numeric value from a response string.
     ///
     /// Scans for patterns like "= 42", "answer is 3.14", or boxed answers "\\boxed{7}".
     fn extract_answer(response: &str) -> Option<f64> {
         // Try boxed answer first (common in math formatting)
-        if let Some(start) = response.find("\\boxed{") {
+        if let Some(val) = response.find("\\boxed{").and_then(|start| {
             let rest = &response[start + 7..];
-            if let Some(end) = rest.find('}') {
-                if let Ok(val) = rest[..end].trim().parse::<f64>() {
-                    return Some(val);
-                }
-            }
+            rest.find('}')
+                .and_then(|end| rest[..end].trim().parse::<f64>().ok())
+        }) {
+            return Some(val);
         }
 
         // Try "answer is <number>" pattern
         let lower = response.to_lowercase();
-        if let Some(idx) = lower.rfind("answer is ") {
-            let rest = &response[idx + 10..];
-            let num_str: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-                .collect();
-            if let Ok(val) = num_str.parse::<f64>() {
-                return Some(val);
-            }
+        if let Some(val) = lower
+            .rfind("answer is ")
+            .and_then(|idx| Self::parse_leading_number(&response[idx + 10..]))
+        {
+            return Some(val);
         }
 
         // Try "= <number>" pattern (last occurrence)
-        if let Some(idx) = response.rfind('=') {
-            let rest = response[idx + 1..].trim();
-            let num_str: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-                .collect();
-            if let Ok(val) = num_str.parse::<f64>() {
-                return Some(val);
-            }
-        }
-
-        None
+        response
+            .rfind('=')
+            .and_then(|idx| Self::parse_leading_number(response[idx + 1..].trim()))
     }
 
     /// Extract the expected answer from a prompt.
@@ -507,28 +501,40 @@ impl FormalProofReward {
             || !outcome.is_non_constant
             || outcome.hidden_total < self.min_hidden_cases.max(1)
             || outcome.hidden_passed != outcome.hidden_total
+            || outcome.obligations_proved > outcome.obligations_total
+            || outcome.rattle_tier > 4
         {
             return RewardResult {
                 score: 0.0,
                 correct: false,
                 explanation: Some(format!(
-                    "Rejected: parity_4way={}, is_non_constant={}, hidden={}/{} (min {})",
+                    "Rejected: parity_4way={}, is_non_constant={}, hidden={}/{} (min {}), obligations={}/{}, rattle_tier={}",
                     outcome.parity_4way,
                     outcome.is_non_constant,
                     outcome.hidden_passed,
                     outcome.hidden_total,
                     self.min_hidden_cases.max(1),
+                    outcome.obligations_proved,
+                    outcome.obligations_total,
+                    outcome.rattle_tier,
                 )),
             };
         }
 
         let denom = f64::from(outcome.obligations_total.max(1));
-        let proof_frac = if outcome.sorry_free {
-            f64::from(outcome.obligations_proved.min(outcome.obligations_total)) / denom
+        let proof_frac = if outcome.sorry_free && outcome.obligations_total > 0 {
+            f64::from(outcome.obligations_proved) / denom
         } else {
             0.0
         };
-        let elision_frac = (f64::from(outcome.elided_checks) / denom).min(1.0);
+        let elision_frac = if outcome.sorry_free
+            && outcome.obligations_total > 0
+            && outcome.obligations_proved > 0
+        {
+            (f64::from(outcome.elided_checks.min(outcome.obligations_proved)) / denom).min(1.0)
+        } else {
+            0.0
+        };
         let rattle_bonus = if outcome.rattle_tier >= 3 { 0.05 } else { 0.0 };
 
         let score = (0.50 + 0.35 * proof_frac + 0.10 * elision_frac + rattle_bonus).clamp(0.0, 1.0);
@@ -546,47 +552,37 @@ impl FormalProofReward {
         }
     }
 
-    /// Parse a structured `key=value` outcome summary (fail-closed on missing/invalid fields).
+    /// Parse a structured `key=value` outcome summary (fail-closed on missing, duplicate,
+    /// unknown, or invalid fields).
     #[must_use]
     pub fn parse_outcome(text: &str) -> Option<FormalProofOutcome> {
-        let mut parity_4way = None;
-        let mut is_non_constant = None;
-        let mut hidden_passed = None;
-        let mut hidden_total = None;
-        let mut sorry_free = None;
-        let mut obligations_total = None;
-        let mut obligations_proved = None;
-        let mut elided_checks = None;
-        let mut rattle_tier = None;
-
+        let mut fields = std::collections::HashMap::with_capacity(9);
         for token in text.split(|c: char| c.is_whitespace() || c == ';' || c == ',') {
-            let Some((k, v)) = token.split_once('=') else {
+            if token.is_empty() {
                 continue;
-            };
-            match k.trim() {
-                "parity_4way" => parity_4way = v.trim().parse::<bool>().ok(),
-                "is_non_constant" => is_non_constant = v.trim().parse::<bool>().ok(),
-                "hidden_passed" => hidden_passed = v.trim().parse::<u32>().ok(),
-                "hidden_total" => hidden_total = v.trim().parse::<u32>().ok(),
-                "sorry_free" => sorry_free = v.trim().parse::<bool>().ok(),
-                "obligations_total" => obligations_total = v.trim().parse::<u32>().ok(),
-                "obligations_proved" => obligations_proved = v.trim().parse::<u32>().ok(),
-                "elided_checks" => elided_checks = v.trim().parse::<u32>().ok(),
-                "rattle_tier" => rattle_tier = v.trim().parse::<u8>().ok(),
-                _ => {}
+            }
+            let (k, v) = token.split_once('=')?;
+            if fields.insert(k, v).is_some() {
+                return None;
             }
         }
-
+        if fields.len() != 9 {
+            return None;
+        }
+        let rattle_tier = fields.get("rattle_tier")?.parse::<u8>().ok()?;
+        if rattle_tier > 4 {
+            return None;
+        }
         Some(FormalProofOutcome {
-            parity_4way: parity_4way?,
-            is_non_constant: is_non_constant?,
-            hidden_passed: hidden_passed?,
-            hidden_total: hidden_total?,
-            sorry_free: sorry_free?,
-            obligations_total: obligations_total?,
-            obligations_proved: obligations_proved?,
-            elided_checks: elided_checks?,
-            rattle_tier: rattle_tier?,
+            parity_4way: fields.get("parity_4way")?.parse::<bool>().ok()?,
+            is_non_constant: fields.get("is_non_constant")?.parse::<bool>().ok()?,
+            hidden_passed: fields.get("hidden_passed")?.parse::<u32>().ok()?,
+            hidden_total: fields.get("hidden_total")?.parse::<u32>().ok()?,
+            sorry_free: fields.get("sorry_free")?.parse::<bool>().ok()?,
+            obligations_total: fields.get("obligations_total")?.parse::<u32>().ok()?,
+            obligations_proved: fields.get("obligations_proved")?.parse::<u32>().ok()?,
+            elided_checks: fields.get("elided_checks")?.parse::<u32>().ok()?,
+            rattle_tier,
         })
     }
 }
