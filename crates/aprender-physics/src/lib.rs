@@ -10,7 +10,7 @@ pub mod spatial;
 pub mod state;
 
 pub use dynamics::{
-    cholesky_factor, cholesky_solve, compute_actuator_forces, crba, forward_kinematics, rne,
+    aba, cholesky_factor, cholesky_solve, compute_actuator_forces, crba, forward_kinematics, rne,
     total_energy,
 };
 pub use error::{PhysicsError, PhysicsResult};
