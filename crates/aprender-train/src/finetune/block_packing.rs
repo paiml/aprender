@@ -152,7 +152,7 @@ impl BlockPackedSequence {
         let mut ids = Vec::with_capacity(self.inner.input_ids.len());
         for (seq_idx, w) in self.inner.cu_seqlens.windows(2).enumerate() {
             let sid = u32::try_from(seq_idx).map_err(|_| inv("sequence index overflow"))?;
-            ids.extend(std::iter::repeat(sid).take((w[1] - w[0]) as usize));
+            ids.extend(std::iter::repeat_n(sid, (w[1] - w[0]) as usize));
         }
         Ok(ids)
     }
