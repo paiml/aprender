@@ -351,7 +351,7 @@ aprender-zram-core = { path = "crates/aprender-zram-core", version = "0.83.0" }
 aprender-zram-adaptive = { path = "crates/aprender-zram-adaptive", version = "0.83.0" }
 aprender-zram-cli = { path = "crates/aprender-zram-cli", version = "0.83.0" }
 aprender-present-scene3d = { path = "crates/aprender-present-scene3d", version = "0.83.0" }
-aprender-present-core = { path = "crates/aprender-present-core", version = "0.83.0" }
+aprender-present-core = { path = "crates/aprender-present-core", version = "0.83.0", default-features = false }
 aprender-present-terminal = { path = "crates/aprender-present-terminal", version = "0.83.0" }
 aprender-present-widgets = { path = "crates/aprender-present-widgets", version = "0.83.0" }
 aprender-present-layout = { path = "crates/aprender-present-layout", version = "0.83.0" }
@@ -435,7 +435,7 @@ bollard = "0.17"
 trueno-zram-core = { path = "crates/aprender-zram-core", version = "0.83.0", package = "aprender-zram-core" }
 trueno-zram-adaptive = { path = "crates/aprender-zram-adaptive", version = "0.83.0", package = "aprender-zram-adaptive" }
 trueno = { path = "crates/aprender-compute", version = "0.83.0", package = "aprender-compute" }
-presentar-core = { path = "crates/aprender-present-core", version = "0.83.0", package = "aprender-present-core" }
+presentar-core = { path = "crates/aprender-present-core", version = "0.83.0", package = "aprender-present-core", default-features = false }
 presentar-terminal = { path = "crates/aprender-present-terminal", version = "0.83.0", package = "aprender-present-terminal" }
 presentar-widgets = { path = "crates/aprender-present-widgets", version = "0.83.0", package = "aprender-present-widgets" }
 presentar-layout = { path = "crates/aprender-present-layout", version = "0.83.0", package = "aprender-present-layout" }
