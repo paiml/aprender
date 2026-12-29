@@ -45,6 +45,7 @@
 //! ```
 
 mod bpe;
+mod bpe_pretrain;
 mod char;
 mod config;
 mod error;
@@ -54,6 +55,7 @@ mod traits;
 
 // Re-export all public types for API compatibility
 pub use bpe::BPETokenizer;
+pub use bpe_pretrain::{align_vocab_size, FertilityReport};
 pub use char::CharTokenizer;
 pub use config::{Normalization, SpecialTokens, TokenizerConfig, TokenizerType};
 pub use error::{Result, TokenizerError};

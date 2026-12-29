@@ -113,6 +113,8 @@ safetensors = "0.7"  # SafeTensors format parsing
 half = "2.4"  # bf16/f16 to f32 conversion for weight loading
 rusqlite = { version = "0.41", features = ["bundled"] }  # SQLite experiment store
 sha2 = "0.10"  # SHA256 hashing for artifact CAS
+blake3 = "1.8"  # BLAKE3 digests for .aprtok shards and atomic checkpoints (APR-PRETRAIN-001)
+memmap2 = "0.9"  # Zero-copy memory-mapped .aprtok shard reading (APR-PRETRAIN-001)
 hex = "0.4"  # Hex encoding for hashes
 regex = "1.10"  # ORCID/ROR validation
 ed25519-dalek = { version = "3", features = ["rand_core"] }  # Ed25519 signing for pre-registration

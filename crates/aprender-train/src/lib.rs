@@ -83,6 +83,7 @@ pub mod monitor;
 pub mod numerical;
 pub mod optim;
 pub mod pipeline;
+pub mod pretrain_engine;
 pub mod prune;
 pub mod quality;
 pub mod quant;

@@ -771,6 +771,7 @@ fn dispatch_analysis_commands_rest(cli: &Cli) -> Option<Result<(), CliError>> {
         ExtendedCommands::Train { command } => dispatch_train_command(command, cli),
         #[cfg(feature = "training")]
         ExtendedCommands::Pretrain {
+            action,
             dataset,
             tokenizer,
             run_dir,
@@ -789,10 +790,11 @@ fn dispatch_analysis_commands_rest(cli: &Cli) -> Option<Result<(), CliError>> {
             init,
             force_under_provisioned,
             val_shard,
-        } => commands::pretrain::run(
-            dataset,
-            tokenizer,
-            run_dir,
+        } => commands::pretrain_subcommand::dispatch_pretrain(
+            action.as_ref(),
+            dataset.as_deref(),
+            tokenizer.as_deref(),
+            run_dir.as_deref(),
             *mode,
             *lr,
             *num_steps,

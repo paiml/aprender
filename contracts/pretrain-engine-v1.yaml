@@ -1,0 +1,212 @@
+metadata:
+  version: 1.0.0
+  created: '2026-05-19'
+  author: PAIML Engineering
+  description: Pure-Rust pre-training engine — cursor determinism, causal/doc mask soundness, overfit gate, and atomic checkpoints
+  references:
+  - 'APR-PRETRAIN-001: Pure-Rust Pre-Training Engine Specification (docs/specifications/APR-PRETRAIN-001-pretrain-engine.md)'
+  - 'Hoffmann et al. (2022) Training Compute-Optimal Large Language Models'
+  - 'Yang et al. (2022) Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer'
+equations:
+  cursor_resume_equiv:
+    formula: advance(s, advance(s, c, m), n) = advance(s, c, m + n)
+    domain: s.shardCount > 0, s.tokensPerShard > 0, m >= 0, n >= 0
+    codomain: ValidCursor(s, c_next)
+    invariants:
+    - toLinear(s, ofLinear(s, pos)) = pos
+    - ofLinear(s, toLinear(s, c)) = c for ValidCursor(s, c)
+    - Resumed token batch is bitwise identical to continuous run
+    preconditions:
+    - shard_count > 0
+    - tokens_per_shard > 0
+    lean_theorem: AprenderLean.Core.Pretrain.PV001.resume_equiv_continuous
+  causal_mask_zero:
+    formula: maskedWeight(docId, w, q, k) = 0 for all q < k
+    domain: q, k in 0..seq_len, q < k
+    codomain: attention weight = 0
+    invariants:
+    - Future tokens exert zero attention weight and zero gradient on logit at q
+    - Self-attention at k = q is permitted
+    preconditions:
+    - seq_len > 0
+    - q < k
+    lean_theorem: AprenderLean.Core.Pretrain.PV002.future_weight_zero
+  cross_doc_mask_zero:
+    formula: maskedWeight(docId, w, q, k) = 0 for all docId(k) != docId(q)
+    domain: q, k in 0..seq_len, docId(k) != docId(q)
+    codomain: attention weight = 0
+    invariants:
+    - Cross-document tokens exert zero attention weight and zero gradient
+    preconditions:
+    - seq_len > 0
+    - doc_id[k] != doc_id[q]
+    lean_theorem: AprenderLean.Core.Pretrain.PV002.cross_doc_weight_zero
+  mup_width_invariance:
+    formula: '|rms(d2) - rms(d1)| / rms(d1) <= 0.15 across width doublings'
+    domain: d1, d2 in {256, 512, 1024}
+    codomain: relative_drift <= 0.15
+    invariants:
+    - Activation update norms remain O(1) across width scaling
+    preconditions:
+    - base_width > 0
+    - width >= base_width
+    lean_theorem: AprenderLean.Core.Pretrain.PV003.width_invariance
+  muon_orthogonality_bound:
+    formula: '|sigma_i(NS_k(G)) - 1.0| <= 0.15 for all singular values sigma_i'
+    domain: G in R^{m x n}, k >= 5 Newton-Schulz iterations
+    codomain: spectral_error <= 0.15
+    invariants:
+    - Newton-Schulz polynomial stays finite and bounded in spectral norm
+    preconditions:
+    - newton_schulz_steps >= 1
+    lean_theorem: AprenderLean.Core.Pretrain.PV004.orthogonality_bound
+  overfit_gate_bounds:
+    formula: evalOverfitGate(maxSteps, thr, r) = pass <=> !r.hadNan /\ r.stepCount <= maxSteps /\ r.finalLossMilliNats < thr
+    domain: maxSteps = 200, thr = 50 milli-nats (0.05 nats)
+    codomain: GateVerdict in {pass, haltJidoka}
+    invariants:
+    - Pass implies finite loss strictly below 0.05 within 200 steps
+    preconditions:
+    - max_steps > 0
+    - threshold_milli_nats > 0
+    lean_theorem: AprenderLean.Core.Pretrain.PV005.pass_implies_bounds
+  overfit_nan_halts:
+    formula: r.hadNan = true => evalOverfitGate(maxSteps, thr, r) = haltJidoka
+    domain: r.hadNan = true
+    codomain: GateVerdict = haltJidoka
+    invariants:
+    - Any NaN unconditionally halts the overfit gate
+    preconditions:
+    - r.had_nan == true
+    lean_theorem: AprenderLean.Core.Pretrain.PV005.nan_always_halts
+  mtp_router_stability:
+    formula: mean_50(L_mtp - L_main) <= max_mtp_gap /\ min_e(load_e) >= min_expert_load_ratio
+    domain: window = 50 steps, max_mtp_gap = 1.0, min_expert_load_ratio = 0.15
+    codomain: JidokaVerdict in {Continue, RollbackToLastVerified, AbortRun}
+    invariants:
+    - Sustained MTP divergence or expert collapse triggers Jidoka rollback
+    preconditions:
+    - max_mtp_gap > 0.0
+    - min_expert_load_ratio > 0.0
+    lean_theorem: AprenderLean.Core.Pretrain.PV006.router_balance
+  atomic_checkpoint_invariant:
+    formula: StoreInvariant(st) => StoreInvariant(atomicRename(st))
+    domain: st in StoreState
+    codomain: committed snapshot has valid BLAKE3 digest
+    invariants:
+    - Interrupted or corrupted temp writes never overwrite last verified snapshot
+    - Recovery discards orphaned temp files and preserves committed digest
+    preconditions:
+    - temp_synced == true
+    - digest_valid == true
+    lean_theorem: AprenderLean.Core.Pretrain.PV007.atomicRename_preserves
+proof_obligations:
+- id: PV-PRETRAIN-001
+  type: equivalence
+  property: Data cursor resume determinism
+  formal: advance(s, advance(s, c, m), n) = advance(s, c, m + n)
+  tolerance: 0.0
+  applies_to: all
+- id: PV-PRETRAIN-002
+  type: invariant
+  property: Causal and cross-document attention mask soundness
+  formal: (q < k \/ docId(k) != docId(q)) => maskedWeight(docId, w, q, k) = 0
+  applies_to: all
+- id: PV-PRETRAIN-003
+  type: bound
+  property: muP width invariance across 4x width scale
+  formal: '|rms(1024) - rms(256)| / rms(256) <= 0.15'
+  applies_to: all
+- id: PV-PRETRAIN-004
+  type: bound
+  property: Muon Newton-Schulz orthogonality bound
+  formal: max_i |sigma_i(update) - 1| <= 0.15 /\ is_finite(update)
+  applies_to: all
+- id: PV-PRETRAIN-005
+  type: bound
+  property: Two-tier overfit falsification gate
+  formal: evalOverfitGate(200, 50, r) = pass => !r.hadNan /\ r.stepCount <= 200 /\ r.finalLossMilliNats < 50
+  applies_to: all
+- id: PV-PRETRAIN-006
+  type: invariant
+  property: MTP gap and MoE router load balance Jidoka guard
+  formal: rolling_mtp_gap > max_mtp_gap \/ min_expert_load < min_expert_load_ratio => verdict != Continue
+  applies_to: all
+- id: PV-PRETRAIN-007
+  type: invariant
+  property: Atomic checkpoint integrity across crash or corrupt temp write
+  formal: StoreInvariant(st) => StoreInvariant(atomicRename(st)) /\ StoreInvariant(crashRecover(st))
+  applies_to: all
+falsification_tests:
+- id: FALSIFY-PRETRAIN-001
+  rule: Cursor resume equivalence
+  prediction: Stopping at step M, seeking cursor, and running N steps yields bitwise-identical TokenBatch to continuous M + N run
+  test: proptest over arbitrary shard specs, seeds, and split points (M, N)
+  if_fails: Cursor bijection or RNG state serialization drift on resume
+- id: FALSIFY-PRETRAIN-002
+  rule: Causal and cross-document mask zero leakage
+  prediction: Finite-difference perturbation of future token x_{t+1} or cross-doc token produces exactly zero change in loss at t
+  test: finite-difference gradient check on causal + document-boundary masked attention
+  if_fails: Attention mask allows future or cross-document information leakage
+- id: FALSIFY-PRETRAIN-003
+  rule: muP width coordinate check
+  prediction: Activation RMS drift stays within 15 percent across widths 256, 512, 1024
+  test: 3-width 10-step coordinate check in apr pretrain validate
+  if_fails: Width-dependent LR or initialization variance scaling is misconfigured
+- id: FALSIFY-PRETRAIN-004
+  rule: Muon Newton-Schulz convergence
+  prediction: Orthogonalized update singular values stay within 0.15 of 1.0 with zero NaN/Inf
+  test: SVD spectral norm check on Newton-Schulz orthogonalized gradients
+  if_fails: Polynomial coefficients diverge or produce non-finite updates
+- id: FALSIFY-PRETRAIN-005
+  rule: Two-tier overfit falsification
+  prediction: CPU micro-transformer drives cross-entropy loss below 0.05 in at most 200 steps (< 5s CI); 124M CUDA gate matches on GPU runner; NaN always halts
+  test: deterministic CPU micro-transformer overfit test + eval_overfit_gate NaN check + CUDA 124M ignored gate
+  if_fails: Gradient flow, causal mask, AdamW update, or Jidoka NaN predicate is broken
+- id: FALSIFY-PRETRAIN-006
+  rule: MTP gap and expert load Jidoka triggers
+  prediction: Rolling 50-step MTP gap > 1.0 or expert load < 0.15 triggers RollbackToLastVerified
+  test: unit test driving DefaultJidokaGuard with synthetic MTP divergence and router collapse
+  if_fails: Jidoka guard fails to detect silent training degradation
+- id: FALSIFY-PRETRAIN-007
+  rule: Atomic checkpoint preservation on torn write
+  prediction: Orphaned temp files, failed writes, or BLAKE3 mismatches never corrupt latest_verified
+  test: simulate torn temp files and digest mismatch in AtomicCheckpointStore
+  if_fails: Non-atomic write or missing BLAKE3 verification corrupts last valid snapshot
+kani_harnesses:
+- id: KANI-PRETRAIN-001
+  obligation: PV-PRETRAIN-001
+  property: Cursor to_linear / of_linear round-trip and advance associativity
+  bound: 16
+  strategy: bounded_int
+  solver: cadical
+  harness: verify_cursor_bijection
+- id: KANI-PRETRAIN-002
+  obligation: PV-PRETRAIN-002
+  property: Causal and cross-doc mask returns false for q < k or doc_id mismatch
+  bound: 16
+  strategy: exhaustive
+  harness: verify_causal_doc_mask
+- id: KANI-PRETRAIN-005
+  obligation: PV-PRETRAIN-005
+  property: eval_overfit_gate halts on NaN and requires loss < threshold
+  bound: 8
+  strategy: exhaustive
+  harness: verify_overfit_gate
+- id: KANI-PRETRAIN-007
+  obligation: PV-PRETRAIN-007
+  property: Atomic checkpoint state machine preserves StoreInvariant
+  bound: 8
+  strategy: exhaustive
+  harness: verify_atomic_checkpoint_invariant
+qa_gate:
+  id: F-PRETRAIN-001
+  name: Pure-Rust Pre-Training Engine Contract
+  description: Phase 1 deterministic data, causal mask, overfit gate, and atomic checkpoint quality gate
+  checks:
+  - cursor_resume_determinism
+  - causal_and_doc_mask_soundness
+  - two_tier_overfit_gate
+  - atomic_checkpoint_integrity
+  pass_criteria: All Phase 1 falsification tests (PV-PRETRAIN-001/002/005/007) pass with zero warnings
+  falsification: Corrupt a shard byte, flip a causal mask bit, inject NaN into loss, or leave a torn temp checkpoint
