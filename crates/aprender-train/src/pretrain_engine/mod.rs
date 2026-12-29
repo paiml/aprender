@@ -14,11 +14,13 @@ mod aprtok_writer;
 pub mod config;
 mod config_validate;
 pub mod cursor;
+mod mixer_types;
 
 pub use aprtok::{AprtokHeader, AprtokShard, TokenDtype, APRTOK_HEADER_BYTES};
 pub use aprtok_writer::write_aprtok;
 pub use config::{PretrainManifest, SCHEMA_VERSION};
 pub use cursor::{PretrainCursor, ShardSpec, Xoshiro256PlusPlus};
+pub use mixer_types::{can_attend, DataLoader, DomainShardSet, TokenBatch};
 
 /// 32-byte BLAKE3 digest used for shard, vocabulary, and checkpoint integrity.
 pub type Blake3Digest = [u8; 32];
