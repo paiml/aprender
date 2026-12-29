@@ -1,4 +1,57 @@
 
+/// Sovereign Hugging Face publishing subcommands (`APR-PUBLISH-001`)
+#[derive(Subcommand, Debug)]
+pub enum PublishSovereignCommands {
+    /// Offline pre-flight verification of provenance manifest and README parity (`PV-PUB-001`..`005`)
+    Check {
+        /// Release bundle directory containing `provenance.receipt.json`
+        #[arg(long, value_name = "DIR")]
+        dir: DirPath,
+        /// Optional contract filter (e.g., `PV-PUB-001`)
+        #[arg(long, value_name = "CONTRACT")]
+        contract: Option<FreeText>,
+    },
+    /// Deterministically render Hugging Face `README.md` from verified receipts (`PV-PUB-002`)
+    Card {
+        /// Release bundle directory containing `provenance.receipt.json`
+        #[arg(long, value_name = "DIR")]
+        dir: DirPath,
+        /// Output path for generated `README.md`
+        #[arg(long, value_name = "README")]
+        out: OutputPath,
+    },
+    /// Push tri-format bundle to Hugging Face Hub (defaults to offline dry-run)
+    Push {
+        /// Release bundle directory containing `provenance.receipt.json`
+        #[arg(long, value_name = "DIR")]
+        dir: DirPath,
+        /// Target Hugging Face repository ID (`org/repo`)
+        #[arg(long, value_name = "REPO")]
+        repo: FreeText,
+        /// Immutable release tag (e.g., `v0.85.0`)
+        #[arg(long, value_name = "TAG")]
+        tag: FreeText,
+        /// Explicitly allow network egress (requires `HF_TOKEN`)
+        #[arg(long)]
+        allow_network: bool,
+    },
+    /// Validate and publish Parquet dataset repository (zero `.py` loaders, `PV-PUB-005`)
+    Dataset {
+        /// Dataset directory containing Parquet shards and `provenance.receipt.json`
+        #[arg(long, value_name = "DIR")]
+        dir: DirPath,
+        /// Target Hugging Face dataset repository ID (`org/repo`)
+        #[arg(long, value_name = "REPO")]
+        repo: FreeText,
+        /// Immutable release tag (e.g., `v0.85.0`)
+        #[arg(long, value_name = "TAG")]
+        tag: FreeText,
+        /// Explicitly allow network egress (requires `HF_TOKEN`)
+        #[arg(long)]
+        allow_network: bool,
+    },
+}
+
 #[derive(Subcommand, Debug)]
 pub enum ToolCommands {
     /// Qwen2.5-Coder showcase demo
@@ -42,14 +95,18 @@ pub enum ToolCommands {
         #[command(subcommand)]
         action: RosettaCommands,
     },
-    /// Publish model to HuggingFace Hub (APR-PUB-001)
+    /// Publish model to HuggingFace Hub (APR-PUB-001 / APR-PUBLISH-001)
+    #[command(subcommand_negates_reqs = true)]
     Publish {
+        /// Sovereign publishing subcommand (`check`, `card`, `push`, `dataset`)
+        #[command(subcommand)]
+        action: Option<PublishSovereignCommands>,
         /// Directory containing model files to publish
-        #[arg(value_name = "DIRECTORY")]
-        directory: DirPath,
+        #[arg(value_name = "DIRECTORY", required = true)]
+        directory: Option<DirPath>,
         /// HuggingFace repository ID (e.g., paiml/whisper-apr-tiny)
-        #[arg(value_name = "REPO_ID")]
-        repo_id: FreeText,
+        #[arg(value_name = "REPO_ID", required = true)]
+        repo_id: Option<FreeText>,
         /// Model display name
         #[arg(long)]
         model_name: Option<FreeText>,

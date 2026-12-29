@@ -122,6 +122,9 @@ pub mod graph;
 /// Hugging Face Hub integration (GH-100)
 #[cfg(feature = "hf-hub-integration")]
 pub mod hf_hub;
+/// Sovereign Hugging Face publishing & provenance contracts (APR-PUBLISH-001)
+#[path = "hf_hub/sovereign/mod.rs"]
+pub mod publish_sovereign;
 pub mod index;
 /// Model inspection tooling (spec §7.2)
 pub mod inspect;
