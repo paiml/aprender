@@ -7,6 +7,7 @@ mod adapter;
 mod config;
 mod dora;
 mod layer;
+mod loftq_quant;
 mod lora_plus;
 mod lora_plus_config;
 mod multi_adapter;
@@ -41,6 +42,7 @@ pub use adapter::{
 pub use config::LoRAConfig;
 pub use dora::DoRALayer;
 pub use layer::{LoRALayer, LoRAScaling};
+pub use loftq_quant::QuantizedBlockMatrix;
 pub use lora_plus::{LoRaPlusAdamWState, LoRaPlusScheduler};
 pub use lora_plus_config::{
     classify_lora_param, LoRaPlusConfig, LoRaPlusParamGroup, DEFAULT_BASE_LR, DEFAULT_LR_RATIO,
