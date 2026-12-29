@@ -9,7 +9,7 @@ pub mod model;
 pub mod spatial;
 pub mod state;
 
-pub use dynamics::forward_kinematics;
+pub use dynamics::{cholesky_factor, cholesky_solve, crba, forward_kinematics};
 pub use error::{PhysicsError, PhysicsResult};
 pub use model::{
     ActuatorDef, ActuatorKind, BodyDef, GeomDef, GeomShape, Integrator, JointDef, JointKind,
