@@ -14,11 +14,14 @@ cpu_quota() { # cpu_quota [cgroup mount] [/proc/<pid>/cgroup]
   local root=${1:-/sys/fs/cgroup} self=${2:-/proc/self/cgroup} dir quota period min=""
   [ -r "$self" ] || return 0
   dir=$(sed -n 's/^0:://p' "$self")
-  while [ -n "$dir" ] && [ "$dir" != / ]; do
+  [ -n "$dir" ] || return 0
+  dir=${dir%/}
+  while :; do # the top one too: in a container it is the container's own and carries its limit
     if read -r quota period 2> /dev/null < "$root$dir/cpu.max" && [ "$quota" != max ]; then
       quota=$((quota * 10 / period))
       if [ -z "$min" ] || [ "$quota" -lt "$min" ]; then min=$quota; fi
     fi
+    [ -n "$dir" ] || break
     dir=${dir%/*}
   done
   [ -z "$min" ] || printf '%s.%s\n' "$((min / 10))" "$((min % 10))"
@@ -42,12 +45,17 @@ cpu_quota_self_test() {
   t "the smallest of two counts"    4.2   "1600000 100000" "420000 100000" "max 100000"
   t "the outer one is the smaller"  2.0   "200000 100000"  "420000 100000" -
   t "another period"                1.5   -                -               "75000 50000"
+  printf '0::/\n' > "$d/self"; printf '600000 100000\n' > "$d/cg/cpu.max"
+  t "a container with its own limit" 6.0  -                -               -
+  printf '0::/user/build/job\n' > "$d/self"
+  t "the top limits, a slice does not" 6.0 "max 100000"    -               -
+  rm -f "$d/cg/cpu.max"
   printf '1:cpu:/user\n' > "$d/self"
   t "no cgroup v2 line"             ""    "600000 100000"  -               -
   rm -f "$d/self"
   t "no /proc (macOS)"              ""    "600000 100000"  -               -
   rm -rf "${d:?}"
-  [ "$bad" -eq 0 ] && echo "PASS  cpu_quota self-test: 7 rows"
+  [ "$bad" -eq 0 ] && echo "PASS  cpu_quota self-test: 9 rows"
   return "$bad"
 }
 
