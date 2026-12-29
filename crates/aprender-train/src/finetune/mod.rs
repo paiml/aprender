@@ -16,6 +16,7 @@
 //! - Popper (1959) "The Logic of Scientific Discovery"
 
 mod backward_graph;
+pub mod block_packing;
 pub mod classification;
 pub mod classify_eval_report;
 pub mod classify_pipeline;
@@ -47,12 +48,15 @@ pub mod wgpu_pipeline;
 pub mod worker_client;
 
 #[cfg(test)]
+mod block_packing_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_classification_contract_falsify;
 #[cfg(test)]
 mod tests_ssc_contract_falsify;
 
+pub use block_packing::{BlockPackedSequence, BlockPackingError, PackableSequence};
 pub use classification::{
     bce_with_logits_loss, compute_class_weights, corpus_stats, cross_entropy_loss,
     load_multi_label_corpus, load_safety_corpus, ClassWeightStrategy, ClassificationHead,
