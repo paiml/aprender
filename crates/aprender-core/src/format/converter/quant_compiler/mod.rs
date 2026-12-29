@@ -14,3 +14,4 @@
 
 pub mod allocator;
 pub mod gauge;
+pub mod schur_cdq;
