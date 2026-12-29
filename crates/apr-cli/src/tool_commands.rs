@@ -1,3 +1,16 @@
+/// Sovereign Hugging Face publishing subcommands (`APR-PUBLISH-001`)
+#[derive(Subcommand, Debug)]
+pub enum PublishSovereignCommands {
+    /// Offline pre-flight verification of provenance manifest and README parity (`PV-PUB-001`..`005`)
+    Check {
+        /// Release bundle directory containing `provenance.receipt.json`
+        #[arg(long, value_name = "DIR")]
+        dir: DirPath,
+        /// Optional contract filter (e.g., `PV-PUB-001`)
+        #[arg(long, value_name = "CONTRACT")]
+        contract: Option<FreeText>,
+    },
+}
 
 #[derive(Subcommand, Debug)]
 pub enum ToolCommands {
@@ -42,14 +55,18 @@ pub enum ToolCommands {
         #[command(subcommand)]
         action: RosettaCommands,
     },
-    /// Publish model to HuggingFace Hub (APR-PUB-001)
+    /// Publish model to HuggingFace Hub (APR-PUB-001 / APR-PUBLISH-001)
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Publish {
+        /// Sovereign publishing subcommand (`check`, `card`, `push`, `dataset`)
+        #[command(subcommand)]
+        action: Option<PublishSovereignCommands>,
         /// Directory containing model files to publish
-        #[arg(value_name = "DIRECTORY")]
-        directory: DirPath,
+        #[arg(value_name = "DIRECTORY", required = true)]
+        directory: Option<DirPath>,
         /// HuggingFace repository ID (e.g., paiml/whisper-apr-tiny)
-        #[arg(value_name = "REPO_ID")]
-        repo_id: FreeText,
+        #[arg(value_name = "REPO_ID", required = true)]
+        repo_id: Option<FreeText>,
         /// Model display name
         #[arg(long)]
         model_name: Option<FreeText>,
