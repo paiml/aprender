@@ -8,6 +8,7 @@ mod config;
 mod dora;
 mod layer;
 mod loftq_quant;
+mod loftq_svd;
 mod lora_plus;
 mod lora_plus_config;
 mod multi_adapter;
