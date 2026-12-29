@@ -7,6 +7,7 @@ mod adapter;
 mod config;
 mod dora;
 mod layer;
+mod lora_plus_config;
 mod multi_adapter;
 mod neftune;
 mod paged_optim;
@@ -39,6 +40,9 @@ pub use adapter::{
 pub use config::LoRAConfig;
 pub use dora::DoRALayer;
 pub use layer::{LoRALayer, LoRAScaling};
+pub use lora_plus_config::{
+    classify_lora_param, LoRaPlusConfig, LoRaPlusParamGroup, DEFAULT_BASE_LR, DEFAULT_LR_RATIO,
+};
 pub use multi_adapter::{MultiAdapterManager, NamedAdapter};
 pub use neftune::{Neftune, NeftuneConfig, DEFAULT_NEFTUNE_ALPHA};
 pub use paged_optim::{PagedOptimStates, PagedState, PagingStats, PagingStrategy, VramBudget};
