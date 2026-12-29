@@ -731,7 +731,9 @@ EOF
     st_rc=0; set +e; ( set -euo pipefail; GIT_CLONE_BASE="file://${td}/gitbase" CARGO="$td/fail_cargo.sh" sync_one_repo "" "$td/w1" "0.84.0" "" 1 0 3 "paiml/demo" "cargo_bump" "semver" "Cargo.toml" "$td/mark_check.sh" >/dev/null 2>&1 ); st_rc=$?; set -e
     [ "$st_rc" -ne 0 ] && [ ! -f "$td/check_ran" ] || die "selftest: cargo update failure masked or check_cmd ran"
     touch "$td/seed/untracked.tmp" && printf '\n' >> "$td/seed/Cargo.toml" && stage_synced_files "$td/seed" "Cargo.toml"
-    if git -C "$td/seed" diff --cached --name-only | grep -Fxq 'untracked.tmp'; then die "selftest: stage_synced_files staged untracked file"; fi
+    local staged_names
+    staged_names="$(git -C "$td/seed" diff --cached --name-only)"
+    if grep -Fxq 'untracked.tmp' <<< "$staged_names"; then die "selftest: stage_synced_files staged untracked file"; fi
 
     # 10. --discover-drift: nested Cargo.toml caught, comments ignored, 403 API error fails loudly, clean org passes
     printf 'repo\tstrategy\tpin_kind\tfiles\tcheck_cmd\tscope\npaiml/apr-cookbook\tcargo_bump\tsemver\tCargo.toml\ttrue\tlockstep\n' > "$td/m_drift.tsv"
