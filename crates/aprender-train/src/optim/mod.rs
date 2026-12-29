@@ -7,6 +7,7 @@ mod convergence_tests; // Tests split into convergence_tests/ directory
 pub mod dp;
 pub mod hpo;
 mod hybrid_util;
+mod newton_schulz;
 mod optimizer;
 mod scheduler;
 mod sgd;
@@ -24,6 +25,10 @@ pub use hpo::{
     AcquisitionFunction, GridSearch, HPOError, HyperbandScheduler, HyperparameterSpace,
     ParameterDomain, ParameterValue, SearchStrategy, SurrogateModel, TPEOptimizer, Trial,
     TrialStatus,
+};
+pub use newton_schulz::{
+    newton_schulz, newton_schulz_5, rms_scale, MuonError, MUON_NS_COEFF_A, MUON_NS_COEFF_B,
+    MUON_NS_COEFF_C, MUON_NS_DEFAULT_EPS, MUON_NS_DEFAULT_STEPS, MUON_RMS_SCALE_COEFF,
 };
 pub use optimizer::Optimizer;
 pub use scheduler::{
