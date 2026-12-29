@@ -8,6 +8,10 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod config;
+
+pub use config::{PretrainManifest, SCHEMA_VERSION};
+
 /// 32-byte BLAKE3 digest used for shard, vocabulary, and checkpoint integrity.
 pub type Blake3Digest = [u8; 32];
 
