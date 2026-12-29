@@ -36,7 +36,11 @@ pub(crate) const STREAMING_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// # Errors
 /// Returns a `FormatError` if mmap, APR v2 parse, per-tensor dequantize, or
 /// finalize fails.
-pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Result<usize> {
+pub(crate) fn streaming_quantize_apr_to_q4k(
+    input: &Path,
+    output: &Path,
+    config: Option<&GgufModelConfig>,
+) -> Result<usize> {
     use crate::bundle::MappedFile;
 
     let mapped = MappedFile::open(input).map_err(|e| AprenderError::FormatError {
@@ -67,7 +71,7 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
         .map(|e| e.element_count() as u64)
         .sum();
 
-    let mut metadata = build_streaming_q4k_metadata(reader.metadata(), param_count);
+    let mut metadata = build_streaming_q4k_metadata(reader.metadata(), param_count, config);
     let embed_name = names.iter().find(|n| is_embed_table_name(n)).cloned();
     let tied_lm_head_name = names
         .iter()
@@ -168,8 +172,13 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
 fn build_streaming_q4k_metadata(
     source: &crate::format::v2::AprV2Metadata,
     param_count: u64,
+    config: Option<&GgufModelConfig>,
 ) -> crate::format::v2::AprV2Metadata {
     let mut meta = source.clone();
+    meta.canonicalize_hf_aliases();
+    if let Some(cfg) = config {
+        overlay_config_onto_metadata(&mut meta, cfg);
+    }
     meta.quantization = Some(QuantizationMetadata {
         quant_type: "q4_k".to_string(),
         bits: 4,
@@ -525,8 +534,8 @@ pub(crate) fn qualifies_for_streaming_q4k(path: &Path) -> bool {
 fn effective_streaming_threshold() -> u64 {
     #[cfg(test)]
     {
-        let t = STREAMING_THRESHOLD_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
-        if t != u64::MAX {
+        let t = STREAMING_THRESHOLD_TEST_OVERRIDE.with(std::cell::Cell::get);
+        if t != 0 {
             return t;
         }
     }
@@ -536,16 +545,14 @@ fn effective_streaming_threshold() -> u64 {
         .unwrap_or(STREAMING_THRESHOLD_BYTES)
 }
 
-/// Test-only threshold override. `u64::MAX` means "no override, use env/default".
-/// Tests that mutate this MUST serialize via `STREAMING_THRESHOLD_TEST_MUTEX`
-/// to avoid races with any concurrently-running test.
 #[cfg(test)]
-pub(crate) static STREAMING_THRESHOLD_TEST_OVERRIDE: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(u64::MAX);
-
-/// Serializes tests that set `STREAMING_THRESHOLD_TEST_OVERRIDE`.
-#[cfg(test)]
-pub(crate) static STREAMING_THRESHOLD_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+thread_local! {
+    /// Thread-local test-only threshold override. `0` means "no override, use env/default".
+    /// Scoped to the calling test thread so concurrent tests in the same process
+    /// cannot hijack each other into the streaming Q4K path.
+    pub(crate) static STREAMING_THRESHOLD_TEST_OVERRIDE: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
 
 /// Estimate the peak RAM the streaming Q4K path would require, scanning only
 /// the APR v2 tensor index (no tensor data loaded).
