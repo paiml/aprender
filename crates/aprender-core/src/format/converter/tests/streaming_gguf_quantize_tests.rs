@@ -257,17 +257,16 @@ fn streaming_quantize_gguf_keeps_all_zero_lm_head_when_no_embed() {
 fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
     use crate::format::converter::{
         apr_convert, qualifies_for_streaming_gguf_q4k, ConvertOptions, QuantizationType,
-        STREAMING_THRESHOLD_TEST_MUTEX, STREAMING_THRESHOLD_TEST_OVERRIDE,
+        STREAMING_THRESHOLD_TEST_OVERRIDE,
     };
     struct ThresholdReset;
     impl Drop for ThresholdReset {
         fn drop(&mut self) {
-            STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+            STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(0));
         }
     }
-    let _guard = STREAMING_THRESHOLD_TEST_MUTEX.lock().expect("lock");
     let _reset = ThresholdReset;
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(1));
     let dir = tempfile::tempdir().expect("tempdir");
     let in_f32 = dir.path().join("f32.gguf");
     let out_apr = dir.path().join("out.apr");
@@ -408,16 +407,14 @@ fn streaming_quantize_gguf_preserves_nonzero_output_weight_with_embed() {
 #[test]
 fn qualifies_for_streaming_gguf_q4k_mixed_kquant_and_threshold_boundaries() {
     use crate::format::converter::{
-        qualifies_for_streaming_gguf_q4k, STREAMING_THRESHOLD_TEST_MUTEX,
-        STREAMING_THRESHOLD_TEST_OVERRIDE,
+        qualifies_for_streaming_gguf_q4k, STREAMING_THRESHOLD_TEST_OVERRIDE,
     };
     struct ThresholdReset;
     impl Drop for ThresholdReset {
         fn drop(&mut self) {
-            STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+            STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(0));
         }
     }
-    let _guard = STREAMING_THRESHOLD_TEST_MUTEX.lock().expect("lock");
     let _reset = ThresholdReset;
     let dir = tempfile::tempdir().expect("tempdir");
 
@@ -430,26 +427,26 @@ fn qualifies_for_streaming_gguf_q4k_mixed_kquant_and_threshold_boundaries() {
         &[("blk.0.attn_q.weight", &[1, 256], &w)],
     );
     let file_len = std::fs::metadata(&f32_gguf).expect("meta").len();
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(0));
     assert!(
         !qualifies_for_streaming_gguf_q4k(&f32_gguf),
         "below 4 GiB default must not stream"
     );
 
     // 2. Exact size boundary: size == threshold -> true; size == threshold - 1 -> false.
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(file_len, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(file_len));
     assert!(
         qualifies_for_streaming_gguf_q4k(&f32_gguf),
         "size == threshold must qualify"
     );
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(file_len + 1, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(file_len + 1));
     assert!(
         !qualifies_for_streaming_gguf_q4k(&f32_gguf),
         "size < threshold must not qualify"
     );
 
     // 3. Mixed 2-tensor GGUF (one F32 + one Q4_K) -> false (kills `.any` -> `.all` mutant).
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(1));
     let push_str = |buf: &mut Vec<u8>, s: &[u8]| {
         buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
         buf.extend_from_slice(s);

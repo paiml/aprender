@@ -390,7 +390,9 @@ pub fn apr_convert<P: AsRef<Path>>(
         && options.quantize == Some(QuantizationType::Q4K)
         && qualifies_for_streaming_q4k(input_path)
     {
-        let tensor_count = streaming_quantize_apr_to_q4k(input_path, output_path)?;
+        let stated_cfg = import::load_stated_config_from_json(input_path);
+        let tensor_count =
+            streaming_quantize_apr_to_q4k(input_path, output_path, stated_cfg.as_ref())?;
         let original_size = fs::metadata(input_path)
             .map(|m| m.len() as usize)
             .unwrap_or(0);

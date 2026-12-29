@@ -637,7 +637,7 @@ mod tests_convert_tied_lmhead {
             },
         )
         .expect("small writer q4k");
-        streaming_quantize_apr_to_q4k(&apr_in, &stream_out).expect("streaming writer q4k");
+        streaming_quantize_apr_to_q4k(&apr_in, &stream_out, None).expect("streaming writer q4k");
 
         let r_small = AprV2Reader::from_bytes(&std::fs::read(&small_out).expect("read small"))
             .expect("parse small");
@@ -685,7 +685,8 @@ mod tests_convert_tied_lmhead {
         uw.add_f32_tensor("model.norm.weight", vec![4], &[1.0; 4]);
         std::fs::write(&untied_in, uw.write().expect("write untied apr")).expect("save untied");
 
-        streaming_quantize_apr_to_q4k(&untied_in, &untied_out).expect("streaming untied q4k");
+        streaming_quantize_apr_to_q4k(&untied_in, &untied_out, None)
+            .expect("streaming untied q4k");
         let ru = AprV2Reader::from_bytes(&std::fs::read(&untied_out).expect("read untied"))
             .expect("parse untied");
         assert!(
