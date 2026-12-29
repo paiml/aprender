@@ -7,4 +7,4 @@ pub mod error;
 pub mod spatial;
 
 pub use error::{PhysicsError, PhysicsResult};
-pub use spatial::{Mat3, Quat, SpatialMat, SpatialVec, Vec3, Xform};
+pub use spatial::{Mat3, Quat, SpatialInertia, SpatialMat, SpatialVec, Vec3, Xform};

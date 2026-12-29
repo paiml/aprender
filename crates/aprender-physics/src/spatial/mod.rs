@@ -1,10 +1,12 @@
 //! 3D Euclidean and 6D Featherstone spatial algebra primitives.
 
+mod inertia;
 mod quat;
 mod spatial_mat;
 mod vec_mat;
 mod xform;
 
+pub use inertia::SpatialInertia;
 pub use quat::Quat;
 pub use spatial_mat::SpatialMat;
 pub(crate) use vec_mat::{m3_add, m3_scale};
