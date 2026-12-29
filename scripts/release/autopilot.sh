@@ -689,11 +689,11 @@ fi
 #    `postpub`, after them. Here it could only ever read receipts that did not exist yet.
 if run_step install; then
   sleep "${RELEASE_INDEX_SETTLE_S:-180}"  # the sparse index lags a publish; the case table sets 0
-  mkdir -p "$AP/install-tmp" "$AP/install-target"
-  TMPDIR="$AP/install-tmp" CARGO_TARGET_DIR="$AP/install-target" \
+  mkdir -p "$AP/install-tmp" "$AP/install-build"
+  TMPDIR="$AP/install-tmp" CARGO_TARGET_DIR="$AP/install-build" \
     cargo install aprender --version "$V" --force > "$AP/install.log" 2>&1; rc=$?
   say "INSTALL cargo install aprender --version $V rc=$rc: $("$CARGO_BIN/apr" --version 2>&1 | head -1)"
-  [ $rc -eq 0 ] && rm -rf "${AP:?}/install-tmp" "${AP:?}/install-target"
+  [ $rc -eq 0 ] && rm -rf -- "${AP:?}/install-tmp" "${AP:?}/install-build"
   [ $rc -eq 0 ] || die "post-publish install failed"
 fi
 

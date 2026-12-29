@@ -1599,8 +1599,8 @@ FX
     n=$((n + 1))
     penv=$(PATH="$pdir/bin:$PATH" AP="$pdir/ap" V="$fxv" CARGO_BIN="$pdir/bin" RELEASE_INDEX_SETTLE_S=0 OUT_FILE="$pdir/out-ins" \
         bash "$pdir/run-install.sh" 2>&1 && cat "$pdir/out-ins" || echo "EXEC_FAIL")
-    local want_i="args=install aprender --version $fxv --force tmp=$pdir/ap/install-tmp tgt=$pdir/ap/install-target"
-    if [ "$penv" = "$want_i" ] && [ ! -e "$pdir/ap/install-tmp" ] && [ ! -e "$pdir/ap/install-target" ]; then pass=$((pass + 1))
+    local want_i="args=install aprender --version $fxv --force tmp=$pdir/ap/install-tmp tgt=$pdir/ap/install-build"
+    if [ "$penv" = "$want_i" ] && [ ! -e "$pdir/ap/install-tmp" ] && [ ! -e "$pdir/ap/install-build" ]; then pass=$((pass + 1))
     else printf '  BROKE %-44s got=%s left=%s\n' install_uses_ap_scratch_and_cleans "$penv" "$(ls -d "$pdir/ap/install-"* 2>/dev/null || echo none)"; fail=$((fail + 1)); fi
     printf '  %s cascade rows\n' "$n"
 }

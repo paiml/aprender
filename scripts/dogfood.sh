@@ -813,7 +813,7 @@ ci_measured() {
   sha=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null) && [ -n "$sha" ] || { CI_WHY="there is no git HEAD"; return 1; }
   if ! git -C "$REPO_ROOT" diff --quiet HEAD -- 2>/dev/null; then CI_WHY="the tree has uncommitted tracked changes"; return 1; fi
   CI_TEST=$(bash "$SKILL_DIR/release/sha_checks.sh" --full "$sha" 2>&1) || { CI_WHY="tests: $(tail -n 1 <<<"$CI_TEST" | cut -c1-160)"; return 1; }
-  CI_COV=$(cd "$REPO_ROOT" && bash "$SKILL_DIR/release/tag_coverage_gate.sh" --exact "$sha" 2>&1) || { CI_WHY="coverage: $(tail -n 1 <<<"$CI_COV" | cut -c1-160)"; return 1; }
+  CI_COV=$(GIT_DIR=$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir) bash "$SKILL_DIR/release/tag_coverage_gate.sh" --exact "$sha" 2>&1) || { CI_WHY="coverage: $(tail -n 1 <<<"$CI_COV" | cut -c1-160)"; return 1; }
 }
 
 # ── 4-8. quality gates ──────────────────────────────────────────────────────
