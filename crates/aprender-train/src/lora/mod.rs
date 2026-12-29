@@ -8,8 +8,10 @@ mod config;
 mod dora;
 mod layer;
 mod multi_adapter;
+mod neftune;
 mod paged_optim;
 mod pissa;
+mod prng;
 mod qlora;
 mod qwen4_targets;
 
@@ -35,6 +37,7 @@ pub use config::LoRAConfig;
 pub use dora::DoRALayer;
 pub use layer::{LoRALayer, LoRAScaling};
 pub use multi_adapter::{MultiAdapterManager, NamedAdapter};
+pub use neftune::{Neftune, NeftuneConfig, DEFAULT_NEFTUNE_ALPHA};
 pub use paged_optim::{PagedOptimStates, PagedState, PagingStats, PagingStrategy, VramBudget};
 pub use pissa::pissa_init;
 pub use qlora::{MemoryStats, QLoRALayer};
