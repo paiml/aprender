@@ -39,8 +39,12 @@ Full list: https://github.com/paiml/aprender/compare/v0.83.0...v0.83.1
 - **aprender-serve**: fail-closed `quantize_with_absmax` consumer for FP8 block128 (`#9442` via `#10057`).
 - **aprender-present-core**: make `browser-time` and `scene3d` optional features and enforce the `<= 65,536 B` gzipped WASM brick size test (`#10035`).
 - **aprender-core**: make streaming `apr quantize` threshold thread-local and merge sibling `config.json` metadata (`#10036`).
-- **apr-cli**: report truthful `compute_class` and `backend` fallback metadata in `apr bench` text and `--json` output on CUDA-to-CPU fallback (`#10048` via `#10057`); fail closed on invalid `--learning-rate` in `apr finetune` (`#9600` via `#10057`).
+- **apr-cli**: report truthful `compute_class` and `backend` fallback metadata in `apr bench` text and `--json` output on CUDA-to-CPU fallback (`#10048` via `#10057`); fail closed on generation and forward errors in `apr bench` across GGUF, APR, and SafeTensors (`#10060`); fail closed on invalid `--learning-rate` in `apr finetune` (`#9600` via `#10057`).
 - **release & CI**: harden `make coverage` on killed parts, post-publish CRUX receipt wiring and install scratch cleanup, milestone `vX.Y.Z — <Two Words>` matching, speed receipt core-cap refusal, and repo contract graph freshness (`#10033`, `#10039`, `#10055`, `#10057`).
+
+### Performance Notes
+
+- **apr serve (ARM64 Q6_K concurrency)**: Measured on one 20-core ARM machine with a 1.5B Q6_K model: a single request to apr serve takes about half the time of 0.83.0; 16 requests at the same time take about a quarter longer.
 
 ## [0.83.0] - 2026-12-23
 
