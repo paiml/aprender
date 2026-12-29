@@ -7,12 +7,13 @@ fn run_safetensors_benchmark(
     config: &BenchConfig,
     use_cuda: bool,
     tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(BenchResult, ExecutedBackend)> {
     use realizar::safetensors_infer::SafetensorsToAprConverter;
 
     #[cfg(feature = "cuda")]
     if use_cuda {
-        return run_safetensors_cuda_benchmark(path, config, tracer);
+        let res = run_safetensors_cuda_benchmark(path, config, tracer)?;
+        return Ok((res, ExecutedBackend::cuda()));
     }
 
     bench_log(config, &"Loading SafeTensors model (CPU)...".yellow().to_string());
@@ -43,7 +44,9 @@ fn run_safetensors_benchmark(
     let first_token_time = iteration_times.first().copied().unwrap_or(Duration::ZERO);
     bench_log_done(config);
 
-    calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)
+    let result =
+        calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)?;
+    Ok((result, cpu_backend_for(use_cuda)))
 }
 
 /// Resolve prompt tokens from sibling tokenizer.json or fallback.

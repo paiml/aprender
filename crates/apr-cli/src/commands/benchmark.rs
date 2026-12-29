@@ -92,6 +92,32 @@ fn print_results(result: &BenchResult) {
     output::kv("Performance Grade", grade);
 }
 
+fn print_results_with_backend(result: &BenchResult, backend: &ExecutedBackend) {
+    print_results(result);
+    output::kv("Compute class", format_backend_line(backend));
+}
+
+/// Run a CUDA closure, falling back to CPU on error and returning the truthful backend.
+#[allow(dead_code)]
+fn dispatch_cuda_with_fallback<T, E: std::fmt::Display>(
+    run_cuda: impl FnOnce() -> std::result::Result<T, E>,
+    on_fallback: impl FnOnce(&E),
+    run_cpu: impl FnOnce() -> Result<T>,
+) -> Result<(T, ExecutedBackend)> {
+    match run_cuda() {
+        Ok(res) => Ok((res, ExecutedBackend::cuda())),
+        Err(e) => {
+            on_fallback(&e);
+            Ok((run_cpu()?, ExecutedBackend::cuda_fallback(e.to_string())))
+        }
+    }
+}
+
+#[cfg(feature = "inference")]
+fn cpu_backend_for(use_cuda: bool) -> ExecutedBackend {
+    ExecutedBackend::cpu_or_fallback(use_cuda, "cuda feature not enabled")
+}
+
 #[cfg(all(test, feature = "inference"))]
 fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResult> {
     Ok(run_realizar_benchmark_with_split(path, config)?.0)
@@ -107,6 +133,7 @@ fn run_realizar_benchmark_with_split(
     config: &BenchConfig,
 ) -> Result<(
     BenchResult,
+    ExecutedBackend,
     Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
 )> {
     use realizar::format::{detect_format, ModelFormat};
@@ -148,16 +175,18 @@ fn run_realizar_benchmark_with_split(
     match format {
         ModelFormat::Gguf => {
             if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
-                let start = Instant::now();
-                return run_qwen4_benchmark(path, config, start, &tracer);
+                let (res, split) = run_qwen4_benchmark(path, config, Instant::now(), &tracer)?;
+                let b = ExecutedBackend::cpu_or_fallback(use_cuda, "qwen4exp is CPU-only");
+                return Ok((res, b, split));
             }
-            Ok((run_gguf_benchmark(path, config, use_cuda, &tracer)?, None))
+            run_gguf_benchmark(path, config, use_cuda, &tracer).map(|(r, b)| (r, b, None))
         }
-        ModelFormat::Apr => Ok((run_apr_benchmark(path, config, use_cuda, &tracer)?, None)),
-        ModelFormat::SafeTensors => Ok((
-            run_safetensors_benchmark(path, config, use_cuda, &tracer)?,
-            None,
-        )),
+        ModelFormat::Apr => {
+            run_apr_benchmark(path, config, use_cuda, &tracer).map(|(r, b)| (r, b, None))
+        }
+        ModelFormat::SafeTensors => {
+            run_safetensors_benchmark(path, config, use_cuda, &tracer).map(|(r, b)| (r, b, None))
+        }
     }
 }
 
@@ -215,7 +244,7 @@ fn run_gguf_benchmark(
     config: &BenchConfig,
     use_cuda: bool,
     tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(BenchResult, ExecutedBackend)> {
     use realizar::gguf::{GGUFModel, QuantizedGenerateConfig};
 
     if !config.quiet {
@@ -225,7 +254,9 @@ fn run_gguf_benchmark(
 
     // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before the parse below.
     if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
-        return Ok(run_qwen4_benchmark(path, config, start, tracer)?.0);
+        let res = run_qwen4_benchmark(path, config, start, tracer)?.0;
+        let b = ExecutedBackend::cpu_or_fallback(use_cuda, "qwen4exp is CPU-only");
+        return Ok((res, b));
     }
 
     // Parse the header for tokenization. The runs below load the weights themselves, so the
@@ -293,37 +324,41 @@ fn run_gguf_benchmark(
 
     #[cfg(feature = "cuda")]
     if use_cuda {
-        match run_cuda_benchmark(
-            &gguf,
-            &prompt_tokens,
-            &gen_config,
-            config,
-            start,
-            path,
-            tracer,
-        ) {
-            Ok(result) => return Ok(result),
-            Err(e) => {
-                // GH-284: Fall back to CPU on CUDA capability mismatch (e.g. missing QkNorm kernel)
-                if !config.quiet {
-                    eprintln!(
-                        "{}",
-                        format!("CUDA init failed, falling back to CPU: {e}").yellow()
-                    );
-                }
-                let cpu_start = Instant::now();
-                return run_cpu_benchmark(
+        let on_fb = |e: &CliError| {
+            if !config.quiet {
+                eprintln!(
+                    "{}",
+                    format!("CUDA init failed, falling back to CPU: {e}").yellow()
+                );
+            }
+        };
+        return dispatch_cuda_with_fallback(
+            || {
+                run_cuda_benchmark(
+                    &gguf,
                     &prompt_tokens,
                     &gen_config,
                     config,
-                    cpu_start,
+                    start,
                     path,
                     tracer,
-                );
-            }
-        }
+                )
+            },
+            on_fb,
+            || {
+                run_cpu_benchmark(
+                    &prompt_tokens,
+                    &gen_config,
+                    config,
+                    Instant::now(),
+                    path,
+                    tracer,
+                )
+            },
+        );
     }
-    run_cpu_benchmark(&prompt_tokens, &gen_config, config, start, path, tracer)
+    let res = run_cpu_benchmark(&prompt_tokens, &gen_config, config, start, path, tracer)?;
+    Ok((res, cpu_backend_for(use_cuda)))
 }
 
 /// Resolve prompt tokens from APR model's tokenizer, with fallbacks.
@@ -401,14 +436,17 @@ fn run_apr_benchmark(
     config: &BenchConfig,
     use_cuda: bool,
     tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(BenchResult, ExecutedBackend)> {
     use realizar::apr_transformer::{AprTransformer, GenerateConfig};
 
+    #[allow(unused_mut)]
+    let mut backend = cpu_backend_for(use_cuda);
     #[cfg(feature = "cuda")]
     if use_cuda {
         if let Some(result) = try_cuda_benchmark(path, config, tracer)? {
-            return Ok(result);
+            return Ok((result, ExecutedBackend::cuda()));
         }
+        backend = ExecutedBackend::cuda_fallback("GPU generated 0 tokens");
     }
 
     if !config.quiet {
@@ -452,7 +490,9 @@ fn run_apr_benchmark(
     let (iteration_times, total_tokens, first_token_time) =
         run_apr_measurement(&transformer, &prompt_tokens, &gen_config, config, tracer)?;
 
-    calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)
+    let result =
+        calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)?;
+    Ok((result, backend))
 }
 
 /// Run the measurement phase of APR benchmark, collecting timing and token data.
