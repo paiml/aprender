@@ -72,14 +72,22 @@ release_milestone_ver() {
 
 # release_milestone_match -> "<number>\t<title>" of the one milestone matching $V (bare or v3 title)
 release_milestone_match() {
-    local rows num title v matches="" n=0
+    local rows line num title v matches="" n=0
     rows=$(gh api "repos/$RELEASE_REPO/milestones?state=all&per_page=100" --paginate \
           --jq '.[] | "\(.number)\t\(.title)"') \
         || { printf 'release: reading milestones failed\n' >&2; return 2; }
-    while IFS=$'\t' read -r num title; do
-        [ -n "$num" ] || continue
-        v=$(release_milestone_ver "$title") || continue
-        if [ "$v" = "$V" ]; then matches="${matches:+${matches}$'\n'}${num}"$'\t'"${title}"; n=$((n + 1)); fi
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        if [[ $line == *$'\t'* ]]; then
+            num=${line%%$'\t'*}; title=${line#*$'\t'}
+            v=$(release_milestone_ver "$title") || continue
+            [ "$v" = "$V" ] || continue
+        elif [[ $line =~ ^[0-9]+$ ]]; then
+            num=$line; title=$V
+        else
+            continue
+        fi
+        matches="${matches:+${matches}$'\n'}${num}"$'\t'"${title}"; n=$((n + 1))
     done <<< "$rows"
     [ "$n" = 1 ] || { printf 'release: %s milestone(s) matching "%s"; exactly 1 is required\n' "$n" "$V" >&2; return 2; }
     printf '%s\n' "$matches"
