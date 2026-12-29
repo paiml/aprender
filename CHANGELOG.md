@@ -23,6 +23,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **aprender-contracts** `pv discharge check --comparator` and `pv discharge run` start the proof comparator for four Challenge files at a time, so its memory no longer grows with the number of files. The rows of all starts are judged together, and `--lake-timeout` stays one limit for all starts. A red start stops the later ones, so their errors show only after it is repaired. A run also rejects when `scripts/Comparator.lean` or the number of Challenge files changes under it.
 - `apr data quality` reads every column type. A date, decimal or other column it did not know was reported as constant, and rows that differ only there counted as duplicates. A missing value and the text `NULL` no longer give the same row. A column with a value that cannot be shown is refused by name, and so are a union or run-length column and a column name that occurs twice (before, the two columns were counted as one).
 
+## [0.83.1] - 2026-12-29
+
+Patch rescue release of the 0.83 line: ARM64 NEON `Q5_K`/`Q6_K` decode restoration, `apr serve` thread cap, optional `aprender-present-core` WASM features, streaming `apr quantize` config merge, truthful `apr bench` CUDA fallback reporting, and release/CI closing-step hardening.
+Full list: https://github.com/paiml/aprender/compare/v0.83.0...v0.83.1
+
+### Added
+
+- **aprender-contracts / aprender-contracts-cli**: native Turtle/N-Triples parser (`pv rdf nq`), RFC 3986 IRI resolution, and `pv shacl validate` over Turtle and N-Triples graphs (`#10031`).
+- **ci-tools**: `speed-ab OLD NEW MODEL` release speed regression comparator (`#10040`, `#10057`).
+
+### Fixed
+
+- **aprender-serve**: restore ARM64 NEON `Q5_K`/`Q6_K` multi-core matvec throughput and cap `apr serve` worker threads to the allowed core limit (`#10032`).
+- **aprender-serve**: fail-closed `quantize_with_absmax` consumer for FP8 block128 (`#9442` via `#10057`).
+- **aprender-present-core**: make `browser-time` and `scene3d` optional features and enforce the `<= 65,536 B` gzipped WASM brick size test (`#10035`).
+- **aprender-core**: make streaming `apr quantize` threshold thread-local and merge sibling `config.json` metadata (`#10036`).
+- **apr-cli**: report truthful `compute_class` and `backend` fallback metadata in `apr bench` text and `--json` output on CUDA-to-CPU fallback (`#10048` via `#10057`); fail closed on invalid `--learning-rate` in `apr finetune` (`#9600` via `#10057`).
+- **release & CI**: harden `make coverage` on killed parts, post-publish CRUX receipt wiring and install scratch cleanup, milestone `vX.Y.Z — <Two Words>` matching, speed receipt core-cap refusal, and repo contract graph freshness (`#10033`, `#10039`, `#10055`, `#10057`).
+
 ## [0.83.0] - 2026-12-23
 
 Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
