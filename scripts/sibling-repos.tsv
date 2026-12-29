@@ -21,7 +21,7 @@ paiml/apr-cookbook	cargo_bump	semver	Cargo.toml	cargo check --examples --tests	l
 paiml/paiml-mcp-agent-toolkit	cargo_bump	semver	Cargo.toml	cargo check --workspace	opt-in
 paiml/bashrs	workflow_dispatch	exact	.github/workflows/contracts-bump.yml	true	opt-in
 paiml/qwen4-by-example	cargo_bump	exact	Cargo.toml,APR_VERSION	bash scripts/ci-check-deps.sh	sibling
-paiml/ruchy	cargo_bump	exact	Cargo.toml,src/prelude.rs	bash scripts/check-paiml-versions.sh	sibling
+paiml/ruchy	cargo_bump	exact	Cargo.toml,src/prelude.rs,bench/gpu/Cargo.toml	bash scripts/check-paiml-versions.sh	lockstep
 paiml/rmedia	cargo_bump	semver	Cargo.toml	cargo check --workspace	opt-in
 paiml/apex	cargo_bump	semver	Cargo.toml	cargo check --workspace	opt-in
 paiml/whisper.apr	cargo_bump	semver	Cargo.toml	cargo check --workspace	opt-in
