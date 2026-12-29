@@ -3,6 +3,7 @@
 //! Always-compiled pure-Rust Track 0 core enforcing `PV-PUB-001` through `PV-PUB-006`
 //! without requiring the optional `hf-hub-integration` network feature.
 
+pub mod card;
 pub mod manifest;
 pub mod receipt_gate;
 pub mod validators;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 
+pub use card::{verify_card_matches, ModelCardRenderer};
 pub use manifest::{
     is_valid_hex_digest, ArtifactEntry, ArtifactFormat, Blake3Hex, HubRepoKind, LicensePolicy,
     PublishManifest, ReceiptBundle, Sha256Hex, VerifiedMetric, PUBLISH_MANIFEST_SCHEMA,
