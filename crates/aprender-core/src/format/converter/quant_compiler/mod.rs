@@ -11,3 +11,5 @@
 //! - `predictive_bridge`: Pillar XVIII predictive bridge, surrogate identifiability
 //!   envelopes, 4-tier screening gate, 3-channel repetition loop detector, and
 //!   boilerplate-masked zero-leak scanner.
+
+pub mod allocator;
