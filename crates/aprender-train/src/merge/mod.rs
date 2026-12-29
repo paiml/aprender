@@ -1,14 +1,20 @@
-//! Model merging methods (TIES, DARE, SLERP)
+//! Model merging methods (TIES, DARE, SLERP, DELLA, RegMean, Evolutionary)
 //!
-//! This module provides three model merging algorithms for combining
+//! This module provides model merging algorithms for combining
 //! multiple fine-tuned models:
 //!
 //! - **TIES**: Task Inference via Elimination and Sign voting
 //! - **DARE**: Drop And REscale for stochastic merging
 //! - **SLERP**: Spherical Linear intERPolation for smooth blending
+//! - **DELLA**: Drop and rEscaLe via sampLing with mAgnitude (arXiv:2406.11617)
+//! - **RegMean**: Closed-form Gram-matrix regression mean (arXiv:2212.09849)
+//! - **Evolutionary**: Separable CMA-ES optimization over merge recipes
 
 mod dare;
+mod della;
 mod ensemble;
+mod evolutionary;
+mod regmean;
 mod slerp;
 mod ties;
 
@@ -19,7 +25,10 @@ mod tests;
 mod commutativity;
 
 pub use dare::{dare_merge, DareConfig};
+pub use della::{della_merge, DellaConfig};
 pub use ensemble::{ensemble_merge, EnsembleConfig, EnsembleStrategy};
+pub use evolutionary::{evolutionary_merge, EvoMergeConfig, EvoMergeResult, EvoMergeStrategy};
+pub use regmean::{regmean_merge, GramMatrix, ModelGrams, RegMeanConfig};
 pub use slerp::{slerp_merge, SlerpConfig};
 pub use ties::{ties_merge, TiesConfig};
 
