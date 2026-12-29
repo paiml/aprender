@@ -7,6 +7,7 @@ pub mod diff;
 pub mod doe_pb;
 pub mod explain;
 pub mod muda;
+pub mod non_inferiority;
 pub mod regression;
 pub mod roofline;
 pub mod roofline_coupled;
