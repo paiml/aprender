@@ -4,6 +4,7 @@
 //! without requiring the optional `hf-hub-integration` network feature.
 
 pub mod card;
+pub mod lineage;
 pub mod manifest;
 pub mod receipt_gate;
 pub mod validators;
@@ -13,6 +14,10 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use card::{verify_card_matches, ModelCardRenderer};
+pub use lineage::{
+    enforce_network_policy, lineage_consistent, verify_lineage_pin, HubReleasePin,
+    LeaderboardSubmissionPacker, PublishLedgerRecord,
+};
 pub use manifest::{
     is_valid_hex_digest, ArtifactEntry, ArtifactFormat, Blake3Hex, HubRepoKind, LicensePolicy,
     PublishManifest, ReceiptBundle, Sha256Hex, VerifiedMetric, PUBLISH_MANIFEST_SCHEMA,
@@ -123,3 +128,6 @@ impl fmt::Display for PublishError {
 }
 
 impl std::error::Error for PublishError {}
+
+#[cfg(test)]
+mod sovereign_tests;
