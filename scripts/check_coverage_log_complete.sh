@@ -25,7 +25,7 @@ check() {
     return 2
   fi
   local killed
-  killed=$(grep -E "$KILLED_RE" "$log" | sed -E 's/.*deps\/([^ `]+).*(\(signal: [^)]*\)).*/\1 \2/' || true)
+  killed=$(grep -aE "$KILLED_RE" "$log" | sed -E 's/.*deps\/([^ `]+).*(\(signal: [^)]*\)).*/\1 \2/' || true)
   if [ -n "$killed" ]; then
     echo "coverage DID NOT MEASURE: test binary(ies) were KILLED by a signal, so their crates' profiles"
     echo "are missing from lcov.info and any total would be partial. No coverage verdict."
@@ -45,7 +45,9 @@ self_test() {
   # must_pass: an ordinary failing test (exit status, no signal) and a clean log
   printf '%s\n' "warning: process didn't exit successfully: \`/w/target/llvm-cov-target/debug/deps/probador-c099 --exact\` (exit status: 101)" > "$dir/exit101.log"
   printf '%s\n' "test result: ok. 405 passed; 0 failed" > "$dir/clean.log"
-  for c in sigterm sigkill; do
+  # a test may print a NUL byte: grep then calls the log binary and prints no line unless told -a
+  { printf 'test a \0 b\n'; cat "$dir/sigterm.log"; } > "$dir/nul.log"
+  for c in sigterm sigkill nul; do
     rc=0; check "$dir/$c.log" > /dev/null || rc=$?
     [ "$rc" -eq 1 ] || { echo "SELF-TEST FAIL: $c must be flagged (rc=$rc)"; fails=$((fails + 1)); }
   done
@@ -54,11 +56,11 @@ self_test() {
     [ "$rc" -eq 0 ] || { echo "SELF-TEST FAIL: $c must pass (rc=$rc)"; fails=$((fails + 1)); }
   done
   recipe_test "$dir" || fails=$((fails + 1))
-  if [ "$fails" -eq 0 ]; then echo "check_coverage_log_complete self-test: 4/4 lines and 5/5 runs of the recipe OK"; return 0; fi
+  if [ "$fails" -eq 0 ]; then echo "check_coverage_log_complete self-test: 5/5 lines and 5/5 runs of the recipe OK"; return 0; fi
   return 1
 }
 
-# recipe_test <dir>: the REAL `make coverage` of this tree, with a stand-in for cargo that kills one part.
+# recipe_test <dir>: the REAL `make coverage` of this tree, with a stand-in for `cargo` that kills one part.
 # The run must be red, name the killed program and start no part after it.
 recipe_test() {
   local root d=$1/run bad=0 got rc want kill name all
