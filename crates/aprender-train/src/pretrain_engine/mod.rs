@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub mod config;
+mod config_validate;
 
 pub use config::{PretrainManifest, SCHEMA_VERSION};
 
