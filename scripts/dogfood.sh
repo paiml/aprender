@@ -1884,14 +1884,18 @@ fi
 # test and coverage ($DOGFOOD_LONG_ROWS) take hours; every row above takes minutes. They
 # run here so a red cheap row is known before the long wait, not after it. Moved
 # from section 4-8 unchanged but for one note's wording; their verdicts count exactly as before.
+# The read of CI and its note come before the first long row, so the reason to measure is known before the wait.
+CI_READ=0
+if [ "$DOGFOOD_PHASE" = post-publish ]; then
+  if ci_measured; then CI_READ=1; else mark ci-read INFO "test and coverage are measured here: $CI_WHY"; fi
+fi
 if [ "$DOGFOOD_PHASE" = pre-publish ]; then
   ci_mark test     "$CI_SPEC_TEST"
   cov_mark
-elif [ "$DOGFOOD_PHASE" = post-publish ] && ci_measured; then
+elif [ "$CI_READ" = 1 ]; then
   mark test PASS "read, not re-run: ${CI_TEST#ok }"
   mark coverage PASS "read, not re-run: ${CI_COV#ok }"
 else
-[ -z "$CI_WHY" ] || mark ci-read INFO "test and coverage are measured here: $CI_WHY"
 # shellcheck disable=SC2086
 gate test             cargo test $FEATS
 MAKEFILE_PATH=$(find_up Makefile)

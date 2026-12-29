@@ -28,7 +28,7 @@ TCG="$ROOT/scripts/release/tag_coverage_gate.sh"
 r2() {
     awk '
         /^if \[ "\$DOGFOOD_PHASE" = pre-publish \]; then$/ { inpp = 1; inelse = 0; inpost = 0; next }
-        inpp && /^elif \[ "\$DOGFOOD_PHASE" = post-publish \] && ci_measured; then$/ { inpost = 1; next }
+        inpp && /^elif \[ "\$CI_READ" = 1 \]; then$/ { inpost = 1; next }
         inpp && /^else$/ { inelse = 1; inpost = 0; next }
         inpp && /^fi( |$)/ { inpp = 0; inelse = 0; next }
         /^[[:space:]]*ci_mark fmt +"\$CI_SPEC_GATE"$/   { if (inpp && !inelse) f++ }
@@ -96,7 +96,7 @@ r4() {
     local src=$1 d fail=0 sha
     d=$(mktemp -d) || return 2
     { echo 'CI_TEST="" CI_COV="" CI_WHY=""'; awk '/^ci_measured\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "$src"
-      awk '/^elif .* && ci_measured; then$/ { on = 1; sub(/^elif/, "if") } on == 2 { if (/ci-read/) print; print "mark test HERE; mark coverage HERE; fi"; exit } on { print } on && /^else$/ { on = 2 }' "$src"; } > "$d/block.sh"
+      awk '/^CI_READ=0$/ { pre = 1 } pre { print } pre && /^fi$/ { pre = 0 } /^elif \[ "\$CI_READ" = 1 \]; then$/ { on = 1; sub(/^elif/, "if") } on { print } on && /^else$/ { print "mark test HERE; mark coverage HERE; fi"; exit }' "$src"; } > "$d/block.sh"
     [ "$(grep -c 'ci_measured' "$d/block.sh")" = 2 ] || { echo "FAIL  R4 no ci_measured() and one post-publish branch in $src"; rm -rf "${d:?}"; return 1; }
     mkdir -p "$d/repo" "$d/skill/release"
     git -C "$d/repo" init -q && printf 'x\n' > "$d/repo/f" && git -C "$d/repo" add f \
@@ -177,7 +177,7 @@ self_test() {
     planted postparent "post-publish takes the coverage of a parent commit" 's/--exact "\$sha"/--resolve "$sha"/'
     planted postdirty  "post-publish reads for a changed tree"        's/^  if ! git -C .*diff --quiet HEAD.*/  :/'
     planted poststaged "post-publish reads for a staged change"       's/diff --quiet HEAD --/diff --quiet --/'
-    planted postsilent "post-publish measures and does not say why"  '/^\[ -z "\$CI_WHY" \] || mark ci-read/d'
+    planted postsilent "post-publish measures and does not say why"  's/; else mark ci-read INFO .*; fi$/; fi/'
     planted covwrongsha "coverage resolves a receipt for another sha" 's/--resolve "\$CI_SHA"/--resolve "${CI_SHA}~1"/'
     rm -rf "${d:?}"
     [ "$fail" -eq 0 ] && { echo "check_dogfood_reads_ci self-test: PASS"; return 0; }
