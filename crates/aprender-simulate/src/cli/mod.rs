@@ -6,6 +6,8 @@
 
 mod args;
 mod bake;
+#[cfg(feature = "bake")]
+mod bake_sims;
 mod commands;
 mod output;
 mod schema;

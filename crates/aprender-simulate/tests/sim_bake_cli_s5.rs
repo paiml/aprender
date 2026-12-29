@@ -76,3 +76,32 @@ fn sim_bake_refuses_zero_frames_or_zero_fps() {
     .expect("parse");
     assert_eq!(run_cli(bad_fps), ExitCode::FAILURE);
 }
+
+#[test]
+fn sim_bake_refuses_an_unknown_sim_and_writes_glb_on_request() {
+    let bake = |out: &std::path::Path, sim: &str| {
+        let out = out.to_str().expect("utf8");
+        let args = [
+            "aprender-simulate",
+            "bake",
+            "--sim",
+            sim,
+            "--glb",
+            "--out",
+            out,
+        ];
+        run_cli(Cli::try_parse_from(args).expect("parse"))
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(bake(dir.path(), "banana"), ExitCode::FAILURE);
+    let left = std::fs::read_dir(dir.path()).expect("dir").count();
+    assert_eq!(left, 0, "a refused bake must write nothing");
+
+    assert_eq!(bake(dir.path(), "kepler"), ExitCode::SUCCESS);
+    let glb = std::fs::read(dir.path().join("scene.glb")).expect("glb");
+    assert_eq!(&glb[..4], b"glTF");
+    let receipt = std::fs::read_to_string(dir.path().join("bake-receipt.json")).expect("receipt");
+    let r: serde_json::Value = serde_json::from_str(&receipt).expect("json");
+    assert_eq!(r["glb_sha256"], aprender_simbake::blob::sha256_hex(&glb));
+    assert_eq!(r["seed_used"], false);
+}

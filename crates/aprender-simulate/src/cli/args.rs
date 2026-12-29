@@ -216,7 +216,8 @@ pub enum Commands {
     ListEmc,
     /// Bake a deterministic simulation or 3D/CAD model to FCPXML + receipt (`SIMBAKE S5`, `#8444`, `#10018`)
     Bake {
-        /// Simulation model identifier (e.g. `orbit`) when not using `--input`.
+        /// Simulation to bake: `orbit`, `kepler`, `nbody`, `lagrange-l4`, `pendulum` or
+        /// `bouncing-balls`. Any other name is refused when `--input` is omitted.
         #[arg(long, default_value = "orbit")]
         sim: String,
         /// Input 3D/CAD or glTF 2.0 file (`.glb`, `.stl`, `.3mf`, `.step`, `.zip`).
@@ -279,6 +280,9 @@ pub enum Commands {
         /// Run a second independent bake and enforce F-3 digest identity.
         #[arg(long)]
         repro: bool,
+        /// Also write `scene.glb`: the baked motion as an animated glTF 2.0 binary.
+        #[arg(long)]
+        glb: bool,
         /// Emit receipt JSON to stdout.
         #[arg(long)]
         json: bool,

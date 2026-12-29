@@ -120,6 +120,7 @@ pub fn run_cli(cli: Cli) -> ExitCode {
             fps_den,
             seed,
             repro,
+            glb,
             json,
         } => super::bake::run_bake(&super::bake::BakeArgs {
             sim: &sim,
@@ -147,6 +148,7 @@ pub fn run_cli(cli: Cli) -> ExitCode {
             fps_den,
             seed,
             repro,
+            glb,
             json,
         }),
         Commands::Help => {

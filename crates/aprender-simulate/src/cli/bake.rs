@@ -36,6 +36,7 @@ pub(super) struct BakeArgs<'a> {
     pub fps_den: u32,
     pub seed: u64,
     pub repro: bool,
+    pub glb: bool,
     pub json: bool,
 }
 
@@ -51,6 +52,14 @@ struct BakeReceipt<'a> {
     repro_verified: bool,
     scene_sha: &'a str,
     canonical_digest: &'a str,
+    /// False when the simulation has no random part, so `seed` changed nothing.
+    seed_used: bool,
+    /// Digest of `scene.glb`, absent when no `scene.glb` is written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    glb_sha256: Option<String>,
+    /// What the baked project holds that `scene.glb` cannot.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    glb_lossy: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     input_sha256: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,7 +90,6 @@ pub(super) fn run_bake(args: &BakeArgs<'_>) -> ExitCode {
 #[cfg(feature = "bake")]
 fn run_procedural_bake(args: &BakeArgs<'_>) -> ExitCode {
     use aprender_simbake::repro::BakeCliRequest;
-    use aprender_simbake::runner::run_bake_cli_request;
 
     let req = BakeCliRequest {
         sim_id: args.sim.to_string(),
@@ -92,13 +100,30 @@ fn run_procedural_bake(args: &BakeArgs<'_>) -> ExitCode {
         repro: args.repro,
         tape_sha256: None,
     };
-    let outcome = match run_bake_cli_request(&req) {
+    let outcome = match super::bake_sims::run(&req) {
         Ok(o) => o,
-        Err(refusal) => {
-            eprintln!("sim bake refused [{}]: {}", refusal.rule, refusal.detail);
+        Err(refusal) => return fail_refusal(&refusal),
+    };
+    // Built before anything is written, so a refusal leaves no partial output.
+    let glb_out = match args
+        .glb
+        .then(|| aprender_simbake::glb::write(&outcome.project))
+    {
+        None => None,
+        Some(Ok(g)) => Some(g),
+        Some(Err(refusal)) => return fail_refusal(&refusal),
+    };
+    if let Some(g) = &glb_out {
+        if let Err(e) = std::fs::create_dir_all(args.out_dir) {
+            eprintln!("sim bake failed to create {}: {e}", args.out_dir.display());
             return ExitCode::FAILURE;
         }
-    };
+        let glb_path = args.out_dir.join("scene.glb");
+        if let Err(e) = std::fs::write(&glb_path, &g.bytes) {
+            eprintln!("sim bake failed to write {}: {e}", glb_path.display());
+            return ExitCode::FAILURE;
+        }
+    }
     let receipt = BakeReceipt {
         schema: "sim-bake-v1",
         sim_id: args.sim,
@@ -109,6 +134,15 @@ fn run_procedural_bake(args: &BakeArgs<'_>) -> ExitCode {
         repro_verified: outcome.repro_verified,
         scene_sha: &outcome.scene_sha,
         canonical_digest: &outcome.canonical_digest,
+        seed_used: outcome
+            .project
+            .meta
+            .get("seed")
+            .is_some_and(|s| s != "none"),
+        glb_sha256: glb_out
+            .as_ref()
+            .map(|g| aprender_simbake::blob::sha256_hex(&g.bytes)),
+        glb_lossy: glb_out.map(|g| g.lossy).unwrap_or_default(),
         input_sha256: None,
         entities: None,
         mesh_assets: None,
@@ -151,6 +185,9 @@ fn run_cad_bake(args: &BakeArgs<'_>, input_path: &Path) -> ExitCode {
         repro_verified: outcome.repro_verified,
         scene_sha: &outcome.scene_sha,
         canonical_digest: &outcome.canonical_digest,
+        seed_used: false,
+        glb_sha256: Some(aprender_simbake::blob::sha256_hex(&outcome.scene_glb)),
+        glb_lossy: Vec::new(),
         input_sha256: Some(&outcome.input_sha256),
         entities: Some(outcome.project.entities.len()),
         mesh_assets: Some(outcome.asset_glbs.len()),
