@@ -2,6 +2,7 @@
 //! (Vanilla GRPO, Dr. GRPO, DAPO, CISPO, GSPO, RLOO).
 
 use crate::error::{AprenderError, Result};
+use crate::online::rlvr::RewardResult;
 
 /// Reasoning RLVR policy-gradient variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -141,6 +142,52 @@ impl GrpoConfig {
     }
 }
 
+/// A single sampled rollout within a prompt group.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupRollout {
+    /// Per-token log-probabilities under the current policy.
+    pub log_probs: Vec<f64>,
+    /// Per-token log-probabilities under the sampling (old) policy.
+    pub old_log_probs: Vec<f64>,
+    /// Optional per-token log-probabilities under the reference policy (required if `kl_coeff > 0`).
+    pub ref_log_probs: Option<Vec<f64>>,
+    /// Scalar reward for this rollout.
+    pub reward: f64,
+}
+
+impl GroupRollout {
+    /// Construct a rollout directly from a verifiable [`RewardResult`].
+    #[must_use]
+    pub fn from_reward_result(
+        log_probs: Vec<f64>,
+        old_log_probs: Vec<f64>,
+        ref_log_probs: Option<Vec<f64>>,
+        result: &RewardResult,
+    ) -> Self {
+        Self {
+            log_probs,
+            old_log_probs,
+            ref_log_probs,
+            reward: result.score,
+        }
+    }
+}
+
+/// Output of one token-level group policy-gradient step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrpoStepOutput {
+    /// Total scalar loss for the group.
+    pub loss: f64,
+    /// Analytical gradients `dL / d(log_probs[i][t])` for each rollout and token.
+    pub token_grads: Vec<Vec<f64>>,
+    /// Number of active rollouts contributing to the loss (`0` if skipped).
+    pub active_rollouts: usize,
+    /// Fraction of tokens (or sequences for GSPO) whose importance ratio was clipped.
+    pub clipped_fraction: f64,
+    /// `true` if the group was skipped due to zero reward variance (DAPO dynamic sampling).
+    pub skipped_zero_variance: bool,
+}
+
 /// Fail-closed Group Relative Policy Optimization loss calculator.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GrpoLoss {
@@ -211,6 +258,152 @@ impl GrpoLoss {
             .then_some(loss)
             .ok_or_else(|| err("GRPO loss overflowed f64"))
     }
+
+    /// Compute token-level group loss and analytical per-token gradients using the
+    /// Schulman `k3` non-negative KL estimator (`exp(ref - log_pi) - (ref - log_pi) - 1`).
+    pub fn compute_group_step(&self, rollouts: &[GroupRollout]) -> Result<GrpoStepOutput> {
+        validate_rollouts(rollouts, self.config.kl_coeff > 0.0)?;
+        let rewards: Vec<f64> = rollouts.iter().map(|r| r.reward).collect();
+        let advantages = self.group_advantages(&rewards)?;
+        match self.config.variant {
+            GrpoVariant::Vanilla | GrpoVariant::DrGrpo => {
+                step_token_ppo(rollouts, &advantages, &self.config)
+            }
+            GrpoVariant::Dapo | GrpoVariant::Cispo | GrpoVariant::Gspo | GrpoVariant::Rloo => {
+                Err(err("variant step kernel not yet enabled"))
+            }
+        }
+    }
+}
+
+fn checked_ratio(log_diff: f64) -> Result<f64> {
+    let ratio = log_diff.exp();
+    if !ratio.is_finite() {
+        return Err(err("policy ratio overflowed f64"));
+    }
+    Ok(ratio)
+}
+
+fn checked_grad(grad: f64) -> Result<f64> {
+    if !grad.is_finite() {
+        return Err(err("policy gradient overflowed f64"));
+    }
+    Ok(grad)
+}
+
+fn validate_rollouts(rollouts: &[GroupRollout], require_ref: bool) -> Result<()> {
+    if rollouts.is_empty() {
+        return Err(err("rollouts must be non-empty"));
+    }
+    rollouts
+        .iter()
+        .try_for_each(|r| validate_single_rollout(r, require_ref))
+}
+
+fn validate_single_rollout(r: &GroupRollout, require_ref: bool) -> Result<()> {
+    let len = r.log_probs.len();
+    let base_ok = r.reward.is_finite()
+        && len > 0
+        && r.old_log_probs.len() == len
+        && r.log_probs.iter().all(|v| v.is_finite())
+        && r.old_log_probs.iter().all(|v| v.is_finite());
+    if !base_ok {
+        return Err(err("rollout reward/log_probs/old_log_probs invalid"));
+    }
+    match &r.ref_log_probs {
+        Some(ref_lp) if ref_lp.len() == len && ref_lp.iter().all(|v| v.is_finite()) => Ok(()),
+        Some(_) => Err(err("ref_log_probs must match length and be finite")),
+        None if require_ref => Err(err("ref_log_probs required when kl_coeff > 0.0")),
+        None => Ok(()),
+    }
+}
+
+/// Schulman k3 unbiased non-negative KL estimator (Shao et al., 2024 Eq. 4):
+/// `D_k3 = exp(delta) - delta - 1`, `dD_k3/d(log_pi) = 1 - exp(delta)` (`delta = ref - log_pi`).
+fn kl_k3(log_pi: f64, ref_lp: f64, kl_coeff: f64) -> Result<(f64, f64)> {
+    if kl_coeff == 0.0 {
+        return Ok((0.0, 0.0));
+    }
+    let delta = ref_lp - log_pi;
+    let exp_m1 = delta.exp_m1();
+    if !exp_m1.is_finite() {
+        return Err(err("KL penalty overflowed f64"));
+    }
+    let kl_loss = kl_coeff * (exp_m1 - delta).max(0.0);
+    let kl_grad = kl_coeff * (-exp_m1);
+    if !(kl_loss.is_finite() && kl_grad.is_finite()) {
+        return Err(err("KL penalty overflowed f64"));
+    }
+    Ok((kl_loss, kl_grad))
+}
+
+fn kl_term(rollout: &GroupRollout, t: usize, kl_coeff: f64) -> Result<(f64, f64)> {
+    match &rollout.ref_log_probs {
+        Some(ref_lp) if kl_coeff > 0.0 => kl_k3(rollout.log_probs[t], ref_lp[t], kl_coeff),
+        _ => Ok((0.0, 0.0)),
+    }
+}
+
+fn token_scale(
+    config: &GrpoConfig,
+    group_size: usize,
+    rollout_len: usize,
+    total_tokens: usize,
+) -> Result<f64> {
+    match config.variant {
+        GrpoVariant::Vanilla => Ok(1.0 / (group_size as f64 * rollout_len as f64)),
+        GrpoVariant::DrGrpo => {
+            Ok(1.0 / (group_size as f64 * config.max_tokens.unwrap_or(1) as f64))
+        }
+        GrpoVariant::Dapo => Ok(1.0 / total_tokens as f64),
+        GrpoVariant::Cispo | GrpoVariant::Gspo | GrpoVariant::Rloo => {
+            Err(err("token_scale requires Vanilla, DrGrpo, or Dapo"))
+        }
+    }
+}
+
+fn ppo_clipped_surrogate(ratio: f64, adv: f64, lo: f64, hi: f64) -> (f64, f64, bool) {
+    let is_clipped = (adv > 0.0 && ratio > hi) || (adv < 0.0 && ratio < lo);
+    if is_clipped {
+        (ratio.clamp(lo, hi) * adv, 0.0, true)
+    } else {
+        (ratio * adv, -ratio * adv, false)
+    }
+}
+
+fn step_token_ppo(
+    rollouts: &[GroupRollout],
+    advantages: &[f64],
+    config: &GrpoConfig,
+) -> Result<GrpoStepOutput> {
+    let (lo, hi) = config.clip_bounds();
+    let group_size = rollouts.len();
+    let total_tokens: usize = rollouts.iter().map(|r| r.log_probs.len()).sum();
+    let (mut total_loss, mut clipped_count) = (0.0, 0usize);
+    let mut token_grads = Vec::with_capacity(group_size);
+    for (rollout, &adv) in rollouts.iter().zip(advantages) {
+        let scale = token_scale(config, group_size, rollout.log_probs.len(), total_tokens)?;
+        let mut grads = Vec::with_capacity(rollout.log_probs.len());
+        for t in 0..rollout.log_probs.len() {
+            let ratio = checked_ratio(rollout.log_probs[t] - rollout.old_log_probs[t])?;
+            let (surr, pg_grad, is_clipped) = ppo_clipped_surrogate(ratio, adv, lo, hi);
+            clipped_count += usize::from(is_clipped);
+            let (kl_loss, kl_grad) = kl_term(rollout, t, config.kl_coeff)?;
+            total_loss += scale * (-surr + kl_loss);
+            grads.push(checked_grad(scale * (pg_grad + kl_grad))?);
+        }
+        token_grads.push(grads);
+    }
+    if !total_loss.is_finite() {
+        return Err(err("GRPO loss overflowed f64"));
+    }
+    Ok(GrpoStepOutput {
+        loss: total_loss,
+        token_grads,
+        active_rollouts: group_size,
+        clipped_fraction: clipped_count as f64 / total_tokens as f64,
+        skipped_zero_variance: false,
+    })
 }
 
 fn standard_advantages(rewards: &[f64], std_eps: f64) -> Result<Vec<f64>> {

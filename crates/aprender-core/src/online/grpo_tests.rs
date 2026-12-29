@@ -1,6 +1,10 @@
 //! Unit tests for GRPO and reasoning RLVR objectives.
 
-use super::{GrpoConfig, GrpoLoss, GrpoVariant};
+use super::{GroupRollout, GrpoConfig, GrpoLoss, GrpoVariant};
+use crate::online::rlvr::{MathReward, VerifiableReward};
+
+const FD_EPS: f64 = 1e-6;
+const GRAD_TOL: f64 = 1e-5;
 
 #[test]
 fn config_validation_fails_closed_on_invalid_hyperparameters() {
@@ -196,4 +200,154 @@ fn dr_grpo_and_rloo_advantages_and_presets() {
     assert!(adv.iter().sum::<f64>().abs() < 1e-12);
     assert!((adv[0] - 0.0).abs() < 1e-12);
     assert!((adv[3] - 2.0).abs() < 1e-12);
+}
+
+fn sample_rollouts() -> Vec<GroupRollout> {
+    vec![
+        GroupRollout {
+            log_probs: vec![-1.1, -0.85, -1.4],
+            old_log_probs: vec![-1.0, -0.9, -1.3],
+            ref_log_probs: Some(vec![-1.2, -1.0, -1.2]),
+            reward: 1.0,
+        },
+        GroupRollout {
+            log_probs: vec![-0.9, -1.25],
+            old_log_probs: vec![-1.0, -1.1],
+            ref_log_probs: Some(vec![-1.1, -1.1]),
+            reward: 0.0,
+        },
+        GroupRollout {
+            log_probs: vec![-0.5, -1.0, -0.7, -1.2],
+            old_log_probs: vec![-0.6, -1.05, -0.75, -1.15],
+            ref_log_probs: Some(vec![-0.8, -1.0, -0.8, -1.0]),
+            reward: 0.5,
+        },
+    ]
+}
+
+fn assert_finite_diff_matches(grpo: &GrpoLoss, rollouts: &[GroupRollout], label: &str) {
+    let out = grpo.compute_group_step(rollouts).expect("step");
+    assert!(!out.skipped_zero_variance);
+    assert_eq!(out.token_grads.len(), rollouts.len());
+
+    for (i, rollout) in rollouts.iter().enumerate() {
+        for t in 0..rollout.log_probs.len() {
+            let mut plus = rollouts.to_vec();
+            let mut minus = rollouts.to_vec();
+            plus[i].log_probs[t] += FD_EPS;
+            minus[i].log_probs[t] -= FD_EPS;
+
+            let l_plus = grpo.compute_group_step(&plus).expect("plus").loss;
+            let l_minus = grpo.compute_group_step(&minus).expect("minus").loss;
+            let numeric = (l_plus - l_minus) / (2.0 * FD_EPS);
+            let analytic = out.token_grads[i][t];
+            assert!(
+                (analytic - numeric).abs() < GRAD_TOL,
+                "{label} grad mismatch at rollout={i} tok={t}: analytic={analytic} numeric={numeric}"
+            );
+        }
+    }
+}
+
+#[test]
+fn schulman_k3_kl_invariants_non_negative_stationary_and_restoring_grad() {
+    let grpo = GrpoLoss::new(GrpoConfig {
+        kl_coeff: 0.5,
+        ..GrpoConfig::vanilla()
+    })
+    .expect("cfg");
+
+    // Equal rewards => advantages == 0.0 => loss and token_grads come purely from Schulman k3 KL.
+    let at_ref = vec![GroupRollout {
+        log_probs: vec![-1.5, -2.0],
+        old_log_probs: vec![-1.5, -2.0],
+        ref_log_probs: Some(vec![-1.5, -2.0]),
+        reward: 1.0,
+    }];
+    let out_eq = grpo.compute_group_step(&at_ref).expect("stationary");
+    assert_eq!(out_eq.loss, 0.0);
+    assert_eq!(out_eq.token_grads[0], vec![0.0, 0.0]);
+
+    // log_pi < ref_lp (delta = +0.5 > 0): D_k3 > 0 and grad < 0 (restoring force increases log_pi).
+    let below_ref = vec![GroupRollout {
+        log_probs: vec![-2.0],
+        old_log_probs: vec![-2.0],
+        ref_log_probs: Some(vec![-1.5]),
+        reward: 1.0,
+    }];
+    let out_below = grpo.compute_group_step(&below_ref).expect("below");
+    let expected_kl = 0.5 * (0.5_f64.exp() - 0.5 - 1.0);
+    let expected_grad = 0.5 * (1.0 - 0.5_f64.exp());
+    assert!(out_below.loss > 0.0 && (out_below.loss - expected_kl).abs() < 1e-12);
+    assert!(out_below.token_grads[0][0] < 0.0);
+    assert!((out_below.token_grads[0][0] - expected_grad).abs() < 1e-12);
+
+    // log_pi > ref_lp (delta = -0.5 < 0): D_k3 > 0 and grad > 0 (restoring force decreases log_pi).
+    let above_ref = vec![GroupRollout {
+        log_probs: vec![-1.0],
+        old_log_probs: vec![-1.0],
+        ref_log_probs: Some(vec![-1.5]),
+        reward: 1.0,
+    }];
+    let out_above = grpo.compute_group_step(&above_ref).expect("above");
+    assert!(out_above.loss > 0.0);
+    assert!(out_above.token_grads[0][0] > 0.0);
+    assert_ne!(out_below.token_grads[0][0], out_above.token_grads[0][0]);
+
+    // Overflowing delta = ref - log_pi = 800.0 fails closed.
+    let overflow_kl = vec![GroupRollout {
+        log_probs: vec![-800.0],
+        old_log_probs: vec![-800.0],
+        ref_log_probs: Some(vec![0.0]),
+        reward: 1.0,
+    }];
+    assert!(grpo.compute_group_step(&overflow_kl).is_err());
+}
+
+#[test]
+fn vanilla_and_dr_grpo_match_finite_differences_and_length_invariants() {
+    let rollouts = sample_rollouts();
+    for (label, cfg) in [
+        ("Vanilla (k3 KL)", GrpoConfig::vanilla()),
+        ("DrGrpo (max_tokens=8)", GrpoConfig::dr_grpo(Some(8))),
+        ("DrGrpo (unnormalized)", GrpoConfig::dr_grpo(None)),
+    ] {
+        let grpo = GrpoLoss::new(cfg).expect(label);
+        assert_finite_diff_matches(&grpo, &rollouts, label);
+    }
+
+    // Dr. GRPO eliminates 1/|o_i| length bias across different sequence lengths.
+    let dr = GrpoLoss::new(GrpoConfig::dr_grpo(Some(10))).expect("dr");
+    let uneven = vec![
+        GroupRollout {
+            log_probs: vec![-1.0; 2],
+            old_log_probs: vec![-1.0; 2],
+            ref_log_probs: None,
+            reward: 4.0,
+        },
+        GroupRollout {
+            log_probs: vec![-1.0; 6],
+            old_log_probs: vec![-1.0; 6],
+            ref_log_probs: None,
+            reward: 0.0,
+        },
+    ];
+    let out = dr.compute_group_step(&uneven).expect("step");
+    assert!((out.token_grads[0][0].abs() - out.token_grads[1][0].abs()).abs() < 1e-12);
+
+    // Integrates with rlvr::RewardResult and fails closed on invalid rollouts.
+    let prompt = "What is 6 * 7? expected: 42";
+    let r_ok = MathReward.verify(prompt, "The answer is 42");
+    let r_bad = MathReward.verify(prompt, "The answer is 41");
+    let rlvr_rollouts = vec![
+        GroupRollout::from_reward_result(vec![-0.5, -0.6], vec![-0.5, -0.6], None, &r_ok),
+        GroupRollout::from_reward_result(vec![-0.7, -0.8], vec![-0.7, -0.8], None, &r_bad),
+    ];
+    let dr_out = dr.compute_group_step(&rlvr_rollouts).expect("rlvr");
+    assert_eq!(dr_out.active_rollouts, 2);
+    assert!(dr_out.token_grads[0][0] < 0.0 && dr_out.token_grads[1][0] > 0.0);
+
+    let vanilla_kl = GrpoLoss::new(GrpoConfig::vanilla()).expect("kl");
+    assert!(vanilla_kl.compute_group_step(&rlvr_rollouts).is_err());
+    assert!(dr.compute_group_step(&[]).is_err());
 }
