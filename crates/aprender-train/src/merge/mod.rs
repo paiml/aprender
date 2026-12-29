@@ -7,6 +7,7 @@
 //! - **DARE**: Drop And REscale for stochastic merging
 //! - **SLERP**: Spherical Linear intERPolation for smooth blending
 
+mod common;
 mod dare;
 mod ensemble;
 mod slerp;
