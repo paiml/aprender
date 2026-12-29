@@ -105,3 +105,39 @@ fn test_evo_rejects_invalid_inputs_and_non_finite_scores() {
         Err(MergeError::InvalidConfig(_))
     ));
 }
+
+#[test]
+fn test_evo_supports_ties_dare_della_strategies_and_per_layer() {
+    let base = make_model(&[("w", vec![0.0, 0.0, 0.0, 0.0])]);
+    let m1 = make_model(&[("w", vec![2.0, 0.5, -1.0, 3.0])]);
+    let m2 = make_model(&[("w", vec![1.0, -0.2, -2.0, 2.0])]);
+    let target = make_model(&[("w", vec![1.5, 0.3, -1.5, 2.5])]);
+    let models = vec![m1.clone(), m2.clone()];
+
+    for strategy in [EvoMergeStrategy::Ties, EvoMergeStrategy::Dare, EvoMergeStrategy::Della] {
+        let cfg = EvoMergeConfig::new(strategy, 6, 8, 99).expect("valid config");
+        let res = evolutionary_merge(&models, Some(&base), &cfg, |m| neg_l2_score(m, &target))
+            .expect("strategy merge ok");
+        assert_eq!(res.history.len(), 8);
+        assert!(res.best_score.is_finite());
+
+        // Missing base must fail closed
+        assert!(matches!(
+            evolutionary_merge(&models, None, &cfg, |_| Ok(0.0)),
+            Err(MergeError::InvalidConfig(_))
+        ));
+    }
+
+    // Per-layer TIES recovery of single model m1 (verifies no k-fold overshoot)
+    let ties_cfg = EvoMergeConfig::new(EvoMergeStrategy::Ties, 10, 25, 17)
+        .expect("valid")
+        .with_per_layer(true);
+    let recovered =
+        evolutionary_merge(&[m1.clone(), m2], Some(&base), &ties_cfg, |m| neg_l2_score(m, &m1))
+            .expect("ties recovery ok");
+    assert!(
+        recovered.best_score > -0.5,
+        "expected close single-model recovery without k-fold overshoot, got {}",
+        recovered.best_score
+    );
+}

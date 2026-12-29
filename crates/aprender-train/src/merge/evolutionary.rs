@@ -2,6 +2,7 @@
 
 use super::cma_es::{Candidate, CmaState, MAX_SIGMA};
 use super::common::{validate_models_exact, SplitMix64};
+use super::evolutionary_tv::materialize_task_vector;
 use super::{slerp_merge, MergeError, Model, SlerpConfig};
 use crate::autograd::Tensor;
 use ndarray::Array1;
@@ -149,9 +150,14 @@ fn validate_strategy(
         EvoMergeStrategy::Slerp if k != 2 => {
             Err(MergeError::InvalidConfig("SLERP evolutionary merge requires 2 models".into()))
         }
-        EvoMergeStrategy::Linear | EvoMergeStrategy::Slerp => Ok(()),
-        _ if base.is_none() => Err(MergeError::InvalidConfig(format!("{s:?} requires base model"))),
-        _ => Err(MergeError::InvalidConfig(format!("{s:?} strategy not yet enabled"))),
+        EvoMergeStrategy::Ties if base.is_none() => {
+            Err(MergeError::InvalidConfig("TIES evolutionary merge requires a base model".into()))
+        }
+        EvoMergeStrategy::Ties if k < 2 => Err(MergeError::InsufficientModels { min: 2, got: k }),
+        EvoMergeStrategy::Dare | EvoMergeStrategy::Della if base.is_none() => Err(
+            MergeError::InvalidConfig(format!("{s:?} evolutionary merge requires a base model")),
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -188,7 +194,7 @@ fn softmax(logits: &[f64]) -> Result<Vec<f64>, MergeError> {
 
 fn materialize(
     models: &[Model],
-    _base: Option<&Model>,
+    base: Option<&Model>,
     names: &[String],
     cfg: &EvoMergeConfig,
     params: &[f64],
@@ -196,7 +202,11 @@ fn materialize(
     match cfg.strategy {
         EvoMergeStrategy::Linear => materialize_linear(models, names, cfg.per_layer, params),
         EvoMergeStrategy::Slerp => materialize_slerp(models, names, cfg.per_layer, params),
-        s => Err(MergeError::InvalidConfig(format!("{s:?} strategy not yet enabled"))),
+        EvoMergeStrategy::Ties | EvoMergeStrategy::Dare | EvoMergeStrategy::Della => {
+            let b =
+                base.ok_or_else(|| MergeError::InvalidConfig("Strategy requires base".into()))?;
+            materialize_task_vector(models, b, names, cfg, params)
+        }
     }
 }
 

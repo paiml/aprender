@@ -16,10 +16,6 @@ fn test_splitmix64_determinism_and_ranges() {
     let mut b = SplitMix64::new(42);
     for _ in 0..64 {
         assert_eq!(a.next_u64(), b.next_u64());
-        let f32_a = a.next_f32();
-        let f32_b = b.next_f32();
-        assert_eq!(f32_a.to_bits(), f32_b.to_bits());
-        assert!((0.0..1.0).contains(&f32_a));
 
         let f64_a = a.next_f64();
         let f64_b = b.next_f64();

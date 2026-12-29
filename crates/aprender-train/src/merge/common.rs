@@ -26,12 +26,6 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
-    /// Uniform `f32` in `[0.0, 1.0)` using the top 24 bits of precision.
-    pub(crate) fn next_f32(&mut self) -> f32 {
-        let bits = self.next_u64() >> 40;
-        (bits as f32) * (1.0 / ((1u32 << 24) as f32))
-    }
-
     /// Uniform `f64` in `[0.0, 1.0)` using the top 53 bits of IEEE-754 mantissa precision.
     pub(crate) fn next_f64(&mut self) -> f64 {
         let bits = self.next_u64() >> 11;

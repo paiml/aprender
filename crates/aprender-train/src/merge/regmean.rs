@@ -89,7 +89,6 @@ fn check_gram(m0: &Model, rg: &ModelGrams, gm: &ModelGrams, k: &str) -> Result<(
     let Some(g) = gm.get(k) else {
         return Err(MergeError::IncompatibleArchitectures(format!("Missing Gram: {k}")));
     };
-    g.validate()?;
     let Some(t) = m0.get(k) else {
         return Err(MergeError::IncompatibleArchitectures(format!("Unknown Gram: {k}")));
     };
