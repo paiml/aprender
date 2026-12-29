@@ -125,6 +125,8 @@ pub(super) fn neon_matvec4_dispatch<F: QuantBlockFormat>(
         wasm_simd_q4k_f32_matvec4 as w4k, wasm_simd_q5k_matvec4 as w5k,
         wasm_simd_q6k_matvec4 as w6k, wasm_simd_q80_f32_matvec4 as w80,
     };
+    #[cfg(test)]
+    neon_dispatch_tests::note_rows(d.1);
     if d.0 == 0 || d.1 == 0 {
         return None;
     }
@@ -136,6 +138,31 @@ pub(super) fn neon_matvec4_dispatch<F: QuantBlockFormat>(
         (w6k::Q6K_SB_BYTES, QK_K) => Some(q6k::q6k_f32_matvec4_neon_into(w, acts, d, out)),
         _ => None,
     }
+}
+
+/// The NEON kernels hold no threads of their own: from `PARALLEL_THRESHOLD` rows on, give each
+/// rayon task one midi-tile. A tile is a multiple of 4 rows, so rows group as in one whole call.
+#[cfg(any(test, target_arch = "aarch64"))]
+fn neon_matvec4_tiles<F: QuantBlockFormat>(
+    w: &[u8],
+    acts: &[f32],
+    (in_dim, out_dim): (usize, usize),
+    out: &mut [f32],
+) -> Option<Result<()>> {
+    use rayon::prelude::*;
+    if out_dim < PARALLEL_THRESHOLD {
+        return neon_matvec4_dispatch::<F>(w, acts, (in_dim, out_dim), out);
+    }
+    let row_bytes = w.len() / out_dim;
+    out.par_chunks_mut(MIDI_TILE_M)
+        .enumerate()
+        .map(|(tile, rows)| {
+            let start = tile * MIDI_TILE_M * row_bytes;
+            let tile_w = &w[start..start + rows.len() * row_bytes];
+            neon_matvec4_dispatch::<F>(tile_w, acts, (in_dim, rows.len()), rows).transpose()
+        })
+        .try_reduce(|| Some(()), |a, b| Ok(a.and(b)))
+        .transpose()
 }
 
 /// Generic parallel fused matrix-vector multiply for any blocked quantization format.
@@ -222,7 +249,7 @@ pub fn generic_parallel_matvec_into<F: QuantBlockFormat>(
 
     #[cfg(any(test, target_arch = "aarch64"))]
     if neon_matvec4_enabled() {
-        if let Some(res) = neon_matvec4_dispatch::<F>(
+        if let Some(res) = neon_matvec4_tiles::<F>(
             &weight_data[..expected_weight_bytes],
             &acts,
             (padded_in_dim, out_dim),
