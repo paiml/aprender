@@ -122,6 +122,13 @@ run_has_coverage_job() {
     [ "$n" -gt 0 ]
 }
 
+# coverage_conclusion RUN_ID -> how the run's coverage job ended, '' if gh failed. The receipt is
+# uploaded even by a job that ends red or cancelled, so the receipt alone does not say it was green.
+coverage_conclusion() {
+    "$GH" api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
+        --jq '[.jobs[] | select(.name == "coverage") | .conclusion // "unfinished"] | unique | join("+")' 2>/dev/null
+}
+
 # find_run SHA -> "<run id> <commit>" of the newest completed coverage run on SHA or on a commit SHA
 # is a version-only bump of; '' if none; rc 1 if gh failed or answered garbage.
 find_run() {
@@ -164,6 +171,10 @@ gate() {
     found=$(find_run "$sha") || { echo "FAIL  gh could not list $WF runs -- Unknown is not a pass, $stop"; return 1; }
     if [ -z "$found" ]; then echo "FAIL  NOT_MEASURED: no completed $WF run on $sha or a version-only parent of it -- $stop"; return 1; fi
     id=${found%% *}; h=${found#* }
+    if [ "$EXACT" = 1 ]; then
+        why=$(coverage_conclusion "$id")
+        if [ "$why" != success ]; then echo "FAIL  the coverage job of $WF run $id ended '${why:-unknown}', not success -- $stop"; return 1; fi
+    fi
     r=$(receipt "$id" "$h")
     if [ -z "$r" ]; then echo "FAIL  NOT_MEASURED: $WF run $id left no readable receipt for $h -- $stop"; return 1; fi
     IFS=$'\t' read -r schema rsha st pct passed cov tot why <<< "$r"
@@ -210,7 +221,10 @@ case "$1 $2" in
         cp "$FIX/art/$id/"* "$dir/" 2>/dev/null; exit 0 ;;
     api\ *)
         id=$(printf '%s' "$2" | sed -nE 's#.*/runs/([0-9]+)/jobs.*#\1#p')
-        if [ -e "$FIX/nocov/$id" ]; then echo 0; else echo 1; fi ;;
+        # the caller's own jq filter, on a job list: skipped, success, or what end/ID says
+        c=success; [ -e "$FIX/nocov/$id" ] && c=skipped; [ -s "$FIX/end/$id" ] && c=$(cat "$FIX/end/$id")
+        printf '{"jobs":[{"name":"book","conclusion":"success"},{"name":"coverage","conclusion":"%s"}]}' "$c" \
+            | sed 's/"null"/null/' | jq -r "$4" ;;
 esac
 STUB
     chmod +x "$d/gh"
@@ -271,6 +285,7 @@ STUB
           done; printf ']'; } > "$d/runs.json"
         for a in "$@"; do
             if [ "$a" = down ]; then : > "$d/down"; continue; fi
+            if [[ "$a" == end:* ]]; then mkdir -p "$d/end"; a=${a#end:}; printf '%s' "${a#*:}" > "$d/end/${a%%:*}"; continue; fi
             if [[ "$a" == nocov:* ]]; then mkdir -p "$d/nocov"; : > "$d/nocov/${a#nocov:}"; continue; fi
             rid=${a%%:*}; rest=${a#*:}; fsha=${rest%%:*}; js=${rest#*:}
             mkdir -p "$d/art/$rid"; printf '%s\n' "$js" > "$d/art/$rid/coverage-receipt-$fsha.json"
@@ -329,6 +344,11 @@ STUB
     e2e 1 "e2e: --exact refuses a receipt below COV_FLOOR" "$C" "7:$C:$T1" "7:$C:$(rec "$C" 88.99 87772 8899 10000)"
     e2e 1 "e2e: --exact refuses a run whose coverage job was skipped" "$C" "7:$C:$T1" "nocov:7" "7:$C:$OK"
     rm -f -- "${d:?}/nocov/7"
+    # a receipt that passes, uploaded by a job that did not end green
+    for a in failure cancelled timed_out; do
+        e2e 1 "e2e: --exact refuses a coverage job that ended $a" "$C" "7:$C:$T1" "end:7:$a" "7:$C:$OK"
+    done
+    rm -f -- "${d:?}/end/7"
     mode=v9.9.9
     printf 'rate limited' > "$d/runs.json"; rm -f -- "${d:?}/down"
     if (cd "$g" && FIX=$d GH=$d/gh bash "$SELF" v9.9.9 "$C") > /dev/null 2>&1; then echo "  FAIL e2e: gh answering garbage passed"; fail=1
