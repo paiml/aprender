@@ -7,10 +7,12 @@
 //! - **DARE**: Drop And REscale for stochastic merging
 //! - **SLERP**: Spherical Linear intERPolation for smooth blending
 
+mod cma_es;
 mod common;
 mod dare;
 mod della;
 mod ensemble;
+mod evolutionary;
 mod gram;
 mod regmean;
 mod slerp;
@@ -25,6 +27,7 @@ mod commutativity;
 pub use dare::{dare_merge, DareConfig};
 pub use della::{della_merge, DellaConfig};
 pub use ensemble::{ensemble_merge, EnsembleConfig, EnsembleStrategy};
+pub use evolutionary::{EvoMergeConfig, EvoMergeStrategy};
 pub use gram::GramMatrix;
 pub use regmean::{regmean_merge, ModelGrams, RegMeanConfig};
 pub use slerp::{slerp_merge, SlerpConfig};
