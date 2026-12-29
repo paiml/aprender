@@ -1,6 +1,7 @@
 //! KKT Convex-Hull Mixed-Precision Surgical Bit Allocator for Stock-GGUF Compilation.
 
 mod config;
+mod policy;
 mod types;
 
 pub use config::{AllocationPlan, AllocatorConfig, SurgicalProfile, TensorDescriptor};
