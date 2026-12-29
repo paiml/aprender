@@ -1937,7 +1937,7 @@ if [ -n "$MAKEFILE_PATH" ] && grep -qE '^coverage-check:' "$MAKEFILE_PATH" 2>/de
     mark coverage FAIL "${cov_why:-coverage-check failed (rc $cov_rc)}"
   fi
 else mark coverage FAIL "no coverage-check make target in ${MAKEFILE_PATH:-$PWD/Makefile} — the >=95% floor is UNVERIFIED, which is not the same as met (was a WARN, contradicting the rule of this skill that a missing capability is a NO-GO)"; fi
-fi # end: pre-publish reads CI (C316 2c), every other phase measures
+fi # end: pre-publish reads CI (C316 2c), post-publish reads it when CI ran both, every other phase measures
 
 # ── clean-room reminder (heavy, runs on the CI box; not automated here) ─────
 mark clean-room MANUAL "run \`make -C ../infra/machines/clean-room clean-room-$CRATE\` (MANDATORY release gate)"

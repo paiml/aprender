@@ -96,7 +96,7 @@ r4() {
     local src=$1 d fail=0 sha
     d=$(mktemp -d) || return 2
     { echo 'CI_TEST="" CI_COV="" CI_WHY=""'; awk '/^ci_measured\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "$src"
-      awk '/^elif .* && ci_measured; then$/ { on = 1; sub(/^elif/, "if") } on && /^else$/ { print "else mark test HERE; mark coverage HERE; fi"; exit } on { print }' "$src"; } > "$d/block.sh"
+      awk '/^elif .* && ci_measured; then$/ { on = 1; sub(/^elif/, "if") } on == 2 { if (/ci-read/) print; print "mark test HERE; mark coverage HERE; fi"; exit } on { print } on && /^else$/ { on = 2 }' "$src"; } > "$d/block.sh"
     [ "$(grep -c 'ci_measured' "$d/block.sh")" = 2 ] || { echo "FAIL  R4 no ci_measured() and one post-publish branch in $src"; rm -rf "${d:?}"; return 1; }
     mkdir -p "$d/repo" "$d/skill/release"
     git -C "$d/repo" init -q && printf 'x\n' > "$d/repo/f" && git -C "$d/repo" add f \
@@ -105,13 +105,16 @@ r4() {
     # Readers that answer only the strict question for exactly this commit; their own reds are R1's.
     printf '%s\n' '[ "$1 $2" = "--full $SHA" ] || { echo "asked $*"; exit 2; }; echo "ok full"; exit "$T_RC"' > "$d/skill/release/sha_checks.sh"
     printf '%s\n' '[ "$1 $2" = "--exact $SHA" ] || { echo "asked $*"; exit 2; }; echo "ok cov"; exit "$C_RC"' > "$d/skill/release/tag_coverage_gate.sh"
+    # want PASS: both read. HERE: both measured, and a ci-read row that gives a reason. PLAIN: measured, no such row.
     # row <name> <want> <phase> <rc of the full run> <rc of the coverage> <text of the tracked file>
     row() {
-        local got; printf '%s\n' "$6" > "$d/repo/f"
+        local got want="test=$2 coverage=$2 "; printf '%s\n' "$6" > "$d/repo/f"
+        case "$2" in HERE) want="ci-read=INFO $want" ;; PLAIN) want="test=HERE coverage=HERE " ;; esac
+        if [ "$1" = staged_change ]; then git -C "$d/repo" add f; fi
         got=$(SHA=$sha T_RC=$4 C_RC=$5 DOGFOOD_PHASE=$3 REPO_ROOT="$d/repo" SKILL_DIR="$d/$([ "$1" = no_readers ] || echo skill)" \
-            bash -c 'mark() { printf "%s=%s " "$1" "$2"; }; . "$1"' _ "$d/block.sh" 2>&1)
-        if [ "$got" = "test=$2 coverage=$2 " ]; then printf 'ok    R4 %-30s %s\n' "$1" "$got"
-        else printf 'FAIL  R4 %-30s got [%s] want both %s\n' "$1" "$got" "$2"; fail=1; fi
+            bash -c 'mark() { [ "$1" != ci-read ] || [ -n "${3#*here: }" ] || return 0; printf "%s=%s " "$1" "$2"; }; . "$1"' _ "$d/block.sh" 2>&1)
+        if [ "$got" = "$want" ]; then printf 'ok    R4 %-30s %s\n' "$1" "$got"
+        else printf 'FAIL  R4 %-30s got [%s] want [%s]\n' "$1" "$got" "$want"; fail=1; fi
     }
     row both_green                  PASS post-publish 0 0 x
     row full_run_red_or_skipped_job HERE post-publish 1 0 x
@@ -120,7 +123,8 @@ r4() {
     row no_coverage_of_this_commit  HERE post-publish 0 1 x
     row changed_tree                HERE post-publish 0 0 y
     row no_readers                  HERE post-publish 0 0 x
-    row another_phase               HERE full         0 0 x
+    row another_phase               PLAIN full        0 0 x
+    row staged_change               HERE post-publish 0 0 z
     rm -rf "${d:?}"
     return "$fail"
 }
@@ -172,6 +176,8 @@ self_test() {
     planted postquick  "post-publish takes a quick run for the full one" 's/sha_checks.sh" --full "\$sha"/sha_checks.sh" "$sha"/'
     planted postparent "post-publish takes the coverage of a parent commit" 's/--exact "\$sha"/--resolve "$sha"/'
     planted postdirty  "post-publish reads for a changed tree"        's/^  if ! git -C .*diff --quiet HEAD.*/  :/'
+    planted poststaged "post-publish reads for a staged change"       's/diff --quiet HEAD --/diff --quiet --/'
+    planted postsilent "post-publish measures and does not say why"  '/^\[ -z "\$CI_WHY" \] || mark ci-read/d'
     planted covwrongsha "coverage resolves a receipt for another sha" 's/--resolve "\$CI_SHA"/--resolve "${CI_SHA}~1"/'
     rm -rf "${d:?}"
     [ "$fail" -eq 0 ] && { echo "check_dogfood_reads_ci self-test: PASS"; return 0; }
