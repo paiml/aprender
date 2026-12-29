@@ -8,10 +8,12 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod aprtok_header;
 pub mod config;
 mod config_validate;
 pub mod cursor;
 
+pub use aprtok_header::{AprtokHeader, TokenDtype, APRTOK_HEADER_BYTES};
 pub use config::{PretrainManifest, SCHEMA_VERSION};
 pub use cursor::{PretrainCursor, ShardSpec, Xoshiro256PlusPlus};
 
