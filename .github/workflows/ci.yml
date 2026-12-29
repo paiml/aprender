@@ -512,7 +512,9 @@ jobs:
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/pv-target" PV_BIN_REQUIRE=head # the pv of this tree, never an installed one
-          setsid --wait bash -c '. scripts/pv_bin.sh && "$PV" extract contracts --check'
+          # cargo runs build scripts of dependencies: they get neither the signing key nor the token of this job
+          env -u FAT_SECRET_PR_REVIEW_SIGNING_KEY_B64 -u GITHUB_TOKEN -u FAT_VARS_JSON \
+            setsid --wait bash -c '. scripts/pv_bin.sh && "$PV" extract contracts --check'
       # A red quick check or a cancel must stop the background driver here: it must not run the guard tree on a red job,
       # and on a cancel the wait step below is skipped. On SIGTERM it cancels its sections; wait until it is gone.
       - name: A red quick check or a cancel stops the background sections
