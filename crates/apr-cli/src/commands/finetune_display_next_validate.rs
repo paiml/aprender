@@ -695,6 +695,357 @@ fn should_merge_quantize_q4k(name: &str, shape: &[usize], data_len: usize) -> bo
         && !name.contains("wte")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergeProfile {
+    Unquantized,
+    Q4K,
+    NagiV3CuMp,
+    NagiV3Cu,
+}
+
+impl MergeProfile {
+    fn is_quantized(self) -> bool {
+        !matches!(self, Self::Unquantized)
+    }
+
+    fn uses_swiglu_gauge(self) -> bool {
+        matches!(self, Self::NagiV3Cu)
+    }
+
+    fn parse_env(profile_env: Option<&str>, direct_q4k_env: Option<&str>) -> Result<Self> {
+        match profile_env.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("q4k") => Ok(Self::Q4K),
+            Some("nagi-v3-cu-mp") => Ok(Self::NagiV3CuMp),
+            Some("nagi-v3-cu") => Ok(Self::NagiV3Cu),
+            Some(other) => Err(CliError::ValidationFailed(format!(
+                "Unknown APR_MERGE_PROFILE='{other}'; expected one of: q4k, nagi-v3-cu-mp, nagi-v3-cu"
+            ))),
+            None => {
+                if direct_q4k_env == Some("1") {
+                    Ok(Self::Q4K)
+                } else {
+                    Ok(Self::Unquantized)
+                }
+            }
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Unquantized => "unquantized",
+            Self::Q4K => "q4k",
+            Self::NagiV3CuMp => "nagi-v3-cu-mp",
+            Self::NagiV3Cu => "nagi-v3-cu",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergeQuantTarget {
+    F32,
+    Q4K,
+    Q6K,
+}
+
+fn extract_layer_index(name: &str) -> Option<usize> {
+    let rest = name
+        .strip_prefix("model.layers.")
+        .or_else(|| name.strip_prefix("layers."))
+        .or_else(|| name.strip_prefix("blk."))?;
+    let (idx_str, _) = rest.split_once('.')?;
+    idx_str.parse::<usize>().ok()
+}
+
+fn select_merge_quant_target(
+    name: &str,
+    shape: &[usize],
+    data_len: usize,
+    num_layers: usize,
+    profile: MergeProfile,
+) -> MergeQuantTarget {
+    if shape.len() < 2
+        || data_len < 256
+        || name.contains("bias")
+        || name.contains("norm")
+        || name.contains("scale")
+    {
+        return MergeQuantTarget::F32;
+    }
+    match profile {
+        MergeProfile::Unquantized => MergeQuantTarget::F32,
+        MergeProfile::Q4K => {
+            if should_merge_quantize_q4k(name, shape, data_len) {
+                MergeQuantTarget::Q4K
+            } else {
+                MergeQuantTarget::F32
+            }
+        }
+        MergeProfile::NagiV3CuMp | MergeProfile::NagiV3Cu => {
+            // Output head (lm_head / output.weight) -> Q6_K (critical logit precision).
+            if name == "lm_head.weight" || name == "output.weight" {
+                return MergeQuantTarget::Q6K;
+            }
+            // Token embeddings -> Q6_K (shrinks 2.18 GB F32 -> 426 MB while keeping 6-bit precision).
+            if name.contains("embed") || name.contains("embd") || name.contains("wte") {
+                return MergeQuantTarget::Q6K;
+            }
+            // All K/V projections -> Q6_K (fast cuBLAS prefill + GEMV path in aprender-serve).
+            if name.ends_with(".k_proj.weight")
+                || name.ends_with(".v_proj.weight")
+                || name.ends_with(".attn_k.weight")
+                || name.ends_with(".attn_v.weight")
+            {
+                return MergeQuantTarget::Q6K;
+            }
+            // Boundary layers (first 4 and last 2): elevate down_proj & o_proj to Q6_K.
+            if let Some(layer_idx) = extract_layer_index(name) {
+                let is_boundary = layer_idx < 4
+                    || (num_layers > 0 && layer_idx.saturating_add(2) >= num_layers);
+                if is_boundary
+                    && (name.ends_with(".down_proj.weight")
+                        || name.ends_with(".ffn_down.weight")
+                        || name.ends_with(".o_proj.weight")
+                        || name.ends_with(".attn_output.weight"))
+                {
+                    return MergeQuantTarget::Q6K;
+                }
+            }
+            MergeQuantTarget::Q4K
+        }
+    }
+}
+
+/// Expected raw byte length of a Q6_K tensor (row-padded for 2D matrices,
+/// matching `trueno_quant::quantize_q6_k_matrix`).
+fn expected_q6k_bytes(shape: &[usize]) -> Option<usize> {
+    const SUPER_BLOCK_SIZE: usize = 256;
+    const SUPER_BLOCK_BYTES: usize = 210;
+    if shape.len() == 2 {
+        let blocks_per_row = shape[1].div_ceil(SUPER_BLOCK_SIZE);
+        shape[0]
+            .checked_mul(blocks_per_row)?
+            .checked_mul(SUPER_BLOCK_BYTES)
+    } else {
+        let elems = shape.iter().try_fold(1usize, |a, &d| a.checked_mul(d))?;
+        elems.div_ceil(SUPER_BLOCK_SIZE).checked_mul(SUPER_BLOCK_BYTES)
+    }
+}
+
+/// Stream-quantize an F32 weight tensor to Q6_K bytes, using Rayon across
+/// super-block chunks for large 256-aligned 2D matrices. Rejects non-finite values fail-closed.
+fn quantize_q6k_streaming(name: &str, data: &[f32], shape: &[usize]) -> Result<Vec<u8>> {
+    use rayon::prelude::*;
+    let expected_elems = shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d));
+    if expected_elems != Some(data.len()) {
+        return Err(CliError::ValidationFailed(format!(
+            "Tensor {name} has {} elements, expected {expected_elems:?} for shape {shape:?}",
+            data.len()
+        )));
+    }
+    if let Some((idx, &v)) = data.iter().enumerate().find(|(_, v)| !v.is_finite()) {
+        return Err(CliError::ValidationFailed(format!(
+            "Non-finite value ({v}) at index {idx} in tensor {name}; refusing Q6K quantization"
+        )));
+    }
+    if shape.len() == 2
+        && shape[1] > 0
+        && shape[1].is_multiple_of(256)
+        && data.len().is_multiple_of(256)
+        && data.len() >= 65_536
+    {
+        let chunk = 256 * 16;
+        let aligned = data.len() - (data.len() % chunk);
+        let mut out: Vec<u8> = data[..aligned]
+            .par_chunks_exact(chunk)
+            .flat_map(trueno_quant::quantize_q6_k)
+            .collect();
+        if aligned < data.len() {
+            let tail: Vec<u8> = data[aligned..]
+                .par_chunks_exact(256)
+                .flat_map(trueno_quant::quantize_q6_k)
+                .collect();
+            out.extend_from_slice(&tail);
+        }
+        return Ok(out);
+    }
+    Ok(trueno_quant::quantize_q6_k_matrix(data, shape))
+}
+
+fn swiglu_up_sibling_name(down_name: &str) -> Option<String> {
+    if let Some(prefix) = down_name.strip_suffix(".mlp.down_proj.weight") {
+        return Some(format!("{prefix}.mlp.up_proj.weight"));
+    }
+    if let Some(prefix) = down_name.strip_suffix(".ffn_down.weight") {
+        return Some(format!("{prefix}.ffn_up.weight"));
+    }
+    None
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SwiGluGaugeStats {
+    min_d: f32,
+    max_d: f32,
+    probe_rel_err: f32,
+}
+
+fn swiglu_probe_forward(
+    up: &[f32],
+    down: &[f32],
+    intermediate: usize,
+    hidden: usize,
+    x: &[f32],
+    g: &[f32],
+) -> Vec<f32> {
+    let mut h = vec![0.0f64; intermediate];
+    for i in 0..intermediate {
+        let row = &up[i * hidden..(i + 1) * hidden];
+        let mut acc = 0.0f64;
+        for j in 0..hidden {
+            acc += f64::from(row[j]) * f64::from(x[j]);
+        }
+        h[i] = acc * f64::from(g[i]);
+    }
+    let mut y = vec![0.0f32; hidden];
+    for r in 0..hidden {
+        let row = &down[r * intermediate..(r + 1) * intermediate];
+        let mut acc = 0.0f64;
+        for i in 0..intermediate {
+            acc += f64::from(row[i]) * h[i];
+        }
+        y[r] = acc as f32;
+    }
+    y
+}
+
+/// Apply exact SwiGLU diagonal gauge balancing across `(W_up, W_down)`:
+/// `W_up'[i, :] = d_i * W_up[i, :]`, `W_down'[:, i] = W_down[:, i] / d_i`,
+/// where `d_i = sqrt(max_abs(col_i(W_down)) / max_abs(row_i(W_up)))` clamped
+/// to `[1/clamp_max, clamp_max]`. Preserves `W_down * (g ⊙ (W_up * x))`
+/// identically in real arithmetic; fail-closed on probe drift > 1e-4.
+fn apply_swiglu_diagonal_gauge(
+    up: &mut [f32],
+    up_shape: &[usize],
+    down: &mut [f32],
+    down_shape: &[usize],
+    clamp_max: f32,
+) -> Result<SwiGluGaugeStats> {
+    if up_shape.len() != 2 || down_shape.len() != 2 {
+        return Err(CliError::ValidationFailed(format!(
+            "SwiGLU gauge requires 2D tensors, got up={up_shape:?}, down={down_shape:?}"
+        )));
+    }
+    let intermediate = up_shape[0];
+    let hidden = up_shape[1];
+    if down_shape[0] != hidden || down_shape[1] != intermediate {
+        return Err(CliError::ValidationFailed(format!(
+            "SwiGLU gauge shape mismatch: up={up_shape:?} vs down={down_shape:?}"
+        )));
+    }
+    if up.len() != intermediate * hidden || down.len() != hidden * intermediate {
+        return Err(CliError::ValidationFailed(
+            "SwiGLU gauge buffer length mismatch".to_string(),
+        ));
+    }
+    if !(clamp_max >= 1.0 && clamp_max.is_finite()) {
+        return Err(CliError::ValidationFailed(format!(
+            "SwiGLU gauge clamp_max must be finite >= 1.0, got {clamp_max}"
+        )));
+    }
+
+    // Deterministic unit-scale probe vectors for fail-closed invariance check.
+    let x: Vec<f32> = (0..hidden)
+        .map(|j| (((j.wrapping_mul(2654435761) >> 16) & 0xFF) as f32 - 127.5) / 128.0)
+        .collect();
+    let g: Vec<f32> = (0..intermediate)
+        .map(|i| (((i.wrapping_mul(2246822519) >> 16) & 0xFF) as f32 - 127.5) / 128.0)
+        .collect();
+    let y_before = swiglu_probe_forward(up, down, intermediate, hidden, &x, &g);
+
+    let mut max_down = vec![0.0f32; intermediate];
+    for r in 0..hidden {
+        let row = &down[r * intermediate..(r + 1) * intermediate];
+        for i in 0..intermediate {
+            let a = row[i].abs();
+            if a > max_down[i] {
+                max_down[i] = a;
+            }
+        }
+    }
+
+    let clamp_min = 1.0 / clamp_max;
+    let mut scales = vec![1.0f32; intermediate];
+    let mut min_d = f32::INFINITY;
+    let mut max_d = 0.0f32;
+    for i in 0..intermediate {
+        let row = &up[i * hidden..(i + 1) * hidden];
+        let mut max_up = 0.0f32;
+        for &v in row {
+            let a = v.abs();
+            if a > max_up {
+                max_up = a;
+            }
+        }
+        let d = if max_up > 1e-8 && max_down[i] > 1e-8 {
+            (max_down[i] / max_up).sqrt().clamp(clamp_min, clamp_max)
+        } else {
+            1.0
+        };
+        scales[i] = d;
+        if d < min_d {
+            min_d = d;
+        }
+        if d > max_d {
+            max_d = d;
+        }
+    }
+
+    for i in 0..intermediate {
+        let d = scales[i];
+        if (d - 1.0).abs() > 1e-7 {
+            let row = &mut up[i * hidden..(i + 1) * hidden];
+            for v in row {
+                *v *= d;
+            }
+        }
+    }
+    for r in 0..hidden {
+        let row = &mut down[r * intermediate..(r + 1) * intermediate];
+        for i in 0..intermediate {
+            let d = scales[i];
+            if (d - 1.0).abs() > 1e-7 {
+                row[i] /= d;
+            }
+        }
+    }
+
+    let y_after = swiglu_probe_forward(up, down, intermediate, hidden, &x, &g);
+    let mut max_diff = 0.0f32;
+    let mut max_ref = 0.0f32;
+    for (&a, &b) in y_after.iter().zip(y_before.iter()) {
+        if !a.is_finite() {
+            return Err(CliError::ValidationFailed(
+                "SwiGLU gauge produced non-finite probe output".to_string(),
+            ));
+        }
+        max_diff = max_diff.max((a - b).abs());
+        max_ref = max_ref.max(b.abs());
+    }
+    let probe_rel_err = max_diff / (max_ref + 1e-6);
+    if probe_rel_err > 1e-4 {
+        return Err(CliError::ValidationFailed(format!(
+            "SwiGLU gauge invariance check FAILED: rel_err={probe_rel_err:.3e} > 1e-4"
+        )));
+    }
+
+    Ok(SwiGluGaugeStats {
+        min_d,
+        max_d,
+        probe_rel_err,
+    })
+}
+
 /// Expected raw byte length of a Q4_K tensor (row-padded for 2D matrices,
 /// matching `trueno_quant::quantize_q4_k_matrix`).
 fn expected_q4k_bytes(shape: &[usize]) -> Option<usize> {
@@ -1258,6 +1609,19 @@ impl MergeOutputWriter {
         }
     }
 
+    fn add_q6k_raw_tensor(&mut self, name: &str, shape: Vec<usize>, raw: &[u8]) -> Result<()> {
+        match self {
+            Self::Apr(w) => w
+                .add_tensor(name, aprender::format::v2::TensorDType::Q6K, shape, raw)
+                .map_err(|e| {
+                    CliError::ValidationFailed(format!("Failed to write Q6K {name}: {e}"))
+                }),
+            Self::Gguf(w) => {
+                w.add_raw(name, aprender::format::gguf::GgmlType::Q6K, &shape, raw)
+            }
+        }
+    }
+
     fn add_f32_tensor(&mut self, name: &str, shape: Vec<usize>, data: &[f32]) -> Result<()> {
         match self {
             Self::Apr(w) => w.add_f32_tensor(name, shape, data).map_err(|e| {
@@ -1380,8 +1744,10 @@ fn run_merge(
     output_path: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
-    let direct_q4k = std::env::var("APR_MERGE_Q4K").is_ok_and(|v| v == "1");
-    run_merge_inner(model_path, adapter_path, output_path, json_output, direct_q4k)
+    let profile_env = std::env::var("APR_MERGE_PROFILE").ok();
+    let direct_q4k_env = std::env::var("APR_MERGE_Q4K").ok();
+    let profile = MergeProfile::parse_env(profile_env.as_deref(), direct_q4k_env.as_deref())?;
+    run_merge_with_profile(model_path, adapter_path, output_path, json_output, profile)
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -1392,6 +1758,111 @@ fn run_merge_inner(
     json_output: bool,
     direct_q4k: bool,
 ) -> Result<()> {
+    let profile = if direct_q4k {
+        MergeProfile::Q4K
+    } else {
+        MergeProfile::Unquantized
+    };
+    run_merge_with_profile(model_path, adapter_path, output_path, json_output, profile)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_quantized_merge_tensor(
+    writer: &mut MergeOutputWriter,
+    name: &str,
+    shape: &[usize],
+    data: &[f32],
+    target: MergeQuantTarget,
+    q4k_count: &mut u64,
+    q6k_count: &mut u64,
+) -> Result<()> {
+    match target {
+        MergeQuantTarget::Q4K => {
+            let q4k = quantize_q4k_streaming(name, data, shape)?;
+            writer.add_q4k_raw_tensor(name, shape.to_vec(), &q4k)?;
+            *q4k_count += 1;
+        }
+        MergeQuantTarget::Q6K => {
+            let q6k = quantize_q6k_streaming(name, data, shape)?;
+            writer.add_q6k_raw_tensor(name, shape.to_vec(), &q6k)?;
+            *q6k_count += 1;
+        }
+        MergeQuantTarget::F32 => {
+            writer.add_f32_tensor(name, shape.to_vec(), data)?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_and_merge_f32_tensor(
+    base_v2: &aprender::format::v2::AprV2ReaderRef<'_>,
+    rosetta: &aprender::format::rosetta::RosettaStone,
+    adapter: &Path,
+    adapter_report: &aprender::format::rosetta::InspectionReport,
+    adapter_names: &std::collections::HashSet<String>,
+    engine: &MergeEngine,
+    lora_alpha: f32,
+    ti: &aprender::format::rosetta::TensorInfo,
+    merged_count: &mut u64,
+    matched_a: &mut std::collections::HashSet<String>,
+) -> Result<Vec<f32>> {
+    let pair = adapter_pair_names(&ti.name)
+        .into_iter()
+        .find(|(a, b)| adapter_names.contains(a) && adapter_names.contains(b));
+    let base_data = decode_base_tensor_f32(base_v2, &ti.name, &ti.shape)?;
+    if let Some((a_name, b_name)) = pair {
+        let lora_a = rosetta
+            .load_tensor_f32(adapter, &a_name)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to load {a_name}: {e}")))?;
+        let lora_b = rosetta
+            .load_tensor_f32(adapter, &b_name)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to load {b_name}: {e}")))?;
+        let dims = |n: &str| {
+            adapter_report
+                .tensors
+                .iter()
+                .find(|t| t.name == n)
+                .map(|t| t.shape.clone())
+        };
+        let rank = check_pair_dims(
+            &ti.name,
+            &ti.shape,
+            &a_name,
+            dims(&a_name),
+            &b_name,
+            dims(&b_name),
+        )?;
+        *merged_count += 1;
+        let merged = engine.merge(&base_data, &lora_a, &lora_b, lora_alpha, rank);
+        if merged
+            .iter()
+            .zip(&base_data)
+            .all(|(o, b)| o.to_bits() == b.to_bits())
+        {
+            return Err(CliError::ValidationFailed(format!(
+                "merge changed no weight for adapter pair {a_name}/{b_name} on {}; \
+                 refusing to write",
+                ti.name
+            )));
+        }
+        matched_a.insert(a_name);
+        matched_a.insert(b_name);
+        Ok(merged)
+    } else {
+        Ok(base_data)
+    }
+}
+
+#[allow(clippy::disallowed_methods)]
+fn run_merge_with_profile(
+    model_path: Option<&Path>,
+    adapter_path: Option<&Path>,
+    output_path: Option<&Path>,
+    json_output: bool,
+    profile: MergeProfile,
+) -> Result<()> {
+    let direct_q4k = profile.is_quantized();
     let (model, adapter) = validate_merge_paths(model_path, adapter_path)?;
     let out = output_path.unwrap_or(Path::new("merged.apr"));
     validate_merge_output_extension(out, direct_q4k)?;
@@ -1515,6 +1986,12 @@ fn run_merge_inner(
         metadata.model_type = "transformer_lm".to_string();
     }
 
+    metadata.custom.insert(
+        "merge_profile".to_string(),
+        serde_json::json!(profile.as_str()),
+    );
+    let num_layers = metadata.num_layers.unwrap_or(0);
+
     let mut writer = if direct_gguf {
         MergeOutputWriter::Gguf(GgufStreamingWriter::new(&metadata)?)
     } else {
@@ -1525,7 +2002,101 @@ fn run_merge_inner(
         )
     };
 
+    let mut handled_tensors: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut q4k_written = 0u64;
+    let mut q6k_written = 0u64;
+    let mut layers_gauged = 0u64;
+    let mut gauge_min_d = f32::INFINITY;
+    let mut gauge_max_d = 0.0f32;
+    let mut gauge_max_err = 0.0f32;
+
     for ti in &base_tensors {
+        if handled_tensors.contains(&ti.name) {
+            continue;
+        }
+
+        // Phase 2b (Nagi-v3-CU): pair (down_proj, up_proj) and apply exact SwiGLU diagonal gauge.
+        if profile.uses_swiglu_gauge() {
+            if let Some(up_name) = swiglu_up_sibling_name(&ti.name) {
+                if let Some(up_ti) = base_tensors.iter().find(|t| t.name == up_name) {
+                    let mut down_f32 = decode_and_merge_f32_tensor(
+                        &base_v2,
+                        &rosetta,
+                        &adapter,
+                        &adapter_report,
+                        &adapter_names,
+                        &engine,
+                        lora_alpha,
+                        ti,
+                        &mut merged_count,
+                        &mut matched_a,
+                    )?;
+                    let mut up_f32 = decode_and_merge_f32_tensor(
+                        &base_v2,
+                        &rosetta,
+                        &adapter,
+                        &adapter_report,
+                        &adapter_names,
+                        &engine,
+                        lora_alpha,
+                        up_ti,
+                        &mut merged_count,
+                        &mut matched_a,
+                    )?;
+                    let stats = apply_swiglu_diagonal_gauge(
+                        &mut up_f32,
+                        &up_ti.shape,
+                        &mut down_f32,
+                        &ti.shape,
+                        8.0,
+                    )?;
+                    layers_gauged += 1;
+                    gauge_min_d = gauge_min_d.min(stats.min_d);
+                    gauge_max_d = gauge_max_d.max(stats.max_d);
+                    gauge_max_err = gauge_max_err.max(stats.probe_rel_err);
+
+                    let down_target = select_merge_quant_target(
+                        &ti.name,
+                        &ti.shape,
+                        down_f32.len(),
+                        num_layers,
+                        profile,
+                    );
+                    write_quantized_merge_tensor(
+                        &mut writer,
+                        &ti.name,
+                        &ti.shape,
+                        &down_f32,
+                        down_target,
+                        &mut q4k_written,
+                        &mut q6k_written,
+                    )?;
+                    drop(down_f32);
+
+                    let up_target = select_merge_quant_target(
+                        &up_ti.name,
+                        &up_ti.shape,
+                        up_f32.len(),
+                        num_layers,
+                        profile,
+                    );
+                    write_quantized_merge_tensor(
+                        &mut writer,
+                        &up_ti.name,
+                        &up_ti.shape,
+                        &up_f32,
+                        up_target,
+                        &mut q4k_written,
+                        &mut q6k_written,
+                    )?;
+                    drop(up_f32);
+
+                    handled_tensors.insert(up_ti.name.clone());
+                    continue;
+                }
+            }
+        }
+
         let base_dtype = base_v2.get_tensor(&ti.name).map(|e| e.dtype);
 
         let pair = adapter_pair_names(&ti.name)
@@ -1567,27 +2138,23 @@ fn run_merge_inner(
             matched_a.insert(b_name);
 
             if direct_q4k {
-                if should_merge_quantize_q4k(&ti.name, &ti.shape, merged.len()) {
-                    let q4k = quantize_q4k_streaming(&ti.name, &merged, &ti.shape)?;
-                    drop(merged);
-                    writer
-                        .add_q4k_raw_tensor(&ti.name, ti.shape.clone(), &q4k)
-                        .map_err(|e| {
-                            CliError::ValidationFailed(format!(
-                                "Failed to write Q4K {}: {e}",
-                                ti.name
-                            ))
-                        })?;
-                } else {
-                    writer
-                        .add_f32_tensor(&ti.name, ti.shape.clone(), &merged)
-                        .map_err(|e| {
-                            CliError::ValidationFailed(format!(
-                                "Failed to write F32 {}: {e}",
-                                ti.name
-                            ))
-                        })?;
-                }
+                let target = select_merge_quant_target(
+                    &ti.name,
+                    &ti.shape,
+                    merged.len(),
+                    num_layers,
+                    profile,
+                );
+                write_quantized_merge_tensor(
+                    &mut writer,
+                    &ti.name,
+                    &ti.shape,
+                    &merged,
+                    target,
+                    &mut q4k_written,
+                    &mut q6k_written,
+                )?;
+                drop(merged);
             } else if base_dtype == Some(aprender::format::v2::TensorDType::F16) {
                 writer
                     .add_f16_tensor(&ti.name, ti.shape.clone(), &merged)
@@ -1617,52 +2184,71 @@ fn run_merge_inner(
                     .ok_or_else(|| {
                         CliError::ValidationFailed(format!("Shape overflow for {}", ti.name))
                     })?;
-                if should_merge_quantize_q4k(&ti.name, &ti.shape, elems) {
-                    if dtype == aprender::format::v2::TensorDType::Q4K
-                        && expected_q4k_bytes(&ti.shape) == Some(raw.len())
-                    {
-                        writer
-                            .add_q4k_raw_tensor(&ti.name, ti.shape.clone(), raw)
-                            .map_err(|e| {
-                                CliError::ValidationFailed(format!(
-                                    "Failed to stream Q4K {}: {e}",
-                                    ti.name
-                                ))
-                            })?;
-                    } else {
-                        let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
-                        let q4k = quantize_q4k_streaming(&ti.name, &base_data, &ti.shape)?;
-                        drop(base_data);
-                        writer
-                            .add_q4k_raw_tensor(&ti.name, ti.shape.clone(), &q4k)
-                            .map_err(|e| {
-                                CliError::ValidationFailed(format!(
-                                    "Failed to write Q4K {}: {e}",
-                                    ti.name
-                                ))
-                            })?;
+                let target =
+                    select_merge_quant_target(&ti.name, &ti.shape, elems, num_layers, profile);
+                match target {
+                    MergeQuantTarget::Q4K => {
+                        if dtype == aprender::format::v2::TensorDType::Q4K
+                            && expected_q4k_bytes(&ti.shape) == Some(raw.len())
+                        {
+                            writer.add_q4k_raw_tensor(&ti.name, ti.shape.clone(), raw)?;
+                            q4k_written += 1;
+                        } else {
+                            let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
+                            write_quantized_merge_tensor(
+                                &mut writer,
+                                &ti.name,
+                                &ti.shape,
+                                &base_data,
+                                MergeQuantTarget::Q4K,
+                                &mut q4k_written,
+                                &mut q6k_written,
+                            )?;
+                        }
                     }
-                } else if dtype == aprender::format::v2::TensorDType::F32
-                    && elems.checked_mul(4) == Some(raw.len())
-                {
-                    writer
-                        .add_tensor(&ti.name, dtype, ti.shape.clone(), raw)
-                        .map_err(|e| {
-                            CliError::ValidationFailed(format!(
-                                "Failed to stream F32 {}: {e}",
-                                ti.name
-                            ))
-                        })?;
-                } else {
-                    let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
-                    writer
-                        .add_f32_tensor(&ti.name, ti.shape.clone(), &base_data)
-                        .map_err(|e| {
-                            CliError::ValidationFailed(format!(
-                                "Failed to write F32 {}: {e}",
-                                ti.name
-                            ))
-                        })?;
+                    MergeQuantTarget::Q6K => {
+                        if dtype == aprender::format::v2::TensorDType::Q6K
+                            && expected_q6k_bytes(&ti.shape) == Some(raw.len())
+                        {
+                            writer.add_q6k_raw_tensor(&ti.name, ti.shape.clone(), raw)?;
+                            q6k_written += 1;
+                        } else {
+                            let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
+                            write_quantized_merge_tensor(
+                                &mut writer,
+                                &ti.name,
+                                &ti.shape,
+                                &base_data,
+                                MergeQuantTarget::Q6K,
+                                &mut q4k_written,
+                                &mut q6k_written,
+                            )?;
+                        }
+                    }
+                    MergeQuantTarget::F32 => {
+                        if dtype == aprender::format::v2::TensorDType::F32
+                            && elems.checked_mul(4) == Some(raw.len())
+                        {
+                            writer
+                                .add_tensor(&ti.name, dtype, ti.shape.clone(), raw)
+                                .map_err(|e| {
+                                    CliError::ValidationFailed(format!(
+                                        "Failed to stream F32 {}: {e}",
+                                        ti.name
+                                    ))
+                                })?;
+                        } else {
+                            let base_data = decode_base_tensor_f32(&base_v2, &ti.name, &ti.shape)?;
+                            writer
+                                .add_f32_tensor(&ti.name, ti.shape.clone(), &base_data)
+                                .map_err(|e| {
+                                    CliError::ValidationFailed(format!(
+                                        "Failed to write F32 {}: {e}",
+                                        ti.name
+                                    ))
+                                })?;
+                        }
+                    }
                 }
             } else if dtype == aprender::format::v2::TensorDType::F16 {
                 writer
@@ -1751,6 +2337,19 @@ fn run_merge_inner(
             "Post-merge runnability gate FAILED — output deleted ({}): {e}",
             out.display()
         )));
+    }
+
+    if !json_output && direct_q4k {
+        eprintln!(
+            "[merge] profile={} q4k_tensors={} q6k_tensors={} layers_gauged={} gauge_d=[{:.3},{:.3}] max_probe_rel_err={:.2e}",
+            profile.as_str(),
+            q4k_written,
+            q6k_written,
+            layers_gauged,
+            if layers_gauged > 0 { gauge_min_d } else { 1.0 },
+            if layers_gauged > 0 { gauge_max_d } else { 1.0 },
+            gauge_max_err,
+        );
     }
 
     display_merge_result(
@@ -2277,6 +2876,253 @@ mod g6_vocab_merge_tests {
             check_q4k("blk.0.attn_q.weight", &q_expected);
             check_q4k("blk.0.attn_k.weight", &k_base);
             check_q4k("output.weight", &lm_head_base);
+        }
+    }
+
+    #[test]
+    fn falsify_unknown_merge_profile_fails_closed() {
+        use super::MergeProfile;
+        assert_eq!(MergeProfile::parse_env(None, None).unwrap(), MergeProfile::Unquantized);
+        assert_eq!(MergeProfile::parse_env(None, Some("1")).unwrap(), MergeProfile::Q4K);
+        assert_eq!(MergeProfile::parse_env(Some("q4k"), None).unwrap(), MergeProfile::Q4K);
+        assert_eq!(
+            MergeProfile::parse_env(Some("nagi-v3-cu-mp"), None).unwrap(),
+            MergeProfile::NagiV3CuMp
+        );
+        assert_eq!(
+            MergeProfile::parse_env(Some("nagi-v3-cu"), None).unwrap(),
+            MergeProfile::NagiV3Cu
+        );
+        assert!(MergeProfile::parse_env(Some("bogus"), None).is_err());
+    }
+
+    #[test]
+    fn falsify_nagi_v3_cu_schedule_assigns_q6k_to_sensitive_tensors() {
+        use super::{select_merge_quant_target, MergeProfile, MergeQuantTarget};
+        let p = MergeProfile::NagiV3Cu;
+        let nl = 28;
+        assert_eq!(
+            select_merge_quant_target("lm_head.weight", &[152064, 3584], 152064 * 3584, nl, p),
+            MergeQuantTarget::Q6K
+        );
+        assert_eq!(
+            select_merge_quant_target(
+                "model.embed_tokens.weight",
+                &[152064, 3584],
+                152064 * 3584,
+                nl,
+                p
+            ),
+            MergeQuantTarget::Q6K
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.14.self_attn.k_proj.weight", &[512, 3584], 512 * 3584, nl, p),
+            MergeQuantTarget::Q6K
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.14.self_attn.v_proj.weight", &[512, 3584], 512 * 3584, nl, p),
+            MergeQuantTarget::Q6K
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.0.mlp.down_proj.weight", &[3584, 18944], 3584 * 18944, nl, p),
+            MergeQuantTarget::Q6K
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.27.mlp.down_proj.weight", &[3584, 18944], 3584 * 18944, nl, p),
+            MergeQuantTarget::Q6K
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.14.mlp.down_proj.weight", &[3584, 18944], 3584 * 18944, nl, p),
+            MergeQuantTarget::Q4K
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.14.mlp.up_proj.weight", &[18944, 3584], 18944 * 3584, nl, p),
+            MergeQuantTarget::Q4K
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.14.self_attn.q_proj.weight", &[3584, 3584], 3584 * 3584, nl, p),
+            MergeQuantTarget::Q4K
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.0.self_attn.k_proj.bias", &[512], 512, nl, p),
+            MergeQuantTarget::F32
+        );
+        assert_eq!(
+            select_merge_quant_target("model.layers.0.input_layernorm.weight", &[3584], 3584, nl, p),
+            MergeQuantTarget::F32
+        );
+    }
+
+    #[test]
+    fn falsify_swiglu_gauge_preserves_fp32_output_and_reduces_q4k_mse() {
+        use super::{apply_swiglu_diagonal_gauge, swiglu_probe_forward};
+        let intermediate = 256usize;
+        let hidden = 256usize;
+        let mut up = vec![0.0f32; intermediate * hidden];
+        let mut down = vec![0.0f32; hidden * intermediate];
+        for i in 0..intermediate {
+            // Skew: outlier channels are 25x larger in W_down than W_up,
+            // creating extreme dynamic-range distortion across Q4_K super-blocks of W_down.
+            let skew = if i % 16 == 0 { 25.0f32 } else { 1.0f32 };
+            for j in 0..hidden {
+                let base_u = (((i * 31 + j * 17) % 64) as f32 - 32.0) * 0.01;
+                let base_d = (((i * 13 + j * 29) % 64) as f32 - 32.0) * 0.01;
+                up[i * hidden + j] = base_u / skew;
+                down[j * intermediate + i] = base_d * skew;
+            }
+        }
+        let x: Vec<f32> = (0..hidden)
+            .map(|j| (((j * 19 + 7) % 64) as f32 - 32.0) * 0.05)
+            .collect();
+        let g: Vec<f32> = (0..intermediate)
+            .map(|i| (((i * 23 + 3) % 64) as f32 - 32.0) * 0.05)
+            .collect();
+        let y_exact = swiglu_probe_forward(&up, &down, intermediate, hidden, &x, &g);
+
+        let quant_mse = |u: &[f32], d: &[f32]| -> f64 {
+            let uq = trueno_quant::dequantize_q4_k_to_f32(&trueno_quant::quantize_q4_k(u), u.len());
+            let dq = trueno_quant::dequantize_q4_k_to_f32(&trueno_quant::quantize_q4_k(d), d.len());
+            let yq = swiglu_probe_forward(&uq, &dq, intermediate, hidden, &x, &g);
+            y_exact
+                .iter()
+                .zip(yq.iter())
+                .map(|(&a, &b)| {
+                    let diff = f64::from(a - b);
+                    diff * diff
+                })
+                .sum::<f64>()
+                / (hidden as f64)
+        };
+        let mse_before = quant_mse(&up, &down);
+
+        let stats = apply_swiglu_diagonal_gauge(
+            &mut up,
+            &[intermediate, hidden],
+            &mut down,
+            &[hidden, intermediate],
+            8.0,
+        )
+        .expect("SwiGLU gauge succeeds");
+        assert!(stats.probe_rel_err < 1e-5, "rel_err={}", stats.probe_rel_err);
+        assert!(stats.max_d > 4.0, "expected strong balancing on 25x skew, got {}", stats.max_d);
+
+        let y_after = swiglu_probe_forward(&up, &down, intermediate, hidden, &x, &g);
+        let max_fp32_diff = y_exact
+            .iter()
+            .zip(y_after.iter())
+            .map(|(&a, &b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_fp32_diff < 1e-4, "max_fp32_diff={max_fp32_diff}");
+
+        let mse_after = quant_mse(&up, &down);
+        assert!(
+            mse_after < mse_before,
+            "expected SwiGLU gauge to strictly reduce Q4_K MSE: before={mse_before:.6e}, after={mse_after:.6e}"
+        );
+    }
+
+    #[test]
+    fn falsify_nagi_v3_cu_streaming_gguf_merge_passes_runnable_gate() {
+        use super::{run_merge_with_profile, verify_merged_gguf_runnable, MergeProfile};
+        use std::collections::HashMap;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base_path = dir.path().join("base.apr");
+        let adapter_path = dir.path().join("adapter.safetensors");
+        let out_path = dir.path().join("merged-nagi-v3.gguf");
+
+        let mut m = AprV2Metadata {
+            architecture: Some("qwen2".into()),
+            hidden_size: Some(256),
+            num_layers: Some(1),
+            num_heads: Some(4),
+            num_kv_heads: Some(2),
+            intermediate_size: Some(256),
+            vocab_size: Some(6),
+            ..AprV2Metadata::new("qwen2")
+        };
+        let vocab = vec!["a", "b", "c", "d", "e", "<|im_end|>"];
+        m.custom.insert("tokenizer.vocabulary".into(), serde_json::json!(vocab));
+        m.custom.insert("tokenizer.merges".into(), serde_json::json!(["a b"]));
+
+        let q_base: Vec<f32> = (0..256 * 256).map(|i| ((i % 32) as f32 - 16.0) * 0.05).collect();
+        let k_base: Vec<f32> = (0..128 * 256).map(|i| ((i % 32) as f32 - 16.0) * 0.04).collect();
+        let v_base: Vec<f32> = (0..128 * 256).map(|i| ((i % 32) as f32 - 16.0) * 0.03).collect();
+        let proj_base: Vec<f32> = (0..256 * 256).map(|i| ((i % 32) as f32 - 16.0) * 0.02).collect();
+        let emb_base: Vec<f32> = (0..6 * 256).map(|i| 0.01 * ((i % 32) as f32 + 1.0)).collect();
+        let lm_head_base: Vec<f32> = (0..6 * 256).map(|i| ((i % 32) as f32 - 16.0) * 0.03).collect();
+        let norm_base = vec![1.0f32; 256];
+
+        let mut bw = AprV2Writer::new(m);
+        bw.add_f16_tensor("model.embed_tokens.weight", vec![6, 256], &emb_base);
+        bw.add_f16_tensor("lm_head.weight", vec![6, 256], &lm_head_base);
+        bw.add_f32_tensor("model.norm.weight", vec![256], &norm_base);
+        bw.add_f32_tensor("model.layers.0.input_layernorm.weight", vec![256], &norm_base);
+        bw.add_f32_tensor("model.layers.0.post_attention_layernorm.weight", vec![256], &norm_base);
+        bw.add_f16_tensor("model.layers.0.self_attn.q_proj.weight", vec![256, 256], &q_base);
+        bw.add_f16_tensor("model.layers.0.self_attn.k_proj.weight", vec![128, 256], &k_base);
+        bw.add_f16_tensor("model.layers.0.self_attn.v_proj.weight", vec![128, 256], &v_base);
+        bw.add_f16_tensor("model.layers.0.self_attn.o_proj.weight", vec![256, 256], &proj_base);
+        bw.add_f16_tensor("model.layers.0.mlp.gate_proj.weight", vec![256, 256], &proj_base);
+        bw.add_f16_tensor("model.layers.0.mlp.up_proj.weight", vec![256, 256], &proj_base);
+        bw.add_f16_tensor("model.layers.0.mlp.down_proj.weight", vec![256, 256], &proj_base);
+        std::fs::write(&base_path, bw.write().expect("write base")).expect("save base");
+
+        let lora_a = vec![0.5f32; 2 * 256];
+        let lora_b = vec![0.25f32; 256 * 2];
+        let a_bytes: Vec<u8> = lora_a.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let b_bytes: Vec<u8> = lora_b.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let tensors = vec![
+            (
+                "lora.0.q_proj.lora_a".to_string(),
+                safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![2, 256], &a_bytes)
+                    .expect("view a"),
+            ),
+            (
+                "lora.0.q_proj.lora_b".to_string(),
+                safetensors::tensor::TensorView::new(safetensors::Dtype::F32, vec![256, 2], &b_bytes)
+                    .expect("view b"),
+            ),
+        ];
+        let mut st_meta = HashMap::new();
+        st_meta.insert("lora_rank".to_string(), "2".to_string());
+        st_meta.insert("lora_alpha".to_string(), "4.0".to_string());
+        let st_bytes = safetensors::serialize(tensors, &Some(st_meta)).expect("serialize st");
+        std::fs::write(&adapter_path, &st_bytes).expect("save adapter");
+
+        run_merge_with_profile(
+            Some(&base_path),
+            Some(&adapter_path),
+            Some(&out_path),
+            true,
+            MergeProfile::NagiV3Cu,
+        )
+        .expect("Nagi-v3-CU GGUF streaming merge succeeds");
+        verify_merged_gguf_runnable(&out_path).expect("Nagi-v3-CU GGUF passes runnable gate");
+
+        #[cfg(feature = "inference")]
+        {
+            let mapped = realizar::gguf::MappedGGUFModel::from_path(&out_path)
+                .expect("MappedGGUFModel loads merged-nagi-v3.gguf");
+            let owned = realizar::gguf::OwnedQuantizedModel::from_mapped(&mapped)
+                .expect("OwnedQuantizedModel loads merged-nagi-v3.gguf");
+            assert_eq!(owned.layers().len(), 1);
+            assert_eq!(owned.lm_head_weight().qtype, 14, "output.weight must be Q6K (14)");
+            let qtype_of = |tname: &str| {
+                mapped
+                    .model
+                    .tensors
+                    .iter()
+                    .find(|t| t.name == tname)
+                    .unwrap_or_else(|| panic!("missing GGUF tensor {tname}"))
+                    .qtype
+            };
+            assert_eq!(qtype_of("token_embd.weight"), 14, "token_embd must be Q6K");
+            assert_eq!(qtype_of("blk.0.attn_k.weight"), 14, "attn_k must be Q6K");
+            assert_eq!(qtype_of("blk.0.attn_v.weight"), 14, "attn_v must be Q6K");
+            assert_eq!(qtype_of("blk.0.ffn_down.weight"), 14, "boundary ffn_down must be Q6K");
+            assert_eq!(qtype_of("blk.0.attn_q.weight"), 12, "attn_q must be Q4K");
+            assert_eq!(qtype_of("blk.0.ffn_up.weight"), 12, "ffn_up must be Q4K");
         }
     }
 }
