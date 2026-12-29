@@ -694,7 +694,7 @@ if run_step install; then
     cargo install aprender --version "$V" --force > "$AP/install.log" 2>&1; rc=$?
   say "INSTALL cargo install aprender --version $V rc=$rc: $("$CARGO_BIN/apr" --version 2>&1 | head -1)"
   [ $rc -eq 0 ] || die "post-publish install failed"
-  rm -rf "$AP/install-tmp" "$AP/install-target"
+  rm -rf "${AP:?}/install-tmp" "${AP:?}/install-target"
 fi
 
 # 8. hosts: the RELEASE ASSET (not a local build) downloads, verifies and runs on gx10 and yoga; the
