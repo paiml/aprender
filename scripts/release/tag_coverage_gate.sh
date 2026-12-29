@@ -3,6 +3,7 @@
 #
 #   bash scripts/release/tag_coverage_gate.sh TAG SHA        # judge the nightly receipt for SHA
 #   bash scripts/release/tag_coverage_gate.sh --resolve SHA  # the same judgement, before the tag
+#   bash scripts/release/tag_coverage_gate.sh --exact SHA    # the same, and measured on SHA itself, no version-only parent
 #   bash scripts/release/tag_coverage_gate.sh --self-test
 #
 # WHY. #3676 took coverage off the PR/queue/push path, and nothing on the release path read
@@ -50,6 +51,7 @@ SELF=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_S
 GH=${GH:-gh}
 GIT=${GIT:-git}
 REPO=${TCG_REPO:-paiml/aprender}
+EXACT=0
 WF='nightly-quality.yml'
 ART='coverage-receipt'
 SURFACE='^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|crates/[^/]+/Cargo\.toml|crates/facades/[^/]+/Cargo\.toml|crates/facades/Cargo\.lock|crates/aprender-serve/tests/fixtures/wasm32-engine/Cargo\.lock)$'
@@ -130,6 +132,7 @@ find_run() {
         || jq -e 'length == 0' <<< "$runs" > /dev/null 2>&1 || return 1
     while read -r id h; do
         [ -n "$id" ] || continue
+        [ "$EXACT" = 0 ] || [ "$h" = "$1" ] || continue
         if version_only "$h" "$1"; then
             rc=0; run_has_coverage_job "$id" || rc=$?
             [ "$rc" -eq 2 ] && return 1
@@ -319,6 +322,13 @@ STUB
     e2e 1 "e2e: --resolve refuses with no receipt for the release commit" "$B" ""
     e2e 1 "e2e: --resolve refuses a receipt below COV_FLOOR" "$C" "7:$C:$T1" "7:$C:$(rec "$C" 88.99 87772 8899 10000)"
     e2e 1 "e2e: --resolve refuses when gh fails" "$C" "7:$C:$T1" "7:$C:$OK" down
+    echo "$PROG self-test: --exact SHA, after the publish"
+    mode="--exact"
+    e2e 0 "e2e: --exact passes on a receipt measured on the commit itself" "$C" "7:$C:$T1" "7:$C:$OK"
+    e2e 1 "e2e: --exact refuses a receipt of the version-only parent" "$B" "7:$C:$T1" "7:$C:$OK"
+    e2e 1 "e2e: --exact refuses a receipt below COV_FLOOR" "$C" "7:$C:$T1" "7:$C:$(rec "$C" 88.99 87772 8899 10000)"
+    e2e 1 "e2e: --exact refuses a run whose coverage job was skipped" "$C" "7:$C:$T1" "nocov:7" "7:$C:$OK"
+    rm -f -- "${d:?}/nocov/7"
     mode=v9.9.9
     printf 'rate limited' > "$d/runs.json"; rm -f -- "${d:?}/down"
     if (cd "$g" && FIX=$d GH=$d/gh bash "$SELF" v9.9.9 "$C") > /dev/null 2>&1; then echo "  FAIL e2e: gh answering garbage passed"; fail=1
@@ -333,6 +343,8 @@ case "${1:-}" in
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d'; exit 0 ;;
     --resolve) [ "$#" -eq 2 ] || { echo "usage: $0 --resolve SHA" >&2; exit 2; }
        gate "the release commit $2" "$2" "no tag, nothing carried" ;;
-    *) [ "$#" -eq 2 ] || { echo "usage: $0 TAG SHA | --resolve SHA | --self-test" >&2; exit 2; }
+    --exact) [ "$#" -eq 2 ] || { echo "usage: $0 --exact SHA" >&2; exit 2; }
+       EXACT=1; gate "exactly $2" "$2" "not read" ;;
+    *) [ "$#" -eq 2 ] || { echo "usage: $0 TAG SHA | --resolve SHA | --exact SHA | --self-test" >&2; exit 2; }
        gate "$1 at $2" "$2" "no preflight, no cascade" ;;
 esac
