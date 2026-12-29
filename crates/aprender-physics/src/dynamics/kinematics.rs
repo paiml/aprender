@@ -98,6 +98,7 @@ fn kinematics_jointed_body(
 }
 
 /// Expose per-body motion-subspace axes for contact Jacobian assembly.
+#[cfg(test)]
 pub(crate) fn compute_body_dof_axes(
     model: &PhysicsModel,
     state: &PhysicsState,
