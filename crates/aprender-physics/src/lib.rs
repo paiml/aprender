@@ -11,7 +11,7 @@ pub mod state;
 
 pub use dynamics::{
     aba, cholesky_factor, cholesky_solve, compute_actuator_forces, crba, forward_kinematics, rne,
-    total_energy,
+    step, total_energy,
 };
 pub use error::{PhysicsError, PhysicsResult};
 pub use model::{
