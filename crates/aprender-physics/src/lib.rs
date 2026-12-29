@@ -4,5 +4,7 @@
 //! with symplectic Euler and Lie-group RK4 time integration.
 
 pub mod error;
+pub mod spatial;
 
 pub use error::{PhysicsError, PhysicsResult};
+pub use spatial::{Mat3, Vec3};
