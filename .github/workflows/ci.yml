@@ -511,7 +511,7 @@ jobs:
         if: ${{ !cancelled() && steps.cheap.outcome == 'success' }}
         run: |
           set -euo pipefail
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/pv-target"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/pv-target" PV_BIN_REQUIRE=head # the pv of this tree, never an installed one
           setsid --wait bash -c '. scripts/pv_bin.sh && "$PV" extract contracts --check'
       # A red quick check or a cancel must stop the background driver here: it must not run the guard tree on a red job,
       # and on a cancel the wait step below is skipped. On SIGTERM it cancels its sections; wait until it is gone.
