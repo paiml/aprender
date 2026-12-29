@@ -4,6 +4,7 @@
 //! without requiring the optional `hf-hub-integration` network feature.
 
 pub mod manifest;
+pub mod validators;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -12,6 +13,10 @@ use std::path::PathBuf;
 pub use manifest::{
     is_valid_hex_digest, ArtifactEntry, ArtifactFormat, Blake3Hex, HubRepoKind, LicensePolicy,
     PublishManifest, ReceiptBundle, Sha256Hex, VerifiedMetric, PUBLISH_MANIFEST_SCHEMA,
+};
+pub use validators::{
+    has_no_control_chars, is_safe_rel_path, is_valid_hf_repo_id, is_valid_pipeline_tag,
+    is_valid_release_tag,
 };
 
 /// Jidoka halt errors returned by sovereign publish gates (`PV-PUB-001`..`006`).
