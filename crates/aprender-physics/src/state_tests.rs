@@ -57,3 +57,22 @@ fn state_new_zeroed_and_reset_buffers_match_model_dims() {
     assert_eq!(state.kinetic_energy, 0.0);
     assert!(state.contacts.is_empty());
 }
+
+#[test]
+fn state_new_and_reset_update_fk_and_energies_and_fail_closed() {
+    let model = sample_model();
+    let mut state = PhysicsState::new(&model).expect("state new");
+    assert!((state.xpos[1][2] - 1.0).abs() < 1e-12);
+    assert!(state.potential_energy.is_finite());
+
+    state.qpos[0] = 1.5;
+    state.reset(&model).expect("reset");
+    assert_eq!(state.qpos, vec![0.5]);
+    assert!((state.xpos[1][2] - 1.0).abs() < 1e-12);
+
+    // Corrupt model.qpos0 directly to verify fail-closed error propagation (no silent swallowing).
+    let mut bad_model = model;
+    bad_model.qpos0[0] = f64::NAN;
+    assert!(PhysicsState::new(&bad_model).is_err());
+    assert!(state.reset(&bad_model).is_err());
+}

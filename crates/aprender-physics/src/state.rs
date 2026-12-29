@@ -1,5 +1,6 @@
 //! Mutable simulation state and contact point records.
 
+use crate::error::PhysicsResult;
 use crate::model::{PhysicsModel, SolImp, SolRef};
 use crate::spatial::{Quat, SpatialVec, Vec3};
 
@@ -60,6 +61,28 @@ pub struct PhysicsState {
 }
 
 impl PhysicsState {
+    /// Allocate a fresh state initialized to `model.qpos0`, zero velocities, and
+    /// up-to-date forward kinematics and energies.
+    pub fn new(model: &PhysicsModel) -> PhysicsResult<Self> {
+        let mut state = Self::new_zeroed(model);
+        crate::dynamics::forward_kinematics(model, &mut state)?;
+        let (ke, pe) = crate::dynamics::compute_energies(model, &state);
+        state.kinetic_energy = ke;
+        state.potential_energy = pe;
+        Ok(state)
+    }
+
+    /// Reset time, positions, velocities, controls, contacts, kinematics, and energies
+    /// to model defaults, propagating any kinematics error fail-closed.
+    pub fn reset(&mut self, model: &PhysicsModel) -> PhysicsResult<()> {
+        self.reset_buffers(model);
+        crate::dynamics::forward_kinematics(model, self)?;
+        let (ke, pe) = crate::dynamics::compute_energies(model, self);
+        self.kinetic_energy = ke;
+        self.potential_energy = pe;
+        Ok(())
+    }
+
     /// Allocate a state initialized to `model.qpos0` and zeroed derived buffers
     /// without running forward kinematics yet.
     pub fn new_zeroed(model: &PhysicsModel) -> Self {
