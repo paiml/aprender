@@ -385,26 +385,79 @@ fn resolve_apr_prompt_tokens(path: &Path, prompt: &str) -> Vec<u32> {
     }
 }
 
-/// Handle fallback when generation produced zero new tokens (GH-254).
+/// Run a fail-closed token-generation measurement loop for any benchmark backend.
 ///
-/// Returns adjusted `total_tokens` for forward-pass throughput reporting.
+/// Any generation error aborts immediately instead of silently substituting empty
+/// outputs or fabricating forward-pass token counts.
 #[cfg(feature = "inference")]
-fn handle_zero_generation_fallback(
-    generation_failed: bool,
-    total_tokens: usize,
-    iterations: usize,
+fn measure_generate_loop<E: std::fmt::Display>(
+    format_label: &str,
     prompt_len: usize,
-    _quiet: bool,
-) -> usize {
-    if generation_failed && total_tokens == 0 {
-        eprintln!(
-            "{}",
-            "Note: Generation produced 0 new tokens, reporting forward-pass throughput.".yellow()
-        );
-        iterations * prompt_len
-    } else {
-        total_tokens
+    config: &BenchConfig,
+    tracer: &TracerImpl,
+    trace_name: &str,
+    mut step: impl FnMut() -> std::result::Result<Vec<u32>, E>,
+    mut on_iter: impl FnMut(usize, usize, Duration),
+) -> Result<(Vec<Duration>, usize, Duration)> {
+    let mut iteration_times = Vec::with_capacity(config.iterations);
+    let mut total_tokens = 0usize;
+    let mut first_token_time = Duration::ZERO;
+    let budget_us = config.max_tokens as u64 * 100_000;
+
+    for i in 0..config.iterations {
+        let traced = tracer.trace(trace_name, budget_us, &mut step);
+        let output = traced.result.map_err(|e| {
+            CliError::ValidationFailed(format!(
+                "{format_label} generation failed on iteration {i}: {e}"
+            ))
+        })?;
+        let tokens_generated = output.len().saturating_sub(prompt_len);
+        let iter_time = Duration::from_micros(traced.duration_us);
+        iteration_times.push(iter_time);
+        total_tokens += tokens_generated;
+        if i == 0 {
+            first_token_time =
+                Duration::from_secs_f64(iter_time.as_secs_f64() / tokens_generated.max(1) as f64);
+        }
+        on_iter(i, tokens_generated, iter_time);
     }
+
+    Ok((iteration_times, total_tokens, first_token_time))
+}
+
+/// Run a fail-closed forward-pass measurement loop (e.g. SafeTensors CPU).
+///
+/// Any forward error aborts immediately instead of reporting full prompt tokens and exit 0.
+#[cfg(feature = "inference")]
+fn measure_forward_loop<T, E: std::fmt::Display>(
+    format_label: &str,
+    prompt_len: usize,
+    config: &BenchConfig,
+    tracer: &TracerImpl,
+    trace_name: &str,
+    mut step: impl FnMut() -> std::result::Result<T, E>,
+    mut on_iter: impl FnMut(usize, Duration),
+) -> Result<(Vec<Duration>, usize, Duration)> {
+    let mut iteration_times = Vec::with_capacity(config.iterations);
+    let budget_us = config.max_tokens as u64 * 100_000;
+
+    for i in 0..config.iterations {
+        let traced = tracer.trace(trace_name, budget_us, &mut step);
+        traced.result.map_err(|e| {
+            CliError::ValidationFailed(format!(
+                "{format_label} forward failed on iteration {i}: {e}"
+            ))
+        })?;
+        let iter_time = Duration::from_micros(traced.duration_us);
+        iteration_times.push(iter_time);
+        on_iter(i, iter_time);
+    }
+    let first_token_time = iteration_times.first().copied().unwrap_or(Duration::ZERO);
+    Ok((
+        iteration_times,
+        config.iterations * prompt_len,
+        first_token_time,
+    ))
 }
 
 /// Try CUDA benchmark, returning None if GPU produced 0 tokens (extracted to reduce complexity).
@@ -507,57 +560,19 @@ fn run_apr_measurement(
     if !config.quiet {
         eprintln!("{}", "Running benchmark...".yellow());
     }
-    let mut iteration_times = Vec::with_capacity(config.iterations);
-    let mut total_tokens = 0usize;
-    let mut first_token_time = Duration::ZERO;
-    let mut generation_failed = false;
-    let budget_us = config.max_tokens as u64 * 100_000;
-    let mut generate_errors = 0usize;
-
-    for i in 0..config.iterations {
-        let traced = tracer.trace("bench_apr_iter", budget_us, || {
-            transformer.generate_with_cache(prompt_tokens, gen_config)
-        });
-        let output = match traced.result {
-            Ok(tokens) => tokens,
-            Err(e) => {
-                if generate_errors == 0 {
-                    eprintln!(
-                        "{}",
-                        format!("Warning: generate_with_cache() failed on iteration {i}: {e}")
-                            .yellow()
-                    );
-                }
-                generate_errors += 1;
-                prompt_tokens.to_vec()
-            }
-        };
-        let tokens_generated = output.len().saturating_sub(prompt_tokens.len());
-        let iter_time = Duration::from_micros(traced.duration_us);
-        iteration_times.push(iter_time);
-        total_tokens += tokens_generated;
-
-        if i == 0 {
-            first_token_time =
-                Duration::from_secs_f64(iter_time.as_secs_f64() / tokens_generated.max(1) as f64);
-            if tokens_generated == 0 {
-                generation_failed = true;
-            }
-        }
-        print_bench_progress(config, i, tokens_generated, iter_time);
-    }
+    let (iteration_times, total_tokens, first_token_time) = measure_generate_loop(
+        "APR CPU",
+        prompt_tokens.len(),
+        config,
+        tracer,
+        "bench_apr_iter",
+        || transformer.generate_with_cache(prompt_tokens, gen_config),
+        |i, tokens_generated, iter_time| {
+            print_bench_progress(config, i, tokens_generated, iter_time)
+        },
+    )?;
     if !config.quiet {
         eprintln!();
-    }
-
-    total_tokens = handle_zero_generation_fallback(
-        generation_failed,
-        total_tokens,
-        config.iterations,
-        prompt_tokens.len(),
-        config.quiet,
-    );
-    if !config.quiet {
         eprintln!();
     }
 
@@ -642,31 +657,17 @@ fn run_apr_cuda_benchmark(
     if !config.quiet {
         eprintln!("{}", "Running benchmark (GPU)...".yellow());
     }
-    let mut iteration_times = Vec::with_capacity(config.iterations);
-    let mut total_tokens = 0usize;
-    let mut first_token_time = Duration::ZERO;
-    let budget_us = config.max_tokens as u64 * 100_000;
-
-    for i in 0..config.iterations {
-        let traced = tracer.trace("bench_apr_gpu_iter", budget_us, || {
-            cuda_model
-                .generate_gpu_resident(&prompt_tokens, &gen_config)
-                .unwrap_or_default()
-        });
-        let output = traced.result;
-        let tokens_generated = output.len().saturating_sub(prompt_tokens.len());
-
-        let iter_time = Duration::from_micros(traced.duration_us);
-        iteration_times.push(iter_time);
-        total_tokens += tokens_generated;
-
-        if i == 0 {
-            first_token_time =
-                Duration::from_secs_f64(iter_time.as_secs_f64() / tokens_generated.max(1) as f64);
-        }
-
-        print_bench_progress(config, i, tokens_generated, iter_time);
-    }
+    let (iteration_times, total_tokens, first_token_time) = measure_generate_loop(
+        "APR GPU",
+        prompt_tokens.len(),
+        config,
+        tracer,
+        "bench_apr_gpu_iter",
+        || cuda_model.generate_gpu_resident(&prompt_tokens, &gen_config),
+        |i, tokens_generated, iter_time| {
+            print_bench_progress(config, i, tokens_generated, iter_time)
+        },
+    )?;
     if !config.quiet {
         eprintln!();
         eprintln!();
