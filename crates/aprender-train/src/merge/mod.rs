@@ -9,6 +9,7 @@
 
 mod common;
 mod dare;
+mod della;
 mod ensemble;
 mod slerp;
 mod ties;
@@ -20,6 +21,7 @@ mod tests;
 mod commutativity;
 
 pub use dare::{dare_merge, DareConfig};
+pub use della::{della_merge, DellaConfig};
 pub use ensemble::{ensemble_merge, EnsembleConfig, EnsembleStrategy};
 pub use slerp::{slerp_merge, SlerpConfig};
 pub use ties::{ties_merge, TiesConfig};
