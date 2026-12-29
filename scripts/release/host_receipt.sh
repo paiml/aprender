@@ -300,7 +300,7 @@ if [ "$do_bench" -eq 1 ] && [ -n "$APR" ] && [ -f "$model" ]; then
   timed bench env APR_UNDER_TEST="$APR" $WRAP bash scripts/bench_host_receipt.sh "$host" "$model"
   [ "$T_RC" -eq 0 ] || { attempt bench "$T_RC" "$W/bench.log"; note "bench: bench_host_receipt.sh refused (rc $T_RC)"; }
 else
-  note "bench: not run (disabled, or no installed apr/model)"
+  [ -n "$cap" ] || note "bench: not run (disabled, or no installed apr/model)"
 fi
 
 # ---- 5. parity block: the existing producer, against the pinned llama.cpp ----------------------
@@ -328,7 +328,7 @@ PY
     attempt parity "$T_RC" "$W/parity.log"; note "parity: parity_host_receipt.sh refused (rc $T_RC)"
   fi
 else
-  note "parity: not run (disabled, or no installed apr/model)"
+  [ -n "$cap" ] || note "parity: not run (disabled, or no installed apr/model)"
 fi
 
 echo "---RECEIPT $host---"

@@ -38,7 +38,7 @@
 #                     parity is handed that rule, and unmeasured[] says it may have jumped the queue.
 #   A11 bad-prio      --gpu-prio 12: rc 2, no receipt.
 #   A12 cpu-cap       inside a cgroup limited to 6 cores: bench and parity refuse and name the limit.
-#   A13 cpu-quota     cpu_quota.sh --self-test: its 7 rows.
+#   A13 cpu-quota     cpu_quota.sh --self-test: its 9 rows.
 #   A9 gpu-fallback   apr's accelerated path is rejected and it falls back (0.68.2 on intel and mini:
 #                     "GPU (wgpu) path rejected ... cosine vs CPU = 0.955"): the line is kept verbatim,
 #                     used_gpu is apr's own false, and unmeasured names it.
@@ -639,7 +639,7 @@ a12_cpu_cap() { # inside a slice of 6 cores no speed is measured, and the receip
     f="$d/kit/evidence/dogfood/9.9.9/intel.json"
     rcheck "$f" '"bench" not in r and "parity" not in r' 'a speed was recorded under a CPU limit' || return 1
     rcheck "$f" 'all(r[k]["status"] == "refused" and "6.0 cores" in r[k]["reason"] for k in ("bench_attempt", "parity_attempt"))' 'the refusal does not name the limit' || return 1
-    rcheck "$f" 'r["generate"]["output_sane"] is True and sum("CPU limit of 6.0" in u for u in r["unmeasured"]) == 2' 'the rest of the receipt is gone, or unmeasured[] is silent' || return 1
+    rcheck "$f" 'r["generate"]["output_sane"] is True and [u.split(":")[0] for u in r["unmeasured"] if "CPU limit of 6.0" in u or "not run (" in u] == ["bench", "parity"]' 'the rest of the receipt is gone, or unmeasured[] is silent' || return 1
     [ ! -s "$d/state/parity-env.log" ] || { printf 'the parity producer ran anyway\n'; return 1; }
     return 0
 }
