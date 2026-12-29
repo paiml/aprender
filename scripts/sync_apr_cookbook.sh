@@ -254,6 +254,61 @@ crate_live_on_crates_io() {
     [ "$code" = "200" ]
 }
 
+# Extract unique sorted aprender-* crate names from one or more Cargo.toml files.
+# Fails loudly if 0 aprender-* crates are found (anti-vacuity).
+extract_aprender_crates() {
+    local crates
+    crates=$(awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*\[[^]]*dependencies\.aprender-[A-Za-z0-9_-]+[[:space:]]*\]/ {
+            s = $0
+            sub(/.*dependencies\./, "", s)
+            sub(/[[:space:]]*\].*$/, "", s)
+            print s
+            next
+        }
+        /^[[:space:]]*[A-Za-z0-9_-]+[[:space:]]*=[[:space:]]*\{.*package[[:space:]]*=[[:space:]]*"aprender-[A-Za-z0-9_-]+"/ {
+            if (match($0, /package[[:space:]]*=[[:space:]]*"aprender-[A-Za-z0-9_-]+"/)) {
+                s = substr($0, RSTART, RLENGTH)
+                gsub(/^package[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, "", s)
+                print s
+            }
+            next
+        }
+        /^[[:space:]]*aprender-[A-Za-z0-9_-]+[[:space:]]*=/ {
+            if (match($0, /^[[:space:]]*aprender-[A-Za-z0-9_-]+/)) {
+                s = substr($0, RSTART, RLENGTH)
+                gsub(/^[[:space:]]*/, "", s)
+                print s
+            }
+            next
+        }
+    ' "$@" | sort -u)
+    if [ -z "$crates" ]; then
+        die "anti-vacuity: 0 aprender-* crates found for scoped cargo update"
+    fi
+    printf '%s\n' "$crates"
+}
+
+# Run `cargo update` ALWAYS scoped with `-p <crate>` for the bumped aprender-* crates.
+# Never runs unscoped `cargo update`.
+run_scoped_cargo_update() {
+    local cargo_bin="$1" target_dir="$2"
+    shift 2
+    [ "$#" -gt 0 ] || die "anti-vacuity: no Cargo.toml files provided for scoped cargo update"
+
+    local crates crate
+    crates=$(extract_aprender_crates "$@")
+    local p_flags=()
+    while IFS= read -r crate; do
+        [ -n "$crate" ] || continue
+        p_flags+=("-p" "$crate")
+    done <<< "$crates"
+    [ "${#p_flags[@]}" -gt 0 ] || die "anti-vacuity: 0 -p flags built for scoped cargo update"
+
+    CARGO_TARGET_DIR="$target_dir" "$cargo_bin" update --quiet "${p_flags[@]}"
+}
+
 # Extract aprender-* crate names referenced via git = "...paiml/aprender..." in a Cargo.toml.
 extract_aprender_git_crates() {
     local cargo_toml="$1"
@@ -800,7 +855,33 @@ EOF
         [ "$ign_cnt" -ge 30 ] || die "selftest: expected >=30 ignore rows, got $ign_cnt"
     fi
 
-    printf 'sync_apr_cookbook self-test: PASS (8/8)\n'
+    # 9. Scoped cargo update: must pass -p ONLY for bumped aprender-* crates, never unscoped
+    cat > "$td/scoped.toml" <<'EOF'
+[dependencies]
+# aprender-commented = "0.83.0"
+aprender-viz = { version = "0.83.0" }
+presentar-core = { package = "aprender-present-core", version = "=0.83.0" }
+serde = "1.0"
+ureq = "3.5"
+
+[dependencies.aprender-shell]
+version = "0.83.0"
+EOF
+    cat > "$td/mock_cargo.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "${MOCK_CARGO_LOG}"
+EOF
+    chmod +x "$td/mock_cargo.sh"
+    MOCK_CARGO_LOG="$td/cargo_args.log" run_scoped_cargo_update "$td/mock_cargo.sh" "$td/target" "$td/scoped.toml"
+    local got_args
+    got_args=$(cat "$td/cargo_args.log")
+    [ "$got_args" = "update --quiet -p aprender-present-core -p aprender-shell -p aprender-viz" ] \
+        || die "selftest: unexpected scoped cargo update args: '$got_args'"
+    if ( MOCK_CARGO_LOG="$td/cargo_args.log" run_scoped_cargo_update "$td/mock_cargo.sh" "$td/target" "$td/empty.toml" >/dev/null 2>&1 ); then
+        die "selftest: expected anti-vacuity failure on 0-crate scoped cargo update"
+    fi
+
+    printf 'sync_apr_cookbook self-test: PASS (9/9)\n'
     exit 0
 }
 
@@ -847,12 +928,16 @@ sync_one_repo() {
 
     local total_bumped=0 rel_file abs_file cnt
     local file_arr=()
+    local cargo_files=()
     IFS=',' read -r -a file_arr <<< "$files"
     for rel_file in "${file_arr[@]}"; do
         [ -n "$rel_file" ] || continue
         abs_file="${repo_dir}/${rel_file}"
         cnt=$(bump_target_file "$strategy" "$pin_kind" "$version" "$sha" "$abs_file")
         total_bumped=$((total_bumped + cnt))
+        if [ "$(basename "$abs_file")" = "Cargo.toml" ]; then
+            cargo_files+=("$abs_file")
+        fi
     done
 
     if git -C "$repo_dir" diff --quiet; then
@@ -870,7 +955,7 @@ sync_one_repo() {
     (
         cd "$repo_dir" || exit 1
         if [ "${check_argv[0]}" = "cargo" ]; then
-            CARGO_TARGET_DIR="$target_dir" cargo update --quiet
+            run_scoped_cargo_update "${CARGO:-cargo}" "$target_dir" "${cargo_files[@]}"
             CARGO_TARGET_DIR="$target_dir" "${check_argv[@]}"
         else
             "${check_argv[@]}"
