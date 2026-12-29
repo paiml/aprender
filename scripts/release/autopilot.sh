@@ -689,8 +689,11 @@ fi
 #    `postpub`, after them. Here it could only ever read receipts that did not exist yet.
 if run_step install; then
   sleep "${RELEASE_INDEX_SETTLE_S:-180}"  # the sparse index lags a publish; the case table sets 0
-  cargo install aprender --version "$V" --force > "$AP/install.log" 2>&1; rc=$?
+  mkdir -p "$AP/install-tmp" "$AP/install-build"
+  TMPDIR="$AP/install-tmp" CARGO_TARGET_DIR="$AP/install-build" \
+    cargo install aprender --version "$V" --force > "$AP/install.log" 2>&1; rc=$?
   say "INSTALL cargo install aprender --version $V rc=$rc: $("$CARGO_BIN/apr" --version 2>&1 | head -1)"
+  [ $rc -eq 0 ] && rm -rf -- "${AP:?}/install-tmp" "${AP:?}/install-build"
   [ $rc -eq 0 ] || die "post-publish install failed"
 fi
 
@@ -821,7 +824,13 @@ fi
 #     DEFER that survives into post-publish is RED even if something upstream exits 0 over it.
 if run_step postpub; then
   [ -d "$AP/receipts/dogfood" ] || die "INFRA no $AP/receipts/dogfood -- the hosts step has not run, so there is nothing to judge"
-  DOGFOOD_RECEIPTS_DIR="$AP/receipts/dogfood" bash scripts/dogfood.sh --phase post-publish > "$AP/dogfood-post-publish.log" 2>&1; rc=$?
+  if [ "$AP_POLICY" = 1 ]; then
+    DOGFOOD_RECEIPTS_DIR="$AP/receipts/dogfood" \
+      MODEL_LADDER_CRUX_DIR="$AP/models-t1" CRUX_CERT="$WT/evidence/crux/$V/prompt-certification.json" \
+      bash scripts/dogfood.sh --phase post-publish > "$AP/dogfood-post-publish.log" 2>&1; rc=$?
+  else
+    DOGFOOD_RECEIPTS_DIR="$AP/receipts/dogfood" bash scripts/dogfood.sh --phase post-publish > "$AP/dogfood-post-publish.log" 2>&1; rc=$?
+  fi
   grep -E 'VERDICT' "$AP/dogfood-post-publish.log" >> "$STATUS"
   [ $rc -eq 0 ] || die "post-publish dogfood NO-GO rc=$rc ($AP/dogfood-post-publish.log)"
   line=$(python3 - "$PWD/.dogfood" "$MC" <<'PY'

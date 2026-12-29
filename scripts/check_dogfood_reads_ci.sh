@@ -2,7 +2,7 @@
 # check_dogfood_reads_ci.sh -- in --phase pre-publish, dogfood READS the commit's CI for fmt and
 # test and its coverage receipt, and no green receipt for that exact sha is RED (#4672, C316 2c).
 #
-#   bash scripts/check_dogfood_reads_ci.sh              # R1-R3 over scripts/dogfood.sh
+#   bash scripts/check_dogfood_reads_ci.sh              # R1-R4 over scripts/dogfood.sh
 #   bash scripts/check_dogfood_reads_ci.sh --self-test  # planted runner defects must go RED
 #
 #   R1  sha_checks.sh and tag_coverage_gate.sh --self-test are green (their planted rows stay red);
@@ -14,7 +14,9 @@
 #   R3  BEHAVIOUR: the runner's own CI-read block and ci_mark(), lifted and driven against
 #       planted check rows for a real commit, give PASS only for a green check on THAT sha,
 #       and FAIL for a red check, a missing check, a green check on another sha, a failed
-#       read, a missing reader and a dirty tree.
+#       read, a missing reader and a dirty tree;
+#   R4  AFTER THE PUBLISH: test and coverage are read together, and only when a full run and the coverage
+#       of exactly HEAD are both green. In every other case both are measured on the machine.
 # EXIT 0 all hold · 1 a finding · 2 the guard cannot judge (not a pass).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
@@ -25,15 +27,16 @@ TCG="$ROOT/scripts/release/tag_coverage_gate.sh"
 # r2 <runner> -> 0 when the row sites are wired as stated
 r2() {
     awk '
-        /^if \[ "\$DOGFOOD_PHASE" = pre-publish \]; then$/ { inpp = 1; inelse = 0; next }
-        inpp && /^else$/ { inelse = 1; next }
+        /^if \[ "\$DOGFOOD_PHASE" = pre-publish \]; then$/ { inpp = 1; inelse = 0; inpost = 0; next }
+        inpp && /^elif \[ "\$CI_READ" = 1 \]; then$/ { inpost = 1; next }
+        inpp && /^else$/ { inelse = 1; inpost = 0; next }
         inpp && /^fi( |$)/ { inpp = 0; inelse = 0; next }
         /^[[:space:]]*ci_mark fmt +"\$CI_SPEC_GATE"$/   { if (inpp && !inelse) f++ }
         /^[[:space:]]*ci_mark test +"\$CI_SPEC_TEST"$/  { if (inpp && !inelse) t++ }
         /^[[:space:]]*cov_mark$/                        { if (inpp && !inelse) v++ }
         /^[[:space:]]*ci_mark clippy/ { printf "FAIL  R2 line %d: clippy reads CI, whose lint is narrower than the row: %s\n", NR, $0; bad = 1 }
         /^gate clippy / { if (!inpp) c++ }
-        /^[[:space:]]*(ci_)?mark coverage / { if (inpp && !inelse) { printf "FAIL  R2 line %d: pre-publish records coverage without reading the receipt: %s\n", NR, $0; bad = 1 } }
+        /^[[:space:]]*(ci_)?mark coverage / { if (inpp && !inelse && !inpost) { printf "FAIL  R2 line %d: pre-publish records coverage without reading the receipt: %s\n", NR, $0; bad = 1 } }
         /^[[:space:]]*gate (fmt|test) / || /make .*coverage-check/ {
             if (!inelse) { printf "FAIL  R2 line %d measures outside the pre-publish else: %s\n", NR, $0; bad = 1 } }
         END {
@@ -88,16 +91,62 @@ r3() {
     return "$fail"
 }
 
-judge() { # judge <runner> -> 0 green, 1 finding, 2 env
-    local src=$1 rc=0 r
-    [ -f "$src" ] || { echo "ENV   no runner at $src"; return 2; }
+# r4 <runner> -> 0 when the lifted post-publish branch reads or measures as every planted case wants
+r4() {
+    local src=$1 d fail=0 sha
+    d=$(mktemp -d) || return 2
+    { echo 'CI_TEST="" CI_COV="" CI_WHY=""'; awk '/^ci_measured\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' "$src"
+      awk '/^CI_READ=0$/ { pre = 1 } pre { print } pre && /^fi$/ { pre = 0 } /^elif \[ "\$CI_READ" = 1 \]; then$/ { on = 1; sub(/^elif/, "if") } on { print } on && /^else$/ { print "mark test HERE; mark coverage HERE; fi"; exit }' "$src"; } > "$d/block.sh"
+    [ "$(grep -c 'ci_measured' "$d/block.sh")" = 2 ] || { echo "FAIL  R4 no ci_measured() and one post-publish branch in $src"; rm -rf "${d:?}"; return 1; }
+    mkdir -p "$d/repo" "$d/skill/release"
+    git -C "$d/repo" init -q && printf 'x\n' > "$d/repo/f" && git -C "$d/repo" add f \
+        && git -C "$d/repo" -c user.name=t -c user.email=t@t commit -q -m one > /dev/null 2>&1 || { rm -rf "${d:?}"; return 2; }
+    sha=$(git -C "$d/repo" rev-parse HEAD)
+    # Readers that answer only the strict question for exactly this commit; their own reds are R1's.
+    printf '%s\n' '[ "$1 $2" = "--full $SHA" ] || { echo "asked $*"; exit 2; }; echo "ok full"; exit "$T_RC"' > "$d/skill/release/sha_checks.sh"
+    printf '%s\n' '[ "$1 $2" = "--exact $SHA" ] || { echo "asked $*"; exit 2; }; echo "ok cov"; exit "$C_RC"' > "$d/skill/release/tag_coverage_gate.sh"
+    # want PASS: both read. HERE: both measured, and a ci-read row that gives a reason. PLAIN: measured, no such row.
+    # row <name> <want> <phase> <rc of the full run> <rc of the coverage> <text of the tracked file>
+    row() {
+        local got want="test=$2 coverage=$2 "; printf '%s\n' "$6" > "$d/repo/f"
+        case "$2" in HERE) want="ci-read=INFO $want" ;; PLAIN) want="test=HERE coverage=HERE " ;; esac
+        if [ "$1" = staged_change ]; then git -C "$d/repo" add f; fi
+        got=$(SHA=$sha T_RC=$4 C_RC=$5 DOGFOOD_PHASE=$3 REPO_ROOT="$d/repo" SKILL_DIR="$d/$([ "$1" = no_readers ] || echo skill)" \
+            bash -c 'mark() { [ "$1" != ci-read ] || [ -n "${3#*here: }" ] || return 0; printf "%s=%s " "$1" "$2"; }; . "$1"' _ "$d/block.sh" 2>&1)
+        if [ "$got" = "$want" ]; then printf 'ok    R4 %-30s %s\n' "$1" "$got"
+        else printf 'FAIL  R4 %-30s got [%s] want [%s]\n' "$1" "$got" "$want"; fail=1; fi
+    }
+    row both_green                  PASS post-publish 0 0 x
+    row full_run_red_or_skipped_job HERE post-publish 1 0 x
+    row no_finished_full_run        HERE post-publish 3 0 x
+    row full_run_not_readable       HERE post-publish 4 0 x
+    row no_coverage_of_this_commit  HERE post-publish 0 1 x
+    row changed_tree                HERE post-publish 0 0 y
+    row no_readers                  HERE post-publish 0 0 x
+    row another_phase               PLAIN full        0 0 x
+    row staged_change               HERE post-publish 0 0 z
+    rm -rf "${d:?}"
+    return "$fail"
+}
+
+r1() { # the readers' own planted rows; no word of the runner is in them, so the plants below do not repeat it
+    local rc=0
     if bash "$SHA_CHECKS" --self-test > /dev/null 2>&1; then echo "ok    R1 sha_checks.sh --self-test green"
     else echo "FAIL  R1 sha_checks.sh --self-test is red"; rc=1; fi
     if bash "$TCG" --self-test > /dev/null 2>&1; then echo "ok    R1 tag_coverage_gate.sh --self-test green (no receipt, other sha, below floor, gh failing: red)"
     else echo "FAIL  R1 tag_coverage_gate.sh --self-test is red"; rc=1; fi
+    return "$rc"
+}
+
+judge() { # judge <runner> -> 0 green, 1 finding, 2 env
+    local src=$1 rc=0 r
+    [ -f "$src" ] || { echo "ENV   no runner at $src"; return 2; }
     if r2 "$src"; then echo "ok    R2 fmt/test are ci_mark rows and coverage a cov_mark row in pre-publish, measured only in its else; clippy measured in every phase"
     else rc=1; fi
     r3 "$src"; r=$?
+    [ "$r" -eq 2 ] && return 2
+    [ "$r" -ne 0 ] && rc=1
+    r4 "$src"; r=$?
     [ "$r" -eq 2 ] && return 2
     [ "$r" -ne 0 ] && rc=1
     return "$rc"
@@ -106,7 +155,7 @@ judge() { # judge <runner> -> 0 green, 1 finding, 2 env
 self_test() {
     local d fail=0
     d=$(mktemp -d) || return 2
-    judge "$SRC" > "$d/out" 2>&1 || { echo "FAIL  pristine runner is not green:"; cat "$d/out"; rm -rf "${d:?}"; return 1; }
+    { r1 && judge "$SRC"; } > "$d/out" 2>&1 || { echo "FAIL  pristine runner is not green:"; cat "$d/out"; rm -rf "${d:?}"; return 1; }
     echo "ok    pristine runner green"
     planted() { # planted <name> <why> <sed expr>
         sed -e "$3" "$SRC" > "$d/$1.sh"
@@ -122,6 +171,13 @@ self_test() {
     planted covpass   "pre-publish passes coverage it never read"     's/^  cov_mark$/  mark coverage PASS later/'
     planted covmissing "pre-publish drops the coverage row"          '/^  cov_mark$/d'
     planted covskip   "a refused coverage receipt becomes a pass"   's/^  else mark coverage FAIL "no coverage receipt/  else mark coverage PASS "no coverage receipt/'
+    planted postnotest "post-publish reads although the full run is not green" 's/^\(  CI_TEST=.*2>&1)\) || .*/\1 || :/'
+    planted postnocov  "post-publish reads without coverage of this commit" 's/^\(  CI_COV=.*2>&1)\) || .*/\1 || :/'
+    planted postquick  "post-publish takes a quick run for the full one" 's/sha_checks.sh" --full "\$sha"/sha_checks.sh" "$sha"/'
+    planted postparent "post-publish takes the coverage of a parent commit" 's/--exact "\$sha"/--resolve "$sha"/'
+    planted postdirty  "post-publish reads for a changed tree"        's/^  if ! git -C .*diff --quiet HEAD.*/  :/'
+    planted poststaged "post-publish reads for a staged change"       's/diff --quiet HEAD --/diff --quiet --/'
+    planted postsilent "post-publish measures and does not say why"  's/; else mark ci-read INFO .*; fi$/; fi/'
     planted covwrongsha "coverage resolves a receipt for another sha" 's/--resolve "\$CI_SHA"/--resolve "${CI_SHA}~1"/'
     rm -rf "${d:?}"
     [ "$fail" -eq 0 ] && { echo "check_dogfood_reads_ci self-test: PASS"; return 0; }
@@ -130,6 +186,6 @@ self_test() {
 
 case "${1:-}" in
     --self-test) self_test; exit $? ;;
-    "") judge "$SRC"; rc=$?; [ "$rc" -eq 0 ] && echo PASS; exit "$rc" ;;
+    "") rc=0; r1 || rc=1; judge "$SRC"; r=$?; [ "$r" -eq 0 ] || rc=$r; [ "$rc" -eq 0 ] && echo PASS; exit "$rc" ;;
     *) sed -n '2,6p' "$0" >&2; exit 2 ;;
 esac

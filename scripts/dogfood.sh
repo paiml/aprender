@@ -801,6 +801,21 @@ cov_mark() { # cov_mark -- PASS only when tag_coverage_gate.sh --resolve exits 0
   else mark coverage FAIL "no coverage receipt at or above COV_FLOOR for ${CI_SHA:0:10} (tag_coverage_gate.sh --resolve rc $rc): $(printf '%s' "$out" | tail -n 1 | cut -c1-160)"; fi
 }
 
+# ── After the publish, test and coverage are read when CI really ran both ───
+# Both ran again here for hours, on a commit CI had measured already. ci_measured() is 0 only when, for
+# exactly HEAD and a tree without changes, a FULL run of ci.yml is green (sha_checks.sh --full: every
+# shard ran, a skipped or cancelled job is not green) AND the coverage job measured this same commit at
+# or above COV_FLOOR (tag_coverage_gate.sh --exact). One of them missing, red or unreadable: both are
+# measured here, as before, and CI_WHY says why.
+CI_TEST="" CI_COV="" CI_WHY=""
+ci_measured() {
+  local sha
+  sha=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null) && [ -n "$sha" ] || { CI_WHY="there is no git HEAD"; return 1; }
+  if ! git -C "$REPO_ROOT" diff --quiet HEAD -- 2>/dev/null; then CI_WHY="the tree has uncommitted tracked changes"; return 1; fi
+  CI_TEST=$(bash "$SKILL_DIR/release/sha_checks.sh" --full "$sha" 2>&1) || { CI_WHY="tests: $(tail -n 1 <<<"$CI_TEST" | cut -c1-160)"; return 1; }
+  CI_COV=$(GIT_DIR=$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir) bash "$SKILL_DIR/release/tag_coverage_gate.sh" --exact "$sha" 2>&1) || { CI_WHY="coverage: $(tail -n 1 <<<"$CI_COV" | cut -c1-160)"; return 1; }
+}
+
 # ── 4-8. quality gates ──────────────────────────────────────────────────────
 mark feature-scope INFO "clippy/test run with: ${FEAT_NOTE}"
 if [ "$DOGFOOD_PHASE" = pre-publish ]; then
@@ -1869,9 +1884,17 @@ fi
 # test and coverage ($DOGFOOD_LONG_ROWS) take hours; every row above takes minutes. They
 # run here so a red cheap row is known before the long wait, not after it. Moved
 # from section 4-8 unchanged but for one note's wording; their verdicts count exactly as before.
+# The read of CI and its note come before the first long row, so the reason to measure is known before the wait.
+CI_READ=0
+if [ "$DOGFOOD_PHASE" = post-publish ]; then
+  if ci_measured; then CI_READ=1; else mark ci-read INFO "test and coverage are measured here: $CI_WHY"; fi
+fi
 if [ "$DOGFOOD_PHASE" = pre-publish ]; then
   ci_mark test     "$CI_SPEC_TEST"
   cov_mark
+elif [ "$CI_READ" = 1 ]; then
+  mark test PASS "read, not re-run: ${CI_TEST#ok }"
+  mark coverage PASS "read, not re-run: ${CI_COV#ok }"
 else
 # shellcheck disable=SC2086
 gate test             cargo test $FEATS
@@ -1918,7 +1941,7 @@ if [ -n "$MAKEFILE_PATH" ] && grep -qE '^coverage-check:' "$MAKEFILE_PATH" 2>/de
     mark coverage FAIL "${cov_why:-coverage-check failed (rc $cov_rc)}"
   fi
 else mark coverage FAIL "no coverage-check make target in ${MAKEFILE_PATH:-$PWD/Makefile} — the >=95% floor is UNVERIFIED, which is not the same as met (was a WARN, contradicting the rule of this skill that a missing capability is a NO-GO)"; fi
-fi # end: pre-publish reads CI (C316 2c), every other phase measures
+fi # end: pre-publish reads CI (C316 2c), post-publish reads it when CI ran both, every other phase measures
 
 # ── clean-room reminder (heavy, runs on the CI box; not automated here) ─────
 mark clean-room MANUAL "run \`make -C ../infra/machines/clean-room clean-room-$CRATE\` (MANDATORY release gate)"
