@@ -1,0 +1,24 @@
+[package]
+name = "aprender-playground"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Reinforcement learning playground, dm_control benchmarks, pure-Rust PPO, policy deployment, and SIMBAKE trajectory baking on top of aprender-physics."
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+keywords = ["reinforcement-learning", "robotics", "ppo", "physics", "simulation"]
+categories = ["science::robotics", "simulation", "algorithms"]
+
+[lib]
+name = "aprender_playground"
+
+[lints]
+workspace = true
+
+[dependencies]
+aprender-physics = { path = "../aprender-physics" }
+aprender-simbake = { path = "../aprender-simbake" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

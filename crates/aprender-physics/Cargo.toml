@@ -1,0 +1,22 @@
+[package]
+name = "aprender-physics"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Pure-Rust articulated rigid-body physics engine with Featherstone dynamics, analytic collision, soft contact solver, and MJCF/URDF loaders."
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+keywords = ["physics", "robotics", "simulation", "mjcf", "urdf"]
+categories = ["simulation", "science"]
+
+[lib]
+name = "aprender_physics"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Already in Cargo.lock (0.21.1), read-only XML parser for MJCF and URDF loaders.
+roxmltree = "0.21"

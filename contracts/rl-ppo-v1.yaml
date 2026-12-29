@@ -1,0 +1,189 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-28'
+  author: PAIML Engineering
+  description: Proximal Policy Optimization (PPO) contract — GAE-Lambda identities, clipped surrogate bounds, value clipping, and decoupled AdamW updates
+  references:
+  - Schulman et al. (2017) Proximal Policy Optimization Algorithms
+  - Schulman et al. (2016) High-Dimensional Continuous Control Using Generalized Advantage Estimation
+  - Loshchilov & Hutter (2017) Decoupled Weight Decay Regularization
+equations:
+  gae_lambda:
+    formula: A_t = sum_{l=0}^{T-1-t} (gamma * lambda)^l * delta_{t+l}, delta_t = r_t + gamma * V(s_{t+1}) * (1 - d_t) - V(s_t)
+    domain: r_t, V_t in R, d_t in {0, 1}, gamma in (0, 1], lambda in [0, 1]
+    codomain: A_t in R, R_t = A_t + V_t in R
+    invariants:
+    - When lambda = 0, A_t = delta_t (exact 1-step TD residual)
+    - When lambda = 1 and d_t = 0 for all t, R_t equals exact discounted Monte Carlo return with terminal bootstrap
+    - Episode boundary d_t = 1 decouples A_t from future transitions (A_t = r_t - V_t)
+    preconditions:
+    - rewards.len() == values.len() == dones.len()
+    - gamma in (0, 1] and gae_lambda in [0, 1]
+    - all inputs finite
+  ppo_clipped_surrogate:
+    formula: L^{CLIP}(theta) = -min(r(theta) * A, clip(r(theta), 1 - eps, 1 + eps) * A), r(theta) = exp(log_pi(a|s) - log_pi_old(a|s))
+    domain: r(theta) > 0, A in R, eps > 0
+    codomain: L^{CLIP}(theta) in R
+    invariants:
+    - For A >= 0, objective min(r * A, clip(r, 1 - eps, 1 + eps) * A) <= (1 + eps) * A
+    - For A < 0, objective min(r * A, clip(r, 1 - eps, 1 + eps) * A) <= (1 - eps) * A
+    - At r(theta) = 1, L^{CLIP} = -A and gradient wrt log_pi equals -A
+    - Outside active clip boundary, surrogate gradient wrt log_pi is exactly zero
+    preconditions:
+    - clip_eps > 0.0 and clip_eps.is_finite()
+    - log_probs and advantages finite
+  ppo_clipped_value:
+    formula: L^{VF} = max(0.5 * (V_pred - R)^2, 0.5 * (V_old + clip(V_pred - V_old, -eps_v, eps_v) - R)^2)
+    domain: V_pred, V_old, R in R, eps_v > 0
+    codomain: L^{VF} in R_>=0
+    invariants:
+    - L^{VF} >= 0 for all inputs
+    - L^{VF} >= 0.5 * (V_pred - R)^2 (pessimistic upper bound)
+    preconditions:
+    - value_clip_eps > 0.0
+    - V_pred, V_old, R finite
+  global_grad_clip:
+    formula: g_clipped = g * min(1, max_norm / ||g||_2)
+    domain: g in R^p, max_norm > 0
+    codomain: g_clipped in R^p
+    invariants:
+    - '||g_clipped||_2 <= max_norm + 1e-12'
+    - Direction of g is preserved (collinear with g)
+    preconditions:
+    - max_grad_norm > 0.0
+    - all gradient components finite
+proof_obligations:
+- id: PPO-PRE-001
+  type: precondition
+  property: Hyperparameters in valid domain and all rollout tensors finite
+  formal: 'γ ∈ (0, 1] ∧ λ ∈ [0, 1] ∧ ε > 0 ∧ ε_v > 0 ∧ lr > 0 ∧ minibatches > 0 ∧ isFinite(obs, act, rew, val)'
+- id: PPO-INV-002
+  type: invariant
+  property: GAE identity at lambda = 0 equals 1-step TD error
+  formal: 'λ = 0 ⇒ ∀t: A_t = r_t + γ · V_{t+1} · (1 - d_t) - V_t'
+  applies_to: all
+- id: PPO-INV-003
+  type: invariant
+  property: GAE identity at lambda = 1 equals discounted Monte Carlo return minus value
+  formal: '(λ = 1 ∧ ∀t: d_t = 0) ⇒ ∀t: R_t = Σ_{k=t}^{T-1} γ^{k-t} r_k + γ^{T-t} V_last'
+  applies_to: all
+- id: PPO-INV-004
+  type: invariant
+  property: Episode termination resets GAE recursion
+  formal: 'd_t = 1 ⇒ A_t = r_t - V_t ∧ R_t = r_t'
+  applies_to: all
+- id: PPO-BND-005
+  type: bound
+  property: Clipped surrogate objective bounded above by clipped ratio
+  formal: 'min(r · A, clip(r, 1-ε, 1+ε) · A) ≤ max((1+ε)·A, (1-ε)·A) ∧ (A ≥ 0 ⇒ ≤ (1+ε)·A)'
+  applies_to: all
+- id: PPO-BND-006
+  type: bound
+  property: Clipped value loss is non-negative and upper-bounds unclipped MSE
+  formal: 'L^{VF} ≥ 0.5 · (V_pred - R)^2 ≥ 0'
+  applies_to: all
+- id: PPO-BND-007
+  type: bound
+  property: Global gradient norm after clipping does not exceed max_grad_norm
+  formal: '‖g_clipped‖_2 ≤ max_grad_norm'
+  applies_to: all
+- id: PPO-POST-008
+  type: postcondition
+  property: Updated actor-critic weights and summary stats are finite; DeployPolicy parity holds
+  formal: 'isFinite(θ_next, stats) ∧ ∀obs: ‖deploy.act(obs) - actor(rms.norm(obs))‖_∞ ≤ 1e-12'
+  requires: PPO-PRE-001
+verification_summary:
+  total_obligations: 8
+  l2_property_tested: 8
+  l3_kani_proved: 0
+  l4_lean_proved: 0
+  l4_sorry_count: 0
+  l4_not_applicable: 0
+  notes: >-
+    Phase 1 provable contract for aprender-playground pure-Rust PPO trainer,
+    GAE estimator, and DeployPolicy export. All 8 obligations are covered by
+    unit and property falsification tests.
+kernel_structure:
+  phases:
+  - name: rollout_collection
+    description: Step VecEnv<E> for horizon T with diagonal Gaussian policy
+    invariant: Observations normalized via Welford RMS; all transitions finite
+  - name: gae_estimation
+    description: Backward recursion computing advantages and bootstrapped returns
+    invariant: Satisfies TD(0) at lambda=0, MC at lambda=1, and terminal reset
+  - name: minibatch_surrogate_update
+    description: Clipped policy surrogate, clipped value loss, and entropy bonus backprop
+    invariant: Active clip region zeros policy gradient; value loss non-negative
+  - name: adamw_clipped_step
+    description: Global L2 gradient norm clipping followed by decoupled AdamW update
+    invariant: Clipped grad norm <= max_grad_norm; updated params finite
+enforcement:
+  gae_identities:
+    description: GAE must satisfy lambda=0 TD(0), lambda=1 MC, and done reset identities
+    check: contract_tests::FALSIFY-PPO-001
+    severity: ERROR
+  clipped_surrogate_bounds:
+    description: PPO clipped surrogate objective must never exceed clipped advantage bound
+    check: contract_tests::FALSIFY-PPO-002
+    severity: ERROR
+  hyperparam_validation:
+    description: Invalid hyperparameters must be rejected fail-closed
+    check: contract_tests::FALSIFY-PPO-003
+    severity: ERROR
+falsification_tests:
+- id: FALSIFY-PPO-001
+  rule: GAE lambda=0 and lambda=1 identities
+  prediction: compute_gae matches exact TD(0) at lambda=0 and exact discounted MC at lambda=1 within 1e-12
+  test: crates/aprender-playground/src/ppo.rs::tests::compute_gae_matches_td0_and_monte_carlo_identities
+  if_fails: Off-by-one indexing, wrong discount factor, or broken backward recursion in compute_gae
+- id: FALSIFY-PPO-002
+  rule: GAE episode boundary reset
+  prediction: Setting dones[t] = true yields advantages[t] == rewards[t] - values[t]
+  test: crates/aprender-playground/src/ppo.rs::tests::compute_gae_resets_across_episode_boundary
+  if_fails: Future episode rewards leak across terminal boundary
+- id: FALSIFY-PPO-003
+  rule: Hyperparameter fail-closed validation
+  prediction: PpoConfig::validate rejects gamma=0, gamma>1, lambda<0, clip_eps<=0, NaN lr, minibatches=0
+  test: crates/aprender-playground/src/ppo.rs::tests::config_validation_rejects_invalid_hyperparams
+  if_fails: Missing domain or finiteness check in PpoConfig::validate
+- id: FALSIFY-PPO-004
+  rule: Clipped surrogate bound
+  prediction: For any ratio r > 0 and advantage A >= 0, min(r*A, clip(r, 1-eps, 1+eps)*A) <= (1+eps)*A
+  test: property test over random log-ratios, advantages, and clip_eps
+  if_fails: Sign error or inverted min/max in clipped surrogate objective
+- id: FALSIFY-PPO-005
+  rule: Global gradient norm clipping
+  prediction: After scaling in AdamW::step, effective gradient norm <= max_grad_norm + 1e-12
+  test: pass oversized gradient vector to AdamW::step and verify bounded step
+  if_fails: Missing or incorrect L2 norm scaling before moment update
+- id: FALSIFY-PPO-006
+  rule: DeployPolicy parity and JSON roundtrip
+  prediction: DeployPolicy::act_deterministic matches MlpActorCritic::forward_actor within 1e-12 before and after JSON roundtrip
+  test: crates/aprender-playground/src/deploy.rs::tests::deploy_policy_matches_actor_critic_and_roundtrips_json
+  if_fails: Layer ordering, activation, or observation normalization mismatch on export
+kani_harnesses:
+- id: KANI-PPO-001
+  obligation: PPO-BND-005
+  property: Clipped surrogate objective bounded by (1 + eps) * A for A >= 0
+  bound: 4
+  strategy: stub_float
+  solver: cadical
+  harness: verify_ppo_surrogate_clip_bound
+- id: KANI-PPO-002
+  obligation: PPO-INV-004
+  property: GAE terminal flag zeroes continuation term
+  bound: 4
+  strategy: stub_float
+  solver: cadical
+  harness: verify_gae_done_reset
+qa_gate:
+  id: F-PPO-001
+  name: RL PPO Contract
+  description: GAE identities, PPO clipped surrogate bounds, and DeployPolicy parity quality gate
+  checks:
+  - gae_identities
+  - clipped_surrogate_bounds
+  - hyperparam_validation
+  - deploy_policy_parity
+  pass_criteria: All 6 falsification tests pass
+  falsification: Remove non-terminal mask in compute_gae or remove ratio clipping in PpoTrainer::update

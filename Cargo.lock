@@ -1007,6 +1007,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-physics"
+version = "0.83.0"
+dependencies = [
+ "roxmltree 0.21.1",
+]
+
+[[package]]
+name = "aprender-playground"
+version = "0.83.0"
+dependencies = [
+ "aprender-physics",
+ "aprender-simbake",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aprender-present-cli"
 version = "0.83.0"
 dependencies = [

@@ -1,0 +1,192 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-28'
+  author: PAIML Engineering
+  description: Articulated rigid-body physics dynamics contract — mass-matrix SPD, unit quaternion integration, and Coulomb friction-cone projection
+  references:
+  - Featherstone (2008) Rigid Body Dynamics Algorithms
+  - Todorov, Erez & Tassa (2012) MuJoCo: A physics engine for model-based control
+  - Hairer, Lubich & Wanner (2006) Geometric Numerical Integration
+equations:
+  mass_matrix_spd:
+    formula: M(q) = M(q)^T and v^T M(q) v > 0 for all v != 0
+    domain: q in R^{nq}, v in R^{nv} \ {0}, body masses m_i > 0, inertias I_i > 0
+    codomain: M(q) in S_{++}^{nv}
+    invariants:
+    - Mass matrix M(q) is symmetric positive-definite for all valid configurations
+    - Kinetic energy T = 0.5 * v^T M(q) v >= 0 with equality iff v = 0
+    - Cholesky factorization M(q) = L L^T succeeds without pivot failure
+    preconditions:
+    - all body masses strictly positive and finite
+    - all principal moments of inertia strictly positive and finite
+    - qpos and qvel finite
+  unit_quaternion_norm:
+    formula: '||q_next||_2 = 1 and q_next = normalize(q + 0.5 * dt * (0, omega) * q)'
+    domain: q in S^3, omega in R^3, dt > 0
+    codomain: q_next in S^3
+    invariants:
+    - '| ||q_next||_2 - 1.0 | <= 1e-12 after every integration step'
+    - Zero angular velocity preserves orientation identically
+    preconditions:
+    - dt > 0.0 and dt.is_finite()
+    - '||q||_2 > 0'
+    - omega finite
+  coulomb_friction_cone:
+    formula: f_n >= 0 and ||f_t||_2 <= mu * f_n
+    domain: f_n in R, f_t in R^2, mu >= 0
+    codomain: (f_n, f_t) in K_mu
+    invariants:
+    - Normal contact impulse is strictly non-negative (no adhesive tension)
+    - Tangential impulse magnitude never exceeds mu * f_n
+    - Projection onto K_mu is idempotent
+    preconditions:
+    - mu >= 0.0 and mu.is_finite()
+    - contact normal is unit length
+  forward_dynamics:
+    formula: M(q) * qacc + C(q, qvel) = tau_ctrl + J_c^T * f_c
+    domain: q in R^{nq}, qvel in R^{nv}, tau_ctrl in R^{nv}, f_c in K_mu
+    codomain: qacc in R^{nv}
+    invariants:
+    - Output accelerations qacc are finite whenever inputs are finite
+    - Passive conservative system (tau_ctrl = 0, damping = 0, no contact) bounds total energy drift
+    preconditions:
+    - M(q) symmetric positive-definite
+    - ctrl finite
+proof_obligations:
+- id: PD-PRE-001
+  type: precondition
+  property: Valid positive timestep, positive masses/inertias, finite state
+  formal: 'dt > 0 ∧ ∀b: m_b > 0 ∧ I_b ≻ 0 ∧ isFinite(qpos, qvel, ctrl)'
+- id: PD-INV-002
+  type: invariant
+  property: Joint-space mass matrix symmetry and positive definiteness
+  formal: '∀q, ∀v ≠ 0: M(q) = M(q)^T ∧ v^T M(q) v > 0'
+  applies_to: all
+- id: PD-INV-003
+  type: invariant
+  property: Unit quaternion normalization preserved across integration steps
+  formal: '∀t ≥ 0, ∀b: |‖xquat_b(t)‖_2 - 1| ≤ 1e-12'
+  applies_to: all
+- id: PD-BND-004
+  type: bound
+  property: Coulomb friction cone membership and non-negative normal force
+  formal: '∀c ∈ contacts: f_{n,c} ≥ 0 ∧ ‖f_{t,c}‖_2 ≤ μ_c · f_{n,c}'
+  applies_to: all
+- id: PD-BND-005
+  type: bound
+  property: Non-negative kinetic energy
+  formal: 'T(q, qvel) = 0.5 · qvel^T M(q) qvel ≥ 0'
+  applies_to: all
+- id: PD-POST-006
+  type: postcondition
+  property: Step produces finite state and monotonically advances simulation time
+  formal: 'isFinite(qpos_next, qvel_next, qacc_next) ∧ time_next = time + dt'
+  requires: PD-PRE-001
+- id: PD-INV-007
+  type: invariant
+  property: Friction-cone projection idempotence
+  formal: 'proj_{K_μ}(proj_{K_μ}(f)) = proj_{K_μ}(f)'
+  applies_to: all
+verification_summary:
+  total_obligations: 7
+  l2_property_tested: 7
+  l3_kani_proved: 0
+  l4_lean_proved: 0
+  l4_sorry_count: 0
+  l4_not_applicable: 0
+  notes: >-
+    Initial Phase 1 contract for aprender-physics articulated dynamics and contact
+    solver. All 7 obligations are covered by unit and property falsification tests;
+    Kani and Lean proofs scheduled for Phase 2 hardening.
+kernel_structure:
+  phases:
+  - name: forward_kinematics
+    description: Compute world body poses xpos and xquat from qpos
+    invariant: All xquat have unit Euclidean norm
+  - name: mass_matrix_crba
+    description: Composite Rigid Body Algorithm assembling M(q)
+    invariant: M(q) is symmetric positive-definite
+  - name: bias_forces_rnea
+    description: Recursive Newton-Euler bias forces C(q, qvel) + gravity
+    invariant: Bias forces are finite
+  - name: contact_pgs_solver
+    description: Projected Gauss-Seidel solver enforcing Coulomb friction cone
+    invariant: f_n >= 0 and ||f_t|| <= mu * f_n
+  - name: semi_implicit_euler
+    description: Advance qvel, qpos, and unit quaternions by timestep dt
+    invariant: time advances by dt and all state vectors remain finite
+enforcement:
+  mass_matrix_spd:
+    description: Mass matrix must remain symmetric positive-definite
+    check: contract_tests::FALSIFY-PD-001
+    severity: ERROR
+  unit_quaternion_norm:
+    description: Quaternion orientations must maintain unit norm
+    check: contract_tests::FALSIFY-PD-002
+    severity: ERROR
+  coulomb_friction_cone:
+    description: Contact impulses must satisfy Coulomb friction cone bounds
+    check: contract_tests::FALSIFY-PD-003
+    severity: ERROR
+falsification_tests:
+- id: FALSIFY-PD-001
+  rule: Mass-matrix SPD
+  prediction: M(q) == M(q)^T within 1e-12 and v^T M(q) v > 0 for random non-zero v
+  test: property test over random joint configurations and velocity vectors
+  if_fails: CRBA inertia transform or joint-axis projection breaks symmetry or positivity
+- id: FALSIFY-PD-002
+  rule: Unit quaternion norm
+  prediction: '| ||xquat_b||_2 - 1.0 | <= 1e-12 after 1000 steps with large angular velocity'
+  test: integrate free-spinning rigid body for 1000 steps and inspect quaternion norms
+  if_fails: Quaternion integration drifts off S^3 without renormalization
+- id: FALSIFY-PD-003
+  rule: Coulomb friction cone
+  prediction: f_n >= 0 and ||f_t||_2 <= mu * f_n + 1e-12 for every active contact
+  test: drop articulated body onto plane with tangential velocity and inspect impulses
+  if_fails: PGS projection allows negative normal force or tangential cone violation
+- id: FALSIFY-PD-004
+  rule: Non-negative kinetic energy
+  prediction: kinetic_energy >= 0 across all steps and equals 0 when qvel == 0
+  test: step all dm_control benchmarks and assert kinetic_energy >= 0
+  if_fails: Sign error or corrupted inertia tensor in energy calculation
+- id: FALSIFY-PD-005
+  rule: Energy conservation on passive pendulum
+  prediction: '|E(t) - E(0)| / |E(0)| < 1e-2 over 500 steps with zero damping and zero torque'
+  test: simulate undamped passive pendulum and bound relative energy drift
+  if_fails: Integrator instability or spurious energy injection
+- id: FALSIFY-PD-006
+  rule: Precondition - invalid timestep or non-finite control
+  prediction: step() returns Err on dt <= 0 or NaN/Inf in ctrl
+  test: pass NaN/Inf controls and zero timestep to physics step
+  if_fails: Missing fail-closed validation in physics kernel
+- id: FALSIFY-PD-007
+  rule: Friction-cone projection idempotence
+  prediction: proj(proj(f)) == proj(f) within 1e-12 for arbitrary impulses f
+  test: property test projecting random 3D impulses twice
+  if_fails: Cone clamping formula distorts already-feasible impulses
+kani_harnesses:
+- id: KANI-PD-001
+  obligation: PD-BND-004
+  property: Coulomb friction-cone projection enforces f_n >= 0 and ||f_t|| <= mu * f_n
+  bound: 4
+  strategy: stub_float
+  solver: cadical
+  harness: verify_coulomb_cone_projection
+- id: KANI-PD-002
+  obligation: PD-INV-003
+  property: Quaternion renormalization yields unit norm for non-zero inputs
+  bound: 4
+  strategy: stub_float
+  solver: cadical
+  harness: verify_unit_quaternion_renorm
+qa_gate:
+  id: F-PD-001
+  name: Physics Dynamics Contract
+  description: Articulated dynamics SPD, unit quaternion, and Coulomb friction quality gate
+  checks:
+  - mass_matrix_spd
+  - unit_quaternion_norm
+  - coulomb_friction_cone
+  - energy_stability
+  pass_criteria: All 7 falsification tests pass
+  falsification: Disable quaternion renormalization or friction-cone tangential clamping
