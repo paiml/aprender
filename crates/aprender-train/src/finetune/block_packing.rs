@@ -3,15 +3,26 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+/// Max packed tokens allowed for dense `T x T` reference mask (16 MiB); long-context uses `cu_seqlens`.
+pub const MAX_DENSE_MASK_TOKENS: usize = 4096;
+
 /// Errors returned by block-diagonal sequence packing and packed-window validation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BlockPackingError {
+    #[error("invalid max_seq_len: {max_seq_len} (must be in 1..={})", u32::MAX)]
+    InvalidMaxSeqLen { max_seq_len: usize },
+    #[error("cannot pack an empty batch of sequences")]
+    EmptyBatch,
     #[error("sequence at index {index} is empty")]
     EmptySequence { index: usize },
     #[error("sequence {index} length mismatch: input_ids={input_len}, labels={label_len}")]
     MismatchedLabels { index: usize, input_len: usize, label_len: usize },
+    #[error("sequence {index} length {len} exceeds max_seq_len {max_seq_len}")]
+    SequenceTooLong { index: usize, len: usize, max_seq_len: usize },
     #[error("invalid packed sequence: {reason}")]
     InvalidPackedSequence { reason: String },
+    #[error("dense mask for {tokens} tokens exceeds limit {max_tokens}")]
+    MaskTooLarge { tokens: usize, max_tokens: usize },
 }
 
 #[derive(Deserialize)]
@@ -134,6 +145,33 @@ impl BlockPackedSequence {
     /// Fraction of window capacity occupied by real tokens, in `(0.0, 1.0]`.
     pub fn packing_efficiency(&self) -> f64 {
         self.inner.input_ids.len() as f64 / f64::from(self.inner.capacity)
+    }
+
+    /// Maps each token position to its 0-based sequence index inside this window.
+    pub fn sequence_ids(&self) -> Result<Vec<u32>, BlockPackingError> {
+        let mut ids = Vec::with_capacity(self.inner.input_ids.len());
+        for (seq_idx, w) in self.inner.cu_seqlens.windows(2).enumerate() {
+            let sid = u32::try_from(seq_idx).map_err(|_| inv("sequence index overflow"))?;
+            ids.extend(std::iter::repeat(sid).take((w[1] - w[0]) as usize));
+        }
+        Ok(ids)
+    }
+
+    /// Computes the flattened `T x T` block-diagonal causal mask (bounded by [`MAX_DENSE_MASK_TOKENS`]).
+    pub fn block_diagonal_causal_mask(&self) -> Result<Vec<bool>, BlockPackingError> {
+        let total = self.inner.input_ids.len();
+        let err =
+            || BlockPackingError::MaskTooLarge { tokens: total, max_tokens: MAX_DENSE_MASK_TOKENS };
+        if total > MAX_DENSE_MASK_TOKENS {
+            return Err(err());
+        }
+        let mut mask = vec![false; total.checked_mul(total).ok_or_else(err)?];
+        for w in self.inner.cu_seqlens.windows(2) {
+            for q in w[0] as usize..w[1] as usize {
+                mask[q * total + w[0] as usize..=q * total + q].fill(true);
+            }
+        }
+        Ok(mask)
     }
 
     /// Validates all coupled structural invariants of this packed window.
