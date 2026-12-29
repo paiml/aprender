@@ -105,4 +105,4 @@ Post one idempotent summary comment on `#8989`.
 ## 9. Where These Rules Live
 
 - **Single source of truth:** `docs/rules/triage-discipline.md`.
-- **Agent entrypoint:** concise pointer in `CLAUDE.md`, with `AGENTS.md` symlinked to `CLAUDE.md`.
+- **Agent entrypoint:** concise pointer in `CLAUDE.md`, with `AGENTS.md` pointing to `CLAUDE.md`.
