@@ -1,7 +1,10 @@
 //! Unit tests and numerical finite-difference gradient checks for preference
 //! alignment objectives.
 
-use super::{IpoConfig, IpoLoss, OrpoConfig, OrpoLoss, SimPoConfig, SimPoLoss};
+use super::{
+    IpoConfig, IpoLoss, KtoConfig, KtoExample, KtoLoss, OrpoConfig, OrpoLoss, SimPoConfig,
+    SimPoLoss,
+};
 
 const FD_EPS: f64 = 1e-6;
 const GRAD_TOL: f64 = 1e-5;
@@ -253,4 +256,130 @@ fn ipo_analytical_gradients_match_finite_differences() {
         );
         assert!((gw + gl).abs() < 1e-12);
     }
+}
+
+// ============================================================================
+// KTO tests
+// ============================================================================
+
+#[test]
+fn kto_validation_and_z0_estimator() {
+    assert!(KtoLoss::new(KtoConfig::default()).is_ok());
+    for bad in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+        assert!(KtoLoss::new(KtoConfig {
+            beta: bad,
+            ..KtoConfig::default()
+        })
+        .is_err());
+        assert!(KtoLoss::new(KtoConfig {
+            lambda_d: bad,
+            ..KtoConfig::default()
+        })
+        .is_err());
+        assert!(KtoLoss::new(KtoConfig {
+            lambda_u: bad,
+            ..KtoConfig::default()
+        })
+        .is_err());
+    }
+
+    let kto = KtoLoss::new(KtoConfig::default()).expect("cfg");
+    assert!(kto.estimate_z0(&[], &[]).is_err());
+    assert!(kto.estimate_z0(&[-1.0], &[-1.0, -2.0]).is_err());
+    assert!(kto.estimate_z0(&[f64::NAN], &[-1.0]).is_err());
+    assert!(kto.estimate_z0_from_examples(&[]).is_err());
+    assert!(kto.compute_batch_with_z0(&[], 0.0).is_err());
+
+    let z0_clamped = kto.estimate_z0(&[-3.0, -4.0], &[-1.0, -2.0]).expect("z0");
+    assert_eq!(z0_clamped, 0.0);
+
+    let z0_pos = kto.estimate_z0(&[-1.5, -0.5], &[-2.0, -2.0]).expect("z0");
+    assert!((z0_pos - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn kto_analytical_gradients_match_finite_differences() {
+    let kto = KtoLoss::new(KtoConfig {
+        beta: 0.5,
+        lambda_d: 1.33,
+        lambda_u: 1.0,
+    })
+    .expect("cfg");
+
+    let z0 = 0.4;
+    let cases = [
+        KtoExample {
+            policy_logp: -1.2,
+            ref_logp: -2.0,
+            desirable: true,
+        },
+        KtoExample {
+            policy_logp: -3.5,
+            ref_logp: -2.0,
+            desirable: true,
+        },
+        KtoExample {
+            policy_logp: -1.0,
+            ref_logp: -2.0,
+            desirable: false,
+        },
+        KtoExample {
+            policy_logp: -4.0,
+            ref_logp: -2.0,
+            desirable: false,
+        },
+    ];
+
+    for ex in cases {
+        let g = kto.gradient_example(&ex, z0).expect("grad");
+        let ex_p = KtoExample {
+            policy_logp: ex.policy_logp + FD_EPS,
+            ..ex
+        };
+        let ex_m = KtoExample {
+            policy_logp: ex.policy_logp - FD_EPS,
+            ..ex
+        };
+        let num = (kto.compute_example(&ex_p, z0).expect("p")
+            - kto.compute_example(&ex_m, z0).expect("m"))
+            / (2.0 * FD_EPS);
+        assert!(
+            (g - num).abs() < GRAD_TOL,
+            "KTO grad mismatch (desirable={}): analytic={g} numeric={num}",
+            ex.desirable
+        );
+        if ex.desirable {
+            assert!(g < 0.0, "desirable grad must be negative");
+        } else {
+            assert!(g > 0.0, "undesirable grad must be positive");
+        }
+    }
+
+    let (batch_loss, batch_z0, grads) = kto.compute_batch(&cases).expect("batch");
+    assert!(batch_loss > 0.0 && batch_loss.is_finite());
+    assert!(batch_z0 >= 0.0);
+    assert_eq!(grads.len(), cases.len());
+
+    let (ext_loss, ext_grads) = kto.compute_batch_with_z0(&cases, z0).expect("ext z0");
+    assert!(ext_loss > 0.0 && ext_loss.is_finite());
+    assert_eq!(ext_grads.len(), cases.len());
+}
+
+#[test]
+fn kto_gradient_avoids_weight_beta_overflow_cancellation() {
+    // weight * beta = 1e400 overflows f64, yet weight * beta * sigmoid(-1000) * sigmoid(1000)
+    // is finite (~ -5.09e-35). Log-space computation avoids inf * 0.0 = NaN.
+    let kto = KtoLoss::new(KtoConfig {
+        beta: 1e200,
+        lambda_d: 1e200,
+        lambda_u: 1.0,
+    })
+    .expect("cfg");
+    let ex = KtoExample {
+        policy_logp: -1e-197,
+        ref_logp: 0.0,
+        desirable: true,
+    };
+    let g = kto.gradient_example(&ex, 0.0).expect("finite grad");
+    assert!(g.is_finite() && g < 0.0 && g.abs() < 1e-30, "got g={g}");
 }

@@ -339,6 +339,168 @@ impl IpoLoss {
     }
 }
 
+/// Configuration for Kahneman-Tversky Optimization (KTO, Ethayarajh et al. 2024).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KtoConfig {
+    /// Inverse temperature `beta > 0`.
+    pub beta: f64,
+    /// Loss weight for desirable examples `lambda_d > 0`.
+    pub lambda_d: f64,
+    /// Loss weight for undesirable examples `lambda_u > 0`.
+    pub lambda_u: f64,
+}
+
+impl Default for KtoConfig {
+    fn default() -> Self {
+        Self {
+            beta: 0.1,
+            lambda_d: 1.0,
+            lambda_u: 1.0,
+        }
+    }
+}
+
+impl KtoConfig {
+    /// Validate hyperparameters, failing closed on invalid values.
+    pub fn validate(&self) -> Result<()> {
+        ensure_positive_finite(self.beta, "beta")?;
+        ensure_positive_finite(self.lambda_d, "lambda_d")?;
+        ensure_positive_finite(self.lambda_u, "lambda_u")?;
+        Ok(())
+    }
+}
+
+/// An unpaired training example for KTO.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KtoExample {
+    /// Sequence log-probability under the current policy.
+    pub policy_logp: f64,
+    /// Sequence log-probability under the reference policy.
+    pub ref_logp: f64,
+    /// `true` for desirable (`y_d`), `false` for undesirable (`y_u`).
+    pub desirable: bool,
+}
+
+/// Unpaired prospect-theory KTO loss calculator relative to detached KL reference
+/// `z0 = max(0, mean(log_pi - log_ref))`:
+/// - Desirable: `lambda_d * (1 - sigmoid(beta * (r_d - z0)))`
+/// - Undesirable: `lambda_u * (1 - sigmoid(beta * (z0 - r_u)))`
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KtoLoss {
+    config: KtoConfig,
+}
+
+impl KtoLoss {
+    /// Construct a validated [`KtoLoss`].
+    pub fn new(config: KtoConfig) -> Result<Self> {
+        config.validate()?;
+        Ok(Self { config })
+    }
+
+    /// Return the underlying configuration.
+    #[must_use]
+    pub fn config(&self) -> &KtoConfig {
+        &self.config
+    }
+
+    fn estimate_z0_from_pairs(pairs: impl ExactSizeIterator<Item = (f64, f64)>) -> Result<f64> {
+        let len = pairs.len();
+        if len == 0 {
+            return Err(format_err("inputs for z0 estimation must be non-empty"));
+        }
+        let mut kl_sum = 0.0;
+        for (p, r) in pairs {
+            ensure_finite(p, "policy_logp")?;
+            ensure_finite(r, "ref_logp")?;
+            kl_sum += p - r;
+        }
+        let mean_kl = ensure_finite(kl_sum / len as f64, "kto mean_kl")?;
+        Ok(mean_kl.max(0.0))
+    }
+
+    /// Estimate the KL reference point `z0 = max(0, mean(policy_logps - ref_logps))`.
+    pub fn estimate_z0(&self, policy_logps: &[f64], ref_logps: &[f64]) -> Result<f64> {
+        if policy_logps.is_empty() || policy_logps.len() != ref_logps.len() {
+            return Err(format_err(
+                "policy_logps and ref_logps must be non-empty and equal length",
+            ));
+        }
+        Self::estimate_z0_from_pairs(policy_logps.iter().copied().zip(ref_logps.iter().copied()))
+    }
+
+    /// Estimate `z0` directly from a batch of [`KtoExample`]s.
+    pub fn estimate_z0_from_examples(&self, examples: &[KtoExample]) -> Result<f64> {
+        Self::estimate_z0_from_pairs(examples.iter().map(|ex| (ex.policy_logp, ex.ref_logp)))
+    }
+
+    /// Compute KTO loss for a single example given a detached KL reference point `z0 >= 0`.
+    pub fn compute_example(&self, example: &KtoExample, z0: f64) -> Result<f64> {
+        ensure_finite(example.policy_logp, "policy_logp")?;
+        ensure_finite(example.ref_logp, "ref_logp")?;
+        ensure_non_negative_finite(z0, "z0")?;
+        let r = example.policy_logp - example.ref_logp;
+        let (weight, arg) = if example.desirable {
+            (self.config.lambda_d, self.config.beta * (r - z0))
+        } else {
+            (self.config.lambda_u, self.config.beta * (z0 - r))
+        };
+        ensure_finite(arg, "kto arg")?;
+        ensure_finite(weight * sigmoid(-arg), "kto loss")
+    }
+
+    /// Compute analytical gradient `dL / d(policy_logp)` for a single example (detached `z0`).
+    ///
+    /// Computes the magnitude in log space so large `weight * beta` paired with small
+    /// `sigmoid(arg) * sigmoid(-arg)` cannot spuriously overflow to `inf * 0 = NaN`.
+    pub fn gradient_example(&self, example: &KtoExample, z0: f64) -> Result<f64> {
+        ensure_finite(example.policy_logp, "policy_logp")?;
+        ensure_finite(example.ref_logp, "ref_logp")?;
+        ensure_non_negative_finite(z0, "z0")?;
+        let r = example.policy_logp - example.ref_logp;
+        let (weight, sign, arg) = if example.desirable {
+            (self.config.lambda_d, -1.0, self.config.beta * (r - z0))
+        } else {
+            (self.config.lambda_u, 1.0, self.config.beta * (z0 - r))
+        };
+        ensure_finite(arg, "kto arg")?;
+        let log_mag = weight.ln() + self.config.beta.ln() + log_sigmoid(arg) + log_sigmoid(-arg);
+        ensure_finite(sign * log_mag.exp(), "kto grad")
+    }
+
+    /// Compute mean KTO loss and per-example gradients using a caller-supplied detached `z0`
+    /// (e.g. estimated from mismatched `(x_i, y_{j != i})` pairs per Ethayarajh et al. 2024 Sec. 3.2).
+    pub fn compute_batch_with_z0(
+        &self,
+        examples: &[KtoExample],
+        z0: f64,
+    ) -> Result<(f64, Vec<f64>)> {
+        if examples.is_empty() {
+            return Err(format_err("examples must be non-empty"));
+        }
+        ensure_non_negative_finite(z0, "z0")?;
+        let n = examples.len() as f64;
+        let mut total_loss = 0.0;
+        let mut grads = Vec::with_capacity(examples.len());
+        for ex in examples {
+            total_loss += self.compute_example(ex, z0)?;
+            grads.push(self.gradient_example(ex, z0)? / n);
+        }
+        let mean_loss = ensure_finite(total_loss / n, "kto batch loss")?;
+        Ok((mean_loss, grads))
+    }
+
+    /// Compute mean KTO loss and per-example gradients estimating `z0` from `examples`.
+    ///
+    /// Note: estimates `z0` from the in-batch examples themselves; for mismatched-pair
+    /// `z0` estimation on imbalanced batches, use [`Self::estimate_z0`] with
+    /// [`Self::compute_batch_with_z0`].
+    pub fn compute_batch(&self, examples: &[KtoExample]) -> Result<(f64, f64, Vec<f64>)> {
+        let z0 = self.estimate_z0_from_examples(examples)?;
+        let (mean_loss, grads) = self.compute_batch_with_z0(examples, z0)?;
+        Ok((mean_loss, z0, grads))
+    }
+}
+
 #[cfg(test)]
 #[path = "preference_tests.rs"]
 mod tests;
