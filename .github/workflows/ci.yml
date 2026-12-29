@@ -1121,7 +1121,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 3ebbad8e0997049e9c6c429b5c1e5c4cdd1bd1f4
+          ref: 330a9529a883217bdb6f87866a1ed5dfd0ddf952
           fetch-depth: 0
       # #4596: see the x86-main step of the same name.
       - name: Pin yq v4.52.2 for the shard self-tests (sha256-verified, fail closed)
@@ -1217,7 +1217,7 @@ jobs:
       - uses: actions/checkout@v7
         if: ${{ github.event.pull_request.draft != true && github.event_name != 'pull_request' }}
         with:
-          ref: 3ebbad8e0997049e9c6c429b5c1e5c4cdd1bd1f4
+          ref: 330a9529a883217bdb6f87866a1ed5dfd0ddf952
       - uses: actions/download-artifact@v4
         if: ${{ needs.mg-reuse-wt.outputs.wt != '1' && github.event.pull_request.draft != true && github.event_name != 'pull_request' }}
         with:
