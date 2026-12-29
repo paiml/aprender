@@ -495,7 +495,6 @@ struct RequestRecord {
     ttfb: Duration,
     tokens: u32,
     prompt_tokens: u32,
-    cached_prompt_tokens: None,
     /// From the server's cache, when it reported that.
     cached_prompt_tokens: Option<u64>,
     success: bool,
