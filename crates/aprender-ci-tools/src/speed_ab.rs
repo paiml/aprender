@@ -2,8 +2,8 @@
 //!
 //! Runs `apr bench MODEL --json` of both programs by turns, so a slow minute hits both. A round
 //! counts only when little else ran beside it. The new one is SLOWER when each of its runs took
-//! longer than each run of the old one and its median is over the limit: with five rounds that
-//! comes by chance once in 252 times. A median over the limit without that is UNCLEAR, never OK.
+//! longer than each run of the old one and its median is over the limit: with five rounds equal
+//! programs give the first by chance once in 252 times. A median over the limit without that is UNCLEAR, never OK.
 
 use std::fmt::Write as _;
 
@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
     pub median_ms: f64,
-    /// What it ran on and which model: both programs must give the same.
+    /// What it ran on, which model and how much work: both programs must give the same.
     pub setup: String,
     /// Processor cores that other programs used meanwhile, as a share of all cores.
     pub foreign: f64,
@@ -122,8 +122,8 @@ pub fn compare(
     options: &Options,
     bench: &mut dyn FnMut(bool) -> Result<Run, String>,
 ) -> Result<(String, u8), String> {
-    let limits = options.limit_pct >= 0.0 && options.foreign_pct >= 0.0;
-    if options.rounds < 5 || !limits {
+    let mut limits = [options.limit_pct, options.foreign_pct].into_iter();
+    if options.rounds < 5 || !limits.all(|l| l.is_finite() && l >= 0.0) {
         return Err("speed-ab: wants at least 5 rounds, and limits of 0 or more".into());
     }
     let mut rounds = Rounds::default();

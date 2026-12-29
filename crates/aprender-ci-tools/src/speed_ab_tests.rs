@@ -26,7 +26,7 @@ fn compare_times(old: &[f64], new: &[f64]) -> (String, u8) {
 #[test]
 fn the_fault_of_0_83_0_on_arm_is_red() {
     // Four rounds measured on an ARM machine: 0.82.0, then 0.83.0, whose Q6_K products ran on one
-    // core. The fifth is made up, near the others.
+    // core. Other programs ran beside the first of them. The fifth is made up, near the others.
     let (report, code) = compare_times(
         &[5002.0, 5278.0, 5304.0, 5335.0, 5100.0],
         &[6129.0, 6120.0, 6608.0, 6645.0, 6300.0],
@@ -122,22 +122,32 @@ fn a_machine_that_stays_busy_gives_no_result() {
 
 #[test]
 fn different_backends_or_models_are_refused() {
-    let mut next = |is_new: bool| {
-        let setup = if is_new {
-            "cuda, model a"
-        } else {
-            "cpu, model a"
+    for other in ["cuda, model a", "cpu, model b"] {
+        let mut next = |is_new: bool| {
+            let setup = if is_new { other } else { "cpu, model a" };
+            Ok(Run {
+                setup: setup.into(),
+                ..run(1.0)
+            })
         };
-        Ok(Run {
-            setup: setup.into(),
-            ..run(1.0)
-        })
-    };
-    let why = compare(&OPTIONS, &mut next).unwrap_err();
-    assert!(
-        why.contains("not comparable: cpu, model a and cuda, model a"),
-        "{why}"
-    );
+        let why = compare(&OPTIONS, &mut next).unwrap_err();
+        let said = format!("not comparable: cpu, model a and {other}");
+        assert!(why.contains(&said), "{why}");
+    }
+}
+
+#[test]
+fn load_beside_either_program_makes_the_round_not_count() {
+    for loaded in [false, true] {
+        let mut next = |is_new: bool| {
+            Ok(Run {
+                foreign: if is_new == loaded { 0.2 } else { 0.0 },
+                ..run(100.0)
+            })
+        };
+        let (report, code) = compare(&OPTIONS, &mut next).unwrap();
+        assert_eq!(code, 2, "{report}");
+    }
 }
 
 #[test]
@@ -153,6 +163,8 @@ fn too_few_rounds_and_senseless_limits_are_refused() {
         (5, -1.0, 5.0),
         (5, f64::NAN, 5.0),
         (5, 1.0, f64::NAN),
+        (5, f64::INFINITY, 5.0),
+        (5, 1.0, f64::INFINITY),
     ] {
         let options = Options {
             rounds,
