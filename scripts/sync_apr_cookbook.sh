@@ -378,6 +378,122 @@ bump_target_file() {
     esac
 }
 
+# Inspect open PRs without mutating them: EXISTING:<b#n>, CAP:<n>, or OK:<n>:<old_csv>.
+check_open_prs() {
+    local gh_bin="$1" repo="$2" target_ver="$3" max_open="$4" pr_list branch num existing="" unrelated=0 old_csv=""
+    pr_list=$("$gh_bin" pr list --repo "$repo" --state open --limit 50 --json headRefName,number \
+        --template '{{range .}}{{.headRefName}}{{"\t"}}{{.number}}{{"\n"}}{{end}}') || return 1
+    while IFS=$'\t' read -r branch num; do
+        [ -n "${branch:-}" ] || continue
+        case "$branch" in
+            "chore/sync-aprender-${target_ver}") existing="${branch}#${num}" ;;
+            chore/sync-aprender-*) old_csv="${old_csv:+${old_csv},}${num}" ;;
+            *) unrelated=$((unrelated + 1)) ;;
+        esac
+    done <<< "$pr_list"
+    [ -z "$existing" ] || { printf 'EXISTING:%s\n' "$existing"; return 0; }
+    [ "$unrelated" -lt "$max_open" ] || { printf 'CAP:%s\n' "$unrelated"; return 0; }
+    printf 'OK:%s:%s\n' "$unrelated" "$old_csv"
+}
+
+close_superseded_prs() {
+    local gh_bin="$1" repo="$2" target_ver="$3" pr_url="$4" old_csv="$5" nums=() old_num
+    [ -n "$old_csv" ] || return 0
+    IFS=',' read -r -a nums <<< "$old_csv"
+    for old_num in "${nums[@]}"; do
+        [ -n "$old_num" ] || continue
+        "$gh_bin" pr close "$old_num" --repo "$repo" --comment "Superseded by aprender v${target_ver} sync (${pr_url})." >/dev/null || return 1
+    done
+}
+
+# Stage only bumped files plus any modified tracked Cargo.lock files (never git add -A).
+stage_synced_files() {
+    local repo_dir="$1" files_csv="$2" file_arr=() to_add=() rel_file dir_lock
+    IFS=',' read -r -a file_arr <<< "$files_csv"
+    for rel_file in "${file_arr[@]}"; do
+        [ -n "$rel_file" ] || continue
+        to_add+=("$rel_file")
+        if [ "$(basename "$rel_file")" = "Cargo.toml" ]; then
+            dir_lock="$(dirname "$rel_file")/Cargo.lock"; dir_lock="${dir_lock#./}"
+            [ -f "${repo_dir}/${dir_lock}" ] && git -C "$repo_dir" ls-files --error-unmatch -- "$dir_lock" >/dev/null 2>&1 && to_add+=("$dir_lock")
+        fi
+    done
+    [ -f "${repo_dir}/Cargo.lock" ] && git -C "$repo_dir" ls-files --error-unmatch -- "Cargo.lock" >/dev/null 2>&1 && to_add+=("Cargo.lock")
+    git -C "$repo_dir" add -- "${to_add[@]}" || return 1
+}
+
+sync_one_repo() {
+    local gh_bin="$1" work="$2" version="$3" sha="$4" dry_run="$5" non_blocking="$6" max_open="$7"
+    local repo="$8" strategy="$9" pin_kind="${10}" files="${11}" check_cmd="${12}"
+    if [ "$strategy" = "workflow_dispatch" ]; then
+        local wf_file; wf_file=$(basename "$files")
+        if [ "$dry_run" -eq 1 ]; then printf 'SIBLING_SYNC_STATUS=DRY_RUN_DISPATCH repo=%s version=%s workflow=%s\n' "$repo" "$version" "$wf_file"; return 0; fi
+        "$gh_bin" workflow run "$wf_file" --repo "$repo" -f "version=${version}" || return 1
+        printf 'SIBLING_SYNC_STATUS=DISPATCHED repo=%s version=%s workflow=%s\n' "$repo" "$version" "$wf_file"; return 0
+    fi
+    local pr_state="" old_csv=""
+    if [ -n "$gh_bin" ]; then
+        pr_state=$(check_open_prs "$gh_bin" "$repo" "$version" "$max_open") || return 1
+        case "$pr_state" in
+            EXISTING:*) printf 'SIBLING_SYNC_STATUS=SKIP_EXISTING_PR repo=%s version=%s existing=%s\n' "$repo" "$version" "${pr_state#EXISTING:}"; return 0 ;;
+            CAP:*)
+                printf 'SIBLING_SYNC_ALERT=PR_CAP_EXCEEDED repo=%s version=%s open_prs=%s max=%s\n' "$repo" "$version" "${pr_state#CAP:}" "$max_open" >&2
+                [ "$non_blocking" -eq 0 ] && [ "$dry_run" -eq 0 ] && return 1; return 0 ;;
+            OK:*) old_csv="${pr_state#OK:*:}" ;;
+        esac
+    fi
+    local repo_slug="${repo//\//__}" repo_dir target_dir clone_url
+    repo_dir="${work}/${repo_slug}"; target_dir="${CARGO_TARGET_DIR:-"${work}/target"}"; clone_url="${GIT_CLONE_BASE:-https://github.com}/${repo}.git"
+    git clone --depth=50 "$clone_url" "$repo_dir" --quiet || return 1
+    local total_bumped=0 rel_file abs_file cnt allow_ws=0 file_arr=() cargo_files=()
+    IFS=',' read -r -a file_arr <<< "$files"
+    [ "$strategy" = "crates_migrate" ] && [ "${#file_arr[@]}" -gt 1 ] && allow_ws=1
+    for rel_file in "${file_arr[@]}"; do
+        [ -n "$rel_file" ] || continue
+        abs_file="${repo_dir}/${rel_file}"
+        cnt=$(bump_target_file "$strategy" "$pin_kind" "$version" "$sha" "$abs_file" "$allow_ws") || return 1
+        total_bumped=$((total_bumped + cnt))
+        [ "$(basename "$abs_file")" = "Cargo.toml" ] && cargo_files+=("$abs_file")
+    done
+    [ "$total_bumped" -gt 0 ] || { err "anti-vacuity: 0 pins bumped across ${repo}"; return 1; }
+    if git -C "$repo_dir" diff --quiet; then printf 'COOKBOOK_SYNC_STATUS=UP_TO_DATE version=%s repo=%s\n' "$version" "$repo"; return 0; fi
+    local branch="chore/sync-aprender-${version}" check_rc=0 check_log="${work}/${repo_slug}.check.log" check_argv=()
+    git -C "$repo_dir" checkout -b "$branch" --quiet || return 1
+    read -r -a check_argv <<< "$check_cmd"
+    set +e
+    (
+        set -euo pipefail; cd "$repo_dir" || exit 1
+        [ "${#cargo_files[@]}" -eq 0 ] || run_scoped_cargo_update "${CARGO:-cargo}" "$target_dir" "${cargo_files[@]}" || exit $?
+        CARGO_TARGET_DIR="$target_dir" "${check_argv[@]}"
+    ) > "$check_log" 2>&1
+    check_rc=$?; set -e
+    if [ "$dry_run" -eq 1 ]; then
+        printf 'COOKBOOK_SYNC_STATUS=DRY_RUN version=%s repo=%s bumped=%s check_rc=%s\n' "$version" "$repo" "$total_bumped" "$check_rc"
+        [ "$check_rc" -eq 0 ] || tail -n 20 "$check_log" >&2; return "$check_rc"
+    fi
+    if [ "$check_rc" -ne 0 ] && [ "$non_blocking" -eq 0 ]; then tail -n 30 "$check_log" >&2; err "check failed for ${repo} (${version}, rc=${check_rc})"; return 1; fi
+    stage_synced_files "$repo_dir" "$files" || return 1
+    local title="chore(deps): sync aprender-* pins to ${version}" status_tag="PASS" body base_branch pr_url err_tail
+    body="Automated post-publish sync after aprender v${version} crates.io SMOKE_RESULT PASS.
+- Updated ${total_bumped} pin(s) (${strategy}/${pin_kind}).
+- ${check_cmd}: PASS."
+    if [ "$check_rc" -ne 0 ]; then
+        title="[needs-fix] ${title}"; status_tag="NEEDS_FIX"; err_tail=$(tail -n 25 "$check_log")
+        body="Automated post-publish sync after aprender v${version} crates.io SMOKE_RESULT PASS.
+- Updated ${total_bumped} pin(s) (${strategy}/${pin_kind}).
+- ${check_cmd}: FAILED (rc=${check_rc}) — needs adaptation:
+\`\`\`
+${err_tail}
+\`\`\`"
+    fi
+    base_branch=$(git -C "$repo_dir" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)
+    git -C "$repo_dir" commit -m "$title" --quiet || return 1
+    git -C "$repo_dir" push -u origin "$branch" --quiet || return 1
+    pr_url=$("$gh_bin" pr create --repo "$repo" --head "$branch" --base "${base_branch:-main}" --title "$title" --body "$body") || return 1
+    close_superseded_prs "$gh_bin" "$repo" "$version" "$pr_url" "$old_csv" || return 1
+    printf 'COOKBOOK_SYNC_STATUS=%s version=%s repo=%s bumped=%s pr=%s\n' "$status_tag" "$version" "$repo" "$total_bumped" "$pr_url"
+}
+
 run_self_test() {
     local work_base td
     work_base=$(norm_tmp_base)
@@ -509,22 +625,62 @@ EOF
     [ "$(CRATES_CHECK_CMD="$td/mock_crates.sh" migrate_cargo_git_or_bump "0.84.0" "$new_sha" "$td/patch.toml" 1)" = "0" ] || die "selftest: second-release workspace root"
     if CRATES_CHECK_CMD="$td/mock_crates.sh" migrate_cargo_git_or_bump "0.84.0" "$new_sha" "$td/patch.toml" 0 >/dev/null 2>&1; then die "selftest: strict anti-vacuity missed"; fi
 
-    printf 'sync_apr_cookbook self-test: PASS (7/7)\n'
+    # 8. PR guard (exact branch match, no premature close, cap-of-3) & supersede after PR create
+    cat > "$td/mock_gh_pr.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "pr" ] && [ "$2" = "list" ]; then cat "${MOCK_PR_DATA}"; exit 0; fi
+if [ "$1" = "pr" ] && [ "$2" = "close" ]; then printf 'closed:%s\n' "$3" >> "${MOCK_PR_LOG}"; exit 0; fi
+exit 1
+EOF
+    chmod +x "$td/mock_gh_pr.sh"
+    printf 'chore/sync-aprender-0.84.0-rc.1\t41\nfeat/other\t42\n' > "$td/prs_sup.tsv"
+    : > "$td/pr_close.log"
+    local pr_res
+    pr_res=$(MOCK_PR_DATA="$td/prs_sup.tsv" MOCK_PR_LOG="$td/pr_close.log" check_open_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" 3)
+    [ "$pr_res" = "OK:1:41" ] || die "selftest: expected OK:1:41 (no rc collision), got $pr_res"
+    [ ! -s "$td/pr_close.log" ] || die "selftest: check_open_prs closed PR prematurely"
+    MOCK_PR_LOG="$td/pr_close.log" close_superseded_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" "https://example/pr/9" "41"
+    grep -Fxq 'closed:41' "$td/pr_close.log" || die "selftest: close_superseded_prs did not close #41"
+    printf 'feat/a\t1\nfeat/b\t2\nfeat/c\t3\n' > "$td/prs_cap.tsv"
+    [ "$(MOCK_PR_DATA="$td/prs_cap.tsv" check_open_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" 3)" = "CAP:3" ] || die "selftest: CAP:3"
+    printf 'chore/sync-aprender-0.84.0\t99\n' > "$td/prs_dup.tsv"
+    [ "$(MOCK_PR_DATA="$td/prs_dup.tsv" check_open_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" 3)" = "EXISTING:chore/sync-aprender-0.84.0#99" ] || die "selftest: EXISTING"
+
+    # 9. sync_one_repo fail-closed: workflow error not swallowed, cargo update failure aborts before check_cmd, targeted staging
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$td/fail_gh.sh"; chmod +x "$td/fail_gh.sh"
+    local st_rc=0; set +e; ( set -euo pipefail; sync_one_repo "$td/fail_gh.sh" "$td" "0.84.0" "" 0 0 3 "paiml/bashrs" "workflow_dispatch" "exact" "wf.yml" "true" >/dev/null 2>&1 ); st_rc=$?; set -e
+    [ "$st_rc" -ne 0 ] || die "selftest: sync_one_repo swallowed workflow_dispatch failure"
+    mkdir -p "$td/gitbase/paiml" && git -c core.hooksPath=/dev/null init -q --bare "$td/gitbase/paiml/demo.git"
+    git -c core.hooksPath=/dev/null clone -q "$td/gitbase/paiml/demo.git" "$td/seed" && printf '[dependencies]\naprender-core = "0.82.0"\n' > "$td/seed/Cargo.toml" && printf '# lock\n' > "$td/seed/Cargo.lock"
+    git -C "$td/seed" -c core.hooksPath=/dev/null -c user.email=t@e -c user.name=t add Cargo.toml Cargo.lock && git -C "$td/seed" -c core.hooksPath=/dev/null -c user.email=t@e -c user.name=t commit -q -m init && git -C "$td/seed" -c core.hooksPath=/dev/null push -q origin HEAD
+    printf '#!/usr/bin/env bash\nexit 42\n' > "$td/fail_cargo.sh"; chmod +x "$td/fail_cargo.sh"
+    printf '#!/usr/bin/env bash\ntouch "%s/check_ran"\nexit 0\n' "$td" > "$td/mark_check.sh"; chmod +x "$td/mark_check.sh"
+    st_rc=0; set +e; ( set -euo pipefail; GIT_CLONE_BASE="file://${td}/gitbase" CARGO="$td/fail_cargo.sh" sync_one_repo "" "$td/w1" "0.84.0" "" 1 0 3 "paiml/demo" "cargo_bump" "semver" "Cargo.toml" "$td/mark_check.sh" >/dev/null 2>&1 ); st_rc=$?; set -e
+    [ "$st_rc" -ne 0 ] && [ ! -f "$td/check_ran" ] || die "selftest: cargo update failure masked or check_cmd ran"
+    touch "$td/seed/untracked.tmp" && printf '\n' >> "$td/seed/Cargo.toml" && stage_synced_files "$td/seed" "Cargo.toml"
+    if git -C "$td/seed" diff --cached --name-only | grep -Fxq 'untracked.tmp'; then die "selftest: stage_synced_files staged untracked file"; fi
+
+    printf 'sync_apr_cookbook self-test: PASS (9/9)\n'
     exit 0
 }
 
-VERSION=""
-DRY_RUN=0
-NON_BLOCKING=0
-REPO="paiml/apr-cookbook"
+VERSION=""; SHA=""; DRY_RUN=0; NON_BLOCKING=0; MULTI_MODE=0; SCOPE=""
+REPO="paiml/apr-cookbook"; REPO_EXPLICIT=0; MANIFEST="$DEFAULT_MANIFEST"; IGNORE_FILE="$DEFAULT_IGNORE"; MAX_OPEN_PRS=3
 while [ $# -gt 0 ]; do
     case "$1" in
         --verify-sync|--self-test) run_self_test ;;
         --dry-run) DRY_RUN=1; shift ;;
         --non-blocking) NON_BLOCKING=1; shift ;;
-        --repo) require_arg "$1" "$#"; REPO="$2"; shift 2 ;;
+        --all) MULTI_MODE=1; SCOPE="all"; shift ;;
+        --scope) require_arg "$1" "$#"; MULTI_MODE=1; SCOPE="$2"; shift 2 ;;
+        --version) require_arg "$1" "$#"; VERSION="$2"; shift 2 ;;
+        --sha) require_arg "$1" "$#"; SHA="$2"; shift 2 ;;
+        --repo) require_arg "$1" "$#"; REPO="$2"; REPO_EXPLICIT=1; shift 2 ;;
+        --manifest) require_arg "$1" "$#"; MANIFEST="$2"; shift 2 ;;
+        --ignore) require_arg "$1" "$#"; IGNORE_FILE="$2"; shift 2 ;;
+        --max-open-prs) require_arg "$1" "$#"; MAX_OPEN_PRS="$2"; shift 2 ;;
         -h|--help)
-            printf 'Usage: %s <version> [--dry-run] [--non-blocking] [--repo owner/name] | --verify-sync\n' "$0"
+            printf 'Usage: %s [--version] <X.Y.Z> [--all|--scope lockstep|sibling|all] [--repo owner/name] [--sha <40-hex>] [--manifest <path>] [--ignore <path>] [--max-open-prs <N>] [--dry-run] [--non-blocking] | --self-test | --verify-sync\n' "$0"
             exit 0
             ;;
         -*) die "unknown flag: $1" ;;
@@ -532,73 +688,41 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$VERSION" ] || die "missing target version (e.g. 0.77.0)"
+[ -n "$VERSION" ] || die "missing target version (e.g. 0.84.0)"
 valid_semver "$VERSION" || die "invalid semver: '$VERSION'"
+valid_repo "$REPO" || die "invalid --repo: '$REPO'"
+[ -z "$SHA" ] || valid_sha "$SHA" || die "invalid --sha (expected 40 lowercase hex chars): '$SHA'"
+valid_pos_int "$MAX_OPEN_PRS" || die "invalid --max-open-prs: '$MAX_OPEN_PRS'"
 
 GH_BIN="${GH:-$(command -v gh || true)}"
-[ -n "$GH_BIN" ] || die "gh CLI not found in PATH"
+[ "$DRY_RUN" -eq 1 ] || [ -n "$GH_BIN" ] || die "gh CLI not found in PATH"
 
 WORK_BASE=$(norm_tmp_base)
 mkdir -p "$WORK_BASE"
 WORK=$(mktemp -d "${WORK_BASE}/sync-cookbook-${VERSION}.XXXXXX")
 SCRATCH+=("$WORK")
-TARGET_DIR="${CARGO_TARGET_DIR:-"$WORK/target"}"
 
-git clone --depth=50 "https://github.com/${REPO}.git" "$WORK/repo" --quiet
-cd "$WORK/repo" || die "failed to enter $WORK/repo"
-
-BUMPED=$(bump_cargo_toml "$VERSION" "$WORK/repo/Cargo.toml")
-printf 'sync_apr_cookbook: bumped %s aprender-* pin(s) to %s\n' "$BUMPED" "$VERSION"
-
-if git diff --quiet -- Cargo.toml; then
-    printf 'COOKBOOK_SYNC_STATUS=UP_TO_DATE version=%s repo=%s\n' "$VERSION" "$REPO"
-    exit 0
+if [ "$MULTI_MODE" -eq 0 ]; then
+    if [ -f "$MANIFEST" ] && ROWS=$(select_manifest_rows "$MANIFEST" "all" "$REPO" 2>/dev/null); then
+        IFS=$'\t' read -r r_repo r_strategy r_pin r_files r_check _ <<< "$ROWS"
+        sync_one_repo "$GH_BIN" "$WORK" "$VERSION" "$SHA" "$DRY_RUN" "$NON_BLOCKING" "$MAX_OPEN_PRS" \
+            "$r_repo" "$r_strategy" "$r_pin" "$r_files" "$r_check"
+    else
+        sync_one_repo "$GH_BIN" "$WORK" "$VERSION" "$SHA" "$DRY_RUN" "$NON_BLOCKING" "$MAX_OPEN_PRS" \
+            "$REPO" "cargo_bump" "semver" "Cargo.toml" "cargo check --examples --tests"
+    fi
+    exit $?
 fi
 
-BRANCH="chore/sync-aprender-${VERSION}"
-git checkout -b "$BRANCH" --quiet
-
-check_rc=0
-set +e
-(
-    set -euo pipefail
-    run_scoped_cargo_update "${CARGO:-cargo}" "$TARGET_DIR" "$WORK/repo/Cargo.toml"
-    CARGO_TARGET_DIR="$TARGET_DIR" cargo check --examples --tests --quiet
-) >"$WORK/check.log" 2>&1
-check_rc=$?
-set -e
-
-if [ "$DRY_RUN" -eq 1 ]; then
-    printf 'COOKBOOK_SYNC_STATUS=DRY_RUN version=%s bumped=%s check_rc=%s\n' "$VERSION" "$BUMPED" "$check_rc"
-    [ "$check_rc" -eq 0 ] || tail -n 20 "$WORK/check.log" >&2
-    exit "$check_rc"
-fi
-
-if [ "$check_rc" -ne 0 ] && [ "$NON_BLOCKING" -eq 0 ]; then
-    tail -n 30 "$WORK/check.log" >&2
-    die "cargo check --examples --tests failed for $VERSION (rc=$check_rc)"
-fi
-
-git add Cargo.toml Cargo.lock
-TITLE="chore(deps): sync aprender-* pins to ${VERSION}"
-STATUS_TAG="PASS"
-BODY="Automated post-publish sync after aprender v${VERSION} crates.io SMOKE_RESULT PASS.
-- Bumped ${BUMPED} \`aprender-*\` pins in \`Cargo.toml\` and regenerated \`Cargo.lock\`.
-- \`cargo check --examples --tests\`: PASS."
-
-if [ "$check_rc" -ne 0 ]; then
-    TITLE="[needs-fix] ${TITLE}"
-    STATUS_TAG="NEEDS_FIX"
-    ERR_TAIL=$(tail -n 25 "$WORK/check.log")
-    BODY="Automated post-publish sync after aprender v${VERSION} crates.io SMOKE_RESULT PASS.
-- Bumped ${BUMPED} \`aprender-*\` pins in \`Cargo.toml\` and regenerated \`Cargo.lock\`.
-- \`cargo check --examples --tests\`: FAILED (rc=${check_rc}) — needs API adaptation:
-\`\`\`
-${ERR_TAIL}
-\`\`\`"
-fi
-
-git commit -m "$TITLE" --quiet
-git push -u origin "$BRANCH" --quiet
-PR_URL=$("$GH_BIN" pr create --repo "$REPO" --head "$BRANCH" --base main --title "$TITLE" --body "$BODY")
-printf 'COOKBOOK_SYNC_STATUS=%s version=%s bumped=%s pr=%s\n' "$STATUS_TAG" "$VERSION" "$BUMPED" "$PR_URL"
+REPO_FILTER=""; [ "$REPO_EXPLICIT" -eq 1 ] && REPO_FILTER="$REPO"
+ROWS=$(select_manifest_rows "$MANIFEST" "$SCOPE" "$REPO_FILTER")
+FAILURES=0; SYNCED=0
+while IFS=$'\t' read -r r_repo r_strategy r_pin r_files r_check _; do
+    [ -n "$r_repo" ] || continue
+    repo_rc=0; set +e
+    ( set -euo pipefail; sync_one_repo "$GH_BIN" "$WORK" "$VERSION" "$SHA" "$DRY_RUN" "$NON_BLOCKING" "$MAX_OPEN_PRS" "$r_repo" "$r_strategy" "$r_pin" "$r_files" "$r_check" )
+    repo_rc=$?; set -e
+    if [ "$repo_rc" -eq 0 ]; then SYNCED=$((SYNCED + 1)); else FAILURES=$((FAILURES + 1)); fi
+done <<< "$ROWS"
+[ "$FAILURES" -eq 0 ] || [ "$NON_BLOCKING" -eq 1 ] || die "${FAILURES} sibling repo(s) failed sync"
+printf 'SIBLING_SYNC_SUMMARY synced=%s failures=%s version=%s scope=%s\n' "$SYNCED" "$FAILURES" "$VERSION" "$SCOPE"
