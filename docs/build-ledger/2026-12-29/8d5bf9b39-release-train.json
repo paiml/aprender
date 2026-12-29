@@ -43,18 +43,30 @@
       "summary": "Published with closing CPU parity check red; performance floor unchanged.",
       "measured": {
         "x86_64_cuda_host": {
+          "file": "lambda.json",
+          "bytes": 391344,
+          "sha256": "03342bbcc069471b7ac036903b125e4818047f0ebfb16f66fb2974373b70b465",
           "bench_median_ms": 925.218,
           "cpu_parity_vs_llama_cpp": "0.4508x (FAIL)"
         },
         "x86_64_cpu_host": {
+          "file": "intel.json",
+          "bytes": 8456,
+          "sha256": "4e923442d20289fc219ef3afa54f1e0ab0c8951ac059bd859ce63ef3a6150108",
           "bench_median_ms": 1462.469,
           "parity": "refused"
         },
         "aarch64_cuda_host": {
+          "file": "gx10.json",
+          "bytes": 6784,
+          "sha256": "99174a7412f4d36bb54010e522bad19bb05e5e593f6cded6f743d3bd1635f8aa",
           "bench": "refused",
           "parity": "refused"
         },
         "darwin_arm64_host": {
+          "file": "mini.json",
+          "bytes": 6028,
+          "sha256": "a6461c30e68514512e3724b5a71b3abd9c2a98734a1b7412aa6578560bf20023",
           "bench": "refused",
           "parity": "refused"
         }
@@ -70,6 +82,7 @@
     "coverage": {
       "status": "RED",
       "local_status": "NOT MEASURED on the release runner, stopped by a test watchdog at 60 min",
+      "ci_summary": "CI run 52322008072, 91.71, floor 89",
       "ci_commit": "8d5bf9b39aa436b49569302c68a4d39d4b321d64",
       "ci_run_id": "52322008072",
       "ci_pct": 91.71,
@@ -77,7 +90,8 @@
       "ci_total": 1136355,
       "ci_passed": 95764,
       "floor": 89,
-      "ci_receipt": "docs/build-ledger/2026-12-29/coverage-receipt-8d5bf9b39aa436b49569302c68a4d39d4b321d64.json"
+      "ci_artifact_bytes": 188,
+      "ci_artifact_sha256": "105ab0f50dd671ff59b5f40600a3b54647e22c9f75ca3771735295ce5ce483b3"
     }
   }
 }
