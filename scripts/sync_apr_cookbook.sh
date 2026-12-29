@@ -5,6 +5,8 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+DEFAULT_MANIFEST="${SCRIPT_DIR}/sibling-repos.tsv"
+DEFAULT_IGNORE="${SCRIPT_DIR}/sibling-repos-ignore.tsv"
 
 SCRATCH=()
 cleanup() {
@@ -33,6 +35,78 @@ norm_tmp_base() {
 
 valid_semver() {
     grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' <<< "$1"
+}
+
+valid_sha() { grep -Eq '^[0-9a-f]{40}$' <<< "$1"; }
+valid_repo() { grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' <<< "$1"; }
+valid_pos_int() { grep -Eq '^[1-9][0-9]*$' <<< "$1"; }
+
+# Validate and emit matching rows from sibling-repos.tsv (6 tab-separated columns).
+select_manifest_rows() {
+    local manifest="$1" scope_filter="$2" repo_filter="$3"
+    [ -f "$manifest" ] && [ -r "$manifest" ] || { err "missing/unreadable manifest: $manifest"; return 1; }
+    local line_no=0 matched=0 tab_count line repo strategy pin_kind files check_cmd scope extra seen=" "
+    while IFS= read -r line || [ -n "$line" ]; do
+        line_no=$((line_no + 1))
+        case "$line" in ""|\#*) continue ;; esac
+        [ "$line" = $'repo\tstrategy\tpin_kind\tfiles\tcheck_cmd\tscope' ] && continue
+        tab_count=$(awk -F'\t' '{print NF}' <<< "$line")
+        [ "$tab_count" -eq 6 ] || { err "malformed TSV at ${manifest}:${line_no}: expected 6 cols, got ${tab_count}"; return 1; }
+        IFS=$'\t' read -r repo strategy pin_kind files check_cmd scope extra <<< "$line"
+        [ -z "${extra:-}" ] || { err "malformed TSV at ${manifest}:${line_no}: trailing data"; return 1; }
+        valid_repo "$repo" || { err "malformed TSV at ${manifest}:${line_no}: invalid repo '${repo}'"; return 1; }
+        case "$seen" in *" ${repo} "*) err "duplicate repo '${repo}' at ${manifest}:${line_no}"; return 1 ;; esac
+        seen="${seen}${repo} "
+        case "$strategy" in cargo_bump|crates_migrate|workflow_dispatch) ;; *) err "invalid strategy '${strategy}' at ${manifest}:${line_no}"; return 1 ;; esac
+        case "$pin_kind" in semver|exact|crates_exact) ;; *) err "invalid pin_kind '${pin_kind}' at ${manifest}:${line_no}"; return 1 ;; esac
+        [ -n "$files" ] && [ -n "$check_cmd" ] || { err "empty files/check_cmd at ${manifest}:${line_no}"; return 1; }
+        case "$scope" in lockstep|sibling|opt-in) ;; *) err "invalid scope '${scope}' at ${manifest}:${line_no}"; return 1 ;; esac
+        if [ -n "$repo_filter" ]; then
+            [ "$repo" = "$repo_filter" ] || continue
+        else
+            case "$scope_filter" in
+                lockstep) [ "$scope" = "lockstep" ] || continue ;;
+                sibling) [ "$scope" = "lockstep" ] || [ "$scope" = "sibling" ] || continue ;;
+                all) ;;
+                *) err "invalid --scope '${scope_filter}' (expected lockstep|sibling|all)"; return 1 ;;
+            esac
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$repo" "$strategy" "$pin_kind" "$files" "$check_cmd" "$scope"
+        matched=$((matched + 1))
+    done < "$manifest"
+    [ "$matched" -gt 0 ] || { err "anti-vacuity: 0 manifest rows matched (scope=${scope_filter}, repo=${repo_filter:-*})"; return 1; }
+}
+
+# Validate and emit ignored repo names from sibling-repos-ignore.tsv (2 tab-separated columns).
+load_ignore_repos() {
+    local ignore_file="$1"
+    [ -f "$ignore_file" ] && [ -r "$ignore_file" ] || { err "missing/unreadable ignore manifest: $ignore_file"; return 1; }
+    local line_no=0 count=0 tab_count line repo reason extra seen=" "
+    while IFS= read -r line || [ -n "$line" ]; do
+        line_no=$((line_no + 1))
+        case "$line" in ""|\#*) continue ;; esac
+        [ "$line" = $'repo\treason' ] && continue
+        tab_count=$(awk -F'\t' '{print NF}' <<< "$line")
+        [ "$tab_count" -eq 2 ] || { err "malformed ignore TSV at ${ignore_file}:${line_no}: expected 2 cols, got ${tab_count}"; return 1; }
+        IFS=$'\t' read -r repo reason extra <<< "$line"
+        [ -z "${extra:-}" ] || { err "malformed ignore TSV at ${ignore_file}:${line_no}: trailing data"; return 1; }
+        valid_repo "$repo" || { err "malformed ignore TSV at ${ignore_file}:${line_no}: invalid repo '${repo}'"; return 1; }
+        [ -n "$reason" ] || { err "empty reason at ${ignore_file}:${line_no}"; return 1; }
+        case "$seen" in *" ${repo} "*) err "duplicate ignore repo '${repo}' at ${ignore_file}:${line_no}"; return 1 ;; esac
+        seen="${seen}${repo} "
+        printf '%s\n' "$repo"
+        count=$((count + 1))
+    done < "$ignore_file"
+    [ "$count" -gt 0 ] || { err "anti-vacuity: 0 repos found in ignore manifest $ignore_file"; return 1; }
+}
+
+# Fail loudly if any repo appears in both active manifest and ignore list.
+validate_manifest_disjoint() {
+    local manifest="$1" ignore_file="$2" active ignored overlap
+    active=$(select_manifest_rows "$manifest" "all" "" | awk -F'\t' '{print $1}' | sort -u) || return 1
+    ignored=$(load_ignore_repos "$ignore_file" | sort -u) || return 1
+    overlap=$(comm -12 <(printf '%s\n' "$active") <(printf '%s\n' "$ignored"))
+    [ -z "$overlap" ] || { err "manifest/ignore overlap: $(tr '\n' ' ' <<< "$overlap")"; return 1; }
 }
 
 # Bumps all active aprender / aprender-* dependency pins in Cargo.toml to $1.
@@ -222,7 +296,28 @@ EOF
     ( TMPDIR="${work_base}/"; SCRATCH=("$trail_dir"); cleanup )
     [ ! -d "$trail_dir" ] || die "selftest: cleanup failed with trailing slash"
 
-    printf 'sync_apr_cookbook self-test: PASS (4/4)\n'
+    # 5. Validators, real manifests, duplicate & overlap rejection
+    valid_sha "8d5bf9b39aa436b49569302c68a4d39d4b321d64" || die "selftest: rejected valid sha"
+    if valid_sha "deadbeef" || valid_repo "bad repo" || valid_pos_int "0"; then
+        die "selftest: accepted invalid sha/repo/int"
+    fi
+    local lock_cnt sib_cnt all_cnt ign_cnt
+    lock_cnt=$(select_manifest_rows "$DEFAULT_MANIFEST" "lockstep" "" | wc -l)
+    sib_cnt=$(select_manifest_rows "$DEFAULT_MANIFEST" "sibling" "" | wc -l)
+    all_cnt=$(select_manifest_rows "$DEFAULT_MANIFEST" "all" "" | wc -l)
+    [ "$lock_cnt" -ge 1 ] && [ "$sib_cnt" -gt "$lock_cnt" ] && [ "$all_cnt" -gt "$sib_cnt" ] || die "selftest: bad manifest scope counts"
+    ign_cnt=$(load_ignore_repos "$DEFAULT_IGNORE" | wc -l)
+    [ "$ign_cnt" -ge 30 ] || die "selftest: expected >=30 ignore rows, got $ign_cnt"
+    validate_manifest_disjoint "$DEFAULT_MANIFEST" "$DEFAULT_IGNORE" || die "selftest: real manifest/ignore overlap"
+    printf 'repo\tstrategy\tpin_kind\tfiles\tcheck_cmd\tscope\npaiml/a\tcargo_bump\tsemver\tCargo.toml\ttrue\tlockstep\npaiml/a\tcargo_bump\tsemver\tCargo.toml\ttrue\tlockstep\n' > "$td/dup.tsv"
+    if select_manifest_rows "$td/dup.tsv" "all" "" >/dev/null 2>&1; then die "selftest: accepted duplicate manifest repo"; fi
+    printf 'repo\treason\npaiml/a\treason\npaiml/a\treason\n' > "$td/dup_ign.tsv"
+    if load_ignore_repos "$td/dup_ign.tsv" >/dev/null 2>&1; then die "selftest: accepted duplicate ignore repo"; fi
+    printf 'repo\tstrategy\tpin_kind\tfiles\tcheck_cmd\tscope\npaiml/a\tcargo_bump\tsemver\tCargo.toml\ttrue\tlockstep\n' > "$td/one.tsv"
+    printf 'repo\treason\npaiml/a\toverlap\n' > "$td/one_ign.tsv"
+    if validate_manifest_disjoint "$td/one.tsv" "$td/one_ign.tsv" >/dev/null 2>&1; then die "selftest: accepted manifest/ignore overlap"; fi
+
+    printf 'sync_apr_cookbook self-test: PASS (5/5)\n'
     exit 0
 }
 
