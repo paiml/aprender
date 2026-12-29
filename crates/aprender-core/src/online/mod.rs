@@ -37,7 +37,10 @@ pub mod rlvr_timing;
 pub mod rlvr_verifier;
 pub mod tokenizer_surgery;
 
-pub use grpo::{GroupRollout, GrpoConfig, GrpoLoss, GrpoStepOutput, GrpoVariant};
+pub use grpo::{
+    filter_group, is_degenerate_group, soft_overlong_penalty, GroupRollout, GrpoConfig, GrpoLoss,
+    GrpoStepOutput, GrpoVariant, DEGENERATE_GROUP_TOL,
+};
 pub use preference::{
     IpoConfig, IpoLoss, KtoConfig, KtoExample, KtoLoss, OrpoConfig, OrpoLoss, SimPoConfig,
     SimPoLoss,

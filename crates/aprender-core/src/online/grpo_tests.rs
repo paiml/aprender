@@ -1,6 +1,9 @@
 //! Unit tests for GRPO and reasoning RLVR objectives.
 
-use super::{GroupRollout, GrpoConfig, GrpoLoss, GrpoVariant};
+use super::{
+    filter_group, is_degenerate_group, soft_overlong_penalty, GroupRollout, GrpoConfig, GrpoLoss,
+    GrpoVariant, DEGENERATE_GROUP_TOL,
+};
 use crate::online::rlvr::{MathReward, VerifiableReward};
 
 const FD_EPS: f64 = 1e-6;
@@ -350,4 +353,247 @@ fn vanilla_and_dr_grpo_match_finite_differences_and_length_invariants() {
     let vanilla_kl = GrpoLoss::new(GrpoConfig::vanilla()).expect("kl");
     assert!(vanilla_kl.compute_group_step(&rlvr_rollouts).is_err());
     assert!(dr.compute_group_step(&[]).is_err());
+}
+
+#[test]
+fn dapo_cispo_gspo_rloo_match_numerical_finite_differences() {
+    let rollouts = sample_rollouts();
+    let configs = [
+        ("Dapo", GrpoConfig::dapo()),
+        ("Cispo (unclipped)", GrpoConfig::cispo()),
+        ("Gspo", GrpoConfig::gspo()),
+        ("Rloo", GrpoConfig::rloo()),
+        (
+            "Rloo (k3 KL)",
+            GrpoConfig {
+                kl_coeff: 0.05,
+                ..GrpoConfig::rloo()
+            },
+        ),
+    ];
+    for (label, cfg) in configs {
+        let grpo = GrpoLoss::new(cfg).expect(label);
+        assert_finite_diff_matches(&grpo, &rollouts, label);
+    }
+
+    // CISPO finite differences inside clipped upper/lower regions
+    let mut clipped = rollouts;
+    clipped[0].log_probs[0] = clipped[0].old_log_probs[0] + 0.6;
+    clipped[1].log_probs[0] = clipped[1].old_log_probs[0] - 0.6;
+    let cispo = GrpoLoss::new(GrpoConfig::cispo()).expect("cispo");
+    assert_finite_diff_matches(&cispo, &clipped, "Cispo (clipped)");
+}
+
+#[test]
+fn cispo_preserves_fork_token_grad_and_is_overflow_safe_on_large_log_diff() {
+    let rollouts = vec![
+        GroupRollout {
+            log_probs: vec![-0.5],
+            old_log_probs: vec![-1.0],
+            ref_log_probs: None,
+            reward: 1.0,
+        },
+        GroupRollout {
+            log_probs: vec![-1.0],
+            old_log_probs: vec![-1.0],
+            ref_log_probs: None,
+            reward: 0.0,
+        },
+    ];
+    let dapo = GrpoLoss::new(GrpoConfig::dapo()).expect("dapo");
+    let cispo = GrpoLoss::new(GrpoConfig::cispo()).expect("cispo");
+    assert_eq!(
+        dapo.compute_group_step(&rollouts).expect("d").token_grads[0][0],
+        0.0
+    );
+    let c_out = cispo.compute_group_step(&rollouts).expect("c");
+    assert!(c_out.token_grads[0][0] < -0.1 && c_out.clipped_fraction > 0.0);
+
+    // Overflow-safe cispo_phi: log_diff = +800.0 and -800.0 stay finite without exp(800) overflow.
+    let extreme = vec![
+        GroupRollout {
+            log_probs: vec![800.0],
+            old_log_probs: vec![0.0],
+            ref_log_probs: None,
+            reward: 1.0,
+        },
+        GroupRollout {
+            log_probs: vec![-800.0],
+            old_log_probs: vec![0.0],
+            ref_log_probs: None,
+            reward: 0.0,
+        },
+    ];
+    let ex_out = cispo.compute_group_step(&extreme).expect("extreme cispo");
+    assert!(ex_out.loss.is_finite());
+    assert!(ex_out.token_grads[0][0].is_finite() && ex_out.token_grads[0][0] < 0.0);
+    assert!(ex_out.token_grads[1][0].is_finite() && ex_out.token_grads[1][0] > 0.0);
+    assert!((ex_out.clipped_fraction - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn dapo_dynamic_sampling_and_soft_overlong_penalty() {
+    let dapo = GrpoLoss::new(GrpoConfig::dapo()).expect("dapo");
+    let identical = vec![
+        GroupRollout {
+            log_probs: vec![-1.0, -1.0],
+            old_log_probs: vec![-1.0, -1.0],
+            ref_log_probs: None,
+            reward: 1.0,
+        },
+        GroupRollout {
+            log_probs: vec![-1.2, -0.8],
+            old_log_probs: vec![-1.1, -0.9],
+            ref_log_probs: None,
+            reward: 1.0,
+        },
+    ];
+    assert!(is_degenerate_group(&[1.0, 1.0], DEGENERATE_GROUP_TOL).expect("deg"));
+    assert!(filter_group(&identical, DEGENERATE_GROUP_TOL)
+        .expect("filt")
+        .is_empty());
+
+    let out = dapo.compute_group_step(&identical).expect("step");
+    assert!(out.skipped_zero_variance && out.active_rollouts == 0 && out.loss == 0.0);
+    assert!(out.token_grads.iter().flatten().all(|&g| g == 0.0));
+
+    assert_eq!(soft_overlong_penalty(50, 100, 20).expect("ok"), 0.0);
+    assert_eq!(soft_overlong_penalty(80, 100, 20).expect("edge"), 0.0);
+    assert!((soft_overlong_penalty(90, 100, 20).expect("mid") - (-0.5)).abs() < 1e-12);
+    assert!((soft_overlong_penalty(100, 100, 20).expect("max") - (-1.0)).abs() < 1e-12);
+    assert!((soft_overlong_penalty(150, 100, 20).expect("over") - (-1.0)).abs() < 1e-12);
+    assert!(soft_overlong_penalty(10, 0, 10).is_err());
+    assert!(soft_overlong_penalty(10, 10, 0).is_err());
+    assert!(soft_overlong_penalty(10, 10, 11).is_err());
+}
+
+#[test]
+fn gspo_sequence_clipping_and_rloo_ahmadian_sequence_scaling() {
+    let gspo = GrpoLoss::new(GrpoConfig::gspo()).expect("gspo");
+    let gspo_rollouts = vec![
+        GroupRollout {
+            log_probs: vec![-1.0, -0.4],
+            old_log_probs: vec![-1.0, -1.0],
+            ref_log_probs: None,
+            reward: 1.0,
+        },
+        GroupRollout {
+            log_probs: vec![-1.0, -1.0],
+            old_log_probs: vec![-1.0, -1.0],
+            ref_log_probs: None,
+            reward: 0.0,
+        },
+    ];
+    let g_out = gspo.compute_group_step(&gspo_rollouts).expect("gspo");
+    assert!((g_out.clipped_fraction - 0.5).abs() < 1e-12);
+    assert_eq!(g_out.token_grads[0], vec![0.0, 0.0]);
+    assert!(g_out.token_grads[1].iter().all(|&g| g > 0.0));
+
+    // RLOO per Ahmadian et al. (2024): scale = 1 / G (no 1 / |o_i| length division).
+    // Rewards [2.0, 0.0] => A = [+2.0, -2.0], G = 2 => |grad_t| = |A_i| / 2 = 1.0 for every token
+    // regardless of rollout length (2 tokens vs 6 tokens).
+    let rloo = GrpoLoss::new(GrpoConfig::rloo()).expect("rloo");
+    let uneven = vec![
+        GroupRollout {
+            log_probs: vec![-1.0; 2],
+            old_log_probs: vec![-1.0; 2],
+            ref_log_probs: None,
+            reward: 2.0,
+        },
+        GroupRollout {
+            log_probs: vec![-1.0; 6],
+            old_log_probs: vec![-1.0; 6],
+            ref_log_probs: None,
+            reward: 0.0,
+        },
+    ];
+    let r_out = rloo.compute_group_step(&uneven).expect("rloo");
+    assert!((r_out.token_grads[0][0] - (-1.0)).abs() < 1e-12);
+    assert!((r_out.token_grads[1][0] - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn compute_loss_dispatches_dapo_cispo_rloo_gspo_and_refuses_overflow() {
+    // DAPO dynamic sampling skip in scalar compute_loss + fail closed on overlong_max_len
+    let dapo = GrpoLoss::new(GrpoConfig::dapo()).expect("dapo");
+    assert_eq!(
+        dapo.compute_loss(&[-1.0, -2.0], &[-1.0, -2.0], &[-1.0, -2.0], &[1.0, 1.0])
+            .expect("skip"),
+        0.0
+    );
+    let dapo_overlong = GrpoLoss::new(GrpoConfig {
+        overlong_max_len: Some(100),
+        overlong_cache_len: Some(20),
+        ..GrpoConfig::dapo()
+    })
+    .expect("overlong cfg");
+    assert!(dapo_overlong
+        .compute_loss(&[-1.0, -2.0], &[-1.0, -2.0], &[-1.0, -2.0], &[1.0, 0.0])
+        .is_err());
+
+    // CISPO scalar compute_loss uses cispo_phi (differs from PPO when ratio > 1 + eps_high)
+    let cispo = GrpoLoss::new(GrpoConfig::cispo()).expect("cispo");
+    let l_cispo = cispo
+        .compute_loss(&[0.6, 0.0], &[0.0, 0.0], &[0.0, 0.0], &[1.0, 0.0])
+        .expect("cispo");
+    let l_dapo = dapo
+        .compute_loss(&[0.6, 0.0], &[0.0, 0.0], &[0.0, 0.0], &[1.0, 0.0])
+        .expect("dapo");
+    assert!(
+        (l_cispo - l_dapo).abs() > 0.1,
+        "CISPO must not use PPO clip"
+    );
+
+    // RLOO scalar compute_loss uses unclipped REINFORCE (-adv * logp), independent of old_logprobs
+    let rloo = GrpoLoss::new(GrpoConfig::rloo()).expect("rloo");
+    let l_rloo_a = rloo
+        .compute_loss(&[-1.0, -2.0], &[-1.0, -2.0], &[-1.0, -2.0], &[2.0, 0.0])
+        .expect("rloo a");
+    let l_rloo_b = rloo
+        .compute_loss(&[-1.0, -2.0], &[-5.0, -0.1], &[-1.0, -2.0], &[2.0, 0.0])
+        .expect("rloo b");
+    assert!((l_rloo_a - l_rloo_b).abs() < 1e-12);
+    // A = [+2, -2], -adv * lp = [+2, -4], mean = -1.0
+    assert!((l_rloo_a - (-1.0)).abs() < 1e-12);
+
+    // Token-grad & k3 KL overflow refusal
+    let dr = GrpoLoss::new(GrpoConfig::dr_grpo(None)).expect("dr");
+    assert!(dr
+        .compute_group_step(&[
+            GroupRollout {
+                log_probs: vec![500.0],
+                old_log_probs: vec![0.0],
+                ref_log_probs: None,
+                reward: 1e100,
+            },
+            GroupRollout {
+                log_probs: vec![500.0],
+                old_log_probs: vec![0.0],
+                ref_log_probs: None,
+                reward: -1e100,
+            },
+        ])
+        .is_err());
+
+    let rloo_huge_kl = GrpoLoss::new(GrpoConfig {
+        kl_coeff: f64::MAX,
+        ..GrpoConfig::rloo()
+    })
+    .expect("kl");
+    assert!(rloo_huge_kl
+        .compute_group_step(&[
+            GroupRollout {
+                log_probs: vec![0.0],
+                old_log_probs: vec![0.0],
+                ref_log_probs: Some(vec![-1.0]),
+                reward: 1.0,
+            },
+            GroupRollout {
+                log_probs: vec![0.0],
+                old_log_probs: vec![0.0],
+                ref_log_probs: Some(vec![-1.0]),
+                reward: 0.0,
+            },
+        ])
+        .is_err());
 }
