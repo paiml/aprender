@@ -462,7 +462,10 @@ sync_one_repo() {
     read -r -a check_argv <<< "$check_cmd"
     set +e
     (
-        set -euo pipefail; cd "$repo_dir" || exit 1
+        set -euo pipefail
+        case "$repo_dir" in *..* | "") exit 1 ;; esac
+        # bashrs disable-next-line=SEC010
+        cd -- "$repo_dir" || exit 1
         [ "${#cargo_files[@]}" -eq 0 ] || run_scoped_cargo_update "${CARGO:-cargo}" "$target_dir" "${cargo_files[@]}" || exit $?
         CARGO_TARGET_DIR="$target_dir" "${check_argv[@]}"
     ) > "$check_log" 2>&1
