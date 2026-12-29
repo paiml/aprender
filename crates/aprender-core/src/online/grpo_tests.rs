@@ -583,15 +583,15 @@ fn compute_loss_dispatches_dapo_cispo_rloo_gspo_and_refuses_overflow() {
     assert!(rloo_huge_kl
         .compute_group_step(&[
             GroupRollout {
-                log_probs: vec![0.0],
-                old_log_probs: vec![0.0],
-                ref_log_probs: Some(vec![-1.0]),
+                log_probs: vec![-3.0],
+                old_log_probs: vec![-3.0],
+                ref_log_probs: Some(vec![0.0]),
                 reward: 1.0,
             },
             GroupRollout {
-                log_probs: vec![0.0],
-                old_log_probs: vec![0.0],
-                ref_log_probs: Some(vec![-1.0]),
+                log_probs: vec![-3.0],
+                old_log_probs: vec![-3.0],
+                ref_log_probs: Some(vec![0.0]),
                 reward: 0.0,
             },
         ])
