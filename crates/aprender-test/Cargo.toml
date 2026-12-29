@@ -87,7 +87,7 @@ crossterm = "0.28"
 
 # ComputeBlock testing (presentar-terminal integration)
 presentar-terminal = { path = "../aprender-present-terminal", package = "aprender-present-terminal" }
-presentar-core = { path = "../aprender-present-core", package = "aprender-present-core" }
+presentar-core = { path = "../aprender-present-core", package = "aprender-present-core", default-features = false }
 
 # Deterministic replay
 sha2 = "0.10"
