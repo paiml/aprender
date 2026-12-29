@@ -1,0 +1,129 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-29'
+  author: PAIML Engineering
+  registry: true
+  description: Disproven-optimization registry — permanent ledger of empirically falsified performance patterns with explicit reopen conditions
+  references:
+  - 'scientist42-lab/rooflab (MIT License) — disproven optimizations ledger methodology'
+  - 'Williams et al. (2009) Roofline: An Insightful Visual Performance Model, CACM 52(4):65-76'
+  - 'Kalibera & Jones (2013) Rigorous Benchmarking in Reasonable Time, OOPSLA'
+  - 'Mytkowicz et al. (2009) Producing Wrong Data Without Doing Anything Obviously Wrong!, ASPLOS'
+  - 'NVIDIA CUDA C++ Programming Guide — CUDA Graphs and NVML P-State behavior'
+
+schema:
+  required_fields:
+  - id
+  - flag_or_pattern
+  - verdict
+  - summary
+  - evidence_ref
+  - hardware_scope
+  - reopen_condition
+  allowed_verdicts:
+  - DISPROVEN
+  - CONFOUNDED_MEASUREMENT
+  - HARDWARE_BOUND_REGRESSION
+
+disproven_optimizations:
+- id: DISPROVEN-OPT-001
+  flag_or_pattern: 'Assume P0 peak GDDR6X bandwidth during CUDA compute without checking NVIDIA P2 memory clock clamp'
+  verdict: HARDWARE_BOUND_REGRESSION
+  summary: >
+    Consumer NVIDIA Ampere/Ada GPUs (e.g. RTX 3090, RTX 4090) automatically drop memory clocks
+    from P0 into compute P2 state when CUDA contexts initialize, reducing effective read-only
+    DRAM bandwidth by ~6-10% (e.g. ~861.5 GB/s RO-STREAM vs 936 GB/s nominal on RTX 3090).
+    Roofline ceilings computed from nominal P0 datasheet bandwidth systematically overstate
+    achievable decode throughput and misclassify memory-bound kernels as compute-inefficient.
+  evidence_ref: 'NVIDIA NVML P-State documentation; scientist42-lab/rooflab (MIT) RTX 3090 P2 RO-STREAM characterization'
+  hardware_scope: 'NVIDIA consumer CUDA GPUs (sm_80, sm_86, sm_89) with default Force P2 State enabled'
+  reopen_condition: >
+    Only when running on datacenter GPUs without P2 memory downclocking (e.g. H100/B200) or
+    when verified NVML telemetry confirms P0 memory clock residency >= 99% during steady-state decode.
+
+- id: DISPROVEN-OPT-002
+  flag_or_pattern: 'Naive uncached static MoE expert PCIe offload on narrow-VRAM discrete GPUs'
+  verdict: HARDWARE_BOUND_REGRESSION
+  summary: >
+    Streaming uncached Mixture-of-Experts weights over PCIe Gen4 x16 per decode token hits a
+    ~24-26 GB/s host-to-device ceiling (10-35x slower than on-board GDDR6X/HBM). Without
+    hot-expert VRAM caching or CPU-side SIMD expert execution on host DDR, naive PCIe offload
+    collapses single-token decode throughput below CPU-only execution.
+  evidence_ref: 'Williams et al. (2009) Roofline Model; scientist42-lab/rooflab (MIT) hybrid MoE offload roofline analysis'
+  hardware_scope: 'Discrete GPUs over PCIe Gen3/Gen4/Gen5 with VRAM < active MoE working set'
+  reopen_condition: >
+    Reopen only with coherent high-bandwidth interconnects (NVLink-C2C / UMA >= 200 GB/s) or
+    a verified hot-expert VRAM cache achieving >= 85% hit rate measured under counterbalanced AB/BA.
+
+- id: DISPROVEN-OPT-003
+  flag_or_pattern: 'Unbatched non-CUDA-Graph eager kernel launches for B=1 decode on high-bandwidth / unified-memory Blackwell GPUs'
+  verdict: DISPROVEN
+  summary: >
+    Launching 300-600+ individual CUDA kernels eagerly per decode token accumulates ~2-5 us of
+    CPU launch and host-synchronization latency per kernel. On high-bandwidth discrete and
+    unified-memory Blackwell systems, this host-launch floor caps decode throughput well below
+    the physical DRAM roofline ceiling.
+  evidence_ref: 'NVIDIA CUDA C++ Programming Guide (CUDA Graphs); scientist42-lab/rooflab (MIT) Graph+Host ceiling model'
+  hardware_scope: 'NVIDIA CUDA GPUs (sm_80..sm_120) executing B=1 autoregressive decode'
+  reopen_condition: >
+    Reopen only for dynamic control-flow paths that cannot be captured in CUDA Graphs and only
+    when total host launch overhead is measured at < 5% of step latency.
+
+- id: DISPROVEN-OPT-004
+  flag_or_pattern: 'Un-salted identical-prompt HTTP benchmarks against prefix-caching servers (e.g. llama-server, vLLM)'
+  verdict: CONFOUNDED_MEASUREMENT
+  summary: >
+    Repeating identical prompts without per-request salt or cache-mode=cold hits KV prefix
+    caching after the first request, inflating measured prompt-processing throughput and
+    reducing TTFT by 5-20x. Any optimization evaluated on un-salted repeated prompts measures
+    cache-hit lookup overhead rather than prefill compute or memory bandwidth.
+  evidence_ref: 'Kalibera & Jones (2013); Mytkowicz et al. (2009); scientist42-lab/rooflab (MIT) bench-api --cache-mode cold'
+  hardware_scope: 'All inference servers with KV prefix caching (llama-server, vLLM, SGLang, Ollama)'
+  reopen_condition: >
+    Reopen only when explicitly benchmarking warm-cache TTFT as a separate, labeled metric
+    alongside cold-cache salted runs in the same counterbalanced session.
+
+- id: DISPROVEN-OPT-005
+  flag_or_pattern: 'Premature 2:4 structured sparsity during B=1 memory-bound decode without hardware sparse-GEMV speedup'
+  verdict: DISPROVEN
+  summary: >
+    Hardware 2:4 structured sparsity on NVIDIA Tensor Cores doubles peak compute throughput for
+    compute-bound large-batch GEMMs, but B=1 autoregressive decode is DRAM-bandwidth-bound.
+    Index metadata overhead, uncoalesced sparse loads, and accuracy degradation yield zero or
+    negative wall-clock speedup on B=1 decode while risking quality regression.
+  evidence_ref: 'NVIDIA Ampere/Hopper/Blackwell Tensor Core 2:4 Sparsity Architecture Whitepapers; Williams et al. (2009)'
+  hardware_scope: 'NVIDIA Tensor Core GPUs (sm_80..sm_120) during B=1 memory-bound decode'
+  reopen_condition: >
+    Reopen only when batch size M exceeds the hardware ridge point (compute-bound regime) or
+    dedicated sparse-GEMV kernels prove net wall-clock speedup in counterbalanced AB/BA and
+    pass Miller (2024) paired non-inferiority testing.
+
+proof_obligations:
+- id: DO-INV-001
+  type: invariant
+  property: Complete schema fields on every registry entry
+  formal: ∀ entry ∈ disproven_optimizations, all 7 required_fields are non-empty strings
+  applies_to: all
+- id: DO-INV-002
+  type: invariant
+  property: Explicit falsifiable reopen condition
+  formal: ∀ entry ∈ disproven_optimizations, reopen_condition specifies measurable physical or statistical criteria
+  applies_to: all
+
+falsification_tests:
+- id: FALSIFY-DO-001
+  rule: No entry omits required schema fields or reopen_condition
+  prediction: Every entry in disproven_optimizations contains id, flag_or_pattern, verdict, summary, evidence_ref, hardware_scope, reopen_condition
+  test: pv validate contracts/disproven-optimizations-v1.yaml
+  if_fails: Incomplete disproven-optimization entry cannot prevent repeat engineering dead-ends
+
+qa_gate:
+  id: F-DO-001
+  name: Disproven Optimizations Registry Contract
+  description: Validates schema completeness and reopen conditions for disproven performance optimizations
+  checks:
+  - required_fields_present
+  - allowed_verdict_values
+  - public_citations_only
+  pass_criteria: pv validate passes with 0 errors and 0 warnings
+  falsification: Remove reopen_condition from an entry to verify schema rejection
