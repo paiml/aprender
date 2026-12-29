@@ -4,6 +4,7 @@ mod adam;
 mod adamw;
 mod clip;
 mod convergence_tests; // Tests split into convergence_tests/ directory
+mod dion;
 mod dion_basis;
 mod dion_factor;
 pub mod dp;
@@ -20,6 +21,7 @@ mod small_tensor;
 pub use adam::Adam;
 pub use adamw::AdamW;
 pub use clip::{clip_grad_norm, clip_grad_norm_refs};
+pub use dion::Dion;
 pub use dion_basis::{init_orthonormal_basis, orthonormalize_columns, DionError};
 pub use dion_factor::{low_rank_orthonormalize, DionConfig, DionFactorization};
 pub use dp::{
