@@ -1,0 +1,24 @@
+# Declarative manifest of sibling repositories synced after an aprender release.
+# Format: tab-separated 5 columns (no spaces around tabs):
+#   repo	pin_kind	files	check_cmd	scope
+#
+# pin_kind:
+#   semver  - crates.io semver pin ("X.Y.Z")
+#   exact   - crates.io exact pin ("=X.Y.Z")
+#   git_rev - git commit SHA pin (rev = "<40-hex>")
+#
+# scope:
+#   lockstep - synced immediately after crates.io smoke pass
+#   sibling  - active sibling synced in post-release wave
+#   opt-in   - only synced when explicitly selected (--scope all or --repo)
+repo	pin_kind	files	check_cmd	scope
+paiml/apr-cookbook	semver	Cargo.toml	cargo check --examples --tests	lockstep
+paiml/qwen4-by-example	exact	Cargo.toml,APR_VERSION	bash scripts/ci-check-deps.sh	sibling
+paiml/ruchy	exact	Cargo.toml,src/prelude.rs	bash scripts/check-paiml-versions.sh	sibling
+paiml/apr-present-demos	git_rev	Cargo.toml	cargo check --workspace	sibling
+paiml/sovereign-ai-workflows-lab	git_rev	crates/workflow-sim-wasm/Cargo.toml	cargo check -p workflow-sim-wasm	sibling
+paiml/paiml-mcp-agent-toolkit	semver	Cargo.toml	cargo check --workspace	opt-in
+paiml/bashrs	semver	Cargo.toml	cargo check --workspace	opt-in
+paiml/rmedia	semver	Cargo.toml	cargo check --workspace	opt-in
+paiml/apex	semver	Cargo.toml	cargo check --workspace	opt-in
+paiml/whisper.apr	semver	Cargo.toml	cargo check --workspace	opt-in
