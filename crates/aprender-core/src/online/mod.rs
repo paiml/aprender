@@ -37,7 +37,7 @@ pub mod rlvr_timing;
 pub mod rlvr_verifier;
 pub mod tokenizer_surgery;
 
-pub use preference::{SimPoConfig, SimPoLoss};
+pub use preference::{IpoConfig, IpoLoss, OrpoConfig, OrpoLoss, SimPoConfig, SimPoLoss};
 
 use crate::error::{AprenderError, Result};
 

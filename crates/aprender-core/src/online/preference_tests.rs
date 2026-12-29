@@ -1,7 +1,7 @@
 //! Unit tests and numerical finite-difference gradient checks for preference
 //! alignment objectives.
 
-use super::{SimPoConfig, SimPoLoss};
+use super::{IpoConfig, IpoLoss, OrpoConfig, OrpoLoss, SimPoConfig, SimPoLoss};
 
 const FD_EPS: f64 = 1e-6;
 const GRAD_TOL: f64 = 1e-5;
@@ -121,4 +121,136 @@ fn simpo_analytical_gradients_match_finite_differences() {
     let (gw, gl) = tiny_ls.gradient(0.0, -25.0).expect("large margin");
     assert!((gw - 2.0e-12).abs() < 1e-20, "got gw={gw}");
     assert!((gw + gl).abs() < 1e-25);
+}
+
+// ============================================================================
+// ORPO tests
+// ============================================================================
+
+#[test]
+fn orpo_validation_refuses_non_negative_logp_and_bad_lambda() {
+    assert!(OrpoLoss::new(OrpoConfig::default()).is_ok());
+    assert!(OrpoLoss::new(OrpoConfig { lambda: 0.0 }).is_ok());
+    for bad in [-0.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(OrpoLoss::new(OrpoConfig { lambda: bad }).is_err());
+    }
+
+    let orpo = OrpoLoss::new(OrpoConfig::default()).expect("cfg");
+    for bad_lp in [0.0, 0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(OrpoLoss::log_odds(bad_lp).is_err());
+        assert!(orpo.compute(bad_lp, -1.0).is_err());
+        assert!(orpo.compute(-1.0, bad_lp).is_err());
+        assert!(orpo.gradient(bad_lp, -1.0).is_err());
+        assert!(orpo.gradient(-1.0, bad_lp).is_err());
+    }
+}
+
+#[test]
+fn orpo_loss_and_log_odds_numerical_stability() {
+    let lo_half = OrpoLoss::log_odds(-std::f64::consts::LN_2).expect("half");
+    assert!(lo_half.abs() < 1e-12, "got {lo_half}");
+
+    let lo_small = OrpoLoss::log_odds(-50.0).expect("small");
+    assert!((lo_small - (-50.0)).abs() < 1e-12);
+    let lo_near_one = OrpoLoss::log_odds(-1e-6).expect("near one");
+    assert!(lo_near_one.is_finite() && lo_near_one > 10.0);
+
+    let orpo = OrpoLoss::new(OrpoConfig { lambda: 0.25 }).expect("cfg");
+    let loss = orpo.compute(-1.5, -1.5).expect("equal");
+    let expected = 1.5 + 0.25 * std::f64::consts::LN_2;
+    assert!((loss - expected).abs() < 1e-12);
+}
+
+#[test]
+fn orpo_analytical_gradients_match_finite_differences() {
+    let orpo = OrpoLoss::new(OrpoConfig { lambda: 0.2 }).expect("cfg");
+
+    for (w, l) in [(-0.2, -1.5), (-2.5, -0.4), (-0.7, -0.7), (-5.0, -10.0)] {
+        let (gw, gl) = orpo.gradient(w, l).expect("grad");
+        let num_w = (orpo.compute(w + FD_EPS, l).expect("p")
+            - orpo.compute(w - FD_EPS, l).expect("m"))
+            / (2.0 * FD_EPS);
+        let num_l = (orpo.compute(w, l + FD_EPS).expect("p")
+            - orpo.compute(w, l - FD_EPS).expect("m"))
+            / (2.0 * FD_EPS);
+
+        assert!(
+            (gw - num_w).abs() < GRAD_TOL,
+            "ORPO grad_w mismatch (w={w}, l={l}): analytic={gw} numeric={num_w}"
+        );
+        assert!(
+            (gl - num_l).abs() < GRAD_TOL,
+            "ORPO grad_l mismatch (w={w}, l={l}): analytic={gl} numeric={num_l}"
+        );
+        assert!(gw < 0.0, "ORPO grad_w must be negative");
+        assert!(gl > 0.0, "ORPO grad_l must be positive");
+    }
+}
+
+#[test]
+fn orpo_gradient_lambda_zero_and_subnormal_logp() {
+    let orpo_zero = OrpoLoss::new(OrpoConfig { lambda: 0.0 }).expect("cfg");
+    let (gw0, gl0) = orpo_zero.gradient(-1e-320, -1.0).expect("lambda=0");
+    assert_eq!(gw0, -1.0);
+    assert_eq!(gl0, 0.0);
+
+    let orpo = OrpoLoss::new(OrpoConfig { lambda: 0.1 }).expect("cfg");
+    let (gw, gl) = orpo.gradient(-1e-320, -1.0).expect("subnormal grad");
+    assert!(gw.is_finite() && gw < -1.0, "got gw={gw}");
+    assert!(gl.is_finite() && gl >= 0.0, "got gl={gl}");
+}
+
+// ============================================================================
+// IPO tests
+// ============================================================================
+
+#[test]
+fn ipo_validation_and_zero_loss_at_target_margin() {
+    assert!(IpoLoss::new(IpoConfig::default()).is_ok());
+    for bad in [0.0, -0.2, 1e-320, f64::NAN, f64::INFINITY] {
+        assert!(
+            IpoLoss::new(IpoConfig { beta: bad }).is_err(),
+            "beta={bad} must fail"
+        );
+    }
+
+    let ipo = IpoLoss::new(IpoConfig { beta: 0.25 }).expect("cfg");
+    assert!((ipo.target_margin() - 2.0).abs() < 1e-12);
+
+    let loss = ipo.compute(-1.0, -3.0, -2.0, -2.0).expect("zero loss");
+    assert!(loss.abs() < 1e-12);
+    let (gw, gl) = ipo.gradient(-1.0, -3.0, -2.0, -2.0).expect("zero grad");
+    assert!(gw.abs() < 1e-12 && gl.abs() < 1e-12);
+
+    assert!(ipo.compute(f64::NAN, -1.0, -1.0, -1.0).is_err());
+    assert!(ipo.gradient(-1.0, f64::INFINITY, -1.0, -1.0).is_err());
+}
+
+#[test]
+fn ipo_analytical_gradients_match_finite_differences() {
+    let ipo = IpoLoss::new(IpoConfig { beta: 0.2 }).expect("cfg");
+
+    for (pw, pl, rw, rl) in [
+        (-1.0, -2.0, -1.5, -1.5),
+        (-3.0, -0.5, -1.0, -1.0),
+        (-0.5, -5.0, -2.0, -1.0),
+    ] {
+        let (gw, gl) = ipo.gradient(pw, pl, rw, rl).expect("grad");
+        let num_w = (ipo.compute(pw + FD_EPS, pl, rw, rl).expect("p")
+            - ipo.compute(pw - FD_EPS, pl, rw, rl).expect("m"))
+            / (2.0 * FD_EPS);
+        let num_l = (ipo.compute(pw, pl + FD_EPS, rw, rl).expect("p")
+            - ipo.compute(pw, pl - FD_EPS, rw, rl).expect("m"))
+            / (2.0 * FD_EPS);
+
+        assert!(
+            (gw - num_w).abs() < GRAD_TOL,
+            "IPO grad_w mismatch: analytic={gw} numeric={num_w}"
+        );
+        assert!(
+            (gl - num_l).abs() < GRAD_TOL,
+            "IPO grad_l mismatch: analytic={gl} numeric={num_l}"
+        );
+        assert!((gw + gl).abs() < 1e-12);
+    }
 }

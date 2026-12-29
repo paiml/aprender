@@ -49,6 +49,16 @@ fn log_sigmoid(x: f64) -> f64 {
     }
 }
 
+/// Numerically stable `log(1 - exp(x))` for strictly negative `x < 0`
+/// using Mächler (2012) split at `-ln(2)`.
+fn log1mexp(x: f64) -> f64 {
+    if x < -std::f64::consts::LN_2 {
+        (-x.exp()).ln_1p()
+    } else {
+        (-x.exp_m1()).ln()
+    }
+}
+
 fn mean_finite_slice(values: &[f64], name: &str) -> Result<f64> {
     if values.is_empty() {
         return Err(format_err(format!("{name} must be non-empty")));
@@ -168,6 +178,163 @@ impl SimPoLoss {
         };
         let grad_w = self.config.beta * dl_dmargin;
         ensure_finite(grad_w, "simpo grad_w")?;
+        Ok((grad_w, -grad_w))
+    }
+}
+
+/// Configuration for Odds Ratio Preference Optimization (ORPO, Hong et al. 2024).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrpoConfig {
+    /// Weight `lambda >= 0` on the odds-ratio preference term.
+    pub lambda: f64,
+}
+
+impl Default for OrpoConfig {
+    fn default() -> Self {
+        Self { lambda: 0.1 }
+    }
+}
+
+impl OrpoConfig {
+    /// Validate hyperparameters, failing closed on invalid values.
+    pub fn validate(&self) -> Result<()> {
+        ensure_non_negative_finite(self.lambda, "lambda")?;
+        Ok(())
+    }
+}
+
+/// Monolithic SFT + odds-ratio preference loss calculator (ORPO):
+/// `L_ORPO = -mean_logp_w + lambda * (-log sigmoid(log(odds_w / odds_l)))`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrpoLoss {
+    config: OrpoConfig,
+}
+
+impl OrpoLoss {
+    /// Construct a validated [`OrpoLoss`].
+    pub fn new(config: OrpoConfig) -> Result<Self> {
+        config.validate()?;
+        Ok(Self { config })
+    }
+
+    /// Return the underlying configuration.
+    #[must_use]
+    pub fn config(&self) -> &OrpoConfig {
+        &self.config
+    }
+
+    fn validate_log_prob(log_p: f64, name: &str) -> Result<f64> {
+        if !log_p.is_finite() || log_p >= 0.0 {
+            return Err(format_err(format!(
+                "{name} must be strictly negative finite (< 0.0) for ORPO, got {log_p}"
+            )));
+        }
+        Ok(log_p)
+    }
+
+    /// Compute `log(odds(y)) = log_p - log(1 - exp(log_p))` numerically stably.
+    pub fn log_odds(mean_logp: f64) -> Result<f64> {
+        Self::validate_log_prob(mean_logp, "mean_logp")?;
+        ensure_finite(mean_logp - log1mexp(mean_logp), "log_odds")
+    }
+
+    /// Compute ORPO loss from average log-probabilities `mean_logp_w < 0`, `mean_logp_l < 0`.
+    pub fn compute(&self, mean_logp_w: f64, mean_logp_l: f64) -> Result<f64> {
+        Self::validate_log_prob(mean_logp_w, "mean_logp_w")?;
+        Self::validate_log_prob(mean_logp_l, "mean_logp_l")?;
+        let log_or = Self::log_odds(mean_logp_w)? - Self::log_odds(mean_logp_l)?;
+        ensure_finite(log_or, "orpo log_or")?;
+        ensure_finite(
+            -mean_logp_w + self.config.lambda * (-log_sigmoid(log_or)),
+            "orpo loss",
+        )
+    }
+
+    /// Compute analytical gradients `(dL/d(mean_logp_w), dL/d(mean_logp_l))`.
+    pub fn gradient(&self, mean_logp_w: f64, mean_logp_l: f64) -> Result<(f64, f64)> {
+        Self::validate_log_prob(mean_logp_w, "mean_logp_w")?;
+        Self::validate_log_prob(mean_logp_l, "mean_logp_l")?;
+        if self.config.lambda == 0.0 {
+            return Ok((-1.0, 0.0));
+        }
+        let log_or = Self::log_odds(mean_logp_w)? - Self::log_odds(mean_logp_l)?;
+        ensure_finite(log_or, "orpo log_or")?;
+        // Log-space ratio avoids 0.0 * inf = NaN on subnormal negative log-probs.
+        let log_s_neg = log_sigmoid(-log_or);
+        let term_w = (log_s_neg - log1mexp(mean_logp_w)).exp();
+        let term_l = (log_s_neg - log1mexp(mean_logp_l)).exp();
+        let grad_w = ensure_finite(-1.0 - self.config.lambda * term_w, "orpo grad_w")?;
+        let grad_l = ensure_finite(self.config.lambda * term_l, "orpo grad_l")?;
+        Ok((grad_w, grad_l))
+    }
+}
+
+/// Configuration for Identity Preference Optimization (IPO, Azar et al. 2023).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IpoConfig {
+    /// Regularization strength `beta > 0`. Target margin is `1 / (2 * beta)`.
+    pub beta: f64,
+}
+
+impl Default for IpoConfig {
+    fn default() -> Self {
+        Self { beta: 0.1 }
+    }
+}
+
+impl IpoConfig {
+    /// Validate hyperparameters, failing closed on invalid values.
+    pub fn validate(&self) -> Result<()> {
+        ensure_positive_finite(self.beta, "beta")?;
+        ensure_finite(0.5 / self.beta, "ipo target_margin (0.5 / beta)")?;
+        Ok(())
+    }
+}
+
+/// Identity Preference Optimization (IPO) squared PsiPO loss calculator:
+/// `L_IPO = ((logp_w - ref_w) - (logp_l - ref_l) - 1 / (2 * beta))^2`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IpoLoss {
+    config: IpoConfig,
+}
+
+impl IpoLoss {
+    /// Construct a validated [`IpoLoss`].
+    pub fn new(config: IpoConfig) -> Result<Self> {
+        config.validate()?;
+        Ok(Self { config })
+    }
+
+    /// Return the underlying configuration.
+    #[must_use]
+    pub fn config(&self) -> &IpoConfig {
+        &self.config
+    }
+
+    /// Compute the target margin `1 / (2 * beta)`.
+    #[must_use]
+    pub fn target_margin(&self) -> f64 {
+        0.5 / self.config.beta
+    }
+
+    /// Compute IPO loss for a single preference pair.
+    pub fn compute(&self, logp_w: f64, logp_l: f64, ref_w: f64, ref_l: f64) -> Result<f64> {
+        ensure_finite(logp_w, "logp_w")?;
+        ensure_finite(logp_l, "logp_l")?;
+        ensure_finite(ref_w, "ref_w")?;
+        ensure_finite(ref_l, "ref_l")?;
+        let residual = ((logp_w - ref_w) - (logp_l - ref_l)) - self.target_margin();
+        ensure_finite(residual * residual, "ipo loss")
+    }
+
+    /// Compute analytical gradients `(dL/d(logp_w), dL/d(logp_l))`.
+    pub fn gradient(&self, logp_w: f64, logp_l: f64, ref_w: f64, ref_l: f64) -> Result<(f64, f64)> {
+        ensure_finite(logp_w, "logp_w")?;
+        ensure_finite(logp_l, "logp_l")?;
+        ensure_finite(ref_w, "ref_w")?;
+        ensure_finite(ref_l, "ref_l")?;
+        let residual = ((logp_w - ref_w) - (logp_l - ref_l)) - self.target_margin();
+        let grad_w = ensure_finite(2.0 * residual, "ipo grad_w")?;
         Ok((grad_w, -grad_w))
     }
 }
