@@ -177,8 +177,6 @@
 #
 ROADMAP.md:55
 book/src/advanced-testing/popperian-falsification.md:44
-crates/apr-cli/src/commands/bench_safetensors.rs:123
-crates/apr-cli/src/commands/bench_safetensors.rs:124
 crates/apr-cli/src/commands/qa.rs:147
 crates/apr-cli/src/commands/serve/handler_gpu_completion.rs:362
 crates/apr-cli/src/commands/serve/handler_gpu_completion.rs:363

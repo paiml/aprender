@@ -123,8 +123,8 @@ fn bench_log_done(config: &BenchConfig) {
 /// SafeTensors CUDA benchmark using fused Q4K kernels (GH-88)
 ///
 /// F-KERNEL-DISPATCH-001: Converts SafeTensors → temp APR Q4K, then uses
-/// OwnedQuantizedModelCuda (fused Q4K/Q6K GEMV, 200+ tok/s) instead of
-/// SafeTensorsCudaModel (generic F32 GPU, 16 tok/s).
+/// OwnedQuantizedModelCuda (fused Q4K/Q6K GEMV) instead of
+/// SafeTensorsCudaModel (generic F32 GPU).
 ///
 /// Loading path: SafeTensors → apr_import(Q4K) → MappedAprModel →
 /// OwnedQuantizedModel::from_apr() → OwnedQuantizedModelCuda.
