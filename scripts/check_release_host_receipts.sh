@@ -38,6 +38,7 @@
 #                     parity is handed that rule, and unmeasured[] says it may have jumped the queue.
 #   A11 bad-prio      --gpu-prio 12: rc 2, no receipt.
 #   A12 cpu-cap       inside a cgroup limited to 6 cores: bench and parity refuse and name the limit.
+#   A13 cpu-quota     cpu_quota.sh --self-test: its 7 rows.
 #   A9 gpu-fallback   apr's accelerated path is rejected and it falls back (0.68.2 on intel and mini:
 #                     "GPU (wgpu) path rejected ... cosine vs CPU = 0.955"): the line is kept verbatim,
 #                     used_gpu is apr's own false, and unmeasured names it.
@@ -1099,6 +1100,7 @@ spawn row "A9 gpu-fallback" a9_gpu_fallback real "$HOST_RECEIPT"
 spawn row "A10 legacy-wrap" a10_legacy_wrap real "$HOST_RECEIPT"
 spawn row "A11 bad-prio" a11_bad_prio real "$HOST_RECEIPT"
 spawn row "A12 cpu-cap" a12_cpu_cap real "$HOST_RECEIPT"
+spawn row "A13 cpu-quota" bash "$ROOT/scripts/lib/cpu_quota.sh" --self-test
 spawn row "B1 train-green" b1_train_green real "$AUTOPILOT" "$HOST_RECEIPT"
 spawn row "B2 dir-removed" b2_dir_removed real "$AUTOPILOT" "$HOST_RECEIPT"
 spawn row "B3 dir-vanishes" b3_dir_vanishes real "$AUTOPILOT" "$HOST_RECEIPT"
