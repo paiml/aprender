@@ -12,6 +12,7 @@ mod dare;
 mod della;
 mod ensemble;
 mod gram;
+mod regmean;
 mod slerp;
 mod ties;
 
@@ -25,6 +26,7 @@ pub use dare::{dare_merge, DareConfig};
 pub use della::{della_merge, DellaConfig};
 pub use ensemble::{ensemble_merge, EnsembleConfig, EnsembleStrategy};
 pub use gram::GramMatrix;
+pub use regmean::{regmean_merge, ModelGrams, RegMeanConfig};
 pub use slerp::{slerp_merge, SlerpConfig};
 pub use ties::{ties_merge, TiesConfig};
 
