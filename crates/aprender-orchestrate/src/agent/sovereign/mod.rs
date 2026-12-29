@@ -1,8 +1,10 @@
 //! Sovereign coding agent primitives (`APR-CODE-SOVEREIGN-001`, Wave 1).
 //!
 //! Pure-Rust enforcement of provable contracts `PV-CODE-001` through `PV-CODE-005`:
+//! - [`airgap`]: zero-telemetry egress policy and `unshare -r -n` isolation probe (`PV-CODE-001`)
 //! - [`receipt`]: L22 prompt byte conservation and `model_sha256` pinning (`PV-CODE-002`)
 
+pub mod airgap;
 pub mod receipt;
 
 use serde::{Deserialize, Serialize};
@@ -84,10 +86,16 @@ impl fmt::Display for EnvelopeError {
 
 impl std::error::Error for EnvelopeError {}
 
+pub use airgap::{
+    allow_egress, classify_endpoint_url, probe_tcp_egress_blocked, unshare_net_airgap_probe,
+    AirGapProbeOutcome, EgressAttempt, EndpointKind, NetworkPolicy,
+};
 pub use receipt::{
     classify_turn_receipt, is_valid_sha256_hex, sha256_hex, validate_turn_receipt, PromptReceipt,
     TurnReceiptVerdict,
 };
 
+#[cfg(test)]
+mod airgap_tests;
 #[cfg(test)]
 mod receipt_tests;
