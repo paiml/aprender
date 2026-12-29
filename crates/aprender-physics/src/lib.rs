@@ -3,6 +3,7 @@
 //! Provides Featherstone spatial algebra and dynamics (`FK`, `CRBA`, `RNE`, `ABA`)
 //! with symplectic Euler and Lie-group RK4 time integration.
 
+pub mod dynamics;
 pub mod error;
 pub mod model;
 pub mod spatial;
