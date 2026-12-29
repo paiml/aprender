@@ -27,7 +27,7 @@ mod commutativity;
 pub use dare::{dare_merge, DareConfig};
 pub use della::{della_merge, DellaConfig};
 pub use ensemble::{ensemble_merge, EnsembleConfig, EnsembleStrategy};
-pub use evolutionary::{EvoMergeConfig, EvoMergeStrategy};
+pub use evolutionary::{evolutionary_merge, EvoMergeConfig, EvoMergeResult, EvoMergeStrategy};
 pub use gram::GramMatrix;
 pub use regmean::{regmean_merge, ModelGrams, RegMeanConfig};
 pub use slerp::{slerp_merge, SlerpConfig};
