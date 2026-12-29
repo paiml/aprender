@@ -282,6 +282,18 @@ else
   note "generate: no installed apr or no model at $model"
 fi
 
+# ---- 4a. a CPU limit makes a speed number worthless: refuse, never record it -------------------
+# (0.83.0: measured inside a 6-core build slice, apr showed about half its speed, unmarked.)
+# shellcheck source=scripts/lib/cpu_quota.sh
+. scripts/lib/cpu_quota.sh || { echo "host_receipt: ENV scripts/lib/cpu_quota.sh is missing from the kit" >&2; exit 2; }
+cap=$(cpu_quota "${HOST_RECEIPT_CGROUP:-/sys/fs/cgroup}" "${HOST_RECEIPT_SELF:-/proc/self/cgroup}")
+if [ -n "$cap" ]; then
+  echo "refused: this process may use $cap cores (cgroup cpu.max); start the receipt outside the limited slice" > "$W/cap.log"
+  if [ "$do_bench" -eq 1 ]; then attempt bench 3 "$W/cap.log"; note "bench: not measured under a CPU limit of $cap cores"; fi
+  if [ "$do_parity" -eq 1 ]; then attempt parity 3 "$W/cap.log"; note "parity: not measured under a CPU limit of $cap cores"; fi
+  do_bench=0; do_parity=0
+fi
+
 # ---- 4. bench block: the existing producer, on the installed binary --------------------------
 if [ "$do_bench" -eq 1 ] && [ -n "$APR" ] && [ -f "$model" ]; then
   # shellcheck disable=SC2086
