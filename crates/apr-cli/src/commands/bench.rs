@@ -126,6 +126,49 @@ impl Default for BenchConfig {
     }
 }
 
+/// Truthful record of which compute backend was requested vs actually executed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct ExecutedBackend {
+    requested: &'static str,
+    ran: &'static str,
+    fell_back: bool,
+    fallback_reason: Option<String>,
+}
+
+impl ExecutedBackend {
+    fn new(requested: &'static str, ran: &'static str, fallback_reason: Option<String>) -> Self {
+        Self {
+            requested,
+            ran,
+            fell_back: fallback_reason.is_some(),
+            fallback_reason,
+        }
+    }
+    fn cpu() -> Self {
+        Self::new("cpu", "cpu", None)
+    }
+    fn cuda() -> Self {
+        Self::new("cuda", "cuda", None)
+    }
+    fn cuda_fallback(reason: impl Into<String>) -> Self {
+        Self::new("cuda", "cpu", Some(reason.into()))
+    }
+    fn cpu_or_fallback(use_cuda: bool, reason: &str) -> Self {
+        if use_cuda {
+            Self::cuda_fallback(reason)
+        } else {
+            Self::cpu()
+        }
+    }
+    fn from_no_gpu(no_gpu: bool) -> Self {
+        if compute_class(no_gpu) == "cuda" {
+            Self::cuda()
+        } else {
+            Self::cpu()
+        }
+    }
+}
+
 /// Benchmark results
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -256,7 +299,7 @@ pub(crate) fn run_with_no_gpu_to(
 
     // Always use realizar for production-quality benchmarks
     #[cfg(feature = "inference")]
-    let (result, split) = {
+    let (result, backend, split) = {
         if !json {
             println!("{}", "Using realizar inference engine".cyan());
             println!();
@@ -265,8 +308,9 @@ pub(crate) fn run_with_no_gpu_to(
     };
 
     #[cfg(not(feature = "inference"))]
-    let (result, split): (
+    let (result, backend, split): (
         BenchResult,
+        ExecutedBackend,
         Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
     ) = {
         return Err(CliError::ValidationFailed(
@@ -276,11 +320,11 @@ pub(crate) fn run_with_no_gpu_to(
 
     // GH-254: JSON output mode — always exit 0 with results in JSON body
     if json {
-        return print_bench_json_with_split(out, path, &result, percentiles, no_gpu, split);
+        return print_bench_json_with_split(out, path, &result, percentiles, &backend, split);
     }
 
     // Print results
-    print_results(&result);
+    print_results_with_backend(&result, &backend);
 
     // Threshold: 10 tok/s minimum
     let threshold = 10.0;
@@ -383,6 +427,21 @@ fn compute_class_with(
     "cpu"
 }
 
+fn compute_class_for_backend(backend: &ExecutedBackend) -> &'static str {
+    backend.ran
+}
+
+fn format_backend_line(backend: &ExecutedBackend) -> String {
+    if !backend.fell_back {
+        return backend.ran.to_string();
+    }
+    let reason = backend.fallback_reason.as_deref().unwrap_or("unknown");
+    format!(
+        "{} (requested {}, fell back: {reason})",
+        backend.ran, backend.requested
+    )
+}
+
 /// PARITY-001 — sha256 of a file's contents, for model identity.
 ///
 /// A benchmark receipt that names a model by PATH is not reproducible: the
@@ -426,6 +485,10 @@ fn current_exe_sha256() -> Option<&'static str> {
 /// `build_commit` because #2384 is exactly the case where they disagree:
 /// two binaries both printed 3.32.0 and only the commit differed.
 fn provenance_json(no_gpu: bool) -> serde_json::Value {
+    provenance_json_for_backend(&ExecutedBackend::from_no_gpu(no_gpu))
+}
+
+fn provenance_json_for_backend(backend: &ExecutedBackend) -> serde_json::Value {
     let exe = std::env::current_exe().ok();
     let binary_sha256 = current_exe_sha256();
     let mut features: Vec<&'static str> = Vec::new();
@@ -447,7 +510,7 @@ fn provenance_json(no_gpu: bool) -> serde_json::Value {
         "reported_version": env!("CARGO_PKG_VERSION"),
         "build_commit": option_env!("APR_GIT_SHA").unwrap_or("unknown"),
         "resolution": "path",
-        "compute_class": compute_class(no_gpu),
+        "compute_class": compute_class_for_backend(backend),
         "feature_set": features,
     })
 }
@@ -473,10 +536,23 @@ fn build_bench_json_with_split(
     no_gpu: bool,
     split: Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
 ) -> serde_json::Value {
-    let class = compute_class(no_gpu);
+    let backend = ExecutedBackend::from_no_gpu(no_gpu);
+    build_bench_json_with_backend(path, result, percentiles, &backend, split)
+}
+
+#[allow(clippy::disallowed_methods)]
+fn build_bench_json_with_backend(
+    path: &Path,
+    result: &BenchResult,
+    percentiles: &[f64],
+    backend: &ExecutedBackend,
+    split: Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
+) -> serde_json::Value {
+    let class = compute_class_for_backend(backend);
     let mut output = serde_json::json!({
         "model": path.display().to_string(),
         "compute_class": class,
+        "backend": backend,
         "tokens_per_second": (result.tokens_per_second * 10.0).round() / 10.0,
         "total_tokens": result.total_tokens,
         "total_time_ms": result.total_time.as_secs_f64() * 1000.0,
@@ -515,7 +591,10 @@ fn build_bench_json_with_split(
         // /proc. On a unified-memory device a CUDA allocation need not count
         // toward it, so it is labelled RSS and never called "memory".
         obj.insert("peak_rss_mb".to_string(), serde_json::json!(peak_rss_mb()));
-        obj.insert("provenance".to_string(), provenance_json(no_gpu));
+        obj.insert(
+            "provenance".to_string(),
+            provenance_json_for_backend(backend),
+        );
         obj.insert(
             "model_sha256".to_string(),
             serde_json::json!(file_sha256(path)),
@@ -542,10 +621,10 @@ fn print_bench_json_with_split(
     path: &Path,
     result: &BenchResult,
     percentiles: &[f64],
-    no_gpu: bool,
+    backend: &ExecutedBackend,
     split: Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
 ) -> Result<()> {
-    let output = build_bench_json_with_split(path, result, percentiles, no_gpu, split);
+    let output = build_bench_json_with_backend(path, result, percentiles, backend, split);
     writeln!(
         out,
         "{}",
@@ -1219,3 +1298,7 @@ mod peak_rss_tests {
 #[cfg(test)]
 #[path = "bench_split_tests.rs"]
 mod bench_split_tests;
+
+#[cfg(test)]
+#[path = "bench_fallback_tests.rs"]
+mod bench_fallback_tests;
