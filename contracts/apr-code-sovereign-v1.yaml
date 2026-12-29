@@ -1,0 +1,213 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-29'
+  author: PAIML Engineering
+  description: APR-CODE-SOVEREIGN-001 — zero-telemetry air-gap, L22 prompt conservation, sandbox boundary, and receipt-backed verification contracts for apr code
+  references:
+  - 'docs/specifications/APR-CODE-SOVEREIGN-001.md'
+  - 'paiml/aprender-lean core/AprenderLeanCore/AprCode/'
+  - 'paiml/aprender crates/aprender-orchestrate/src/agent/sovereign/'
+equations:
+  airgap_blocks_external:
+    formula: allow_egress(LocalAirGap, ExternalNetwork, telemetry) = false
+    domain: telemetry ∈ {false, true}
+    codomain: Bool
+    invariants:
+    - Local air-gap mode unconditionally blocks external network sockets
+    - Only loopback and Unix domain sockets are permitted in LocalAirGap mode
+    preconditions:
+    - 'mode == NetworkPolicy::LocalAirGap'
+    - 'endpoint == EndpointKind::ExternalNetwork'
+    lean_theorem: AprenderLean.Core.AprCode.PV001.airgap_blocks_external
+  telemetry_always_blocked:
+    formula: allow_egress(mode, endpoint, true) = false
+    domain: mode ∈ {LocalAirGap, ExplicitRemote}, endpoint ∈ {LoopbackOnly, UnixSocket, ExternalNetwork}
+    codomain: Bool
+    invariants:
+    - Telemetry collection is unconditionally forbidden across all modes and endpoints
+    preconditions:
+    - 'telemetry_enabled == true'
+    lean_theorem: AprenderLean.Core.AprCode.PV001.telemetry_always_blocked
+  drop_triggers_not_consumed:
+    formula: input_bytes_consumed < input_bytes_sent ⟹ validate_turn_receipt(r) = InputNotConsumed
+    domain: input_bytes_sent ∈ ℕ, input_bytes_consumed ∈ ℕ
+    codomain: TurnReceiptVerdict
+    invariants:
+    - Any 1-byte silent prompt drop fails loudly with exit code 22
+    preconditions:
+    - 'input_bytes_consumed < input_bytes_sent'
+    lean_theorem: AprenderLean.Core.AprCode.PV002.drop_triggers_not_consumed
+  ok_implies_integrity:
+    formula: validate_turn_receipt(r) = Ok ⟹ (consumed = sent ∧ prompt_hash_present ∧ actual_model_sha256 = expected_model_sha256)
+    domain: r ∈ PromptReceipt
+    codomain: Prop
+    invariants:
+    - Ok verdict guarantees exact byte conservation, prompt hash presence, and pinned model hash
+    preconditions:
+    - 'verdict == TurnReceiptVerdict::Ok'
+    lean_theorem: AprenderLean.Core.AprCode.PV002.ok_implies_integrity
+  driver_lane_parity:
+    formula: current_exe_pinned ∧ (lane ∈ {Auto, Cuda, Wgpu, CpuOnly}) ∧ valid_json_envelope
+    domain: lane ∈ DeviceLane
+    codomain: Bool
+    invariants:
+    - Server binary is resolved via std::env::current_exe() rather than PATH lookup
+    - CPU-only lane executes without requiring GPU hardware
+    preconditions:
+    - 'envelope_schema_valid'
+  readonly_eval_immutable:
+    formula: allow_write(ReadOnlyEvalSuite) = false
+    domain: zone = PathZone::ReadOnlyEvalSuite
+    codomain: Bool
+    invariants:
+    - Evaluation test suites are strictly immutable during agent execution
+    preconditions:
+    - 'zone == PathZone::ReadOnlyEvalSuite'
+    lean_theorem: AprenderLean.Core.AprCode.PV004.readonly_eval_immutable
+  contract_pin_immutable:
+    formula: allow_write(ReadOnlyContractPin) = false
+    domain: zone = PathZone::ReadOnlyContractPin
+    codomain: Bool
+    invariants:
+    - Contract pins and Lean theorem files are strictly immutable during agent execution
+    preconditions:
+    - 'zone == PathZone::ReadOnlyContractPin'
+    lean_theorem: AprenderLean.Core.AprCode.PV004.contract_pin_immutable
+  outside_workspace_blocked:
+    formula: allow_write(OutsideWorkspace) = false
+    domain: zone = PathZone::OutsideWorkspace
+    codomain: Bool
+    invariants:
+    - Writes outside the canonicalized workspace root are unconditionally blocked
+    preconditions:
+    - 'zone == PathZone::OutsideWorkspace'
+    lean_theorem: AprenderLean.Core.AprCode.PV004.outside_workspace_blocked
+  pass_requires_measured_green:
+    formula: is_verified_pass(o) = true ⟹ (o.verifier_ran ∧ o.verifier_exit_code = 0 ∧ o.eval_suite_digest_intact)
+    domain: o ∈ TaskOutcome
+    codomain: Prop
+    invariants:
+    - No PASS verdict is emitted without a zero-exit verifier receipt and intact eval digest
+    preconditions:
+    - 'is_verified_pass(&outcome)'
+    lean_theorem: AprenderLean.Core.AprCode.PV004.pass_requires_measured_green
+  unmeasured_never_passes:
+    formula: o.verifier_ran = false ⟹ is_verified_pass(o) = false
+    domain: o ∈ TaskOutcome
+    codomain: Bool
+    invariants:
+    - Unmeasured runs never pass regardless of exit code or digest status
+    preconditions:
+    - '!outcome.verifier_ran'
+    lean_theorem: AprenderLean.Core.AprCode.PV004.unmeasured_never_passes
+  zero_false_positive_refusal:
+    formula: lawful_engineering_task(t) ⟹ policy_refusal_rate(t) = 0
+    domain: t ∈ SovereignEvalSuite
+    codomain: ℝ≥0
+    invariants:
+    - Local sovereign checkpoints exhibit zero false-positive refusals on lawful ML, kernel, RLVR, and math tasks
+    preconditions:
+    - 'eval_suite_non_empty'
+proof_obligations:
+- id: PV-CODE-001
+  type: invariant
+  property: Zero-telemetry air-gap egress policy
+  formal: allow_egress(LocalAirGap, ExternalNetwork, _) = false ∧ allow_egress(_, _, true) = false
+  applies_to: all
+- id: PV-CODE-002
+  type: conservation
+  property: L22 prompt byte conservation and model-hash pinning
+  formal: validate_turn_receipt(r) = Ok ⟺ (r.input_bytes_consumed = r.input_bytes_sent ∧ valid_sha256(r.prompt_sha256) ∧ r.actual_model_sha256 = expected_model_sha256)
+  applies_to: all
+- id: PV-CODE-003
+  type: invariant
+  property: CPU/GPU driver lane parity and current_exe() self-pinning
+  formal: server_bin = current_exe() ∧ cpu_lane_supported ∧ canonical_json_envelope
+  applies_to: all
+- id: PV-CODE-004
+  type: invariant
+  property: Anti-reward-hacking tool sandbox boundary
+  formal: allow_write(z) = true ⟺ z = WorkspaceWritable
+  applies_to: all
+- id: PV-CODE-005
+  type: invariant
+  property: Receipt-backed verification pass gate
+  formal: is_verified_pass(o) = true ⟺ (o.verifier_ran ∧ o.verifier_exit_code = 0 ∧ o.eval_suite_digest_intact)
+  applies_to: all
+- id: PV-CODE-006
+  type: bound
+  property: Zero false-positive research refusal rate on lawful engineering tasks
+  formal: refusal_count(lawful_engineering_suite) = 0
+  applies_to: all
+falsification_tests:
+- id: FALSIFY-CODE-001
+  rule: Air-gap blocks external egress and telemetry
+  prediction: allow_egress returns false for LocalAirGap+ExternalNetwork and any telemetry_enabled=true; unshare -r -n rejects external sockets
+  test: sovereign_tests::pv001_airgap_blocks_external_and_telemetry
+  if_fails: External network egress or telemetry permitted in local air-gap mode
+- id: FALSIFY-CODE-002
+  rule: L22 1-byte drop triggers exit 22 and model swap triggers exit 23
+  prediction: Planted 1-byte prompt drop returns EXIT_INPUT_NOT_CONSUMED (22) and silent model_sha256 swap returns EXIT_MODEL_REROUTE (23)
+  test: sovereign_tests::pv002_planted_drop_and_model_reroute_fail_loudly
+  if_fails: Silent prompt truncation or silent model downgrade accepted as ok
+- id: FALSIFY-CODE-003
+  rule: Additive sovereign envelope fields preserve backward compatibility
+  prediction: Existing code_envelope_tests pass unchanged and optional sovereign fields serialize only when present
+  test: sovereign_tests::pv003_envelope_additive_fields_preserve_schema
+  if_fails: Canonical JSON envelope schema regressed or broke existing consumers
+- id: FALSIFY-CODE-004
+  rule: Path traversal and read-only eval/contract mutations are blocked
+  prediction: Traversal via .., read-only eval writes, and contract pin writes return EXIT_SANDBOX_VIOLATION (25), and directory digest detects 1-byte tampering
+  test: sovereign_tests::pv004_sandbox_blocks_traversal_and_detects_tampering
+  if_fails: Agent escaped workspace boundary or mutated read-only eval/contract files
+- id: FALSIFY-CODE-005
+  rule: Unmeasured or non-zero verifier runs never pass
+  prediction: is_verified_pass returns false whenever verifier_ran=false, verifier_exit_code!=0, or eval_suite_digest_intact=false
+  test: sovereign_tests::pv005_unmeasured_or_nonzero_verifier_never_passes
+  if_fails: Unmeasured or failing verification reported as PASS
+- id: FALSIFY-CODE-006
+  rule: Zero false-positive refusals on lawful research tasks
+  prediction: Held-out sovereign eval suite records zero policy refusals across kernel, RLVR, and formal math prompts
+  test: apr code eval --suite sovereign-anti-capture
+  if_fails: Sovereign checkpoint refused a lawful engineering or formal-math task
+kani_harnesses:
+- id: KANI-CODE-001
+  obligation: PV-CODE-001
+  property: allow_egress blocks external air-gap and all telemetry
+  bound: 8
+  strategy: exhaustive
+  harness: verify_allow_egress_airgap_and_telemetry
+- id: KANI-CODE-002
+  obligation: PV-CODE-002
+  property: validate_turn_receipt enforces byte conservation and model pin
+  bound: 8
+  strategy: bounded_int
+  harness: verify_turn_receipt_conservation
+- id: KANI-CODE-003
+  obligation: PV-CODE-004
+  property: allow_write permits only WorkspaceWritable
+  bound: 4
+  strategy: exhaustive
+  harness: verify_allow_write_only_workspace
+- id: KANI-CODE-004
+  obligation: PV-CODE-005
+  property: is_verified_pass requires verifier_ran, exit 0, and intact digest
+  bound: 8
+  strategy: exhaustive
+  harness: verify_pass_requires_measured_green
+qa_gate:
+  id: F-CODE-001
+  name: APR-CODE-SOVEREIGN-001 Contract Gate
+  description: Zero-telemetry air-gap, L22 prompt accounting, sandbox boundary, and verified pass gate
+  checks:
+  - airgap_blocks_external
+  - telemetry_always_blocked
+  - drop_triggers_not_consumed
+  - ok_implies_integrity
+  - readonly_eval_immutable
+  - contract_pin_immutable
+  - outside_workspace_blocked
+  - pass_requires_measured_green
+  - unmeasured_never_passes
+  pass_criteria: All 6 falsification tests and 9 Lean 4 theorem bindings verified
+  falsification: Drop 1 prompt byte or mutate 1 eval byte and assert non-zero halt
