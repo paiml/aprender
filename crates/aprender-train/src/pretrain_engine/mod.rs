@@ -10,8 +10,10 @@ use thiserror::Error;
 
 pub mod config;
 mod config_validate;
+pub mod cursor;
 
 pub use config::{PretrainManifest, SCHEMA_VERSION};
+pub use cursor::{PretrainCursor, ShardSpec, Xoshiro256PlusPlus};
 
 /// 32-byte BLAKE3 digest used for shard, vocabulary, and checkpoint integrity.
 pub type Blake3Digest = [u8; 32];
