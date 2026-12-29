@@ -6,6 +6,7 @@
 pub mod error;
 pub mod model;
 pub mod spatial;
+pub mod state;
 
 pub use error::{PhysicsError, PhysicsResult};
 pub use model::{
@@ -13,3 +14,4 @@ pub use model::{
     PhysicsModel, PhysicsModelBuilder, SensorDef, SiteDef, SolImp, SolRef, TendonDef,
 };
 pub use spatial::{Mat3, Quat, SpatialInertia, SpatialMat, SpatialVec, Vec3, Xform};
+pub use state::{Contact, PhysicsState};
