@@ -63,7 +63,7 @@ self_test() {
 # recipe_test <dir>: the REAL `make coverage` of this tree, with a stand-in for `cargo` that kills one part.
 # The run must be red, name the killed program and start no part after it.
 recipe_test() {
-  local root d=$1/run bad=0 got rc want kill name all
+  local root d=$1/run bad=0 got rc want kill name all ran
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   mkdir -p "$d/bin" && ln -s "$root/scripts" "$d/scripts" && ln -s "$root/Makefile" "$d/Makefile"
   # Every entry of coverage-solo.txt must be a listed test; two more modules make two shards.
@@ -94,9 +94,9 @@ STUB
   fi
   # the workspace part, the first test on its own, the first module group, the last one
   for kill in "1 workspace" "2 solo" "$((all - 1)) group" "$all last"; do
-    read -r want name <<< "$kill"; run "$want"
-    if [ "$rc" -eq 0 ] || [ "$(cat "$d/parts")" != "$want" ] || grep -q '^TOTAL' <<< "$got" || ! grep -q "part$want-5fd3 (signal: 15" <<< "$got"; then
-      echo "SELF-TEST FAIL: $name part $want of $all killed: want red, named, nothing after it; got rc=$rc, $(cat "$d/parts") parts, $(grep '^TOTAL' <<< "$got" || echo 'no total')"; bad=1
+    read -r want name <<< "$kill"; run "$want"; read -r ran < "$d/parts"
+    if [ "$rc" -eq 0 ] || [ "$ran" != "$want" ] || grep -q '^TOTAL' <<< "$got" || ! grep -q "part$want-5fd3 (signal: 15" <<< "$got"; then
+      echo "SELF-TEST FAIL: $name part $want of $all killed: want red, named, nothing after it; got rc=$rc, $ran parts, $(grep '^TOTAL' <<< "$got" || echo 'no total')"; bad=1
     fi
   done
   return "$bad"
