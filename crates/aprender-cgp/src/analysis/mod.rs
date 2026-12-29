@@ -8,3 +8,4 @@ pub mod explain;
 pub mod muda;
 pub mod regression;
 pub mod roofline;
+pub mod roofline_coupled;

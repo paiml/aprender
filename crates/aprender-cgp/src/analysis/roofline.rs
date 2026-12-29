@@ -6,6 +6,11 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub use super::roofline_coupled::{
+    coupled_throughput_bound, gdn_recurrent_state_bytes, graph_host_ceiling, p2_dram_ceiling,
+    CoupledBottleneck, CoupledRooflineCeilings,
+};
+
 /// Floating-point precision levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Precision {
