@@ -1560,7 +1560,7 @@ FX
     else printf '  BROKE %-44s autopilot=%s rehearse=%s policy_fn=%s\n' cascade_hands_what_release_day_hands "${a:-none}" "${r:-none}" \
         "$(ap_policy_fn "$SCRIPT_DIR/autopilot.sh" | head -1)"; fail=$((fail + 1)); fi
     # postpub step hands the same CRUX receipts + cert as preflight under AP_POLICY=1, and install keeps scratch off /tmp
-    local pf pp pblock iblock pdir penv
+    local pf pp pblock iblock pdir penv pol
     pf=$(awk '/^if run_step preflight; then$/,/^fi$/' "$SCRIPT_DIR/autopilot.sh" | grep -oE 'MODEL_LADDER_CRUX_DIR=[^ ]+ CRUX_CERT=[^ ]+')
     pp=$(awk '/^if run_step postpub; then$/,/^fi$/' "$SCRIPT_DIR/autopilot.sh" | grep -oE 'MODEL_LADDER_CRUX_DIR=[^ ]+ CRUX_CERT=[^ ]+' || true)
     n=$((n + 1))
@@ -1575,10 +1575,11 @@ printf 'args=%s rec=%s dir=%s cert=%s\n' "$*" "${DOGFOOD_RECEIPTS_DIR:-}" "${MOD
 printf '{"phase":"post-publish","commit":"deadbeef","verdict":"GO","steps_total":1,"steps_failed":0,"steps_deferred":0,"steps_skipped":0}\n' > "$PWD/.dogfood/receipt-1.json"
 echo "VERDICT GO"
 FX
+    printf '#!/usr/bin/env bash\ncd "$WT" || exit 1\nrun_step(){ [ "$1" = postpub ]; }\nsay(){ :; }\ndie(){ echo "DIE:$*" >&2; exit 1; }\n%s\n' "$pblock" > "$pdir/run-postpub.sh"
     for pol in 1 0; do
         n=$((n + 1))
-        penv=$(AP="$pdir/ap" WT="$pdir/wt" V=0.71.0 MC=deadbeef STATUS="$pdir/status" AP_POLICY=$pol OUT_FILE="$pdir/out-$pol" \
-            bash -c 'cd "$WT" && run_step(){ [ "$1" = postpub ]; }; say(){ :; }; die(){ echo "DIE:$*" >&2; exit 1; }; eval "$1"' _ "$pblock" 2>&1 && cat "$pdir/out-$pol" || echo "EXEC_FAIL")
+        penv=$(MODEL_LADDER_CRUX_DIR= CRUX_CERT= AP="$pdir/ap" WT="$pdir/wt" V=0.71.0 MC=deadbeef STATUS="$pdir/status" AP_POLICY=$pol OUT_FILE="$pdir/out-$pol" \
+            bash "$pdir/run-postpub.sh" 2>&1 && cat "$pdir/out-$pol" || echo "EXEC_FAIL")
         local want_p="args=--phase post-publish rec=$pdir/ap/receipts/dogfood dir= cert="
         [ "$pol" = 1 ] && want_p="args=--phase post-publish rec=$pdir/ap/receipts/dogfood dir=$pdir/ap/models-t1 cert=$pdir/wt/evidence/crux/0.71.0/prompt-certification.json"
         if [ "$penv" = "$want_p" ]; then pass=$((pass + 1))
@@ -1594,9 +1595,10 @@ printf 'args=%s tmp=%s tgt=%s\n' "$*" "$TMPDIR" "$CARGO_TARGET_DIR" > "$OUT_FILE
 FX
     printf '#!/usr/bin/env bash\necho "apr 0.71.0"\n' > "$pdir/bin/apr"
     chmod +x "$pdir/bin/cargo" "$pdir/bin/apr"
+    printf '#!/usr/bin/env bash\nrun_step(){ [ "$1" = install ]; }\nsay(){ :; }\ndie(){ echo "DIE:$*" >&2; exit 1; }\n%s\n' "$iblock" > "$pdir/run-install.sh"
     n=$((n + 1))
     penv=$(PATH="$pdir/bin:$PATH" AP="$pdir/ap" V=0.71.0 CARGO_BIN="$pdir/bin" RELEASE_INDEX_SETTLE_S=0 OUT_FILE="$pdir/out-ins" \
-        bash -c 'run_step(){ [ "$1" = install ]; }; say(){ :; }; die(){ echo "DIE:$*" >&2; exit 1; }; eval "$1"' _ "$iblock" 2>&1 && cat "$pdir/out-ins" || echo "EXEC_FAIL")
+        bash "$pdir/run-install.sh" 2>&1 && cat "$pdir/out-ins" || echo "EXEC_FAIL")
     local want_i="args=install aprender --version 0.71.0 --force tmp=$pdir/ap/install-tmp tgt=$pdir/ap/install-target"
     if [ "$penv" = "$want_i" ] && [ ! -e "$pdir/ap/install-tmp" ] && [ ! -e "$pdir/ap/install-target" ]; then pass=$((pass + 1))
     else printf '  BROKE %-44s got=%s left=%s\n' install_uses_ap_scratch_and_cleans "$penv" "$(ls -d "$pdir/ap/install-"* 2>/dev/null || echo none)"; fail=$((fail + 1)); fi
