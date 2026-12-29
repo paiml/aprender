@@ -494,6 +494,76 @@ ${err_tail}
     printf 'COOKBOOK_SYNC_STATUS=%s version=%s repo=%s bumped=%s pr=%s\n' "$status_tag" "$version" "$repo" "$total_bumped" "$pr_url"
 }
 
+# Fetch a gh api endpoint; return 0 with body on stdout, 1 on 404/409, 2 on hard API error.
+gh_api_checked() {
+    local gh_bin="$1" endpoint="$2" template="$3" err_file out rc=0 err_msg
+    err_file=$(mktemp "$(norm_tmp_base)/sync-gh-err.XXXXXX")
+    out=$("$gh_bin" api "$endpoint" --template "$template" 2>"$err_file") || rc=$?
+    err_msg=$(cat "$err_file")
+    rm -f -- "$err_file"
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$out"
+        return 0
+    fi
+    if grep -Eq '404|409|Not Found|Git Repository is empty' <<< "$err_msg"; then
+        return 1
+    fi
+    err "gh api ${endpoint} failed (rc=${rc}): ${err_msg}"
+    return 2
+}
+
+# Scan non-archived paiml repos via `gh repo list` + recursive tree Cargo.toml inspection
+# (NEVER `gh search code`). Exits non-zero if any unlisted repo depends on aprender*.
+run_discover_drift() {
+    local gh_bin="$1" manifest="$2" ignore_file="$3"
+    [ -n "$gh_bin" ] || { err "gh CLI not found in PATH for --discover-drift"; return 1; }
+    validate_manifest_disjoint "$manifest" "$ignore_file" || return 1
+
+    local known_active known_ignore known_all org_repos
+    known_active=$(select_manifest_rows "$manifest" "all" "" | awk -F'\t' '{print $1}') || return 1
+    known_ignore=$(load_ignore_repos "$ignore_file") || return 1
+    known_all=$(printf '%s\n%s\n' "$known_active" "$known_ignore" | sort -u)
+    org_repos=$("$gh_bin" repo list paiml --no-archived --limit 500 \
+        --json nameWithOwner --template '{{range .}}{{.nameWithOwner}}{{"\n"}}{{end}}') || return 1
+    [ -n "$org_repos" ] || { err "anti-vacuity: gh repo list paiml returned 0 repositories"; return 1; }
+
+    local drift=0 checked=0 repo tree_paths cargo_paths cpath b64 cargo_text api_rc found
+    while IFS= read -r repo; do
+        [ -n "$repo" ] || continue
+        checked=$((checked + 1))
+        if grep -Fxq "$repo" <<< "$known_all"; then continue; fi
+        api_rc=0
+        tree_paths=$(gh_api_checked "$gh_bin" "repos/${repo}/git/trees/HEAD?recursive=1" '{{range .tree}}{{.path}}{{"\n"}}{{end}}') || api_rc=$?
+        if [ "$api_rc" -eq 1 ]; then continue; fi
+        [ "$api_rc" -eq 0 ] || return 1
+        cargo_paths=$(grep -E '(^|/)Cargo\.toml$' <<< "$tree_paths" || true)
+        [ -n "$cargo_paths" ] || continue
+        found=0
+        while IFS= read -r cpath; do
+            [ -n "$cpath" ] || continue
+            api_rc=0
+            b64=$(gh_api_checked "$gh_bin" "repos/${repo}/contents/${cpath}" '{{.content}}') || api_rc=$?
+            if [ "$api_rc" -eq 1 ]; then continue; fi
+            [ "$api_rc" -eq 0 ] || return 1
+            cargo_text=$(tr -d '\r\n' <<< "$b64" | base64 -d 2>/dev/null | grep -v '^[[:space:]]*#' || true)
+            if grep -Eq '(^|[[:space:]"])aprender(-[A-Za-z0-9_-]+)?([[:space:]]*=|")|github\.com/paiml/aprender' <<< "$cargo_text"; then
+                found=1; break
+            fi
+        done <<< "$cargo_paths"
+        if [ "$found" -eq 1 ]; then
+            printf 'DRIFT_UNLISTED_REPO=%s\n' "$repo"
+            drift=$((drift + 1))
+        fi
+    done <<< "$org_repos"
+
+    [ "$checked" -gt 0 ] || { err "anti-vacuity: 0 repositories inspected in --discover-drift"; return 1; }
+    if [ "$drift" -gt 0 ]; then
+        printf 'DISCOVER_DRIFT_STATUS=FAIL checked=%s unlisted=%s\n' "$checked" "$drift" >&2
+        return 1
+    fi
+    printf 'DISCOVER_DRIFT_STATUS=PASS checked=%s unlisted=0\n' "$checked"
+}
+
 run_self_test() {
     local work_base td
     work_base=$(norm_tmp_base)
@@ -651,7 +721,7 @@ EOF
     local st_rc=0; set +e; ( set -euo pipefail; sync_one_repo "$td/fail_gh.sh" "$td" "0.84.0" "" 0 0 3 "paiml/bashrs" "workflow_dispatch" "exact" "wf.yml" "true" >/dev/null 2>&1 ); st_rc=$?; set -e
     [ "$st_rc" -ne 0 ] || die "selftest: sync_one_repo swallowed workflow_dispatch failure"
     mkdir -p "$td/gitbase/paiml" && git -c core.hooksPath=/dev/null init -q --bare "$td/gitbase/paiml/demo.git"
-    git -c core.hooksPath=/dev/null clone -q "$td/gitbase/paiml/demo.git" "$td/seed" && printf '[dependencies]\naprender-core = "0.82.0"\n' > "$td/seed/Cargo.toml" && printf '# lock\n' > "$td/seed/Cargo.lock"
+    git -c core.hooksPath=/dev/null clone -q "$td/gitbase/paiml/demo.git" "$td/seed" 2>/dev/null && printf '[dependencies]\naprender-core = "0.82.0"\n' > "$td/seed/Cargo.toml" && printf '# lock\n' > "$td/seed/Cargo.lock"
     git -C "$td/seed" -c core.hooksPath=/dev/null -c user.email=t@e -c user.name=t add Cargo.toml Cargo.lock && git -C "$td/seed" -c core.hooksPath=/dev/null -c user.email=t@e -c user.name=t commit -q -m init && git -C "$td/seed" -c core.hooksPath=/dev/null push -q origin HEAD
     printf '#!/usr/bin/env bash\nexit 42\n' > "$td/fail_cargo.sh"; chmod +x "$td/fail_cargo.sh"
     printf '#!/usr/bin/env bash\ntouch "%s/check_ran"\nexit 0\n' "$td" > "$td/mark_check.sh"; chmod +x "$td/mark_check.sh"
@@ -660,15 +730,43 @@ EOF
     touch "$td/seed/untracked.tmp" && printf '\n' >> "$td/seed/Cargo.toml" && stage_synced_files "$td/seed" "Cargo.toml"
     if git -C "$td/seed" diff --cached --name-only | grep -Fxq 'untracked.tmp'; then die "selftest: stage_synced_files staged untracked file"; fi
 
-    printf 'sync_apr_cookbook self-test: PASS (9/9)\n'
+    # 10. --discover-drift: nested Cargo.toml caught, comments ignored, 403 API error fails loudly, clean org passes
+    printf 'repo\tstrategy\tpin_kind\tfiles\tcheck_cmd\tscope\npaiml/apr-cookbook\tcargo_bump\tsemver\tCargo.toml\ttrue\tlockstep\n' > "$td/m_drift.tsv"
+    printf 'repo\treason\npaiml/legacy-one\tlegacy\n' > "$td/i_drift.tsv"
+    cat > "$td/mock_gh_drift.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "repo" ] && [ "$2" = "list" ]; then cat "${MOCK_REPOS_FILE}"; exit 0; fi
+if [ "$1" = "api" ]; then
+    case "$2" in
+        repos/paiml/nested-apr/git/trees/HEAD?recursive=1) printf 'crates/sub/Cargo.toml\n'; exit 0 ;;
+        repos/paiml/nested-apr/contents/crates/sub/Cargo.toml) printf '[dependencies]\naprender-core = "0.82.0"\n' | base64 -w 0; printf '\n'; exit 0 ;;
+        repos/paiml/comment-only/git/trees/HEAD?recursive=1) printf 'Cargo.toml\n'; exit 0 ;;
+        repos/paiml/comment-only/contents/Cargo.toml) printf '[dependencies]\n# aprender-core = "0.82.0"\nserde = "1.0"\n' | base64 -w 0; printf '\n'; exit 0 ;;
+        repos/paiml/empty-repo/git/trees/HEAD?recursive=1) printf 'gh: Git Repository is empty. (HTTP 409)\n' >&2; exit 1 ;;
+        repos/paiml/rate-limited/git/trees/HEAD?recursive=1) printf 'gh: API rate limit exceeded (HTTP 403)\n' >&2; exit 1 ;;
+        *) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
+    esac
+fi
+exit 1
+EOF
+    chmod +x "$td/mock_gh_drift.sh"
+    printf 'paiml/apr-cookbook\npaiml/legacy-one\npaiml/nested-apr\n' > "$td/r_nested.txt"
+    if MOCK_REPOS_FILE="$td/r_nested.txt" run_discover_drift "$td/mock_gh_drift.sh" "$td/m_drift.tsv" "$td/i_drift.tsv" >/dev/null 2>&1; then die "selftest: missed nested Cargo.toml drift"; fi
+    printf 'paiml/apr-cookbook\npaiml/rate-limited\n' > "$td/r_403.txt"
+    if MOCK_REPOS_FILE="$td/r_403.txt" run_discover_drift "$td/mock_gh_drift.sh" "$td/m_drift.tsv" "$td/i_drift.tsv" >/dev/null 2>&1; then die "selftest: swallowed 403 API error"; fi
+    printf 'paiml/apr-cookbook\npaiml/legacy-one\npaiml/comment-only\npaiml/empty-repo\n' > "$td/r_clean.txt"
+    MOCK_REPOS_FILE="$td/r_clean.txt" run_discover_drift "$td/mock_gh_drift.sh" "$td/m_drift.tsv" "$td/i_drift.tsv" >/dev/null || die "selftest: clean org drift failed"
+
+    printf 'sync_apr_cookbook self-test: PASS (10/10)\n'
     exit 0
 }
 
-VERSION=""; SHA=""; DRY_RUN=0; NON_BLOCKING=0; MULTI_MODE=0; SCOPE=""
+VERSION=""; SHA=""; DRY_RUN=0; NON_BLOCKING=0; DISCOVER_DRIFT=0; MULTI_MODE=0; SCOPE=""
 REPO="paiml/apr-cookbook"; REPO_EXPLICIT=0; MANIFEST="$DEFAULT_MANIFEST"; IGNORE_FILE="$DEFAULT_IGNORE"; MAX_OPEN_PRS=3
 while [ $# -gt 0 ]; do
     case "$1" in
         --verify-sync|--self-test) run_self_test ;;
+        --discover-drift) DISCOVER_DRIFT=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --non-blocking) NON_BLOCKING=1; shift ;;
         --all) MULTI_MODE=1; SCOPE="all"; shift ;;
@@ -688,13 +786,18 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+GH_BIN="${GH:-$(command -v gh || true)}"
+if [ "$DISCOVER_DRIFT" -eq 1 ]; then
+    run_discover_drift "$GH_BIN" "$MANIFEST" "$IGNORE_FILE"
+    exit $?
+fi
+
 [ -n "$VERSION" ] || die "missing target version (e.g. 0.84.0)"
 valid_semver "$VERSION" || die "invalid semver: '$VERSION'"
 valid_repo "$REPO" || die "invalid --repo: '$REPO'"
 [ -z "$SHA" ] || valid_sha "$SHA" || die "invalid --sha (expected 40 lowercase hex chars): '$SHA'"
 valid_pos_int "$MAX_OPEN_PRS" || die "invalid --max-open-prs: '$MAX_OPEN_PRS'"
 
-GH_BIN="${GH:-$(command -v gh || true)}"
 [ "$DRY_RUN" -eq 1 ] || [ -n "$GH_BIN" ] || die "gh CLI not found in PATH"
 
 WORK_BASE=$(norm_tmp_base)
