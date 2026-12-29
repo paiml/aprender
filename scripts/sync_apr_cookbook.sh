@@ -223,6 +223,161 @@ run_scoped_cargo_update() {
     CARGO_TARGET_DIR="$target_dir" "$cargo_bin" update --quiet "${p_flags[@]}"
 }
 
+# Check whether crate@version is live on crates.io: 0=live(200), 1=absent(404), 2=error.
+crate_live_on_crates_io() {
+    local crate="$1" ver="$2" rc=0 code
+    if [ -n "${CRATES_CHECK_CMD:-}" ]; then
+        "$CRATES_CHECK_CMD" "$crate" "$ver" || rc=$?
+        return "$rc"
+    fi
+    code=$(curl -sS --connect-timeout 10 --max-time 20 -o /dev/null -w '%{http_code}' \
+        -A 'aprender-sibling-sync/1.0' "https://crates.io/api/v1/crates/${crate}/${ver}" || printf '000')
+    case "$code" in
+        200) return 0 ;; 404) return 1 ;;
+        *) err "crates.io lookup failed for ${crate}@${ver} (HTTP ${code})"; return 2 ;;
+    esac
+}
+
+# Extract aprender / aprender-* crate names referenced via git = "...paiml/aprender...".
+extract_aprender_git_crates() {
+    awk '/^[[:space:]]*#/ { next } /github\.com\/paiml\/aprender(\.git)?"/ {
+        if (match($0, /package[[:space:]]*=[[:space:]]*"aprender(-[A-Za-z0-9_-]+)?"/)) {
+            s = substr($0, RSTART, RLENGTH); gsub(/^package[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, "", s); print s
+        } else if (match($0, /^[[:space:]]*aprender(-[A-Za-z0-9_-]+)?[[:space:]]*=/)) {
+            s = substr($0, RSTART, RLENGTH); gsub(/^[[:space:]]*|[[:space:]]*=$/, "", s); print s
+        }
+    }' "$1" | sort -u
+}
+
+# Migrate git rev pins for paiml/aprender in Cargo.toml, plus any regular aprender pins.
+# Optional $4 allow_empty_ws=1 permits a [workspace] root with 0 pins after prior patch removal.
+migrate_cargo_git_or_bump() {
+    local target_ver="$1" target_sha="$2" cargo_toml="$3" allow_empty_ws="${4:-0}"
+    [ -f "$cargo_toml" ] || { err "missing Cargo.toml: $cargo_toml"; return 1; }
+    local git_crates
+    git_crates=$(extract_aprender_git_crates "$cargo_toml")
+    if [ -z "$git_crates" ]; then
+        local az=0
+        if [ "$allow_empty_ws" -eq 1 ] && grep -Eq '^[[:space:]]*\[workspace\][[:space:]]*$' "$cargo_toml"; then az=1; fi
+        bump_cargo_toml "$target_ver" "$cargo_toml" "crates_exact" "$az"
+        return $?
+    fi
+    local live_list=" " crate rc
+    while IFS= read -r crate; do
+        [ -n "$crate" ] || continue
+        rc=0; crate_live_on_crates_io "$crate" "$target_ver" || rc=$?
+        if [ "$rc" -eq 0 ]; then live_list="${live_list}${crate} "
+        elif [ "$rc" -eq 1 ]; then
+            valid_sha "$target_sha" || { err "crate ${crate}@${target_ver} absent on crates.io and --sha <40-hex> not provided"; return 1; }
+        else return 1; fi
+    done <<< "$git_crates"
+    local tmp_out="${cargo_toml}.sync.tmp" count_file="${cargo_toml}.sync.cnt" git_bumped
+    awk -v ver="$target_ver" -v sha="$target_sha" -v live="$live_list" -v cf="$count_file" '
+        function is_live(nm) { return index(live, " " nm " ") > 0 }
+        function cname_of(ln,   s) {
+            if (match(ln, /package[[:space:]]*=[[:space:]]*"aprender(-[A-Za-z0-9_-]+)?"/)) {
+                s = substr(ln, RSTART, RLENGTH); gsub(/^package[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, "", s); return s
+            }
+            if (match(ln, /^[[:space:]]*aprender(-[A-Za-z0-9_-]+)?[[:space:]]*=/)) {
+                s = substr(ln, RSTART, RLENGTH); gsub(/^[[:space:]]*|[[:space:]]*=$/, "", s); return s
+            }
+            return ""
+        }
+        function strip_kv(s, pat) {
+            if (sub(",[[:space:]]*" pat, "", s)) return s
+            if (sub(pat "[[:space:]]*,[[:space:]]*", "", s)) return s
+            sub(pat, "", s); return s
+        }
+        function migrate_inline(ln,   s, gpat, rpat) {
+            gpat = "git[[:space:]]*=[[:space:]]*\"https://github\\.com/paiml/aprender(\\.git)?\""
+            rpat = "rev[[:space:]]*=[[:space:]]*\"[0-9a-f][0-9a-f]*\""
+            if (ln !~ gpat) return ""
+            s = strip_kv(strip_kv(ln, gpat), rpat)
+            if (s ~ /version[[:space:]]*=[[:space:]]*"[^"]+"/) sub(/version[[:space:]]*=[[:space:]]*"[^"]+"/, "version = \"=" ver "\"", s)
+            else if (s ~ /\{[[:space:]]*\}/) sub(/\{[[:space:]]*\}/, "{ version = \"=" ver "\" }", s)
+            else sub(/\{[[:space:]]*/, "{ version = \"=" ver "\", ", s)
+            return s
+        }
+        function flush_patch(   i) {
+            if (p_keep || !p_rem) { for (i = 1; i <= p_len; i++) print p_buf[i] }
+            p_len = 0; p_keep = 0; p_rem = 0
+        }
+        BEGIN { n = 0; in_p = 0; p_len = 0; p_keep = 0; p_rem = 0 }
+        /^[[:space:]]*\[/ {
+            if (in_p) { flush_patch(); in_p = 0 }
+            if ($0 ~ /^[[:space:]]*\[patch\.crates-io\][[:space:]]*$/) { in_p = 1; p_buf[++p_len] = $0; next }
+            print; next
+        }
+        in_p {
+            if ($0 !~ /^[[:space:]]*#/ && $0 ~ /github\.com\/paiml\/aprender(\.git)?"/) {
+                cn = cname_of($0)
+                if (cn != "" && is_live(cn)) { n++; p_rem = 1; next }
+                if (sub(/rev[[:space:]]*=[[:space:]]*"[0-9a-f][0-9a-f]*"/, "rev = \"" sha "\"")) n++
+                p_keep = 1; p_buf[++p_len] = $0; next
+            }
+            if ($0 !~ /^[[:space:]]*$/ && $0 !~ /^[[:space:]]*#/) p_keep = 1
+            p_buf[++p_len] = $0; next
+        }
+        /^[[:space:]]*#/ { print; next }
+        /github\.com\/paiml\/aprender(\.git)?"/ {
+            cn = cname_of($0)
+            if (cn != "" && is_live(cn)) {
+                migrated = migrate_inline($0)
+                if (migrated != "") { $0 = migrated; n++ }
+                print; next
+            }
+            if (sub(/rev[[:space:]]*=[[:space:]]*"[0-9a-f][0-9a-f]*"/, "rev = \"" sha "\"")) n++
+            print; next
+        }
+        { print }
+        END { if (in_p) flush_patch(); printf "%d\n", n > cf }
+    ' "$cargo_toml" > "$tmp_out" || { rm -f -- "$tmp_out" "$count_file"; return 1; }
+    git_bumped=$(cat "$count_file"); rm -f -- "$count_file"
+    if [ "${git_bumped:-0}" -eq 0 ]; then
+        rm -f -- "$tmp_out"; err "anti-vacuity: 0 aprender git pins migrated/updated in $cargo_toml"; return 1
+    fi
+    mv -- "$tmp_out" "$cargo_toml"
+    bump_cargo_toml "$target_ver" "$cargo_toml" "crates_exact" 1 >/dev/null || return 1
+    printf '%s\n' "$git_bumped"
+}
+
+bump_plain_version_file() {
+    local target_ver="$1" ver_file="$2" cur
+    [ -f "$ver_file" ] || { err "missing version file: $ver_file"; return 1; }
+    cur=$(tr -d '[:space:]' < "$ver_file")
+    valid_semver "$cur" || { err "anti-vacuity: invalid semver '${cur}' in $ver_file"; return 1; }
+    printf '%s\n' "$target_ver" > "${ver_file}.sync.tmp"
+    mv -- "${ver_file}.sync.tmp" "$ver_file"
+    printf '1\n'
+}
+
+bump_rust_version_const() {
+    local target_ver="$1" rs_file="$2" tmp_out count_file bumped
+    [ -f "$rs_file" ] || { err "missing Rust file: $rs_file"; return 1; }
+    tmp_out="${rs_file}.sync.tmp"; count_file="${rs_file}.sync.cnt"
+    awk -v ver="$target_ver" -v cf="$count_file" '
+        BEGIN { n = 0 } /^[[:space:]]*\/\// { print; next }
+        /const[[:space:]]+APRENDER_VERSION[[:space:]]*:[[:space:]]*&str[[:space:]]*=[[:space:]]*"[^"]+"/ { sub(/"[^"]+"/, "\"" ver "\""); n++ }
+        { print } END { printf "%d\n", n > cf }
+    ' "$rs_file" > "$tmp_out" || { rm -f -- "$tmp_out" "$count_file"; return 1; }
+    bumped=$(cat "$count_file"); rm -f -- "$count_file"
+    [ "${bumped:-0}" -gt 0 ] || { rm -f -- "$tmp_out"; err "anti-vacuity: 0 APRENDER_VERSION constants found in $rs_file"; return 1; }
+    mv -- "$tmp_out" "$rs_file"
+    printf '%s\n' "$bumped"
+}
+
+bump_target_file() {
+    local strategy="$1" pin_kind="$2" target_ver="$3" target_sha="$4" filepath="$5" allow_empty_ws="${6:-0}"
+    case "$(basename "$filepath")" in
+        Cargo.toml)
+            if [ "$strategy" = "crates_migrate" ]; then migrate_cargo_git_or_bump "$target_ver" "$target_sha" "$filepath" "$allow_empty_ws"
+            else bump_cargo_toml "$target_ver" "$filepath" "$pin_kind"; fi ;;
+        APR_VERSION) bump_plain_version_file "$target_ver" "$filepath" ;;
+        *.rs) bump_rust_version_const "$target_ver" "$filepath" ;;
+        *) err "unsupported sync target file: $filepath"; return 1 ;;
+    esac
+}
+
 run_self_test() {
     local work_base td
     work_base=$(norm_tmp_base)
@@ -317,7 +472,44 @@ EOF
     printf 'repo\treason\npaiml/a\toverlap\n' > "$td/one_ign.tsv"
     if validate_manifest_disjoint "$td/one.tsv" "$td/one_ign.tsv" >/dev/null 2>&1; then die "selftest: accepted manifest/ignore overlap"; fi
 
-    printf 'sync_apr_cookbook self-test: PASS (5/5)\n'
+    # 6. Companion bumpers (APR_VERSION, APRENDER_VERSION) + failure modes
+    local old_sha="00bf0d95324fa5451608b5e91e9b27c5ef781235" new_sha="8d5bf9b39aa436b49569302c68a4d39d4b321d64"
+    printf '0.82.0\n' > "$td/APR_VERSION"
+    [ "$(bump_target_file "cargo_bump" "exact" "0.84.0" "$new_sha" "$td/APR_VERSION")" = "1" ] || die "selftest: APR_VERSION"
+    [ "$(cat "$td/APR_VERSION")" = "0.84.0" ] || die "selftest: APR_VERSION content"
+    printf 'not-semver\n' > "$td/APR_VERSION"
+    if bump_target_file "cargo_bump" "exact" "0.84.0" "$new_sha" "$td/APR_VERSION" >/dev/null 2>&1; then die "selftest: bad APR_VERSION"; fi
+    printf 'pub const APRENDER_VERSION: &str = "0.82.0";\n' > "$td/prelude.rs"
+    [ "$(bump_target_file "cargo_bump" "exact" "0.84.0" "$new_sha" "$td/prelude.rs")" = "1" ] || die "selftest: prelude.rs"
+    grep -Fq 'pub const APRENDER_VERSION: &str = "0.84.0";' "$td/prelude.rs" || die "selftest: prelude.rs content"
+    printf 'pub const OTHER: &str = "0.82.0";\n' > "$td/empty.rs"
+    if bump_target_file "cargo_bump" "exact" "0.84.0" "$new_sha" "$td/empty.rs" >/dev/null 2>&1; then die "selftest: empty.rs"; fi
+
+    # 7. crates_migrate: order-independent, no dup version, mixed pins, patch strip, API error
+    printf '#!/usr/bin/env bash\ncase "$1" in aprender-present-core|aprender-present-lib) exit 0 ;; aprender-err) exit 2 ;; *) exit 1 ;; esac\n' > "$td/mock_crates.sh"
+    chmod +x "$td/mock_crates.sh"
+    cat > "$td/mig.toml" <<EOF
+[dependencies]
+aprender-present-lib = { rev = "${old_sha}", features = ["x"], git = "https://github.com/paiml/aprender" }
+presentar-core = { package = "aprender-present-core", version = "0.82.0", git = "https://github.com/paiml/aprender", rev = "${old_sha}" }
+aprender-unpub = { git = "https://github.com/paiml/aprender", rev = "${old_sha}" }
+aprender-core = "0.82.0"
+EOF
+    cnt=$(CRATES_CHECK_CMD="$td/mock_crates.sh" migrate_cargo_git_or_bump "0.84.0" "$new_sha" "$td/mig.toml")
+    [ "$cnt" = "3" ] || die "selftest: expected 3 git migrate updates, got $cnt"
+    grep -Fq 'aprender-present-lib = { version = "=0.84.0", features = ["x"] }' "$td/mig.toml" || die "selftest: reversed git/rev"
+    grep -Fq 'presentar-core = { package = "aprender-present-core", version = "=0.84.0" }' "$td/mig.toml" || die "selftest: dup version key"
+    grep -Fq "aprender-unpub = { git = \"https://github.com/paiml/aprender\", rev = \"${new_sha}\" }" "$td/mig.toml" || die "selftest: rev fallback"
+    grep -Fq 'aprender-core = "=0.84.0"' "$td/mig.toml" || die "selftest: mixed regular pin not bumped"
+    printf '[dependencies]\naprender-err = { git = "https://github.com/paiml/aprender", rev = "%s" }\n' "$old_sha" > "$td/mig_err.toml"
+    if CRATES_CHECK_CMD="$td/mock_crates.sh" migrate_cargo_git_or_bump "0.84.0" "$new_sha" "$td/mig_err.toml" >/dev/null 2>&1; then die "selftest: transient crates.io error swallowed"; fi
+    printf '[workspace]\nmembers = ["crates/a"]\n\n[patch.crates-io]\naprender-present-core = { git = "https://github.com/paiml/aprender.git", rev = "%s" }\n' "$old_sha" > "$td/patch.toml"
+    [ "$(CRATES_CHECK_CMD="$td/mock_crates.sh" migrate_cargo_git_or_bump "0.84.0" "$new_sha" "$td/patch.toml")" = "1" ] || die "selftest: patch strip"
+    if grep -Fq '[patch.crates-io]' "$td/patch.toml"; then die "selftest: empty patch header kept"; fi
+    [ "$(CRATES_CHECK_CMD="$td/mock_crates.sh" migrate_cargo_git_or_bump "0.84.0" "$new_sha" "$td/patch.toml" 1)" = "0" ] || die "selftest: second-release workspace root"
+    if CRATES_CHECK_CMD="$td/mock_crates.sh" migrate_cargo_git_or_bump "0.84.0" "$new_sha" "$td/patch.toml" 0 >/dev/null 2>&1; then die "selftest: strict anti-vacuity missed"; fi
+
+    printf 'sync_apr_cookbook self-test: PASS (7/7)\n'
     exit 0
 }
 
