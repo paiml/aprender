@@ -10,6 +10,6 @@ pub mod spatial;
 pub use error::{PhysicsError, PhysicsResult};
 pub use model::{
     ActuatorDef, ActuatorKind, BodyDef, GeomDef, GeomShape, Integrator, JointDef, JointKind,
-    SensorDef, SiteDef, SolImp, SolRef, TendonDef,
+    PhysicsModel, SensorDef, SiteDef, SolImp, SolRef, TendonDef,
 };
 pub use spatial::{Mat3, Quat, SpatialInertia, SpatialMat, SpatialVec, Vec3, Xform};
