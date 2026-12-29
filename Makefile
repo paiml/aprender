@@ -481,6 +481,12 @@ COV_REFUSE_GLOBAL_MOLD = @if [ -f "$${CARGO_HOME:-$$HOME/.cargo}/config.toml" ] 
 	echo "   Run with CARGO_HOME pointing at a copy without mold, or remove mold from that file."; \
 	exit 1; fi
 
+# A test process that was stopped from outside (memory watchdog, kill) leaves no profile, and
+# --ignore-run-fail turns it into exit 0. Asked after EVERY part, so the run ends there and names it
+# instead of going on for an hour without a chance of a verdict. The `exit 1` is needed: this recipe
+# is one shell without -e, where a failing line alone stops nothing (0.83.0 printed 87% that way).
+COV_STOP_IF_KILLED = scripts/check_coverage_log_complete.sh target/coverage/test.log || exit 1
+
 # Exclusion patterns for coverage reports
 # ONLY excludes truly external/feature-gated code - all apr subcommands INCLUDED
 #   External crates:
@@ -682,7 +688,8 @@ coverage: ## Coverage summary + threshold check (warm: ~3min)
 		echo "❌ coverage DID NOT MEASURE: cargo llvm-cov exited $$rc on the workspace run (build failure;"; \
 		echo "   with --ignore-run-fail a failing test alone does not stop it). No coverage verdict."; \
 		exit 1; \
-	fi
+	fi; \
+	$(COV_STOP_IF_KILLED)
 	@echo "🧪 aprender-serve lib tests, one process per module group (instrumented, --no-report)..."
 	@rm -rf target/coverage/serve-shards
 	@$(COV_CARGO_ENV) cargo llvm-cov test --no-report -p aprender-serve --lib -- --list \
@@ -702,6 +709,7 @@ coverage: ## Coverage summary + threshold check (warm: ~3min)
 			2>&1 | tee -a target/coverage/test.log; \
 		rc=$${PIPESTATUS[0]}; \
 		[ "$$rc" -eq 0 ] || echo "solo $$t rc=$$rc" >> target/coverage/failed-runs.txt; \
+		$(COV_STOP_IF_KILLED); \
 	done
 	@# The `gpu` module builds up memory in one process on yoga (25.9 GB at 22 threads, 26.5 GB at 4;
 	@# runs 35881004821, 35885731831), so the partitioner chunks it into <= 200-test processes, which
@@ -716,6 +724,7 @@ coverage: ## Coverage summary + threshold check (warm: ~3min)
 		rc=$${PIPESTATUS[0]}; \
 		echo "   coverage-shard-rc $$rc $$shard"; \
 		[ "$$rc" -eq 0 ] || echo "shard $$shard rc=$$rc" >> target/coverage/failed-runs.txt; \
+		$(COV_STOP_IF_KILLED); \
 	done
 	@if [ -s target/coverage/failed-runs.txt ]; then \
 		echo "❌ coverage DID NOT MEASURE: these aprender-serve runs failed (every one was still run):"; \
@@ -747,7 +756,7 @@ coverage: ## Coverage summary + threshold check (warm: ~3min)
 	@# A test BINARY killed by a signal (earlyoom SIGTERMed aprender-serve at 25.7 GB on yoga, run
 	@# 35868368976) is swallowed by --ignore-run-fail, and its crate's profile is missing from the
 	@# lcov: that run printed "76% ... REGRESSION" with the largest crate absent. No verdict then.
-	@scripts/check_coverage_log_complete.sh target/coverage/test.log
+	@$(COV_STOP_IF_KILLED)
 	@echo "📊 Parsing LCOV for the threshold check..."
 	@# Parse LCOV for line coverage (LH=lines hit, LF=lines found)
 	@if [ ! -s target/coverage/lcov.info ]; then echo "❌ coverage DID NOT MEASURE: no lcov.info was written. No coverage verdict."; exit 1; fi; \
