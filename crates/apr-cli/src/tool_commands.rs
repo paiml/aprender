@@ -19,6 +19,36 @@ pub enum PublishSovereignCommands {
         #[arg(long, value_name = "README")]
         out: OutputPath,
     },
+    /// Push tri-format bundle to Hugging Face Hub (defaults to offline dry-run)
+    Push {
+        /// Release bundle directory containing `provenance.receipt.json`
+        #[arg(long, value_name = "DIR")]
+        dir: DirPath,
+        /// Target Hugging Face repository ID (`org/repo`)
+        #[arg(long, value_name = "REPO")]
+        repo: FreeText,
+        /// Immutable release tag (e.g., `v0.85.0`)
+        #[arg(long, value_name = "TAG")]
+        tag: FreeText,
+        /// Explicitly allow network egress (requires `HF_TOKEN`)
+        #[arg(long)]
+        allow_network: bool,
+    },
+    /// Validate and publish Parquet dataset repository (zero `.py` loaders, `PV-PUB-005`)
+    Dataset {
+        /// Dataset directory containing Parquet shards and `provenance.receipt.json`
+        #[arg(long, value_name = "DIR")]
+        dir: DirPath,
+        /// Target Hugging Face dataset repository ID (`org/repo`)
+        #[arg(long, value_name = "REPO")]
+        repo: FreeText,
+        /// Immutable release tag (e.g., `v0.85.0`)
+        #[arg(long, value_name = "TAG")]
+        tag: FreeText,
+        /// Explicitly allow network egress (requires `HF_TOKEN`)
+        #[arg(long)]
+        allow_network: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

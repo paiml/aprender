@@ -104,6 +104,62 @@ fn publish_sovereign_check_card_and_tampered_artifact_detection() {
 }
 
 #[test]
+fn publish_sovereign_push_enforces_readme_repo_kind_and_fail_closed_network() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_bundle_fixture(dir.path(), HubRepoKind::Model, "paiml/test-model");
+
+    // Missing README.md must halt PV-PUB-002
+    let no_readme = run_push(dir.path(), "paiml/test-model", "v0.85.0", false, false)
+        .expect_err("missing README must fail");
+    assert!(no_readme.to_string().contains("PV-PUB-002"));
+
+    // Invalid repo IDs must be rejected
+    for bad_repo in ["/", "org/", "/repo", "../a", "org/bad repo"] {
+        assert!(run_push(dir.path(), bad_repo, "v0.85.0", false, false).is_err());
+    }
+
+    // Generate verified README.md -> offline dry-run succeeds
+    run_card(dir.path(), &dir.path().join("README.md"), false).expect("render card");
+    run_push(dir.path(), "paiml/test-model", "v0.85.0", false, true)
+        .expect("offline dry-run push must succeed");
+    let ledger = fs::read_to_string(dir.path().join("publish-ledger.json")).expect("read ledger");
+    assert!(ledger.contains("\"dry_run\": true"));
+
+    // --allow-network must fail closed (never forge dry_run: false ledger)
+    fs::remove_file(dir.path().join("publish-ledger.json")).expect("remove ledger");
+    let net_err = run_push(dir.path(), "paiml/test-model", "v0.85.0", true, false)
+        .expect_err("allow-network must fail closed in Track 0");
+    assert!(!dir.path().join("publish-ledger.json").exists());
+    assert!(net_err.to_string().contains("hub transport error"));
+
+    // Dataset manifest must be rejected by run_push
+    let ds_dir = tempfile::tempdir().expect("tempdir");
+    write_bundle_fixture(ds_dir.path(), HubRepoKind::Dataset, "paiml/test-ds");
+    run_card(ds_dir.path(), &ds_dir.path().join("README.md"), false).expect("render ds card");
+    let kind_err = run_push(ds_dir.path(), "paiml/test-ds", "v0.85.0", false, false)
+        .expect_err("Dataset manifest must be rejected by push");
+    assert!(kind_err.to_string().contains("apr publish dataset"));
+}
+
+#[test]
+fn publish_sovereign_dataset_enforces_readme_and_rejects_python_loader() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_bundle_fixture(dir.path(), HubRepoKind::Dataset, "paiml/test-dataset");
+
+    // Missing README.md must halt PV-PUB-002
+    assert!(run_dataset(dir.path(), "paiml/test-dataset", "v0.85.0", false, false).is_err());
+
+    run_card(dir.path(), &dir.path().join("README.md"), false).expect("render ds card");
+    run_dataset(dir.path(), "paiml/test-dataset", "v0.85.0", false, false)
+        .expect("clean dataset must pass");
+
+    fs::write(dir.path().join("loader.py"), b"print('nope')\n").expect("write py");
+    let err = run_dataset(dir.path(), "paiml/test-dataset", "v0.85.0", false, false)
+        .expect_err("python loader must be rejected");
+    assert!(err.to_string().contains("PV-PUB-005"));
+}
+
+#[test]
 fn publish_sovereign_cli_parse_subcommands_and_rejects_legacy_flag_mix() {
     let legacy = parse_cli(vec!["apr", "publish", "./models", "org/repo", "--dry-run"])
         .expect("legacy publish must parse");
@@ -160,13 +216,60 @@ fn publish_sovereign_cli_parse_subcommands_and_rejects_legacy_flag_mix() {
         ))
     ));
 
+    let push = parse_cli(vec![
+        "apr",
+        "publish",
+        "push",
+        "--dir",
+        "./bundle",
+        "--repo",
+        "paiml/test",
+        "--tag",
+        "v0.85.0",
+    ])
+    .expect("publish push must parse");
+    assert!(matches!(
+        *push.command,
+        crate::Commands::Extended(crate::ExtendedCommands::Tools(
+            crate::ToolCommands::Publish {
+                action: Some(crate::PublishSovereignCommands::Push {
+                    allow_network: false,
+                    ..
+                }),
+                ..
+            }
+        ))
+    ));
+
+    let dataset = parse_cli(vec![
+        "apr", "publish", "dataset", "--dir", "./ds", "--repo", "paiml/ds", "--tag", "v0.85.0",
+    ])
+    .expect("publish dataset must parse");
+    assert!(matches!(
+        *dataset.command,
+        crate::Commands::Extended(crate::ExtendedCommands::Tools(
+            crate::ToolCommands::Publish {
+                action: Some(crate::PublishSovereignCommands::Dataset {
+                    allow_network: false,
+                    ..
+                }),
+                ..
+            }
+        ))
+    ));
+
     let conflict = parse_cli(vec![
         "apr",
         "publish",
         "--dry-run",
-        "check",
+        "push",
         "--dir",
         "./bundle",
+        "--repo",
+        "paiml/test",
+        "--tag",
+        "v0.85.0",
+        "--allow-network",
     ]);
     assert!(
         conflict.is_err(),
