@@ -14,4 +14,5 @@
 
 pub mod allocator;
 pub mod gauge;
+pub mod predictive_bridge;
 pub mod schur_cdq;
