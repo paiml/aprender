@@ -5,6 +5,7 @@ mod adamw;
 mod clip;
 mod convergence_tests; // Tests split into convergence_tests/ directory
 mod dion_basis;
+mod dion_factor;
 pub mod dp;
 pub mod hpo;
 mod hybrid_util;
@@ -20,6 +21,7 @@ pub use adam::Adam;
 pub use adamw::AdamW;
 pub use clip::{clip_grad_norm, clip_grad_norm_refs};
 pub use dion_basis::{init_orthonormal_basis, orthonormalize_columns, DionError};
+pub use dion_factor::{low_rank_orthonormalize, DionConfig, DionFactorization};
 pub use dp::{
     add_gaussian_noise, clip_gradient, estimate_noise_multiplier, grad_norm, privacy_cost_per_step,
     DpError, DpSgd, DpSgdConfig, PrivacyBudget, RdpAccountant,
