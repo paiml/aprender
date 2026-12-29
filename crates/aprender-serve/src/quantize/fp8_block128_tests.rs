@@ -325,7 +325,7 @@ fn quantize_with_absmax_pins_hand_computed_scales_bytes_and_exact_boundary() {
 #[test]
 fn quantize_with_absmax_rejects_bad_amax_non_finite_and_under_reported_amax() {
     // Bad shapes & amax length mismatches
-    assert!(quantize_with_absmax(&[1.0; 3], &[1.0], [2, 2], [1, 2]).is_err());
+    assert!(quantize_with_absmax(&[1.0; 3], &[1.0, 1.0], [2, 2], [1, 2]).is_err());
     assert!(quantize_with_absmax(&[1.0; 4], &[1.0, 1.0], [2, 2], [0, 2]).is_err());
     assert!(quantize_with_absmax(&[1.0; 4], &[1.0, 1.0], [2, 2], [1, 0]).is_err());
     assert!(quantize_with_absmax(&[1.0; 4], &[1.0], [2, 2], [1, 2]).is_err());
