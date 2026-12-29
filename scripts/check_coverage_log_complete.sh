@@ -53,8 +53,51 @@ self_test() {
     rc=0; check "$dir/$c.log" > /dev/null || rc=$?
     [ "$rc" -eq 0 ] || { echo "SELF-TEST FAIL: $c must pass (rc=$rc)"; fails=$((fails + 1)); }
   done
-  if [ "$fails" -eq 0 ]; then echo "check_coverage_log_complete self-test: 4/4 cases OK"; return 0; fi
+  recipe_test "$dir" || fails=$((fails + 1))
+  if [ "$fails" -eq 0 ]; then echo "check_coverage_log_complete self-test: 4/4 lines and 5/5 runs of the recipe OK"; return 0; fi
   return 1
+}
+
+# recipe_test <dir>: the REAL `make coverage` of this tree, with a stand-in for cargo that kills one part.
+# The run must be red, name the killed program and start no part after it.
+recipe_test() {
+  local root d=$1/run bad=0 got rc want kill name all
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+  mkdir -p "$d/bin" && ln -s "$root/scripts" "$d/scripts" && ln -s "$root/Makefile" "$d/Makefile"
+  # Every entry of coverage-solo.txt must be a listed test; two more modules make two shards.
+  { sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$root/scripts/coverage-solo.txt"
+    awk 'BEGIN { for (i = 0; i < 1000; i++) printf "one::t%d\ntwo::t%d\n", i, i }'; } | sed 's/$/: test/' > "$d/list"
+  cat > "$d/bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in
+  *" show-env "*) ;;
+  *" --list "*) cat list ;;
+  *" report "*) while [ $# -gt 0 ]; do [ "$1" = --output-path ] && printf 'LF:100\nLH:95\n' > "$2"; shift; done ;;
+  *" --no-report "*)
+    n=$(($(cat parts) + 1)); echo "$n" > parts
+    if [ "$n" = "$KILL" ]; then
+      echo "warning: process didn't exit successfully: \`/w/deps/part$n-5fd3 --exact\` (signal: 15, SIGTERM: termination signal)"
+    else echo "test result: ok. 1 passed; 0 failed"; fi ;;
+esac
+STUB
+  cp "$d/bin/cargo" "$d/bin/cargo-llvm-cov"; chmod +x "$d/bin/cargo" "$d/bin/cargo-llvm-cov"
+  # run <number of the part to kill, 0 for none> -> the recipe's output, its exit code and the parts started
+  run() {
+    echo 0 > "$d/parts"; rm -rf "${d:?}/target"
+    rc=0; got=$(cd "$d" && env -u MAKEFLAGS -u MAKELEVEL KILL="$1" CARGO_HOME="$d" PATH="$d/bin:$PATH" make coverage COV_TARGET_DIR= 2>&1) || rc=$?
+  }
+  run 0; all=$(cat "$d/parts")
+  if [ "$rc" -ne 0 ] || ! grep -q '^TOTAL: 95/100' <<< "$got" || [ "$all" -lt 4 ]; then
+    echo "SELF-TEST FAIL: a run without a kill must give its number (rc=$rc, $all parts): $(tail -n 3 <<< "$got")"; return 1
+  fi
+  # the workspace part, the first test on its own, the first module group, the last one
+  for kill in "1 workspace" "2 solo" "$((all - 1)) group" "$all last"; do
+    read -r want name <<< "$kill"; run "$want"
+    if [ "$rc" -eq 0 ] || [ "$(cat "$d/parts")" != "$want" ] || grep -q '^TOTAL' <<< "$got" || ! grep -q "part$want-5fd3 (signal: 15" <<< "$got"; then
+      echo "SELF-TEST FAIL: $name part $want of $all killed: want red, named, nothing after it; got rc=$rc, $(cat "$d/parts") parts, $(grep '^TOTAL' <<< "$got" || echo 'no total')"; bad=1
+    fi
+  done
+  return "$bad"
 }
 
 case "${1:-}" in
