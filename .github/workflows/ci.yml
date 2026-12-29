@@ -512,8 +512,10 @@ jobs:
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/pv-target" PV_BIN_REQUIRE=head # the pv of this tree, never an installed one
-          # cargo runs build scripts of dependencies: they get neither the signing key nor the token of this job
+          # cargo runs build scripts of dependencies: they do not inherit the signing key and the tokens of this job. That is hygiene,
+          # not a wall: the same user can still read this shell's /proc entry and the token the checkout stored.
           env -u FAT_SECRET_PR_REVIEW_SIGNING_KEY_B64 -u GITHUB_TOKEN -u FAT_VARS_JSON \
+            -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u PV_BIN \
             setsid --wait bash -c '. scripts/pv_bin.sh && "$PV" extract contracts --check'
       # A red quick check or a cancel must stop the background driver here: it must not run the guard tree on a red job,
       # and on a cancel the wait step below is skipped. On SIGTERM it cancels its sections; wait until it is gone.
