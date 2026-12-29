@@ -1,5 +1,7 @@
 //! Ecosystem-Safe Exact Bilinear Monomial Gauges (`G_stock^eco`, `P_res = I`).
 
+mod bilinear;
 mod config;
 
+pub use bilinear::{apply_prenorm_diagonal_gauge, apply_swiglu_bilinear_gauge};
 pub use config::{compute_cauchy_schwarz_scale, GaugeBounds, GaugeConfig};
