@@ -58,29 +58,54 @@ release_params() {
     return 0
 }
 
-# release_milestone_number -> the number of the one milestone titled exactly $V
-release_milestone_number() {
-    local out n
-    out=$(gh api "repos/$RELEASE_REPO/milestones?state=all&per_page=100" --paginate \
-          --jq ".[] | select(.title == \"$V\") | .number") \
+# release_milestone_ver <title> -> canonical X.Y.Z for bare X.Y.Z or "vX.Y.Z — <Two Words>", else rc 1
+release_milestone_ver() {
+    local t=${1:-} re_bare='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+    local re_v3='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) — [^ ]+ [^ ]+$'
+    if [[ $t =~ $re_bare ]]; then printf '%s\n' "$t"; return 0; fi
+    if [[ $t =~ $re_v3 ]]; then
+        case "${t,,}" in *" — misc "*|*" — backlog "*|*" misc"|*" backlog") return 1 ;; esac
+        t=${t#v}; printf '%s\n' "${t%% *}"; return 0
+    fi
+    return 1
+}
+
+# release_milestone_match -> "<number>\t<title>" of the one milestone matching $V (bare or v3 title)
+release_milestone_match() {
+    local rows num title v matches="" n=0
+    rows=$(gh api "repos/$RELEASE_REPO/milestones?state=all&per_page=100" --paginate \
+          --jq '.[] | "\(.number)\t\(.title)"') \
         || { printf 'release: reading milestones failed\n' >&2; return 2; }
-    n=$(printf '%s\n' "$out" | grep -c '[0-9]') || n=0
-    [ "$n" = 1 ] || { printf 'release: %s milestone(s) titled "%s"; exactly 1 is required\n' "$n" "$V" >&2; return 2; }
-    printf '%s\n' "$out"
+    while IFS=$'\t' read -r num title; do
+        [ -n "$num" ] || continue
+        v=$(release_milestone_ver "$title") || continue
+        if [ "$v" = "$V" ]; then matches="${matches:+${matches}$'\n'}${num}"$'\t'"${title}"; n=$((n + 1)); fi
+    done <<< "$rows"
+    [ "$n" = 1 ] || { printf 'release: %s milestone(s) matching "%s"; exactly 1 is required\n' "$n" "$V" >&2; return 2; }
+    printf '%s\n' "$matches"
+}
+
+# release_milestone_number -> the number of the one milestone matching $V
+release_milestone_number() {
+    local m
+    m=$(release_milestone_match) || return 2
+    printf '%s\n' "${m%%$'\t'*}"
 }
 
 # release_epic_number -> RELEASE_EPIC, or the one epic-labelled item in milestone $V titled "EPIC: release train $V ..."
 release_epic_number() {
-    local out n
+    local out n m title
     if [ -n "${RELEASE_EPIC:-}" ]; then
         case "$RELEASE_EPIC" in *[!0-9]*) printf 'release: RELEASE_EPIC=%s is not an issue number\n' "$RELEASE_EPIC" >&2; return 2 ;; esac
         printf '%s\n' "$RELEASE_EPIC"; return 0
     fi
-    out=$(gh issue list --repo "$RELEASE_REPO" --milestone "$V" --label epic --state all --limit 100 \
+    m=$(release_milestone_match) || return 2
+    title=${m#*$'\t'}
+    out=$(gh issue list --repo "$RELEASE_REPO" --milestone "$title" --label epic --state all --limit 100 \
           --json number,title --jq ".[] | select(.title == \"EPIC: release train $V\" or (.title | startswith(\"EPIC: release train $V \"))) | .number") \
-        || { printf 'release: reading milestone %s failed\n' "$V" >&2; return 2; }
+        || { printf 'release: reading milestone %s failed\n' "$title" >&2; return 2; }
     n=$(printf '%s\n' "$out" | grep -c '[0-9]') || n=0
-    [ "$n" = 1 ] || { printf 'release: %s item(s) in milestone %s titled "EPIC: release train %s ..."; exactly 1 is required (or set RELEASE_EPIC)\n' "$n" "$V" "$V" >&2; return 2; }
+    [ "$n" = 1 ] || { printf 'release: %s item(s) in milestone %s titled "EPIC: release train %s ..."; exactly 1 is required (or set RELEASE_EPIC)\n' "$n" "$title" "$V" >&2; return 2; }
     printf '%s\n' "$out"
 }
 
@@ -104,14 +129,16 @@ release_last_tag() {
 # Option-neutral like the rest of this file: every `$( )` that can be empty carries its own `||`, so a
 # caller under `set -eo pipefail` (a workflow step) gets rc 2, never an exit from inside the lib.
 release_train_version() {
-    local root=${1:-} last ms t n best="" bestn=""
+    local root=${1:-} last ms line t n best="" bestn=""
     [ -n "$root" ] || root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 2
     last=$(git -C "$root" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1) || last=""
     [ -n "$last" ] || { printf 'release: no final vX.Y.Z tag in %s: the train cannot be named\n' "$root" >&2; return 2; }
     ms=$(gh api "repos/$RELEASE_REPO/milestones?state=open&per_page=100" --paginate --jq '.[] | "\(.title) \(.number)"') \
         || { printf 'release: reading the open milestones failed\n' >&2; return 2; }
-    while read -r t n; do
-        [[ $t =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        n=${line##* }; t=${line% "$n"}
+        t=$(release_milestone_ver "$t") || continue
         [ "$t" != "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$t" | sort -V | tail -n 1)" = "$t" ] || continue
         if [ -z "$best" ] || [ "$(printf '%s\n%s\n' "$best" "$t" | sort -V | head -n 1)" = "$t" ]; then best=$t; bestn=$n; fi
     done <<< "$ms"

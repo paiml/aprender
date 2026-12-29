@@ -52,7 +52,9 @@ an_unprefixed_tag_is_not_a_release|v0.70.1 0.71.0|0.70.2 35\n0.71.1 38\n|rc=0 0.
 no_final_tag_is_not_measured|v0.1.0-alpha|0.70.2 35\n|rc=2
 no_tag_at_all_is_not_measured||0.70.2 35\n|rc=2
 milestones_down_is_not_measured|$TAGS|down|rc=2
-a_partial_milestone_read_is_not_measured|$TAGS|partial|rc=2"
+a_partial_milestone_read_is_not_measured|$TAGS|partial|rc=2
+v3_named_milestone_is_parsed|$TAGS|v0.83.1 — Arm Rescue 88\n|rc=0 0.83.1 88 0.70.1
+invalid_v3_titles_are_ignored|$TAGS|v0.83.1 — One 81\nv0.83.1 — One Two Three 82\nv0.83.1 — misc work 83\n|rc=2"
 
 table() { # table <lib> -> number of WRONG rows; prints each row
   local lib="$1" wrong=0 name tags ms want got
@@ -82,7 +84,7 @@ mutant() {
 mutant equal-is-above     's/^        \[ "\$t" != "\$last" \] && \[/        [/'
 mutant lowest-lexical     's/"\$best" "\$t" | sort -V | head -n 1/"$best" "$t" | sort | head -n 1/'
 mutant highest-not-lowest 's/"\$best" "\$t" | sort -V | head -n 1/"$best" "$t" | sort -V | tail -n 1/'
-mutant any-title          '/^        \[\[ \$t /s/.*/        :/'
+mutant any-title          '/^        t=\$(release_milestone_ver /s/.*/        :/'
 mutant rc-tag-is-final    '/^    last=/s/\[0-9\]+\$/[0-9]+/'
 mutant unprefixed-tag     "/^    last=/s/tag -l 'v\*'/tag -l/; /^    last=/s/grep -E '\^v/grep -E '^v?/"
 mutant newest-tag-lexical '/^    last=/s/sort -V/sort/'
