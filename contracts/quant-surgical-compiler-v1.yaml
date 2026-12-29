@@ -176,3 +176,93 @@ proof_obligations:
   formal: 'detects(16gram, motif, spiral) && overlap_masked_8_12gram > 0 => audit_fail'
   applies_to: predictive_bridge
   lean_theorem: AprenderLean.Quant.AttractorAndZeroLeak.kstep_attractor_amplification_and_disjointness
+
+falsification_tests:
+- id: FALSIFY-NQ-001
+  rule: Zero-NoPE dmin guard (Law #17)
+  prediction: |
+    Allocating a GlobalNoPE attention tensor under a tight budget that would force
+    IQ4_XS / IQ3_XXS / IQ2_XXS either keeps it on a dmin-safe scheme (>= Q4_K / Q6_K / Q8_0)
+    or fails closed with ValidationError — never assigning a !has_dmin() low-bit scheme.
+  if_fails: |
+    GlobalNoPE attention layers received DC-bias-inducing low-bit formats without dmin,
+    reintroducing runaway generation loops (Law #17).
+  test: cargo test -p aprender-core --lib quant_compiler::allocator::tests::falsify_nq_001_zero_nope_dmin_guard
+  evidence: cargo test -p aprender-core --lib quant_compiler::allocator::tests::falsify_nq_001_zero_nope_dmin_guard
+- id: FALSIFY-NQ-002
+  rule: QK_K=256 inner-dim divisibility refusal (Law #2)
+  prediction: |
+    Passing any tensor assigned a block_size()==256 format with in_dim % 256 != 0
+    (e.g., in_dim = 384) fails closed with FormatError instead of silently falling back.
+  if_fails: |
+    Allocator silently accepted or fell back on non-256-divisible inner dimensions,
+    violating Law #2.
+  test: cargo test -p aprender-core --lib quant_compiler::allocator::tests::falsify_nq_002_qkk_256_divisibility_refusal
+  evidence: cargo test -p aprender-core --lib quant_compiler::allocator::tests::falsify_nq_002_qkk_256_divisibility_refusal
+- id: FALSIFY-NQ-003
+  rule: Exact SwiGLU & GQA bilinear gauge invariance (G_stock^eco, P_res = I) + Law #1 fold refusal
+  prediction: |
+    SwiGLU Up<->Down, GQA V<->O (with head-channel permutation), and Pre-Norm diagonal
+    gauges preserve forward-pass outputs to <= 1e-12 relative error; GaugeConfig::validate
+    fails closed when fold_rmsnorm_into_2bit, post_norm_orthogonal_rot, or unacknowledged
+    enable_residual_perm is set.
+  if_fails: |
+    Bilinear gauge broke mathematical equivalence or allowed a prohibited W2A16 /
+    ecosystem-breaking transform.
+  test: cargo test -p aprender-core --lib quant_compiler::gauge::tests::falsify_nq_003_bilinear_gauge_invariance_and_law1
+  evidence: cargo test -p aprender-core --lib quant_compiler::gauge::tests::falsify_nq_003_bilinear_gauge_invariance_and_law1
+- id: FALSIFY-NQ-004
+  rule: Ledoit-Wolf shrinkage S_eta(H) PSD preservation
+  prediction: |
+    For any symmetric PSD Hessian H and eta in [0, 1], S_eta(H) remains symmetric PSD
+    with preserved diagonal and x^T S_eta(H) x >= 0 across all test vectors.
+  if_fails: |
+    Shrinkage corrupted PSD structure or diagonal scaling, invalidating Cholesky/Schur steps.
+  test: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_004_lw_shrinkage_exact_identity_and_validation
+  evidence: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_004_lw_shrinkage_exact_identity_and_validation
+- id: FALSIFY-NQ-005
+  rule: 1D Hessian-Ray & 2D (d, dmin) 4-corner FP16 KKT dominance over naive rounding
+  prediction: |
+    Hessian-weighted reconstruction error of 1D Hessian-Ray and 2D 4-corner FP16 KKT
+    quantization is strictly <= naive rounding error on anisotropic Hessians.
+  if_fails: |
+    KKT scale solver produced worse quadratic loss than naive rounding.
+  test: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_005_bilinear_2d_kkt_beats_independent_rne
+  evidence: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_005_bilinear_2d_kkt_beats_independent_rne
+- id: FALSIFY-NQ-006
+  rule: Deployed-stream hv_q 5-domain Pareto acceptance guard (Laws #7, #14)
+  prediction: |
+    A candidate that improves aggregate loss by 10% while regressing domain 0 (FineWeb)
+    past tolerance on deployed activations hv_q is rejected; a candidate improving all
+    5 domains within L_max bound is accepted.
+  if_fails: |
+    Pareto guard allowed a single-domain regression or compared mismatched activation streams.
+  test: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_006_deployed_stream_pareto_guard
+  evidence: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_006_deployed_stream_pareto_guard
+- id: FALSIFY-NQ-007
+  rule: Pillar XVIII margin-weighted risk sandwich inequality & 4-tier screening gate
+  prediction: |
+    Risk sandwich lower <= true <= upper holds on valid margin/KL inputs, and the 4-tier
+    screening gate rejects any candidate failing a tier or reporting censored stragglers.
+  if_fails: |
+    Risk sandwich inequality inverted or 4-tier gate passed a defective candidate.
+  test: cargo test -p aprender-core --lib quant_compiler::predictive_bridge::tests::falsify_nq_007_margin_weighted_risk_exact_sandwich
+  evidence: cargo test -p aprender-core --lib quant_compiler::predictive_bridge::tests::falsify_nq_007_margin_weighted_risk_exact_sandwich
+- id: FALSIFY-NQ-008
+  rule: 3-channel repetition loop detector (Law #16) & boilerplate-masked 8/12-gram zero-leak audit (Law #14)
+  prediction: |
+    Detector flags 16-gram loops, motif loops, and arithmetic spirals while passing clean
+    text; zero-leak audit masks high-df boilerplate yet flags true 8/12-gram eval leaks.
+  if_fails: |
+    Loop detector missed an attractor class or zero-leak audit failed to separate
+    boilerplate from true benchmark contamination.
+  test: cargo test -p aprender-core --lib quant_compiler::predictive_bridge::tests::falsify_nq_008_zero_leak_scanner_boilerplate_masking_and_detection
+  evidence: cargo test -p aprender-core --lib quant_compiler::predictive_bridge::tests::falsify_nq_008_zero_leak_scanner_boilerplate_masking_and_detection
+
+qa_gate:
+  id: F-NQ-001
+  name: quant-surgical-compiler-v1 Contract
+  description: Surgical stock-GGUF compiler must satisfy all 8 boundary-law and mathematical invariants (FALSIFY-NQ-001..008).
+  checks:
+  - validation
+  - falsification
