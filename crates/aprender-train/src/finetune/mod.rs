@@ -37,6 +37,7 @@ pub mod instruct_corpus;
 pub mod instruct_pipeline;
 pub mod instruct_trainer;
 pub mod linear_probe;
+pub mod longalign_loss;
 pub mod multi_adapter_pipeline;
 pub mod packing;
 mod popperian;
@@ -52,6 +53,8 @@ pub mod worker_client;
 mod block_packing_tests;
 #[cfg(test)]
 mod cu_seqlens_packer_tests;
+#[cfg(test)]
+mod longalign_loss_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -107,6 +110,7 @@ pub use linear_probe::{
     BootstrapCI, ClassificationMetrics, ConfidenceScore, EscalationLevel, GeneralizationResult,
     LinearProbe, MlpProbe, ShipGateResult,
 };
+pub use longalign_loss::{LongAlignError, LongAlignLossWeights};
 pub use multi_adapter_pipeline::{
     AdapterConfig, AdapterSchedule, AdapterSlot, MultiAdapterPipeline,
 };
