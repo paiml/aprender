@@ -79,6 +79,7 @@ fn test_suffix_config_validation_refusals() {
             matches!(cfg.validate(), Err(SpeculativeError::InvalidConfig(_))),
             "expected InvalidConfig for {cfg:?}"
         );
+        assert!(SuffixDrafter::new(cfg).is_err());
     }
 }
 
@@ -121,4 +122,56 @@ fn test_default_forward_batch_evaluates_all_prefixes() {
         .forward_batch(&[10, 20], &[30, 40])
         .expect("forward_batch");
     assert_eq!(rows, vec![vec![2.0], vec![3.0], vec![4.0]]);
+}
+
+#[test]
+fn test_suffix_drafter_index_eviction_and_inline_bucket_demotion() {
+    let cfg = SuffixDrafterConfig {
+        max_history_tokens: 8,
+        max_pattern_len: 3,
+        min_match_len: 2,
+        ..Default::default()
+    };
+    let mut drafter = SuffixDrafter::new(cfg.clone()).expect("valid");
+    assert_eq!(drafter.config(), &cfg);
+
+    // Insert [1, 2, 3, 1, 2, 4] -> suffix [1, 2] promoted to Multi([2, 5]).
+    drafter.ingest(&[1, 2, 3, 1, 2, 4]);
+    assert_eq!(drafter.history_len(), 6);
+    assert!(drafter
+        .index
+        .values()
+        .any(|b| matches!(b, PositionBucket::Multi(_))));
+
+    // Push enough distinct tokens to evict the first occurrence of [1, 2] (demotes to Single),
+    // then evict the second occurrence too.
+    drafter.ingest(&[10, 11, 12, 13, 14, 15, 16, 17]);
+    assert_eq!(drafter.history_len(), cfg.max_history_tokens);
+    // All remaining buckets in the distinct window must be inline Single.
+    assert!(drafter
+        .index
+        .values()
+        .all(|b| matches!(b, PositionBucket::Single(_))));
+    let max_buckets = cfg.max_history_tokens * (cfg.max_pattern_len - cfg.min_match_len + 1);
+    assert!(drafter.index_len() <= max_buckets);
+
+    drafter.clear();
+    assert_eq!(drafter.history_len(), 0);
+    assert_eq!(drafter.index_len(), 0);
+}
+
+#[test]
+fn test_suffix_drafter_repeated_token_bucket_cap() {
+    let mut drafter = SuffixDrafter::with_defaults();
+    let repeated = vec![42u32; 16_384];
+    drafter.ingest(&repeated);
+
+    assert_eq!(drafter.history_len(), 16_384);
+    for bucket in drafter.index.values() {
+        let len = match bucket {
+            PositionBucket::Single(_) => 1,
+            PositionBucket::Multi(q) => q.len(),
+        };
+        assert!(len <= DEFAULT_MAX_BUCKET_POSITIONS);
+    }
 }

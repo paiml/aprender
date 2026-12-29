@@ -430,6 +430,6 @@ impl SpeculativeConfig {
     }
 }
 
-pub use crate::speculative_suffix::{greedy_argmax, SuffixDrafterConfig};
+pub use crate::speculative_suffix::{greedy_argmax, SuffixDrafter, SuffixDrafterConfig};
 
 include!("speculative_decoder_tests.rs");
