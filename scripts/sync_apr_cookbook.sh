@@ -523,6 +523,7 @@ guard_and_supersede_prs() {
     local pr_list branch num existing="" unrelated=0
     local old_nums=()
     pr_list=$("$gh_bin" pr list --repo "$repo" --state open --limit 50 \
+        --json headRefName,number \
         --template '{{range .}}{{.headRefName}}{{"\t"}}{{.number}}{{"\n"}}{{end}}')
 
     while IFS=$'\t' read -r branch num; do
