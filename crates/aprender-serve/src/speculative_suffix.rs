@@ -152,6 +152,13 @@ enum PositionBucket {
 }
 
 impl PositionBucket {
+    fn len(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Multi(q) => q.len(),
+        }
+    }
+
     fn push_back(&mut self, pos: u64, cap: usize) {
         if cap <= 1 {
             *self = Self::Single(pos);
@@ -316,6 +323,175 @@ impl SuffixDrafter {
     fn max_bucket_positions(&self) -> usize {
         DEFAULT_MAX_BUCKET_POSITIONS.max(self.config.min_frequency)
     }
+
+    /// Draft continuation tokens for `context` using the longest matching suffix.
+    pub fn draft(&self, context: &[u32]) -> Vec<u32> {
+        self.draft_with_confidence(context)
+            .into_iter()
+            .map(|(tok, _)| tok)
+            .collect()
+    }
+
+    /// Draft continuation tokens for `context` paired with empirical confidence `count_top / count_total`.
+    pub fn draft_with_confidence(&self, context: &[u32]) -> Vec<(u32, f32)> {
+        let Some((match_len, mut active_positions)) = self.find_longest_match(context) else {
+            return Vec::new();
+        };
+        let budget = self.compute_draft_budget(match_len);
+        let prealloc = budget.min(self.history.len().saturating_sub(match_len));
+        let mut draft = Vec::with_capacity(prealloc);
+
+        for step in 0..budget {
+            let Some((best_tok, count_top, count_total)) =
+                self.pick_next_token(&active_positions, step)
+            else {
+                break;
+            };
+            draft.push((best_tok, count_top as f32 / count_total as f32));
+            active_positions.retain(|&pos| {
+                pos.checked_add(step as u64).and_then(|p| self.token_at(p)) == Some(best_tok)
+            });
+            if active_positions.is_empty() {
+                break;
+            }
+        }
+        draft
+    }
+
+    fn find_longest_match(&self, context: &[u32]) -> Option<(usize, Vec<u64>)> {
+        let max_len = self.config.max_pattern_len.min(context.len());
+        if max_len < self.config.min_match_len || self.history.is_empty() {
+            return None;
+        }
+        let hashes = compute_backward_hashes(context, max_len);
+        for len in (self.config.min_match_len..=max_len).rev() {
+            let suffix = &context[context.len() - len..];
+            let matches = self.collect_exact_matches(suffix, hashes[len - 1]);
+            if matches.len() >= self.config.min_frequency {
+                return Some((len, matches));
+            }
+        }
+        None
+    }
+
+    fn collect_exact_matches(&self, suffix: &[u32], hash: u64) -> Vec<u64> {
+        let key = SuffixKey {
+            len: suffix.len(),
+            hash,
+        };
+        let Some(bucket) = self.index.get(&key) else {
+            return Vec::new();
+        };
+        if bucket.len() < self.config.min_frequency {
+            return Vec::new();
+        }
+        match bucket {
+            PositionBucket::Single(pos) => {
+                if self.matches_suffix(*pos, suffix) {
+                    vec![*pos]
+                } else {
+                    Vec::new()
+                }
+            },
+            PositionBucket::Multi(positions) => positions
+                .iter()
+                .rev()
+                .take(self.max_bucket_positions())
+                .copied()
+                .filter(|&cont_pos| self.matches_suffix(cont_pos, suffix))
+                .collect(),
+        }
+    }
+
+    fn matches_suffix(&self, cont_pos: u64, suffix: &[u32]) -> bool {
+        let Some(start_pos) = cont_pos.checked_sub(suffix.len() as u64) else {
+            return false;
+        };
+        let Some(start_offset) = start_pos.checked_sub(self.base_pos) else {
+            return false;
+        };
+        let Ok(start_idx) = usize::try_from(start_offset) else {
+            return false;
+        };
+        if start_idx
+            .checked_add(suffix.len())
+            .is_none_or(|end| end > self.history.len())
+        {
+            return false;
+        }
+        suffix
+            .iter()
+            .enumerate()
+            .all(|(i, &tok)| self.history.get(start_idx + i).copied() == Some(tok))
+    }
+
+    fn token_at(&self, logical_pos: u64) -> Option<u32> {
+        let offset = logical_pos.checked_sub(self.base_pos)?;
+        usize::try_from(offset)
+            .ok()
+            .and_then(|idx| self.history.get(idx).copied())
+    }
+
+    fn pick_next_token(&self, positions: &[u64], step: usize) -> Option<(u32, usize, usize)> {
+        let mut counts: HashMap<u32, (usize, u64)> = HashMap::new();
+        let mut total = 0usize;
+
+        for &cont_pos in positions {
+            let Some(target_pos) = cont_pos.checked_add(step as u64) else {
+                continue;
+            };
+            if let Some(tok) = self.token_at(target_pos) {
+                total += 1;
+                counts
+                    .entry(tok)
+                    .and_modify(|(cnt, latest)| {
+                        *cnt += 1;
+                        if target_pos > *latest {
+                            *latest = target_pos;
+                        }
+                    })
+                    .or_insert((1, target_pos));
+            }
+        }
+        if total == 0 {
+            return None;
+        }
+
+        let (&best_tok, &(best_count, _)) =
+            counts
+                .iter()
+                .max_by(|(tok_a, (cnt_a, pos_a)), (tok_b, (cnt_b, pos_b))| {
+                    cnt_a
+                        .cmp(cnt_b)
+                        .then_with(|| pos_a.cmp(pos_b))
+                        .then_with(|| tok_b.cmp(tok_a))
+                })?;
+        Some((best_tok, best_count, total))
+    }
+
+    fn compute_draft_budget(&self, match_len: usize) -> usize {
+        let prod = (match_len as f32) * self.config.spec_factor;
+        if !prod.is_finite() {
+            return self.config.max_spec_tokens;
+        }
+        let scaled = f64::from(prod.ceil());
+        if scaled >= (self.config.max_spec_tokens as f64) {
+            return self.config.max_spec_tokens;
+        }
+        (scaled as usize).clamp(1, self.config.max_spec_tokens)
+    }
+}
+
+fn compute_backward_hashes(context: &[u32], max_len: usize) -> Vec<u64> {
+    let mut hashes = Vec::with_capacity(max_len);
+    let (mut hash, mut pow) = (0u64, 1u64);
+    for len in 1..=max_len {
+        let tok = context[context.len() - len];
+        hash = hash.wrapping_add(mix_token(tok).wrapping_mul(pow));
+        pow = pow.wrapping_mul(ROLLING_HASH_BASE);
+        hashes.push(hash);
+    }
+    hashes
 }
 
 #[cfg(test)]
