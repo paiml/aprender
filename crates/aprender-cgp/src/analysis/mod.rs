@@ -11,4 +11,5 @@ pub mod non_inferiority;
 pub mod regression;
 pub mod roofline;
 pub mod roofline_coupled;
+pub mod stats_rigor_clock;
 pub mod stats_rigor_infer;
