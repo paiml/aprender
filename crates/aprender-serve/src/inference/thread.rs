@@ -109,8 +109,10 @@ impl InferenceMode {
 
 /// Configure the global rayon thread pool with optimal thread count for inference
 ///
-/// Uses ~16 threads by default for optimal memory bandwidth utilization on
-/// modern multi-core CPUs. This can be overridden with `RAYON_NUM_THREADS` env var.
+/// Uses up to 16 threads for optimal memory bandwidth utilization on modern
+/// multi-core CPUs, and never more than the cores this process may use (CPU
+/// affinity and, on Linux, the cgroup CPU quota): threads beyond a quota only
+/// throttle each other. `RAYON_NUM_THREADS` overrides both.
 ///
 /// # Errors
 ///
@@ -126,9 +128,15 @@ pub fn configure_optimal_thread_pool() -> Result<()> {
     let optimal_threads = std::env::var("RAYON_NUM_THREADS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(16);
+        .unwrap_or_else(|| default_thread_count(std::thread::available_parallelism().ok()));
 
     configure_thread_pool(optimal_threads)
+}
+
+/// 16 threads, or the allowed cores when there are fewer; 16 when the OS does not say.
+fn default_thread_count(allowed: Option<std::num::NonZeroUsize>) -> usize {
+    const MOST: usize = 16;
+    allowed.map_or(MOST, |cores| cores.get().min(MOST))
 }
 
 /// Configure the global rayon thread pool for inference
@@ -155,6 +163,16 @@ pub fn configure_thread_pool(num_threads: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_thread_count_never_exceeds_the_allowed_cores() {
+        let count = |n| default_thread_count(std::num::NonZeroUsize::new(n));
+        assert_eq!(count(1), 1);
+        assert_eq!(count(6), 6);
+        assert_eq!(count(16), 16);
+        assert_eq!(count(22), 16);
+        assert_eq!(default_thread_count(None), 16);
+    }
 
     // ------------------------------------------------------------------------
     // ThreadConfig Tests
