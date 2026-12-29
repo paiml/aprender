@@ -1,7 +1,7 @@
 # aprender-ci-tools
 
 CI helpers ported from `scripts/**/*.py` to Rust (C301: no Python in the build).
-`publish = false`, never installed. One binary, one subcommand per ported script:
+`publish = false`, never installed. One binary, one subcommand per task, most of them ported from a script:
 
 | Subcommand | Ported from |
 |------------|-------------|
