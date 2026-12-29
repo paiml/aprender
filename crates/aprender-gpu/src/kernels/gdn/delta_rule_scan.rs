@@ -314,8 +314,9 @@ mod ptx_tests {
         // Per token: Dk decay muls + Dk dot muls + Dk update muls + Dk output muls,
         // plus delta, the scale and exp's scaling mul(s) — never fewer than 4 Dk.
         assert!(ptx.matches("mul.f32").count() >= 4 * 128, "{ptx}");
-        // Grouped heads: the tiled modulo is emitted.
-        assert!(ptx.contains("rem.u32"), "{ptx}");
+        // Grouped heads (nk = 16, pow2): the tiled modulo strength-reduces to and.b32 with 15.
+        assert!(ptx.contains("and.b32") && ptx.contains(", 15;"), "{ptx}");
+        assert!(!ptx.contains("rem.u32"), "{ptx}");
         assert_eq!(kernel.grid(), (32, 1, 1));
         assert_eq!(kernel.block(), (128, 1, 1));
         assert_eq!(kernel.shared_bytes(), 1024);

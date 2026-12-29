@@ -100,12 +100,13 @@ fn test_kernel_debug_trait() {
 
 #[test]
 fn test_minimum_sizes() {
-    // Test with minimum valid sizes
+    // Test with minimum valid sizes (bias_size = 1 strength-reduces idx % 1 to 0)
     let kernel = BiasActivationKernel::new(1, 1);
     let ptx = kernel.emit_ptx();
 
     assert!(ptx.contains(".entry bias_activation"));
-    assert!(ptx.contains("rem.u32"));
+    assert!(!ptx.contains("rem.u32"));
+    assert!(ptx.contains("mov.u32") && ptx.contains(", 0;"));
 }
 
 #[test]
@@ -120,20 +121,22 @@ fn test_large_sizes() {
 
 #[test]
 fn test_bias_size_equals_n() {
-    // Test when bias_size equals n (no modulo wrap)
+    // Test when bias_size equals n (pow2 bias_size = 64 strength-reduces to and.b32 with 63)
     let kernel = BiasActivationKernel::new(64, 64);
     let ptx = kernel.emit_ptx();
 
-    assert!(ptx.contains("rem.u32")); // Still uses modulo
+    assert!(ptx.contains("and.b32") && ptx.contains(", 63;"));
+    assert!(!ptx.contains("rem.u32"));
 }
 
 #[test]
 fn test_bias_size_larger_than_n() {
-    // Test when bias_size > n (subset of bias vector used)
+    // Test when bias_size > n (pow2 bias_size = 64 strength-reduces to and.b32 with 63)
     let kernel = BiasActivationKernel::new(32, 64);
     let ptx = kernel.emit_ptx();
 
-    assert!(ptx.contains("rem.u32"));
+    assert!(ptx.contains("and.b32") && ptx.contains(", 63;"));
+    assert!(!ptx.contains("rem.u32"));
 }
 
 #[test]
@@ -263,8 +266,14 @@ fn test_bias_activation_contains_bias_addition() {
 
     assert!(ptx.contains("add.f32"), "Should contain bias addition");
     assert!(
-        ptx.contains("rem.u32"),
-        "Should contain modulo for bias indexing"
+        ptx.contains("and.b32") && ptx.contains(", 63;"),
+        "Power-of-two bias_size should strength-reduce modulo to and.b32"
+    );
+
+    let non_pow2 = BiasActivationKernel::new(1024, 48).emit_ptx();
+    assert!(
+        non_pow2.contains("rem.u32"),
+        "Non-power-of-two bias_size should keep rem.u32 for bias indexing"
     );
 }
 
@@ -314,7 +323,8 @@ mod property_tests {
             let ptx = kernel.emit_ptx();
 
             prop_assert!(ptx.contains(".entry"), "Power-of-2 size {} failed", n);
-            prop_assert!(ptx.contains("rem.u32"), "Must have modulo for bias indexing");
+            prop_assert!(ptx.contains("and.b32"), "Power-of-2 bias_size must strength-reduce modulo to and.b32");
+            prop_assert!(!ptx.contains("rem.u32"), "Power-of-2 bias_size must not emit rem.u32");
         }
 
         /// Fast test: Non-aligned sizes (edge cases)
@@ -404,13 +414,20 @@ mod falsification_tests {
     /// FALSIFY: PTX without bias modulo would read wrong bias values
     #[test]
     fn falsify_bias_modulo_present() {
-        // If rem.u32 is missing, bias indexing would be wrong when n > bias_size
+        // Pow2 bias_size strength-reduces modulo to and.b32 with (bias_size - 1)
         let kernel = BiasActivationKernel::new(1024, 64);
         let ptx = kernel.emit_ptx();
 
         assert!(
-            ptx.contains("rem.u32"),
-            "FALSIFIED: Missing rem.u32 - bias indexing would be incorrect"
+            ptx.contains("and.b32") && ptx.contains(", 63;"),
+            "FALSIFIED: Missing and.b32 mask for pow2 bias indexing"
+        );
+
+        // Non-pow2 bias_size keeps rem.u32
+        let non_pow2 = BiasActivationKernel::new(1024, 48).emit_ptx();
+        assert!(
+            non_pow2.contains("rem.u32"),
+            "FALSIFIED: Missing rem.u32 for non-pow2 bias indexing"
         );
     }
 

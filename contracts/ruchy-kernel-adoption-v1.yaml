@@ -1,0 +1,73 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-29'
+  author: PAIML Engineering
+  references:
+  - 'paiml/ruchy — bidirectional kernel optimization and parity loop'
+  - 'crates/aprender-gpu/src/ptx/builder/misc_ops.rs — pow2 div_u32/rem_u32 strength reduction'
+  - 'crates/aprender-compute/src/backends/neon/ops/reductions.rs — 4-accumulator NEON dot/sum'
+  description: >
+    Defines the three mandatory adoption gates for porting kernel optimizations
+    discovered in paiml/ruchy into paiml/aprender (and validating parity in the
+    reverse direction). Every candidate kernel change must satisfy all three
+    gates before merge: measured speedup without short-slice regression,
+    verified numeric parity with formal/simulator proof, and zero new runtime
+    dependencies.
+
+equations:
+  measurement_rigor_v2_speedup:
+    formula: |
+      REQUIRE: protocol == "AB/BA"
+      REQUIRE: median_speedup(target_sizes) >= 1.10
+      REQUIRE: min_speedup(short_slices) >= 1.00
+    domain: 'paired AB/BA benchmark receipt comparing baseline vs candidate kernel'
+    codomain: bool
+    invariants:
+    - 'Measurements must alternate A/B and B/A runs on an otherwise idle target
+       to cancel thermal and frequency drift.'
+    - 'Target workload median speedup must be at least 1.10x before adding
+       implementation complexity.'
+    - 'Short-slice inputs (e.g., n <= 16, tail-heavy lengths) must show zero
+       regression (speedup >= 1.00x).'
+
+  parity_and_proof:
+    formula: |
+      REQUIRE: parity in { "bit-exact", "contract-bounded" }
+      REQUIRE: proof_artifact in { "lean4", "ptx-sim", "exhaustive-test" }
+      REQUIRE: parity == "contract-bounded" => max_ulp_or_abs_err <= contract_bound
+    domain: 'candidate kernel implementation and its reference specification'
+    codomain: bool
+    invariants:
+    - 'Integer and bitwise transforms (such as pow2 div/rem strength reduction)
+       must be bit-exact across the full input domain.'
+    - 'Floating-point reassociation (such as multi-accumulator SIMD reductions)
+       must stay within the explicitly declared contract error bound and pass
+       edge-case tests (NaN, Inf, -0.0, subnormals, unaligned tails).'
+    - 'Every adopted optimization must carry a machine-checked proof or
+       PTX-emission/simulator verification test.'
+
+  zero_new_runtime_deps:
+    formula: |
+      REQUIRE: runtime_dependencies(candidate) subseteq runtime_dependencies(baseline)
+      REQUIRE: third_party_crate_delta == 0
+    domain: 'Cargo.toml and Cargo.lock diff for affected crates'
+    codomain: bool
+    invariants:
+    - 'Kernel optimizations must not introduce any new runtime or third-party
+       crate dependencies.'
+    - 'All SIMD, PTX, and scalar code paths must rely exclusively on Rust
+       std/core intrinsics and existing workspace crates.'
+
+falsification_tests:
+- id: F-ADOPT-001
+  rule: measurement_rigor_v2_speedup
+  prediction: 'A candidate kernel with < 1.10x AB/BA median speedup or any
+    short-slice regression is REJECTED.'
+- id: F-ADOPT-002
+  rule: parity_and_proof
+  prediction: 'A candidate kernel lacking bit-exact/contract-bounded parity
+    tests or missing a Lean/PTX-sim verification artifact is REJECTED.'
+- id: F-ADOPT-003
+  rule: zero_new_runtime_deps
+  prediction: 'A candidate kernel that adds any new runtime dependency to
+    Cargo.toml or Cargo.lock is REJECTED.'

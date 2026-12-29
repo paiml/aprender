@@ -368,8 +368,13 @@ mod ptx_tests {
         let gates = GdnGatesRowsKernel::new(32).emit_ptx();
         assert!(gates.contains(".entry gdn_gates_rows"), "{gates}");
         assert!(
-            gates.contains("rem.u32"),
-            "dt_bias/a are indexed by idx % num_heads: {gates}"
+            gates.contains("and.b32") && gates.contains(", 31;") && !gates.contains("rem.u32"),
+            "pow2 num_heads=32 strength-reduces idx % 32 to and.b32 with 31: {gates}"
+        );
+        let gates_non_pow2 = GdnGatesRowsKernel::new(24).emit_ptx();
+        assert!(
+            gates_non_pow2.contains("rem.u32"),
+            "non-pow2 num_heads=24 keeps rem.u32: {gates_non_pow2}"
         );
         let rope = PartialNeoxRopeRowsKernel::new(16, 256, 64, 4096).emit_ptx();
         assert!(rope.contains(".entry gdn_partial_neox_rope_rows"), "{rope}");

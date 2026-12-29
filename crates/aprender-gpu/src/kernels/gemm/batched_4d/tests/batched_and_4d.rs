@@ -227,9 +227,14 @@ fn test_batched_4d_gemm_ptx_content() {
     assert!(ptx.contains(".param .u32 n"));
     assert!(ptx.contains(".param .u32 k"));
 
-    // Verify batch/head indexing
+    // Verify batch/head indexing (heads = 8 is pow2 -> shr.b32 / and.b32)
     assert!(ptx.contains("%ctaid.z"));
-    assert!(ptx.contains("div.u32") || ptx.contains("rem.u32"));
+    assert!(ptx.contains("shr.b32") && ptx.contains("and.b32"));
+    assert!(!ptx.contains("div.u32") && !ptx.contains("rem.u32"));
+
+    // Non-pow2 heads keeps div.u32 / rem.u32
+    let non_pow2 = Batched4DGemmKernel::new(2, 6, 64, 64, 32).emit_ptx();
+    assert!(non_pow2.contains("div.u32") && non_pow2.contains("rem.u32"));
 }
 
 /// Test shared memory allocation for 4D batched GEMM

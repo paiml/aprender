@@ -6,14 +6,44 @@ use std::arch::aarch64::*;
 #[cfg(target_arch = "arm")]
 use std::arch::arm::*;
 
-/// NEON dot product.
+/// NEON dot product using 4 independent accumulators (16 f32/iter) to hide
+/// the 4-cycle FMA pipeline latency.
 #[inline]
 #[target_feature(enable = "neon")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub unsafe fn dot(a: &[f32], b: &[f32]) -> f32 {
     let len = a.len();
     let mut i = 0;
-    let mut acc = vdupq_n_f32(0.0);
+    let mut acc0 = vdupq_n_f32(0.0);
+    let mut acc1 = vdupq_n_f32(0.0);
+    let mut acc2 = vdupq_n_f32(0.0);
+    let mut acc3 = vdupq_n_f32(0.0);
+    while i + 16 <= len {
+        let va0 = vld1q_f32(a.as_ptr().add(i));
+        let vb0 = vld1q_f32(b.as_ptr().add(i));
+        let va1 = vld1q_f32(a.as_ptr().add(i + 4));
+        let vb1 = vld1q_f32(b.as_ptr().add(i + 4));
+        let va2 = vld1q_f32(a.as_ptr().add(i + 8));
+        let vb2 = vld1q_f32(b.as_ptr().add(i + 8));
+        let va3 = vld1q_f32(a.as_ptr().add(i + 12));
+        let vb3 = vld1q_f32(b.as_ptr().add(i + 12));
+        #[cfg(target_arch = "aarch64")]
+        {
+            acc0 = vfmaq_f32(acc0, va0, vb0);
+            acc1 = vfmaq_f32(acc1, va1, vb1);
+            acc2 = vfmaq_f32(acc2, va2, vb2);
+            acc3 = vfmaq_f32(acc3, va3, vb3);
+        }
+        #[cfg(target_arch = "arm")]
+        {
+            acc0 = vmlaq_f32(acc0, va0, vb0);
+            acc1 = vmlaq_f32(acc1, va1, vb1);
+            acc2 = vmlaq_f32(acc2, va2, vb2);
+            acc3 = vmlaq_f32(acc3, va3, vb3);
+        }
+        i += 16;
+    }
+    let mut acc = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
     while i + 4 <= len {
         let va = vld1q_f32(a.as_ptr().add(i));
         let vb = vld1q_f32(b.as_ptr().add(i));
@@ -34,14 +64,26 @@ pub unsafe fn dot(a: &[f32], b: &[f32]) -> f32 {
     result
 }
 
-/// NEON vector sum.
+/// NEON vector sum using 4 independent accumulators (16 f32/iter) to hide
+/// the 4-cycle floating-point add latency.
 #[inline]
 #[target_feature(enable = "neon")]
 // SAFETY: caller ensures preconditions are met for this unsafe function
 pub unsafe fn sum(a: &[f32]) -> f32 {
     let len = a.len();
     let mut i = 0;
-    let mut acc = vdupq_n_f32(0.0);
+    let mut acc0 = vdupq_n_f32(0.0);
+    let mut acc1 = vdupq_n_f32(0.0);
+    let mut acc2 = vdupq_n_f32(0.0);
+    let mut acc3 = vdupq_n_f32(0.0);
+    while i + 16 <= len {
+        acc0 = vaddq_f32(acc0, vld1q_f32(a.as_ptr().add(i)));
+        acc1 = vaddq_f32(acc1, vld1q_f32(a.as_ptr().add(i + 4)));
+        acc2 = vaddq_f32(acc2, vld1q_f32(a.as_ptr().add(i + 8)));
+        acc3 = vaddq_f32(acc3, vld1q_f32(a.as_ptr().add(i + 12)));
+        i += 16;
+    }
+    let mut acc = vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3));
     while i + 4 <= len {
         acc = vaddq_f32(acc, vld1q_f32(a.as_ptr().add(i)));
         i += 4;

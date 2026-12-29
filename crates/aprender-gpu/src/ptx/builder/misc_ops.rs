@@ -5,6 +5,7 @@
 //! Includes: min/max, division/remainder, exponential, trig, negation, absolute value,
 //! u64 operations, branching, and signed integer operations.
 
+use super::control::PtxControl;
 use super::{KernelBuilder, Operand, Predicate, PtxInstruction, PtxOp, PtxType, VirtualReg};
 
 impl<'a> KernelBuilder<'a> {
@@ -128,7 +129,16 @@ impl<'a> KernelBuilder<'a> {
     }
 
     /// Integer division u32 (immediate divisor)
+    ///
+    /// Strength-reduces power-of-two immediate divisors to logical right shift
+    /// (`shr.b32`) and `b == 1` to identity, avoiding slow integer division.
     pub fn div_u32(&mut self, a: VirtualReg, b: u32) -> VirtualReg {
+        if b == 1 {
+            return a;
+        }
+        if b.is_power_of_two() {
+            return self.shr_u32_imm(a, b.trailing_zeros());
+        }
         let dst = self.registers.allocate_virtual(PtxType::U32);
         self.instructions.push(
             PtxInstruction::new(PtxOp::Div, PtxType::U32)
@@ -155,7 +165,17 @@ impl<'a> KernelBuilder<'a> {
     }
 
     /// Integer remainder (modulo) u32 (immediate divisor)
+    ///
+    /// Strength-reduces power-of-two immediate divisors to bitwise AND
+    /// (`and.b32` with `b - 1`) and `b == 1` to constant `0`, avoiding slow
+    /// integer remainder.
     pub fn rem_u32(&mut self, a: VirtualReg, b: u32) -> VirtualReg {
+        if b == 1 {
+            return self.mov_u32_imm(0);
+        }
+        if b.is_power_of_two() {
+            return self.and_u32_imm(a, b - 1);
+        }
         let dst = self.registers.allocate_virtual(PtxType::U32);
         self.instructions.push(
             PtxInstruction::new(PtxOp::Rem, PtxType::U32)
@@ -297,5 +317,102 @@ impl<'a> KernelBuilder<'a> {
                 .src(Operand::Reg(b)),
         );
         dst
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::PtxKernel;
+    use super::PtxControl;
+
+    #[test]
+    fn div_u32_strength_reduces_power_of_two() {
+        for (divisor, expected_shift) in [(2u32, 1u32), (8, 3), (32, 5), (256, 8)] {
+            let kernel = PtxKernel::new("test_div_pow2").build(|ctx| {
+                let a = ctx.mov_u32_imm(1024);
+                let _q = ctx.div_u32(a, divisor);
+                ctx.ret();
+            });
+            let ptx = kernel.emit();
+            assert!(
+                !ptx.contains("div.u32"),
+                "div_u32(_, {divisor}) must not emit div.u32:\n{ptx}"
+            );
+            assert!(
+                ptx.contains("shr.b32") && ptx.contains(&format!(", {expected_shift};")),
+                "div_u32(_, {divisor}) must emit shr.b32 by {expected_shift}:\n{ptx}"
+            );
+        }
+    }
+
+    #[test]
+    fn div_u32_by_one_returns_input_without_div_or_shift() {
+        let kernel = PtxKernel::new("test_div_one").build(|ctx| {
+            let a = ctx.mov_u32_imm(42);
+            let q = ctx.div_u32(a, 1);
+            assert_eq!(q, a);
+            ctx.ret();
+        });
+        let ptx = kernel.emit();
+        assert!(!ptx.contains("div.u32"), "unexpected div.u32:\n{ptx}");
+        assert!(!ptx.contains("shr.b32"), "unexpected shr.b32:\n{ptx}");
+    }
+
+    #[test]
+    fn rem_u32_strength_reduces_power_of_two() {
+        for divisor in [2u32, 8, 32, 256] {
+            let mask = divisor - 1;
+            let kernel = PtxKernel::new("test_rem_pow2").build(|ctx| {
+                let a = ctx.mov_u32_imm(1024);
+                let _r = ctx.rem_u32(a, divisor);
+                ctx.ret();
+            });
+            let ptx = kernel.emit();
+            assert!(
+                !ptx.contains("rem.u32"),
+                "rem_u32(_, {divisor}) must not emit rem.u32:\n{ptx}"
+            );
+            assert!(
+                ptx.contains("and.b32") && ptx.contains(&format!(", {mask};")),
+                "rem_u32(_, {divisor}) must emit and.b32 with mask {mask}:\n{ptx}"
+            );
+        }
+    }
+
+    #[test]
+    fn rem_u32_by_one_emits_zero_without_rem_or_and() {
+        let kernel = PtxKernel::new("test_rem_one").build(|ctx| {
+            let a = ctx.mov_u32_imm(42);
+            let _r = ctx.rem_u32(a, 1);
+            ctx.ret();
+        });
+        let ptx = kernel.emit();
+        assert!(!ptx.contains("rem.u32"), "unexpected rem.u32:\n{ptx}");
+        assert!(!ptx.contains("and.b32"), "unexpected and.b32:\n{ptx}");
+        assert!(
+            ptx.contains("mov.u32") && ptx.contains(", 0;"),
+            "rem_u32(_, 1) must materialize 0:\n{ptx}"
+        );
+    }
+
+    #[test]
+    fn div_and_rem_u32_keep_non_power_of_two() {
+        for divisor in [3u32, 7] {
+            let kernel = PtxKernel::new("test_non_pow2").build(|ctx| {
+                let a = ctx.mov_u32_imm(100);
+                let _q = ctx.div_u32(a, divisor);
+                let _r = ctx.rem_u32(a, divisor);
+                ctx.ret();
+            });
+            let ptx = kernel.emit();
+            assert!(
+                ptx.contains("div.u32"),
+                "div_u32(_, {divisor}) must keep div.u32:\n{ptx}"
+            );
+            assert!(
+                ptx.contains("rem.u32"),
+                "rem_u32(_, {divisor}) must keep rem.u32:\n{ptx}"
+            );
+        }
     }
 }

@@ -240,16 +240,29 @@ mod ptx_tests {
             let ptx = kernel.emit_ptx();
             assert_eq!(kernel.grid(), (nv, 1, 1), "one block per VALUE head");
             assert_eq!(kernel.block(), (128, 1, 1));
+            // nk = 16 is a power of two, so rem_u32 strength-reduces h % nk to and.b32 with nk - 1.
             assert_eq!(
-                ptx.matches("rem.u32").count(),
+                ptx.matches("and.b32").count(),
                 1,
-                "the key head must be h % {nk}: {ptx}"
+                "pow2 key head count must strength-reduce h % {nk} to and.b32: {ptx}"
             );
             assert!(
-                ptx.contains(&format!("{nk};")) || ptx.contains(&format!("{nk} ")),
+                !ptx.contains("rem.u32"),
+                "pow2 key head count must not emit rem.u32: {ptx}"
+            );
+            let mask = nk - 1;
+            assert!(
+                ptx.contains(&format!("{mask};")) || ptx.contains(&format!("{mask} ")),
                 "{ptx}"
             );
         }
+        // Non-pow2 key head count keeps rem.u32.
+        let non_pow2 = DeltaRuleRecurrenceKernel::new(12, 128, 24, 128).emit_ptx();
+        assert_eq!(
+            non_pow2.matches("rem.u32").count(),
+            1,
+            "non-pow2 key head count must keep rem.u32: {non_pow2}"
+        );
     }
 
     /// A rectangular state (`Dk != Dv`) sizes the row length from the KEY dim and the

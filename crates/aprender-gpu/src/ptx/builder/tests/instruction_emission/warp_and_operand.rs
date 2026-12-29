@@ -102,12 +102,28 @@ fn test_rsqrt_f32_instruction() {
 
 #[test]
 fn test_rem_u32_remainder() {
-    let kernel = PtxKernel::new("test_rem").build(|ctx| {
+    let pow2_kernel = PtxKernel::new("test_rem_pow2").build(|ctx| {
         let val = ctx.mov_u32_imm(100);
         let _rem = ctx.rem_u32(val, 32);
         ctx.ret();
     });
+    let pow2_ptx = pow2_kernel.emit();
+    assert!(
+        pow2_ptx.contains("and.b32") && pow2_ptx.contains(", 31;"),
+        "Expected pow2 strength-reduced and.b32 in: {}",
+        pow2_ptx
+    );
+    assert!(
+        !pow2_ptx.contains("rem.u32"),
+        "Unexpected rem.u32 for pow2 divisor in: {}",
+        pow2_ptx
+    );
 
+    let kernel = PtxKernel::new("test_rem").build(|ctx| {
+        let val = ctx.mov_u32_imm(100);
+        let _rem = ctx.rem_u32(val, 30);
+        ctx.ret();
+    });
     let ptx = kernel.emit();
     assert!(ptx.contains("rem.u32"), "Expected rem.u32 in: {}", ptx);
 }
