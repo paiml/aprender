@@ -344,6 +344,7 @@ commands:
     requires_model: false
     kinds: {generative: no-model, embedding: no-model}
     side_effects: [filesystem, gpu]
+    subcommands: [eval, run, sweep, validate]
 
   - name: tokenize
     category: training

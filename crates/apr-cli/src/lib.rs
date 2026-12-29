@@ -175,6 +175,8 @@ use commands::{finetune, gpu, train, tune};
 
 #[cfg(feature = "training")]
 pub use commands::pretrain::PretrainMode;
+#[cfg(feature = "training")]
+pub use commands::pretrain_subcommand::PretrainSubcommand;
 
 /// Update identity (EPIC #4232). A cuda build installs the cuda release
 /// asset and skips the nightly, whose `apr` is the cpu build.

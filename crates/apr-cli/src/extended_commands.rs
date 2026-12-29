@@ -784,15 +784,18 @@ pub enum ExtendedCommands {
     /// 370M compute run. Real corpus wiring is a follow-up ticket.
     #[cfg(feature = "training")]
     Pretrain {
+        /// Optional APR-PRETRAIN-001 subcommand (`validate`, `sweep`, `run`, `eval`).
+        #[command(subcommand)]
+        action: Option<PretrainSubcommand>,
         /// Dataset path (tokenized shard index or raw corpus).
         #[arg(long, value_name = "PATH")]
-        dataset: InputFile,
+        dataset: Option<InputFile>,
         /// Tokenizer directory (vocab.json + merges.txt).
         #[arg(long, value_name = "DIR")]
-        tokenizer: InputFile,
+        tokenizer: Option<InputFile>,
         /// Run output directory — checkpoints + metadata go to `{run_dir}/ckpt/`.
         #[arg(long, value_name = "DIR")]
-        run_dir: OutputPath,
+        run_dir: Option<OutputPath>,
         /// Training regime — finetune (MODEL-1) or from-scratch (MODEL-2 cold start).
         /// Per contract training-loop-pretrain-v1 §hyperparameter_defaults,
         /// this atomically flips (regime, lr_max, warmup_steps, target_val_loss)
