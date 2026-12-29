@@ -5,6 +5,8 @@
 //! WSD learning-rate schedules, Jidoka training guards (`PV-PRETRAIN-005`/
 //! `PV-PRETRAIN-006`), and atomic BLAKE3-verified checkpointing (`PV-PRETRAIN-007`).
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -14,6 +16,7 @@ mod aprtok_writer;
 pub mod config;
 mod config_validate;
 pub mod cursor;
+mod jidoka_types;
 pub mod mixer;
 mod mixer_types;
 pub mod wsd;
@@ -22,6 +25,10 @@ pub use aprtok::{AprtokHeader, AprtokShard, TokenDtype, APRTOK_HEADER_BYTES};
 pub use aprtok_writer::write_aprtok;
 pub use config::{PretrainManifest, SCHEMA_VERSION};
 pub use cursor::{PretrainCursor, ShardSpec, Xoshiro256PlusPlus};
+pub use jidoka_types::{
+    eval_overfit_gate, JidokaGuard, JidokaVerdict, OptimStepStats, OverfitGateVerdict,
+    OverfitRunResult,
+};
 pub use mixer::{can_attend, DataLoader, DomainShardSet, StageMixerLoader, TokenBatch};
 pub use wsd::{DecayKind, LrSchedule, LrValues, WsdSchedule};
 
@@ -130,4 +137,45 @@ pub trait DeviceBackend: Send + Sync + 'static {
     type GradBuffer;
     /// Saved activations for backward pass.
     type ActivationCache;
+}
+
+/// Model architecture contract behind CPU/CUDA/WGPU backends.
+pub trait ModelArchitecture<B: DeviceBackend>: Send {
+    /// Static metadata for every trainable parameter in canonical order.
+    fn param_specs(&self) -> &[ParamSpec];
+    /// Immutable view of parameter buffers.
+    fn params(&self) -> &[B::ParamBuffer];
+    /// Mutable view of parameter buffers.
+    fn params_mut(&mut self) -> &mut [B::ParamBuffer];
+    /// Runs causal + document-boundary masked forward pass (`PV-PRETRAIN-002`).
+    fn forward(&self, batch: &TokenBatch) -> Result<(ForwardOutput, B::ActivationCache)>;
+    /// Accumulates gradients into caller-owned buffers.
+    fn backward(&self, cache: B::ActivationCache, grads: &mut [B::GradBuffer]) -> Result<()>;
+    /// Exports weights in native `.apr` layout, returning BLAKE3 digest.
+    fn export_apr_tensors(&self, dir: &Path) -> Result<Blake3Digest>;
+    /// Loads weights after verifying expected BLAKE3 digest.
+    fn load_apr_tensors(&mut self, dir: &Path, expected_digest: Blake3Digest) -> Result<()>;
+}
+
+/// Optimizer contract supporting AdamW (Phase 1) and hybrid Muon + AdamW (Phase 2+).
+pub trait Optimizer<B: DeviceBackend>: Send {
+    /// Allocates moment buffers aligned to `param_specs`.
+    fn init_for_specs(specs: &[ParamSpec]) -> Result<Self>
+    where
+        Self: Sized;
+    /// Computes global gradient norm, clips if needed, and updates parameters.
+    fn step(
+        &mut self,
+        specs: &[ParamSpec],
+        params: &mut [B::ParamBuffer],
+        grads: &[B::GradBuffer],
+        lrs: LrValues,
+        max_grad_norm: f32,
+    ) -> Result<OptimStepStats>;
+    /// Zeroes accumulated gradients.
+    fn zero_grads(&self, grads: &mut [B::GradBuffer]) -> Result<()>;
+    /// Serializes optimizer state and returns its BLAKE3 digest.
+    fn save_state(&self, path: &Path) -> Result<Blake3Digest>;
+    /// Restores optimizer state after verifying its BLAKE3 digest.
+    fn load_state(&mut self, path: &Path, expected_digest: Blake3Digest) -> Result<()>;
 }
