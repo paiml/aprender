@@ -2,6 +2,7 @@
 
 mod config;
 mod policy;
+mod search;
 mod types;
 
 pub use config::{AllocationPlan, AllocatorConfig, SurgicalProfile, TensorDescriptor};
