@@ -3,9 +3,11 @@
 //! Pure-Rust enforcement of provable contracts `PV-CODE-001` through `PV-CODE-005`:
 //! - [`airgap`]: zero-telemetry egress policy and `unshare -r -n` isolation probe (`PV-CODE-001`)
 //! - [`receipt`]: L22 prompt byte conservation and `model_sha256` pinning (`PV-CODE-002`)
+//! - [`sandbox`]: symlink-safe workspace confinement and verified pass gate (`PV-CODE-004`, `PV-CODE-005`)
 
 pub mod airgap;
 pub mod receipt;
+pub mod sandbox;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -94,8 +96,14 @@ pub use receipt::{
     classify_turn_receipt, is_valid_sha256_hex, sha256_hex, validate_turn_receipt, PromptReceipt,
     TurnReceiptVerdict,
 };
+pub use sandbox::{
+    allow_write, classify_path, enforce_write_allowed, hash_directory_digest, is_verified_pass,
+    PathZone, SandboxPolicy, TaskOutcome, ToolExecutionReceipt,
+};
 
 #[cfg(test)]
 mod airgap_tests;
 #[cfg(test)]
 mod receipt_tests;
+#[cfg(test)]
+mod sandbox_tests;
