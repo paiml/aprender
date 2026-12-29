@@ -5,10 +5,11 @@
 //! forward passes and zero additional VRAM.
 
 use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::speculative::SpeculativeError;
+use crate::speculative::{SpeculativeError, SpeculativeModel, SpeculativeResult, SpeculativeStats};
 
 /// Odd 64-bit multiplier for bidirectional polynomial rolling hashes.
 const ROLLING_HASH_BASE: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -16,6 +17,9 @@ const ROLLING_HASH_BASE: u64 = 0x9E37_79B9_7F4A_7C15;
 /// Default per-bucket recency window capping retained and scanned continuation
 /// positions (most recent 256 occurrences) to bound repeated-token workloads.
 const DEFAULT_MAX_BUCKET_POSITIONS: usize = 256;
+
+/// Upper bound on eager output buffer preallocation in [`SuffixSpeculativeDecoder::generate`].
+const MAX_PREALLOC_TOKENS: usize = 4096;
 
 /// Configuration for the model-free suffix drafter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -492,6 +496,188 @@ fn compute_backward_hashes(context: &[u32], max_len: usize) -> Vec<u64> {
         hashes.push(hash);
     }
     hashes
+}
+
+/// Speculative decoder pairing a model-free [`SuffixDrafter`] with a target [`SpeculativeModel`].
+pub struct SuffixSpeculativeDecoder<T: SpeculativeModel> {
+    target: T,
+    drafter: SuffixDrafter,
+    stats: SpeculativeStats,
+}
+
+impl<T: SpeculativeModel> SuffixSpeculativeDecoder<T> {
+    /// Create a new decoder after validating `config`.
+    pub fn new(target: T, config: SuffixDrafterConfig) -> Result<Self, SpeculativeError> {
+        Ok(Self {
+            target,
+            drafter: SuffixDrafter::new(config)?,
+            stats: SpeculativeStats::default(),
+        })
+    }
+
+    /// Access the underlying suffix drafter.
+    pub fn drafter(&self) -> &SuffixDrafter {
+        &self.drafter
+    }
+
+    /// Mutably access the underlying suffix drafter (e.g., to pre-warm with corpus tokens).
+    pub fn drafter_mut(&mut self) -> &mut SuffixDrafter {
+        &mut self.drafter
+    }
+
+    /// Access the target model.
+    pub fn target(&self) -> &T {
+        &self.target
+    }
+
+    /// Access accumulated speculative decoding statistics.
+    pub fn stats(&self) -> &SpeculativeStats {
+        &self.stats
+    }
+
+    /// Reset accumulated statistics while preserving drafter history.
+    pub fn reset_stats(&mut self) {
+        self.stats = SpeculativeStats::default();
+    }
+
+    /// Clear both drafter history and accumulated statistics.
+    pub fn reset(&mut self) {
+        self.drafter.clear();
+        self.stats = SpeculativeStats::default();
+    }
+
+    /// Execute one speculative verification step for `context`, emitting at most `max_new_tokens`.
+    pub fn decode_step(
+        &mut self,
+        context: &[u32],
+        max_new_tokens: usize,
+    ) -> Result<SpeculativeResult, SpeculativeError> {
+        if max_new_tokens == 0 {
+            return Ok(SpeculativeResult {
+                accepted_tokens: Vec::new(),
+                num_speculated: 0,
+                num_accepted: 0,
+                resampled_token: None,
+                draft_time_ms: 0.0,
+                target_time_ms: 0.0,
+            });
+        }
+        let draft_start = Instant::now();
+        let mut draft_tokens = if max_new_tokens > 1 {
+            self.drafter.draft(context)
+        } else {
+            Vec::new()
+        };
+        draft_tokens.truncate(max_new_tokens.saturating_sub(1));
+        let draft_ms = draft_start.elapsed().as_secs_f64() * 1000.0;
+        if draft_tokens.is_empty() {
+            return self.fallback_greedy_step(context, draft_ms);
+        }
+        self.verify_draft_step(context, &draft_tokens, draft_ms)
+    }
+
+    /// Generate up to `max_tokens` tokens from `prompt`, stopping early on target EOS.
+    pub fn generate(
+        &mut self,
+        prompt: &[u32],
+        max_tokens: usize,
+    ) -> Result<Vec<u32>, SpeculativeError> {
+        self.drafter.ingest(prompt);
+        if max_tokens == 0 {
+            return Ok(Vec::new());
+        }
+        let eos = self.target.eos_token();
+        let mut context = prompt.to_vec();
+        let mut generated = Vec::with_capacity(max_tokens.min(MAX_PREALLOC_TOKENS));
+        while generated.len() < max_tokens {
+            let step = self.decode_step(&context, max_tokens - generated.len())?;
+            if step.accepted_tokens.is_empty() {
+                break;
+            }
+            let hit_eos = step.accepted_tokens.contains(&eos);
+            context.extend_from_slice(&step.accepted_tokens);
+            generated.extend_from_slice(&step.accepted_tokens);
+            if hit_eos {
+                break;
+            }
+        }
+        Ok(generated)
+    }
+
+    fn fallback_greedy_step(
+        &mut self,
+        context: &[u32],
+        draft_ms: f64,
+    ) -> Result<SpeculativeResult, SpeculativeError> {
+        let target_start = Instant::now();
+        let logits = self.target.forward(context)?;
+        let target_ms = target_start.elapsed().as_secs_f64() * 1000.0;
+        let next_tok = greedy_argmax(&logits)?;
+        self.drafter.push(next_tok);
+        self.stats.record_iteration(0, 0, draft_ms, target_ms);
+        Ok(SpeculativeResult {
+            accepted_tokens: vec![next_tok],
+            num_speculated: 0,
+            num_accepted: 0,
+            resampled_token: Some(next_tok),
+            draft_time_ms: draft_ms,
+            target_time_ms: target_ms,
+        })
+    }
+
+    fn verify_draft_step(
+        &mut self,
+        context: &[u32],
+        draft_tokens: &[u32],
+        draft_ms: f64,
+    ) -> Result<SpeculativeResult, SpeculativeError> {
+        let target_start = Instant::now();
+        let all_logits = self.target.forward_batch(context, draft_tokens)?;
+        let target_ms = target_start.elapsed().as_secs_f64() * 1000.0;
+        let expected = draft_tokens.len() + 1;
+        if all_logits.len() != expected {
+            return Err(SpeculativeError::TargetModelError(format!(
+                "forward_batch returned {} logit rows, expected {expected}",
+                all_logits.len()
+            )));
+        }
+        let eos = self.target.eos_token();
+        let mut accepted = Vec::with_capacity(expected);
+        let (mut num_draft_accepted, mut resampled_token, mut hit_eos) = (0usize, None, false);
+        for (i, &draft_tok) in draft_tokens.iter().enumerate() {
+            let target_tok = greedy_argmax(&all_logits[i])?;
+            accepted.push(target_tok);
+            if target_tok == draft_tok {
+                num_draft_accepted += 1;
+                if target_tok == eos {
+                    hit_eos = true;
+                    break;
+                }
+            } else {
+                resampled_token = Some(target_tok);
+                break;
+            }
+        }
+        if num_draft_accepted == draft_tokens.len() && !hit_eos {
+            accepted.push(greedy_argmax(&all_logits[draft_tokens.len()])?);
+        }
+        let num_speculated = if hit_eos {
+            num_draft_accepted
+        } else {
+            draft_tokens.len()
+        };
+        self.drafter.ingest(&accepted);
+        self.stats
+            .record_iteration(num_speculated, num_draft_accepted, draft_ms, target_ms);
+        Ok(SpeculativeResult {
+            accepted_tokens: accepted,
+            num_speculated,
+            num_accepted: num_draft_accepted,
+            resampled_token,
+            draft_time_ms: draft_ms,
+            target_time_ms: target_ms,
+        })
+    }
 }
 
 #[cfg(test)]

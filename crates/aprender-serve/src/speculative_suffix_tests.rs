@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use proptest::prelude::*;
 
 use crate::speculative::{SpeculativeError, SpeculativeModel, TokenProb};
@@ -357,5 +359,351 @@ proptest! {
         for &(_, conf) in &drafted {
             prop_assert!(conf > 0.0 && conf <= 1.0);
         }
+    }
+}
+
+struct PatternTargetModel {
+    vocab_size: usize,
+    eos_token: u32,
+    script: Vec<u32>,
+    prompt_len: usize,
+    forward_calls: Cell<usize>,
+}
+
+impl PatternTargetModel {
+    fn new(vocab_size: usize, eos_token: u32, prompt_len: usize, script: Vec<u32>) -> Self {
+        Self {
+            vocab_size,
+            eos_token,
+            script,
+            prompt_len,
+            forward_calls: Cell::new(0),
+        }
+    }
+
+    fn forward_calls(&self) -> usize {
+        self.forward_calls.get()
+    }
+
+    fn logits_for_prefix(&self, input_ids: &[u32]) -> Vec<f32> {
+        let mut logits = vec![-10.0f32; self.vocab_size];
+        let offset = input_ids.len().saturating_sub(self.prompt_len);
+        let next_tok = self.script.get(offset).copied().unwrap_or(self.eos_token);
+        if let Some(slot) = logits.get_mut(next_tok as usize) {
+            *slot = 10.0;
+        }
+        logits
+    }
+}
+
+impl SpeculativeModel for PatternTargetModel {
+    fn forward(&self, input_ids: &[u32]) -> Result<Vec<f32>, SpeculativeError> {
+        self.forward_calls.set(self.forward_calls.get() + 1);
+        Ok(self.logits_for_prefix(input_ids))
+    }
+
+    fn forward_batch(
+        &self,
+        context: &[u32],
+        draft_tokens: &[u32],
+    ) -> Result<Vec<Vec<f32>>, SpeculativeError> {
+        self.forward_calls.set(self.forward_calls.get() + 1);
+        let mut all_logits = Vec::with_capacity(draft_tokens.len() + 1);
+        let mut prefix = Vec::with_capacity(context.len() + draft_tokens.len());
+        prefix.extend_from_slice(context);
+        all_logits.push(self.logits_for_prefix(&prefix));
+        for &tok in draft_tokens {
+            prefix.push(tok);
+            all_logits.push(self.logits_for_prefix(&prefix));
+        }
+        Ok(all_logits)
+    }
+
+    fn sample(&self, logits: &[f32]) -> Result<TokenProb, SpeculativeError> {
+        Ok(TokenProb::new(greedy_argmax(logits)?, 0.0))
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.vocab_size
+    }
+
+    fn eos_token(&self) -> u32 {
+        self.eos_token
+    }
+}
+
+struct ContextHashTargetModel {
+    vocab_size: usize,
+    eos_token: u32,
+    table: Vec<u32>,
+}
+
+impl ContextHashTargetModel {
+    fn logits_for(&self, input_ids: &[u32]) -> Vec<f32> {
+        let mut logits = vec![-5.0f32; self.vocab_size];
+        let last = input_ids.last().copied().unwrap_or(0) as usize;
+        let prev = input_ids
+            .len()
+            .checked_sub(2)
+            .and_then(|i| input_ids.get(i))
+            .copied()
+            .unwrap_or(0) as usize;
+        let idx = (last.wrapping_mul(31).wrapping_add(prev)) % self.table.len();
+        let next_tok = self.table[idx] % (self.vocab_size as u32);
+        logits[next_tok as usize] = 5.0;
+        logits
+    }
+}
+
+impl SpeculativeModel for ContextHashTargetModel {
+    fn forward(&self, input_ids: &[u32]) -> Result<Vec<f32>, SpeculativeError> {
+        Ok(self.logits_for(input_ids))
+    }
+
+    fn sample(&self, logits: &[f32]) -> Result<TokenProb, SpeculativeError> {
+        Ok(TokenProb::new(greedy_argmax(logits)?, 0.0))
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.vocab_size
+    }
+
+    fn eos_token(&self) -> u32 {
+        self.eos_token
+    }
+}
+
+fn greedy_reference<T: SpeculativeModel>(
+    target: &T,
+    prompt: &[u32],
+    max_tokens: usize,
+) -> Result<Vec<u32>, SpeculativeError> {
+    let mut ctx = prompt.to_vec();
+    let mut out = Vec::with_capacity(max_tokens);
+    let eos = target.eos_token();
+
+    while out.len() < max_tokens {
+        let logits = target.forward(&ctx)?;
+        let tok = greedy_argmax(&logits)?;
+        ctx.push(tok);
+        out.push(tok);
+        if tok == eos {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+#[test]
+fn test_suffix_speculative_decoder_repetitive_json_equivalence_and_high_acceptance() {
+    let record: Vec<u32> = vec![10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
+    let mut prompt = Vec::new();
+    prompt.extend_from_slice(&record);
+    prompt.extend_from_slice(&record);
+
+    let mut script = Vec::new();
+    for _ in 0..6 {
+        script.extend_from_slice(&record);
+    }
+    script.push(0);
+
+    let max_tokens = script.len();
+    let ref_model = PatternTargetModel::new(64, 0, prompt.len(), script.clone());
+    let expected = greedy_reference(&ref_model, &prompt, max_tokens).expect("reference");
+    let ref_forwards = ref_model.forward_calls();
+
+    let target = PatternTargetModel::new(64, 0, prompt.len(), script);
+    let cfg = SuffixDrafterConfig {
+        max_pattern_len: 16,
+        max_spec_tokens: 12,
+        min_match_len: 2,
+        spec_factor: 1.0,
+        ..Default::default()
+    };
+    let mut decoder = SuffixSpeculativeDecoder::new(target, cfg).expect("decoder");
+    let actual = decoder.generate(&prompt, max_tokens).expect("generate");
+
+    assert_eq!(actual, expected);
+    assert!(decoder.stats().acceptance_rate > 0.70);
+    assert!(decoder.target().forward_calls() < ref_forwards);
+}
+
+#[test]
+fn test_suffix_speculative_decoder_mismatch_still_bit_identical() {
+    let prompt = vec![5, 6, 7, 8, 5, 6, 7, 8, 5, 6];
+    let script = vec![30, 31, 32, 33, 34, 35, 36, 37, 0];
+
+    let ref_model = PatternTargetModel::new(64, 0, prompt.len(), script.clone());
+    let expected = greedy_reference(&ref_model, &prompt, 20).expect("reference");
+
+    let target = PatternTargetModel::new(64, 0, prompt.len(), script);
+    let mut decoder =
+        SuffixSpeculativeDecoder::new(target, SuffixDrafterConfig::default()).expect("decoder");
+    let actual = decoder.generate(&prompt, 20).expect("generate");
+
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn test_suffix_speculative_decoder_eos_and_edge_budgets() {
+    let prompt = vec![1, 2, 3, 4, 1, 2];
+    let script = vec![3, 4, 0, 99, 98, 97];
+
+    let target = PatternTargetModel::new(128, 0, prompt.len(), script);
+    let mut decoder =
+        SuffixSpeculativeDecoder::new(target, SuffixDrafterConfig::default()).expect("decoder");
+
+    assert!(decoder.generate(&prompt, 0).expect("zero").is_empty());
+
+    decoder.reset();
+    assert_eq!(decoder.drafter().history_len(), 0);
+    assert_eq!(decoder.stats().iterations, 0);
+
+    let one = decoder.generate(&prompt, 1).expect("one");
+    assert_eq!(one, vec![3]);
+
+    decoder.reset();
+    let full = decoder.generate(&prompt, 16).expect("full");
+    assert_eq!(full, vec![3, 4, 0]);
+}
+
+#[test]
+fn test_suffix_speculative_decoder_sql_varying_ids_equivalence_and_acceptance() {
+    let prefix_tokens: Vec<u32> = (10..20).collect();
+    let suffix_tokens: Vec<u32> = (20..34).collect();
+
+    let mut prompt = Vec::new();
+    for id in 40..42 {
+        prompt.extend_from_slice(&prefix_tokens);
+        prompt.push(id);
+        prompt.extend_from_slice(&suffix_tokens);
+    }
+
+    let mut script = Vec::new();
+    for id in 42..48 {
+        script.extend_from_slice(&prefix_tokens);
+        script.push(id);
+        script.extend_from_slice(&suffix_tokens);
+    }
+    script.push(0);
+
+    let max_tokens = script.len();
+    let ref_model = PatternTargetModel::new(64, 0, prompt.len(), script.clone());
+    let expected = greedy_reference(&ref_model, &prompt, max_tokens).expect("reference");
+    let ref_forwards = ref_model.forward_calls();
+
+    let target = PatternTargetModel::new(64, 0, prompt.len(), script);
+    let cfg = SuffixDrafterConfig {
+        max_pattern_len: 16,
+        max_spec_tokens: 6,
+        min_match_len: 2,
+        spec_factor: 1.0,
+        ..Default::default()
+    };
+    let mut decoder = SuffixSpeculativeDecoder::new(target, cfg).expect("decoder");
+    let actual = decoder.generate(&prompt, max_tokens).expect("generate");
+
+    assert_eq!(actual, expected);
+    assert!(decoder.stats().acceptance_rate > 0.70);
+    assert!(decoder.target().forward_calls() * 2 < ref_forwards);
+}
+
+#[test]
+fn test_suffix_speculative_decoder_error_propagation_and_reset_stats() {
+    struct BadBatchModel;
+
+    impl SpeculativeModel for BadBatchModel {
+        fn forward(&self, _input_ids: &[u32]) -> Result<Vec<f32>, SpeculativeError> {
+            Err(SpeculativeError::TargetModelError(
+                "single forward failed".to_string(),
+            ))
+        }
+
+        fn forward_batch(
+            &self,
+            _context: &[u32],
+            _draft_tokens: &[u32],
+        ) -> Result<Vec<Vec<f32>>, SpeculativeError> {
+            Ok(vec![vec![1.0, 0.0]])
+        }
+
+        fn sample(&self, _logits: &[f32]) -> Result<TokenProb, SpeculativeError> {
+            Ok(TokenProb::new(0, 0.0))
+        }
+
+        fn vocab_size(&self) -> usize {
+            2
+        }
+
+        fn eos_token(&self) -> u32 {
+            0
+        }
+    }
+
+    let mut decoder = SuffixSpeculativeDecoder::new(BadBatchModel, SuffixDrafterConfig::default())
+        .expect("decoder");
+    // Error must propagate directly without double-wrapping TargetModelError.
+    let err = decoder.decode_step(&[1, 2], 4).expect_err("forward error");
+    assert_eq!(err.to_string(), "Target model error: single forward failed");
+
+    decoder.drafter_mut().ingest(&[1, 2, 3, 4]);
+    assert!(matches!(
+        decoder.decode_step(&[1, 2], 4),
+        Err(SpeculativeError::TargetModelError(_))
+    ));
+
+    let hist_before = decoder.drafter().history_len();
+    decoder.reset_stats();
+    assert_eq!(decoder.drafter().history_len(), hist_before);
+    assert_eq!(decoder.stats().iterations, 0);
+}
+
+#[test]
+fn test_suffix_speculative_decoder_huge_max_tokens_with_eos() {
+    let prompt = vec![1, 2, 3, 4, 1, 2];
+    let script = vec![3, 4, 5, 0];
+
+    let target = PatternTargetModel::new(64, 0, prompt.len(), script.clone());
+    let mut decoder =
+        SuffixSpeculativeDecoder::new(target, SuffixDrafterConfig::default()).expect("decoder");
+
+    let out = decoder.generate(&prompt, usize::MAX).expect("generate");
+    assert_eq!(out, script);
+}
+
+proptest! {
+    #[test]
+    fn prop_suffix_decoder_always_bit_identical_to_greedy(
+        prompt in proptest::collection::vec(1u32..12, 1..20),
+        table in proptest::collection::vec(0u32..12, 8..32),
+        max_tokens in 0usize..24,
+    ) {
+        let vocab_size = 12;
+        let eos_token = 0;
+
+        let ref_target = ContextHashTargetModel {
+            vocab_size,
+            eos_token,
+            table: table.clone(),
+        };
+        let expected = greedy_reference(&ref_target, &prompt, max_tokens).expect("ref");
+
+        let spec_target = ContextHashTargetModel {
+            vocab_size,
+            eos_token,
+            table,
+        };
+        let cfg = SuffixDrafterConfig {
+            max_pattern_len: 8,
+            max_spec_tokens: 6,
+            max_history_tokens: 64,
+            min_match_len: 2,
+            min_frequency: 1,
+            spec_factor: 1.0,
+        };
+        let mut decoder = SuffixSpeculativeDecoder::new(spec_target, cfg).expect("decoder");
+        let actual = decoder.generate(&prompt, max_tokens).expect("spec");
+
+        prop_assert_eq!(actual, expected);
     }
 }
