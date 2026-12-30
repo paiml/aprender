@@ -239,6 +239,48 @@ pub struct ValidationResult {
     pub path: Option<String>,
     pub component: &'static str,
     pub message: String,
+    /// `sh:detail`: nested results explaining why a composite constraint (such as `or`) failed.
+    pub details: Vec<ValidationResult>,
+}
+
+impl ValidationResult {
+    /// Human-readable indented detail lines (`sh:detail`), one line per branch for `or` failures.
+    #[must_use]
+    pub fn detail_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        append_detail_lines(&self.details, 1, &mut lines);
+        lines
+    }
+}
+
+fn detail_branch_label(shape_id: &str) -> String {
+    if let Some((_, idx)) = shape_id.rsplit_once("/or/") {
+        if let Ok(n) = idx.parse::<usize>() {
+            return format!("branch {}", n + 1);
+        }
+    }
+    shape_id.to_string()
+}
+
+fn append_detail_lines(details: &[ValidationResult], indent: usize, out: &mut Vec<String>) {
+    let pad = "  ".repeat(indent);
+    let mut i = 0;
+    while i < details.len() {
+        let shape_id = details[i].shape.as_str();
+        let mut j = i + 1;
+        while j < details.len() && details[j].shape == shape_id {
+            j += 1;
+        }
+        let label = detail_branch_label(shape_id);
+        let msgs: Vec<&str> = details[i..j].iter().map(|d| d.message.as_str()).collect();
+        out.push(format!("{pad}{label}: {}", msgs.join("; ")));
+        for d in &details[i..j] {
+            if !d.details.is_empty() {
+                append_detail_lines(&d.details, indent + 1, out);
+            }
+        }
+        i = j;
+    }
 }
 
 /// The `sh:ValidationReport`: `conforms` iff no result has `Violation` severity.
@@ -869,6 +911,20 @@ fn parse_branch(id: String, v: &serde_yaml::Value, depth: usize) -> Result<NodeS
     if map.contains_key("targetClass") {
         return Err(malformed("a branch has no target of its own"));
     }
+    if map.contains_key("severity")
+        || map
+            .get("properties")
+            .and_then(serde_yaml::Value::as_sequence)
+            .is_some_and(|seq| {
+                seq.iter()
+                    .filter_map(serde_yaml::Value::as_mapping)
+                    .any(|pm| pm.contains_key("severity"))
+            })
+    {
+        return Err(malformed(
+            "`severity` inside a branch has no effect; set `severity` on the enclosing shape",
+        ));
+    }
     let branch = parse_node_shape(&id, map, None, depth + 1)?;
     let has_logic = !branch.or.is_empty()
         || branch.not.is_some()
@@ -908,29 +964,49 @@ fn parse_or(
 }
 
 /// SHACL §4.6: `sh:not` fails when its shape conforms; `sh:or` fails when no branch does. A branch conforms
-/// only with no result at all, warnings included.
+/// only with no result at all, warnings included. Failed `or` attaches per-branch failures as `sh:detail`.
 fn check_logic(graph: &Graph, shape: &NodeShape, focus: &Term, out: &mut Vec<ValidationResult>) {
-    let conforms = |branch: &NodeShape| {
+    let evaluate = |branch: &NodeShape| {
         let mut results = Vec::new();
         validate_focus(graph, branch, focus, &mut results);
-        results.is_empty()
+        results
     };
     let focus_str = focus_label(focus);
-    let mut push = |component: &'static str, message: &str| {
+    let severity = shape.logic.severity.unwrap_or(Severity::Violation);
+    if !shape.or.is_empty() {
+        let mut branch_failures = Vec::with_capacity(shape.or.len());
+        let mut any_conforms = false;
+        for branch in &shape.or {
+            let results = evaluate(branch);
+            if results.is_empty() {
+                any_conforms = true;
+                break;
+            }
+            branch_failures.push(results);
+        }
+        if !any_conforms {
+            let details = branch_failures.into_iter().flatten().collect();
+            out.push(ValidationResult {
+                severity,
+                focus: focus_str.clone(),
+                shape: shape.id.clone(),
+                path: None,
+                component: "or",
+                message: "no `or` branch conforms".to_string(),
+                details,
+            });
+        }
+    }
+    if shape.not.as_deref().is_some_and(|b| evaluate(b).is_empty()) {
         out.push(ValidationResult {
-            severity: Severity::Violation,
-            focus: focus_str.clone(),
+            severity,
+            focus: focus_str,
             shape: shape.id.clone(),
             path: None,
-            component,
-            message: message.to_string(),
+            component: "not",
+            message: "the `not` shape conforms".to_string(),
+            details: Vec::new(),
         });
-    };
-    if !shape.or.is_empty() && !shape.or.iter().any(conforms) {
-        push("or", "no `or` branch conforms");
-    }
-    if shape.not.as_deref().is_some_and(conforms) {
-        push("not", "the `not` shape conforms");
     }
 }
 
@@ -1509,6 +1585,7 @@ fn sink<'a>(
             path: path.map(String::from),
             component,
             message,
+            details: Vec::new(),
         });
     }
 }
@@ -1535,8 +1612,8 @@ pub(crate) fn validate_focus(
         push(severity, None, component, what.to_string());
     }
     drop(push);
-    relabel(&mut out[start..], shape.logic.message.as_deref());
     check_logic(graph, shape, focus, out);
+    relabel(&mut out[start..], shape.logic.message.as_deref());
 }
 
 /// Every check of one property shape on one focus node.
@@ -2289,6 +2366,13 @@ fn turtle_node(s: &NodeShape, subject: &str) -> String {
         o.push_str(&turtle_property(p));
     }
     let named = |n: &NodeShape| format!("<{}shape/{}>", crate::ontology::rdf::ONT_BASE, n.id);
+    if let Some(sev) = s.logic.severity {
+        match sev {
+            Severity::Warning => o.push_str("    sh:severity sh:Warning ;\n"),
+            Severity::Info => o.push_str("    sh:severity sh:Info ;\n"),
+            Severity::Violation => {}
+        }
+    }
     if !s.or.is_empty() {
         let list: Vec<String> = s.or.iter().map(named).collect();
         o.push_str(&format!("    sh:or ( {} ) ;\n", list.join(" ")));
@@ -4019,6 +4103,91 @@ shape:
                 .any(|r| r.component == "node" && r.message.contains("_:b22")),
             "{:#?}",
             bad_report.results
+        );
+    }
+
+    #[test]
+    fn node_shape_severity_applies_to_or_and_not_and_branch_severity_is_refused() {
+        // Issue #10044: `severity: warning` on a node shape applies to its `or` and `not` results.
+        let yaml = "\
+shapes:
+  - id: a-or-b
+    targetClass: ex:Item
+    severity: warning
+    or:
+      - properties: [{path: ex:a, minCount: 1}]
+      - properties: [{path: ex:b, minCount: 1}]
+  - id: not-banned
+    targetClass: ex:Item
+    severity: warning
+    not:
+      properties: [{path: ex:flag, hasValue: banned}]
+";
+        let shapes = parse_shapes_str("sev", yaml).unwrap();
+        let mut g = Graph::new();
+        g.insert("urn:ex:1", RDF_TYPE, Term::iri(expand("ex:Item")));
+        g.insert("urn:ex:1", expand("ex:flag"), Term::string("banned"));
+
+        let report = validate(&g, &shapes);
+        assert!(report.conforms(), "warnings must not fail conformance");
+        assert_eq!(report.violations(), 0);
+        assert_eq!(report.warnings(), 2, "{:#?}", report.results);
+        assert!(report.results.iter().any(|r| r.shape == "a-or-b"
+            && r.component == "or"
+            && r.severity == Severity::Warning));
+        assert!(report.results.iter().any(|r| r.shape == "not-banned"
+            && r.component == "not"
+            && r.severity == Severity::Warning));
+
+        // `to_turtle` emits `sh:severity sh:Warning` on the node shape.
+        let ttl = to_turtle(&shapes);
+        assert!(ttl.contains("sh:severity sh:Warning"), "{ttl}");
+
+        // `severity` on a branch or on a property inside a branch has no effect and is refused.
+        for bad in [
+            "shapes:\n  - id: s\n    targetClass: ex:Item\n    or:\n      - properties: [{path: ex:a, minCount: 1, severity: warning}]\n      - properties: [{path: ex:b, minCount: 1}]\n",
+            "shapes:\n  - id: s\n    targetClass: ex:Item\n    or:\n      - severity: warning\n        properties: [{path: ex:a, minCount: 1}]\n      - properties: [{path: ex:b, minCount: 1}]\n",
+            "shapes:\n  - id: s\n    targetClass: ex:Item\n    not:\n      properties: [{path: ex:a, minCount: 1, severity: warning}]\n",
+        ] {
+            let err = parse_shapes_str("bad", bad).unwrap_err();
+            assert!(err.contains("severity"), "expected severity error: {err}");
+        }
+    }
+
+    #[test]
+    fn failed_or_attaches_per_branch_details() {
+        // Issue #10046: a failed `or` records why each branch failed as `sh:detail`.
+        let yaml = "\
+shapes:
+  - id: a-or-b
+    targetClass: ex:Item
+    or:
+      - properties:
+          - {path: ex:a, minCount: 1}
+          - {path: ex:c, minCount: 1}
+      - properties:
+          - {path: ex:b, minCount: 1}
+";
+        let shapes = parse_shapes_str("or-detail", yaml).unwrap();
+        let mut g = Graph::new();
+        g.insert("urn:ex:1", RDF_TYPE, Term::iri(expand("ex:Item")));
+
+        let report = validate(&g, &shapes);
+        assert!(!report.conforms());
+        assert_eq!(report.results.len(), 1);
+        let r = &report.results[0];
+        assert_eq!(r.component, "or");
+        assert_eq!(r.details.len(), 3, "{:#?}", r.details);
+        let lines = r.detail_lines();
+        assert_eq!(lines.len(), 2, "one line per branch: {lines:#?}");
+        assert!(lines[0].starts_with("  branch 1: "), "{lines:#?}");
+        assert!(
+            lines[0].contains("ont:ex/a") && lines[0].contains("ont:ex/c"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[1].starts_with("  branch 2: ") && lines[1].contains("ont:ex/b"),
+            "{lines:#?}"
         );
     }
 }

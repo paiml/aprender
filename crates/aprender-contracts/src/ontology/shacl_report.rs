@@ -56,6 +56,8 @@ pub struct ValidationResult {
     pub source_constraint_component: String,
     pub severity: Severity,
     pub message: Option<String>,
+    /// `sh:detail`: nested validation results explaining composite constraint failures.
+    pub details: Vec<ValidationResult>,
 }
 
 /// Canonical W3C SHACL 1.0 §3.6 `sh:ValidationReport`.
@@ -114,6 +116,44 @@ fn result_fields(r: &ValidationResult) -> Vec<(&'static str, Term)> {
     out.sort_by(|a, b| a.0.cmp(b.0));
     out
 }
+fn emit_ntriples_result(lines: &mut BTreeSet<String>, node_id: &str, r: &ValidationResult) {
+    lines.insert(format!(
+        "{node_id} <{RDF_TYPE}> <{SHACL_NS}ValidationResult> ."
+    ));
+    for (pred, obj) in result_fields(r) {
+        lines.insert(format!("{node_id} <{SHACL_NS}{pred}> {obj} ."));
+    }
+    for (j, d) in r.details.iter().enumerate() {
+        let child = format!("{node_id}_d{j}");
+        lines.insert(format!("{node_id} <{SHACL_NS}detail> {child} ."));
+        emit_ntriples_result(lines, &child, d);
+    }
+}
+
+fn emit_turtle_result(out: &mut String, node_id: &str, r: &ValidationResult) {
+    let fields = result_fields(r);
+    let _ = writeln!(out, "\n{node_id} a sh:ValidationResult ;");
+    let has_details = !r.details.is_empty();
+    for (idx, (pred, obj)) in fields.iter().enumerate() {
+        let sep = if idx + 1 == fields.len() && !has_details {
+            "."
+        } else {
+            ";"
+        };
+        let _ = writeln!(out, "    sh:{pred} {} {sep}", ttl_term(obj));
+    }
+    if has_details {
+        let refs = (0..r.details.len())
+            .map(|j| format!("{node_id}_d{j}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "    sh:detail {refs} .");
+        for (j, d) in r.details.iter().enumerate() {
+            emit_turtle_result(out, &format!("{node_id}_d{j}"), d);
+        }
+    }
+}
+
 impl ValidationReport {
     /// Returns `true` iff there are zero `Severity::Violation` results (W3C SHACL §3.6.1.1).
     #[must_use]
@@ -149,10 +189,7 @@ impl ValidationReport {
         for (i, r) in self.canonical_results().into_iter().enumerate() {
             let v = format!("_:v{i}");
             lines.insert(format!("_:r0 <{SHACL_NS}result> {v} ."));
-            lines.insert(format!("{v} <{RDF_TYPE}> <{SHACL_NS}ValidationResult> ."));
-            for (pred, obj) in result_fields(r) {
-                lines.insert(format!("{v} <{SHACL_NS}{pred}> {obj} ."));
-            }
+            emit_ntriples_result(&mut lines, &v, r);
         }
         lines.into_iter().map(|l| format!("{l}\n")).collect()
     }
@@ -173,12 +210,7 @@ impl ValidationReport {
             .join(", ");
         let _ = writeln!(out, "    sh:conforms {ok} ;\n    sh:result {refs} .");
         for (i, r) in rows.iter().enumerate() {
-            let fields = result_fields(r);
-            let _ = writeln!(out, "\n_:v{i} a sh:ValidationResult ;");
-            for (idx, (pred, obj)) in fields.iter().enumerate() {
-                let sep = if idx + 1 == fields.len() { "." } else { ";" };
-                let _ = writeln!(out, "    sh:{pred} {} {sep}", ttl_term(obj));
-            }
+            emit_turtle_result(&mut out, &format!("_:v{i}"), r);
         }
         out
     }
@@ -194,6 +226,20 @@ impl ValidationReport {
             source_constraint_component: String,
             severity: &'static str,
             message: Option<String>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            details: Vec<JsonResult>,
+        }
+        fn to_json_result(r: &ValidationResult) -> JsonResult {
+            JsonResult {
+                focus_node: r.focus_node.to_string(),
+                result_path: r.result_path.as_ref().map(ToString::to_string),
+                value: r.value.as_ref().map(ToString::to_string),
+                source_shape: r.source_shape.to_string(),
+                source_constraint_component: r.source_constraint_component.clone(),
+                severity: r.severity.iri(),
+                message: r.message.clone(),
+                details: r.details.iter().map(to_json_result).collect(),
+            }
         }
         #[derive(serde::Serialize)]
         struct JsonReport {
@@ -204,15 +250,7 @@ impl ValidationReport {
         let results = self
             .canonical_results()
             .into_iter()
-            .map(|r| JsonResult {
-                focus_node: r.focus_node.to_string(),
-                result_path: r.result_path.as_ref().map(ToString::to_string),
-                value: r.value.as_ref().map(ToString::to_string),
-                source_shape: r.source_shape.to_string(),
-                source_constraint_component: r.source_constraint_component.clone(),
-                severity: r.severity.iri(),
-                message: r.message.clone(),
-            })
+            .map(to_json_result)
             .collect();
         let report = JsonReport {
             conforms: self.conforms(),

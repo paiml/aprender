@@ -173,6 +173,7 @@ fn make_result(
         source_constraint_component: format!("{SH_NS}{c}ConstraintComponent"),
         severity: s.severity,
         message: s.message.clone(),
+        details: Vec::new(),
     }
 }
 

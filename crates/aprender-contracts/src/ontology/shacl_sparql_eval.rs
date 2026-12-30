@@ -192,6 +192,7 @@ impl ResultMeta<'_> {
             source_constraint_component: self.comp_iri.to_owned(),
             severity: self.shape.severity,
             message,
+            details: Vec::new(),
         })
     }
     fn for_ask(&self, focus: &Term, val: Term, pre: &PrebindEnv) -> ValidationResult {
@@ -213,6 +214,7 @@ impl ResultMeta<'_> {
             source_constraint_component: self.comp_iri.to_owned(),
             severity: self.shape.severity,
             message,
+            details: Vec::new(),
         }
     }
 }

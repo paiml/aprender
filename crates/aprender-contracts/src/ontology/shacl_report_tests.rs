@@ -9,6 +9,7 @@ fn sample_result(node: &str, severity: Severity, msg: Option<&str>) -> Validatio
         source_constraint_component: format!("{SHACL_NS}MinCountConstraintComponent"),
         severity,
         message: msg.map(str::to_owned),
+        details: Vec::new(),
     }
 }
 

@@ -560,6 +560,7 @@ fn parse_expected_result(idx: &TripleIndex, node: &Term) -> Result<CoreResult, C
         source_constraint_component: comp,
         severity,
         message,
+        details: Vec::new(),
     })
 }
 
@@ -873,6 +874,7 @@ mod tests {
             source_constraint_component: format!("{SH_NS}NodeKindConstraintComponent"),
             severity: CoreSeverity::Violation,
             message: None,
+            details: Vec::new(),
         };
         let a = CoreReport {
             results: vec![

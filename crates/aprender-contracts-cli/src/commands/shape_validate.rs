@@ -17,6 +17,7 @@ use provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full;
 use provable_contracts::ontology::shacl_targets::resolve_targets;
 use provable_contracts::ontology::shapes::{
     expand, parse_shapes_str, validate, NodeShape, Report as YamlReport, Severity as YamlSeverity,
+    ValidationResult as YamlValidationResult,
 };
 use provable_contracts::ontology::turtle_parse::Texts;
 
@@ -173,6 +174,9 @@ fn run_yaml(
     if format == ShapeFormat::Text {
         for r in &report.results {
             println!("{:?} {} {}: {}", r.severity, r.shape, r.focus, r.message);
+            for line in r.detail_lines() {
+                println!("{line}");
+            }
         }
         let verdict = if report.conforms() {
             "conforms"
@@ -241,25 +245,26 @@ fn yaml_focus_term(focus: &str) -> Term {
     }
 }
 
+fn yaml_result_to_shacl(r: &YamlValidationResult) -> ValidationResult {
+    ValidationResult {
+        focus_node: yaml_focus_term(&r.focus),
+        result_path: r.path.as_deref().map(yaml_path_term),
+        value: None,
+        source_shape: yaml_shape_term(&r.shape),
+        source_constraint_component: yaml_component_iri(r.component),
+        severity: match r.severity {
+            YamlSeverity::Violation => Severity::Violation,
+            YamlSeverity::Warning => Severity::Warning,
+            YamlSeverity::Info => Severity::Info,
+        },
+        message: Some(r.message.clone()),
+        details: r.details.iter().map(yaml_result_to_shacl).collect(),
+    }
+}
+
 fn yaml_report_to_shacl(report: &YamlReport) -> ValidationReport {
     let mut out = ValidationReport {
-        results: report
-            .results
-            .iter()
-            .map(|r| ValidationResult {
-                focus_node: yaml_focus_term(&r.focus),
-                result_path: r.path.as_deref().map(yaml_path_term),
-                value: None,
-                source_shape: yaml_shape_term(&r.shape),
-                source_constraint_component: yaml_component_iri(r.component),
-                severity: match r.severity {
-                    YamlSeverity::Violation => Severity::Violation,
-                    YamlSeverity::Warning => Severity::Warning,
-                    YamlSeverity::Info => Severity::Info,
-                },
-                message: Some(r.message.clone()),
-            })
-            .collect(),
+        results: report.results.iter().map(yaml_result_to_shacl).collect(),
     };
     out.canonicalize();
     out

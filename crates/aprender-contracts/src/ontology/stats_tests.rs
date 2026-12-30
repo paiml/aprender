@@ -54,6 +54,7 @@ fn collect_stats_counts_graph_shapes_and_severities() {
                 source_constraint_component: format!("{SH_NS}MinCountConstraintComponent"),
                 severity: Severity::Violation,
                 message: Some("missing name".into()),
+                details: Vec::new(),
             },
             ValidationResult {
                 focus_node: Term::iri("http://example.org/alice"),
@@ -63,6 +64,7 @@ fn collect_stats_counts_graph_shapes_and_severities() {
                 source_constraint_component: format!("{SH_NS}InfoConstraintComponent"),
                 severity: Severity::Info,
                 message: None,
+                details: Vec::new(),
             },
             ValidationResult {
                 focus_node: Term::iri("http://example.org/alice"),
@@ -72,6 +74,7 @@ fn collect_stats_counts_graph_shapes_and_severities() {
                 source_constraint_component: format!("{SH_NS}WarningConstraintComponent"),
                 severity: Severity::Warning,
                 message: None,
+                details: Vec::new(),
             },
         ],
     };
