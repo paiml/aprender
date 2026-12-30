@@ -1,6 +1,6 @@
 use super::*;
 use crate::ontology::index::{RDF_FIRST, RDF_REST};
-use crate::ontology::rdf::{BlankAllocator, Graph, XSD_STRING};
+use crate::ontology::rdf::{BlankAllocator, Graph};
 use crate::ontology::turtle_parse;
 
 fn ex(local: &str) -> Term {
@@ -171,4 +171,62 @@ fn cyclic_sh_in_list_returns_list_cycle_error() {
 
     let err = parse_rdf_shapes(&TripleIndex::from_graph(&g)).unwrap_err();
     assert_eq!(err, RdfShapeParseError::List(RdfListError::Cycle));
+}
+
+#[test]
+fn discovers_sh_shape_and_rdfs_subclasses() {
+    let ttl = r#"
+        @prefix sh:   <http://www.w3.org/ns/shacl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix ex:   <http://example.org/> .
+        ex:CustomProp rdfs:subClassOf sh:PropertyShape .
+        ex:CustomComp rdfs:subClassOf sh:ConstraintComponent .
+        ex:S1 a sh:Shape .
+        ex:P1 a ex:CustomProp .
+        ex:C1 a ex:CustomComp ; sh:validator ex:V1 .
+    "#;
+    let g = parse_ttl(ttl);
+    assert!(g.shapes.contains_key(&ex("S1")));
+    assert!(!g.shapes[&ex("S1")].is_property);
+    assert!(g.shapes[&ex("P1")].is_property);
+    assert_eq!(g.components[&ex("C1")].validators, vec![ex("V1")]);
+}
+
+#[test]
+fn refuses_literal_shape_refs_and_non_string_pattern_or_select() {
+    for bad_ttl in [
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .
+           ex:S a sh:NodeShape ; sh:node "not-a-shape" ."#,
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .
+           ex:S a sh:NodeShape ; sh:class "not-a-class" ."#,
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .
+           ex:S a sh:NodeShape ; sh:and ( "not-a-shape" ) ."#,
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .
+           ex:S a sh:NodeShape ; sh:qualifiedValueShape "not-a-shape" ."#,
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .
+           ex:S a sh:NodeShape ; sh:pattern 42 ."#,
+        r#"@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .
+           ex:S a sh:NodeShape ; sh:sparql [ sh:select 42 ] ."#,
+    ] {
+        let mut alloc = BlankAllocator::new();
+        let g = turtle_parse::parse(bad_ttl, "bad.ttl", None, &mut alloc).expect("valid turtle");
+        let err = parse_rdf_shapes(&TripleIndex::from_graph(&g)).unwrap_err();
+        assert!(
+            matches!(err, RdfShapeParseError::Malformed(_)),
+            "got {err:?}"
+        );
+    }
+
+    let mut g = Graph::new();
+    g.insert("http://example.org/S", RDF_TYPE, sh("NodeShape"));
+    g.insert(
+        "http://example.org/S",
+        format!("{SH_NS}message"),
+        Term::Literal {
+            value: "bonjour".into(),
+            datatype: RDF_LANG_STRING.into(),
+        },
+    );
+    let parsed = parse_rdf_shapes(&TripleIndex::from_graph(&g)).expect("langString message ok");
+    assert_eq!(parsed.shapes[&ex("S")].messages, vec!["bonjour"]);
 }

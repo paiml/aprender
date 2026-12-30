@@ -2,7 +2,7 @@
 
 use crate::ontology::index::{RdfListError, TripleIndex};
 use crate::ontology::path::{parse_property_path, PathError, PropertyPath};
-use crate::ontology::rdf::{Term, RDF_TYPE, XSD_BOOLEAN, XSD_INTEGER};
+use crate::ontology::rdf::{Term, RDF_TYPE, XSD_BOOLEAN, XSD_INTEGER, XSD_STRING};
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_report::Severity;
 use crate::ontology::shacl_targets::{
@@ -117,11 +117,19 @@ pub enum RdfShapeParseError {
 
 type Res<T> = Result<T, RdfShapeParseError>;
 
+const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+
 fn sh(local: &str) -> Term {
     Term::iri(format!("{SH_NS}{local}"))
 }
 fn bad(msg: impl Into<String>) -> RdfShapeParseError {
     RdfShapeParseError::Malformed(msg.into())
+}
+fn req_node(t: &Term, p: &str) -> Res<Term> {
+    if matches!(t, Term::Literal { .. }) {
+        return Err(bad(format!("sh:{p} expects IRI or blank node, got {t}")));
+    }
+    Ok(t.clone())
 }
 fn req_iri(t: &Term, p: &str) -> Res<String> {
     t.as_iri()
@@ -129,9 +137,18 @@ fn req_iri(t: &Term, p: &str) -> Res<String> {
         .ok_or_else(|| bad(format!("sh:{p} expects IRI, got {t}")))
 }
 fn req_str(t: &Term, p: &str) -> Res<String> {
-    t.as_literal()
-        .map(|(v, _)| v.to_owned())
-        .ok_or_else(|| bad(format!("sh:{p} expects literal, got {t}")))
+    match t.as_literal() {
+        Some((v, XSD_STRING)) => Ok(v.to_owned()),
+        _ => Err(bad(format!("sh:{p} expects xsd:string, got {t}"))),
+    }
+}
+fn req_msg(t: &Term) -> Res<String> {
+    match t.as_literal() {
+        Some((v, XSD_STRING | RDF_LANG_STRING)) => Ok(v.to_owned()),
+        _ => Err(bad(format!(
+            "sh:message expects xsd:string or rdf:langString, got {t}"
+        ))),
+    }
 }
 fn req_u64(t: &Term, p: &str) -> Res<u64> {
     match t.as_literal() {
@@ -167,10 +184,10 @@ fn opt_u64(idx: &TripleIndex, s: &Term, p: &str) -> Res<Option<u64>> {
 fn terms_of(idx: &TripleIndex, s: &Term, p: &str) -> Vec<Term> {
     idx.objects_of(s, &sh(p)).into_iter().cloned().collect()
 }
-fn strings_of(idx: &TripleIndex, s: &Term, p: &str) -> Res<Vec<String>> {
-    idx.objects_of(s, &sh(p))
+fn messages_of(idx: &TripleIndex, s: &Term) -> Res<Vec<String>> {
+    idx.objects_of(s, &sh("message"))
         .into_iter()
-        .map(|t| req_str(t, p))
+        .map(req_msg)
         .collect()
 }
 fn parse_node_kind(iri: &str) -> Option<NodeKind> {
@@ -192,8 +209,10 @@ fn parse_node_kind(iri: &str) -> Option<NodeKind> {
 pub fn parse_rdf_shapes(index: &TripleIndex) -> Res<RdfShapeGraph> {
     let rdf_type = Term::iri(RDF_TYPE);
     let mut pending = BTreeSet::new();
-    for cls in ["NodeShape", "PropertyShape"] {
-        pending.extend(index.subjects_of(&rdf_type, &sh(cls)).into_iter().cloned());
+    for cls in ["Shape", "NodeShape", "PropertyShape"] {
+        for sub in index.subclasses_of(&sh(cls)) {
+            pending.extend(index.subjects_of(&rdf_type, &sub).into_iter().cloned());
+        }
     }
     for pred in [
         SH_TARGET_NODE,
@@ -220,8 +239,10 @@ pub fn parse_rdf_shapes(index: &TripleIndex) -> Res<RdfShapeGraph> {
         pending.extend(refs.into_iter().filter(|r| !shapes.contains_key(r)));
     }
     let mut components = BTreeMap::new();
-    for c in index.subjects_of(&rdf_type, &sh("ConstraintComponent")) {
-        components.insert(c.clone(), parse_component(index, c)?);
+    for sub in index.subclasses_of(&sh("ConstraintComponent")) {
+        for c in index.subjects_of(&rdf_type, &sub) {
+            components.insert(c.clone(), parse_component(index, c)?);
+        }
     }
     Ok(RdfShapeGraph { shapes, components })
 }
@@ -230,11 +251,11 @@ fn parse_shape(idx: &TripleIndex, id: &Term, refs: &mut Vec<Term>) -> Res<RdfSha
     let path = one_opt(idx, id, "path")?
         .map(|n| parse_property_path(idx, n))
         .transpose()?;
-    let prop_shape = sh("PropertyShape");
+    let prop_classes = idx.subclasses_of(&sh("PropertyShape"));
     let is_prop_type = idx
         .objects_of(id, &Term::iri(RDF_TYPE))
         .into_iter()
-        .any(|t| t == &prop_shape);
+        .any(|t| prop_classes.contains(t));
     let severity = match one_opt(idx, id, "severity")? {
         None => Severity::Violation,
         Some(t) => {
@@ -252,7 +273,7 @@ fn parse_shape(idx: &TripleIndex, id: &Term, refs: &mut Vec<Term>) -> Res<RdfSha
         targets: extract_target_spec(idx, id),
         deactivated: opt_bool(idx, id, "deactivated")?,
         severity,
-        messages: strings_of(idx, id, "message")?,
+        messages: messages_of(idx, id)?,
         constraints,
         sparql: parse_sparql(idx, id)?,
     })
@@ -260,9 +281,11 @@ fn parse_shape(idx: &TripleIndex, id: &Term, refs: &mut Vec<Term>) -> Res<RdfSha
 
 fn parse_value_constraints(idx: &TripleIndex, id: &Term, out: &mut Vec<CoreConstraint>) -> Res<()> {
     use CoreConstraint as C;
+    for o in idx.objects_of(id, &sh("class")) {
+        out.push(C::Class(req_node(o, "class")?));
+    }
     for (p, f) in [
-        ("class", C::Class as fn(Term) -> C),
-        ("minExclusive", C::MinExclusive),
+        ("minExclusive", C::MinExclusive as fn(Term) -> C),
         ("minInclusive", C::MinInclusive),
         ("maxExclusive", C::MaxExclusive),
         ("maxInclusive", C::MaxInclusive),
@@ -338,8 +361,9 @@ fn parse_shape_constraints(
         ("property", C::Property),
     ] {
         for o in idx.objects_of(id, &sh(p)) {
-            refs.push(o.clone());
-            out.push(f(o.clone()));
+            let node = req_node(o, p)?;
+            refs.push(node.clone());
+            out.push(f(node));
         }
     }
     for (p, f) in [
@@ -348,7 +372,11 @@ fn parse_shape_constraints(
         ("xone", C::Xone),
     ] {
         for h in idx.objects_of(id, &sh(p)) {
-            let ms = idx.rdf_list(h)?;
+            let ms = idx
+                .rdf_list(h)?
+                .iter()
+                .map(|t| req_node(t, p))
+                .collect::<Res<Vec<_>>>()?;
             refs.extend(ms.iter().cloned());
             out.push(f(ms));
         }
@@ -368,9 +396,10 @@ fn parse_qvs_and_closed(
         let max = opt_u64(idx, id, "qualifiedMaxCount")?;
         let disjoint = opt_bool(idx, id, "qualifiedValueShapesDisjoint")?;
         for s in q_shapes {
-            refs.push(s.clone());
+            let shape = req_node(s, "qualifiedValueShape")?;
+            refs.push(shape.clone());
             out.push(CoreConstraint::QualifiedValueShape {
-                shape: s.clone(),
+                shape,
                 min,
                 max,
                 disjoint,
@@ -399,7 +428,7 @@ fn parse_sparql(idx: &TripleIndex, id: &Term) -> Res<Vec<SparqlConstraintSpec>> 
                 id: s.clone(),
                 select: req_str(sel, "select")?,
                 prefixes: terms_of(idx, s, "prefixes"),
-                messages: strings_of(idx, s, "message")?,
+                messages: messages_of(idx, s)?,
                 deactivated: opt_bool(idx, s, "deactivated")?,
             })
         })
