@@ -117,6 +117,7 @@ fn qwen35_completion_plan(
         max_tokens: budget,
         temperature,
         top_k: crate::infer::sampling_top_k(temperature, None),
+        seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
         stop_tokens: stop_tokens.clone(),
         trace: state.is_trace_enabled(),
         cancel: cancel.clone(),

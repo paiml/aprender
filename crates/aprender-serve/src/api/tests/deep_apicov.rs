@@ -337,6 +337,7 @@ fn test_deep_apicov_completion_request_serialize() {
         stop: Some(vec!["END".to_string()]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };

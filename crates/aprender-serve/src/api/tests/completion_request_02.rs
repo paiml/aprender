@@ -12,6 +12,7 @@ fn test_completion_request_clone() {
         stop: Some(vec!["stop".to_string()]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -38,6 +39,7 @@ fn test_completion_request_debug() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
