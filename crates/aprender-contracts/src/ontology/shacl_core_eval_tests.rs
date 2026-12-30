@@ -186,3 +186,108 @@ fn s44_string_components() {
     let dup = idx(&[(a.clone(), &p, lang("a", "en")), (a, &p, lang("b", "EN"))]);
     fail_p(&dup, &p, C::UniqueLang(true), "UniqueLang");
 }
+
+#[test]
+fn s45_property_pair_components() {
+    use CoreConstraint as C;
+    let (a, p, q) = (iri("a"), ex("p"), ex("q"));
+    let eq = idx(&[
+        (a.clone(), &p, Term::signed(3)),
+        (a.clone(), &q, Term::signed(3)),
+    ]);
+    ok_p(&eq, &p, C::Equals(q.clone()));
+    ok_p(&eq, &p, C::LessThanOrEquals(q.clone()));
+    fail_p(&eq, &p, C::Disjoint(q.clone()), "Disjoint");
+    fail_p(&eq, &p, C::LessThan(q.clone()), "LessThan");
+
+    let lt = idx(&[
+        (a.clone(), &p, Term::signed(2)),
+        (a.clone(), &q, Term::signed(5)),
+    ]);
+    ok_p(&lt, &p, C::Disjoint(q.clone()));
+    ok_p(&lt, &p, C::LessThan(q.clone()));
+    ok_p(&lt, &p, C::LessThanOrEquals(q.clone()));
+    fail_p(&lt, &p, C::Equals(q.clone()), "Equals");
+    let gt = idx(&[(a.clone(), &p, Term::signed(9)), (a, &q, Term::signed(5))]);
+    fail_p(&gt, &p, C::LessThanOrEquals(q), "LessThanOrEquals");
+}
+
+#[test]
+fn s46_logical_and_nested_depth_on_node_and_property() {
+    use CoreConstraint as C;
+    let (a, p) = (iri("a"), ex("p"));
+    let s_int = nshape("IsInt", None, vec![C::Datatype(XSD_INTEGER.into())]);
+    let s_pos = nshape("Pos", None, vec![C::MinExclusive(Term::signed(0))]);
+    let s_big = nshape("Big", None, vec![C::MinInclusive(Term::signed(100))]);
+    let s_not_big = nshape("NotBig", None, vec![C::Not(iri("Big"))]);
+    let s_xone = nshape("Xone", None, vec![C::Xone(vec![iri("Pos"), iri("Big")])]);
+    let s_or = nshape("Or", None, vec![C::Or(vec![iri("NotBig"), iri("Xone")])]);
+    let base = vec![s_int, s_pos, s_big, s_not_big, s_xone, s_or];
+
+    // Nested and(IsInt, or(not(Big), xone(Pos, Big))) on PropertyShape.
+    let mut ps = base.clone();
+    ps.push(pshape(
+        "RootP",
+        Some(a.clone()),
+        &p,
+        vec![C::And(vec![iri("IsInt"), iri("Or")])],
+    ));
+    assert_ok(&idx(&[(a.clone(), &p, Term::signed(5))]), &ps);
+    assert_fail(&idx(&[(a.clone(), &p, Term::signed(200))]), &ps, "And");
+
+    // Same nested logical on NodeShape (direct targetNode is the literal).
+    let mut ns = base;
+    ns.push(nshape(
+        "RootN",
+        Some(Term::signed(5)),
+        vec![C::And(vec![iri("IsInt"), iri("Or")])],
+    ));
+    assert_ok(&idx(&[]), &ns);
+    let mut ns_bad = ns;
+    ns_bad.last_mut().expect("root").targets.target_nodes = vec![Term::signed(200)];
+    assert_fail(&idx(&[]), &ns_bad, "And");
+
+    // Direct falsifiers for Not, Or, Xone.
+    let s_str = nshape("Str", None, vec![C::Datatype(XSD_INTEGER.into())]);
+    assert_fail(
+        &idx(&[]),
+        &[
+            s_str.clone(),
+            nshape("N", Some(Term::signed(1)), vec![C::Not(iri("Str"))]),
+        ],
+        "Not",
+    );
+    assert_fail(
+        &idx(&[]),
+        &[
+            s_str.clone(),
+            nshape("O", Some(Term::string("x")), vec![C::Or(vec![iri("Str")])]),
+        ],
+        "Or",
+    );
+    assert_fail(
+        &idx(&[]),
+        &[
+            s_str.clone(),
+            nshape(
+                "X",
+                Some(Term::signed(1)),
+                vec![C::Xone(vec![iri("Str"), iri("Str")])],
+            ),
+        ],
+        "Xone",
+    );
+}
+
+#[test]
+fn s46_cyclic_shape_recursion_guard_returns_error() {
+    let s1 = nshape("S1", Some(iri("a")), vec![CoreConstraint::Not(iri("S1"))]);
+    let err = validate_core(&idx(&[]), &[s1]).expect_err("must reject cycle");
+    assert_eq!(
+        err,
+        CoreEvalError::RecursionLimit {
+            shape: iri("S1"),
+            focus: iri("a")
+        }
+    );
+}
