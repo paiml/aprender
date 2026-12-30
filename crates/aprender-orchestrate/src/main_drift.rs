@@ -1,12 +1,11 @@
-//! Self-drift detection and enforcement for the batuta CLI.
+//! Self-drift detection and enforcement for the `aprender-orchestrate` CLI.
 //!
-//! Checks whether batuta's own published dependencies are up to date.
-//! Only warns about batuta itself — not the entire ecosystem.
+//! Checks whether `aprender-orchestrate`'s own published dependencies are up to date.
+//! Only warns about `aprender-orchestrate` itself — not the entire ecosystem.
 //! Use `batuta stack drift` for full ecosystem analysis.
 
 use tracing::warn;
 
-use crate::ansi_colors::Colorize;
 use crate::stack;
 
 /// Check if the environment requests strict mode (BATUTA_STRICT=1).
@@ -16,45 +15,7 @@ fn is_strict_env() -> bool {
         .unwrap_or(false)
 }
 
-/// Format self-drift as a concise warning (non-blocking).
-fn format_self_drift_warning(batuta_version: &str, drifts: &[stack::DriftReport]) -> String {
-    let mut output = String::new();
-    output.push_str(&format!(
-        "{}\n\n",
-        format!("⚠️  batuta {} has outdated dependencies", batuta_version).bright_yellow().bold()
-    ));
-
-    for drift in drifts {
-        output.push_str(&format!(
-            "   {} {} → {}\n",
-            drift.dependency, drift.uses_version, drift.latest_version
-        ));
-    }
-
-    output.push_str(&format!("\n{}", "Update: cargo install batuta\n".dimmed()));
-
-    output
-}
-
-/// Format self-drift as a blocking error.
-fn format_self_drift_error(batuta_version: &str, drifts: &[stack::DriftReport]) -> String {
-    let mut output = String::new();
-    output.push_str(&format!("🔴 batuta {} has outdated dependencies\n\n", batuta_version));
-
-    for drift in drifts {
-        output.push_str(&format!(
-            "   {} {} → {}\n",
-            drift.dependency, drift.uses_version, drift.latest_version
-        ));
-    }
-
-    output.push_str("\nUpdate: cargo install batuta\n");
-    output.push_str("Or use --allow-drift to bypass.\n");
-
-    output
-}
-
-/// Check batuta's own published dependencies for drift.
+/// Check `aprender-orchestrate`'s own published dependencies for drift.
 ///
 /// Returns `None` if check cannot be performed (offline, etc.)
 /// Returns `Some(empty)` if no drift detected
@@ -73,7 +34,7 @@ fn check_self_drift() -> anyhow::Result<Option<(String, Vec<stack::DriftReport>)
             Ok(drifts) => {
                 let version = checker
                     .latest_versions()
-                    .get("batuta")
+                    .get(stack::SELF_CRATE_NAME)
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
                 Ok(Some((version, drifts)))
@@ -115,7 +76,7 @@ fn mark_drift_shown() {
 
 /// Enforce self-drift checking with smart tolerance.
 ///
-/// Only checks batuta's own dependencies — not the full ecosystem.
+/// Only checks `aprender-orchestrate`'s own dependencies — not the full ecosystem.
 /// Default: shows warning ONCE per hour, never blocks.
 /// With --strict or BATUTA_STRICT=1: always blocks on drift.
 pub(crate) fn enforce_drift_check(strict: bool) -> anyhow::Result<()> {
@@ -129,18 +90,18 @@ pub(crate) fn enforce_drift_check(strict: bool) -> anyhow::Result<()> {
     let Some((version, drifts)) = check_self_drift()? else {
         return Ok(());
     };
-    if drifts.is_empty() {
-        return Ok(());
-    }
 
-    if strict_mode {
-        eprintln!("{}", format_self_drift_error(&version, &drifts));
-        std::process::exit(1);
-    } else if !drift_already_shown() {
-        warn!("batuta has outdated dependencies (non-blocking)");
-        eprintln!("{}", format_self_drift_warning(&version, &drifts));
-        mark_drift_shown();
+    match stack::apply_self_drift_policy(&version, &drifts, strict_mode, drift_already_shown()) {
+        Ok(stack::SelfDriftOutcome::Clean) => Ok(()),
+        Ok(stack::SelfDriftOutcome::Warning(msg)) => {
+            warn!("{} has outdated dependencies (non-blocking)", stack::SELF_CRATE_NAME);
+            eprintln!("{}", msg);
+            mark_drift_shown();
+            Ok(())
+        }
+        Err(err) => {
+            eprintln!("{}", err);
+            std::process::exit(1);
+        }
     }
-
-    Ok(())
 }
