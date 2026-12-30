@@ -263,4 +263,4 @@ http_stream = true
 # quantity (PP-15) without a CLI change this decision does not need.
 apr_serve_command = "apr serve run {model} --gpu-layers all --port {port} --context-length {context_length}"
 comparator_serve_command = "{llama_server} -m {model} --port {port} -ngl 999 -c {c_ctx} -t {threads} -np {c} -fa {flash_attention} -ub {n_ubatch} -ctk {cache_type_k} -ctv {cache_type_v} -cb --no-warmup"
-harness_command = "apr test llm bench --url http://127.0.0.1:{port} --model {model_name} --profile {http_profile} --warmup {http_warmup_secs} --duration {http_duration_secs} --runs {http_runs} --cooldown {http_cooldown_secs} --concurrency {c} --stream --runtime-name {runtime_name}"
+harness_command = "apr test llm bench --url http://127.0.0.1:{port} --model {model_name} --profile {http_profile} --warmup {http_warmup_secs} --duration {http_duration_secs} --runs {http_runs} --cooldown {http_cooldown_secs} --concurrency {c} --stream --vary-prompts --runtime-name {runtime_name}"

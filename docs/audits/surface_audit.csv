@@ -449,8 +449,8 @@ apr,apr sim verify,6,x86_64-linux,NONE,no,11,simulation,crates/aprender-simulate
 apr,apr sim version,6,x86_64-linux,NONE,no,11,simulation,crates/aprender-simulate/src/cli/args.rs:220,low
 apr,apr stamp,2,x86_64-linux,NONE,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:716,high
 apr,apr tensors,4,x86_64-linux;nvidia-cuda,safetensors,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:440,high
-apr,apr test llm bench,6,x86_64-linux,vllm,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1745 (dispatch crates/apr-cli/src/commands/test_llm.rs:482),medium
-apr,apr test llm bench --band,6,x86_64-linux,vllm,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1880 (protocol crates/apr-cli/src/commands/test_llm_band.rs:348),medium
+apr,apr test llm bench,6,x86_64-linux,vllm,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1761 (dispatch crates/apr-cli/src/commands/test_llm.rs:483),medium
+apr,apr test llm bench --band,6,x86_64-linux,vllm,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1901 (protocol crates/apr-cli/src/commands/test_llm_band.rs:348),medium
 apr,apr test tensor,4,x86_64-linux,NONE,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1697,high
 apr,apr tokenize apply,6,x86_64-linux,huggingface-transformers,no,10,apr-core-commands,crates/apr-cli/src/tokenize_commands.rs:38,low
 apr,apr tokenize encode,6,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/tokenize_commands.rs:125,high
@@ -675,11 +675,11 @@ aprender-orchestrate,aprender-orchestrate content emit,6,UNKNOWN,claude-code,no,
 aprender-orchestrate,aprender-orchestrate content types,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/content.rs:65,high
 aprender-orchestrate,aprender-orchestrate content validate,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/content.rs:51,high
 aprender-orchestrate,aprender-orchestrate data tree,6,UNKNOWN,claude-code,no,4,data-pipeline,crates/aprender-orchestrate/src/cli/data.rs:13,high
-aprender-orchestrate,aprender-orchestrate deploy cloudflare,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:102,high
+aprender-orchestrate,aprender-orchestrate deploy cloudflare,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:109,high
 aprender-orchestrate,aprender-orchestrate deploy docker,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:14,high
-aprender-orchestrate,aprender-orchestrate deploy fly,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:84,high
-aprender-orchestrate,aprender-orchestrate deploy k8s,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:58,high
-aprender-orchestrate,aprender-orchestrate deploy lambda,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:36,high
+aprender-orchestrate,aprender-orchestrate deploy fly,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:91,high
+aprender-orchestrate,aprender-orchestrate deploy k8s,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:65,high
+aprender-orchestrate,aprender-orchestrate deploy lambda,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:43,high
 aprender-orchestrate,aprender-orchestrate experiment tree,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/experiment.rs:13,high
 aprender-orchestrate,aprender-orchestrate falsify,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:321,high
 aprender-orchestrate,aprender-orchestrate hf catalog,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/hf.rs:15,high

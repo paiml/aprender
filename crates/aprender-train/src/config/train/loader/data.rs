@@ -32,8 +32,9 @@ fn resolve_model_path(model_path: &Path) -> Result<PathBuf> {
     let path_str = model_path.to_string_lossy();
     if is_hf_repo_id(&path_str) {
         return Err(Error::ConfigError(format!(
-            "HF model ID '{path_str}' requires the 'hub-publish' feature. \
-             Rebuild with: cargo install entrenar --features hub-publish"
+            "This build cannot download HF model ID '{path_str}': the `aprender-train` library was \
+             compiled without its 'hub-publish' feature. Download it first with: \
+             apr pull {path_str}, then give the local path"
         )));
     }
     Ok(model_path.to_path_buf())

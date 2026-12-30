@@ -301,7 +301,7 @@ pub(crate) enum Commands {
     /// Deploy ML models to production targets
     ///
     /// Examples:
-    ///   batuta deploy docker pacha://llama3:8b
+    ///   batuta deploy docker hf://org/repo
     ///   batuta deploy lambda my-model:v1.0
     ///   batuta deploy k8s --replicas 3
     Deploy {
