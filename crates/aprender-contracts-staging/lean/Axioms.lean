@@ -569,6 +569,16 @@ pvl_axioms_subset
   ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.maxpool1d_backward_vjp
   ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.maxpool2d_backward_vjp
   ProvableContracts.Theorems.Training.PoolFlattenEmbeddingGradflow.pfebg_embedding_backward_scatter_add
+  ProvableContracts.Theorems.WorldLander.every_crash_has_a_reason
+  ProvableContracts.Theorems.WorldLander.every_game_ends
+  ProvableContracts.Theorems.WorldLander.every_start_can_be_won
+  ProvableContracts.Theorems.WorldLander.fuel_law
+  ProvableContracts.Theorems.WorldLander.landing_is_earned
+  ProvableContracts.Theorems.WorldLander.no_free_push
+  ProvableContracts.Theorems.WorldLander.no_overflow
+  ProvableContracts.Theorems.WorldLander.no_play_ends_in_the_air
+  ProvableContracts.Theorems.WorldLander.the_end_is_final
+  ProvableContracts.Theorems.WorldLander.the_explanation_adds_up
   ProvableContracts.TinyTemperature.cases_hold
   ProvableContracts.TinyTemperature.clamp_moves_next_to_nothing
   ProvableContracts.TinyTemperature.likeliest_takes_the_rest

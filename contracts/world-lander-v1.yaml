@@ -1,0 +1,162 @@
+metadata:
+  version: "1.5.0"
+  created: "2026-12-23"
+  updated: "2026-12-30"
+  author: PAIML Engineering
+  kind: pattern
+  description: "The rules and nine Lean-proved laws of a lunar lander in whole numbers, with one step function."
+  references:
+    - "aprender#9784"
+    - "aprender#9785"
+    - "aprender#9786"
+name: world-lander-v1
+version: "1.5.0"
+scope: "The aprender-world crate: the 64 starts, one tick, the touch-down and its reason, the fingerprint, a pilot, a judge, and the nine laws proved in Lean 4."
+status: active
+equations:
+  step:
+    formula: "t' = t + 1, vy' = vy + up - 7, vx' = vx + side, x' = x + vx', y' = y + vy'"
+    domain: "a state of whole numbers and one of six presses"
+    codomain: "the next state"
+    invariants:
+      - "no float, no clock, no random call"
+      - "a burn needs a unit of fuel; (side, up) is read from the push table by tank and tilt, else zero"
+      - "each table row is (F sin 15t, F cos 15t) rounded, for one force F per row and t from -6 to 6"
+      - "start gives a state for 0 to 63 and none for any other number"
+      - "y below 1 ends the play at y = 0, Landed only if why says AllSafe; then nothing moves or is told"
+      - "why names the first that fails: too fast down, sideways (120, 240 pass), tilted, off the pad"
+    preconditions:
+      - "the state came from start by steps"
+    postconditions:
+      - "a flying state moves exactly one tick"
+    lean_theorem: ProvableContracts.Theorems.WorldLander.fuel_law
+  account:
+    formula: "vy(play k is) = sum_{(up, g) in account(is, start k)} (up + g)"
+    domain: "a start k in 0..64 and any list of presses"
+    codomain: "exact vertical speed decomposition"
+    invariants:
+      - "each flying tick records (engine upward push, -G); ended ticks record nothing"
+    postconditions:
+      - "the sum of engine push less gravity equals the final vertical speed"
+    lean_theorem: ProvableContracts.Theorems.WorldLander.the_explanation_adds_up
+  fingerprint:
+    formula: "h' = rot5(h) xor FNV-1a(t, x, y, vx, vy, tilt, fuel, phase), low byte first, h = 0 first"
+    domain: "the states of a play, in order"
+    codomain: "a 64-bit number"
+    invariants:
+      - "the same start and presses give the same number on every machine"
+    postconditions:
+      - "the tests pin the numbers of named plays; a comparison of machines, no seal against a builder of plays"
+      - "not every change shows: two states 64 places apart can change places and keep the number"
+    lean_theorem: none — L4 not declared
+  judge:
+    formula: "every tilt, press and path of answers of step, with numbers nobody has fixed"
+    domain: "the rules of step"
+    codomain: "the number of cases walked, or why not"
+    invariants:
+      - "it calls step, holds no copy of a rule, and takes no number that overflowed for another"
+    postconditions:
+      - "accepted: one tick of the clock. Past 31 questions a world asking only its wait is refused; with a second ask in the wait it never returns"
+    lean_theorem: none — L4 not declared
+proof_obligations:
+  - id: WL-LAW-001
+    type: invariant
+    property: "Law 1: fuel never goes below zero or above full (420)"
+    formal: "0 <= (play k is).fuel <= 420"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.fuel_law
+      status: proved
+  - id: WL-LAW-002
+    type: invariant
+    property: "Law 2: no free push — speed never beats what start, burned fuel and gravity paid for"
+    formal: "s.vy <= 26*(420 - s.fuel) - 7*s.t /\\ |s.vx| <= 160 + 26*(420 - s.fuel)"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.no_free_push
+      status: proved
+  - id: WL-LAW-003
+    type: termination
+    property: "Law 3: every game ends by tick 3175"
+    formal: "3175 <= is.length -> (play k is).phase != flying"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.every_game_ends
+      status: proved
+  - id: WL-LAW-004A
+    type: postcondition
+    property: "Law 4a: a landing is earned — y = 0, slow, upright and on the pad"
+    formal: "(play k is).phase = landed -> s.y = 0 /\\ Safe s.x s.vx s.vy s.tilt"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.landing_is_earned
+      status: proved
+  - id: WL-LAW-004B
+    type: postcondition
+    property: "Law 4b: no play ends in the air — the final tick reached y <= 0 and rests at y = 0"
+    formal: "flying(is) /\\ !flying(is ++ [i]) -> y(is) + vy(is ++ [i]) <= 0 /\\ y(is ++ [i]) = 0"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.no_play_ends_in_the_air
+      status: proved
+  - id: WL-LAW-005
+    type: idempotency
+    property: "Law 5: the end is final — no input after landing or crash changes state"
+    formal: "(play k is).phase != flying -> play k (is ++ js) = play k is"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.the_end_is_final
+      status: proved
+  - id: WL-LAW-006
+    type: soundness
+    property: "Law 6: every one of the 64 starts can be landed"
+    formal: "forall k : Fin 64, exists is, (play k is).phase = landed"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.every_start_can_be_won
+      status: proved
+  - id: WL-LAW-007
+    type: bound
+    property: "Law 7: no state value outgrows signed 32 bits"
+    formal: "forall v in [t, x, y, vx, vy, tilt, fuel], -2^31 < v < 2^31"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.no_overflow
+      status: proved
+  - id: WL-LAW-008
+    type: conservation
+    property: "Law 8: the explanation of vertical speed adds up exactly"
+    formal: "(play k is).vy = sum (account is (start k))"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.the_explanation_adds_up
+      status: proved
+  - id: WL-LAW-009
+    type: invariant
+    property: "Law 9: every crash has a reason — no safe touch-down is ever called a crash"
+    formal: "(play k is).phase = crashed -> !Safe s.x s.vx s.vy s.tilt"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.every_crash_has_a_reason
+      status: proved
+falsification_tests:
+  - id: FALSIFY-WORLD-LANDER-001
+    rule: "the starts and the fall"
+    prediction: "the exact numbers hold on the real rules and fail on a step that changes nothing"
+    test: "cargo test -p aprender-world --lib"
+    if_fails: "the rules changed"
+  - id: FALSIFY-WORLD-LANDER-002
+    rule: "the engine, the dry tank, the account and the size of the numbers"
+    prediction: "with any one of the six presses held, no start leaves 32 bits; one burn keeps the account"
+    test: "cargo test -p aprender-world --lib -- no_number_leaves_32_bits the_account_adds_up a_press_turns_and_pushes a_dry_tank_stays_dry"
+    if_fails: "the engine is wrong or a number can overflow"
+  - id: FALSIFY-WORLD-LANDER-003
+    rule: "the touch-down, its reason, the end and the fingerprint"
+    prediction: "every limit holds from both sides, an ended play stays, the pinned numbers come out"
+    test: "cargo test -p aprender-world --lib"
+    if_fails: "a play ends wrongly, or a rule, the word order or the byte order changed"
+  - id: FALSIFY-WORLD-LANDER-004
+    rule: "the pilot"
+    prediction: "it lands each of the 64 starts within 3175 ticks; its 64 plays give the pinned number"
+    test: "cargo test -p aprender-world --lib -- the_pilot_lands_every_start sixty_four_plays"
+    if_fails: "the pilot, a rule or the push table changed"
+  - id: FALSIFY-WORLD-LANDER-005
+    rule: "the starts and the push table"
+    prediction: "other numbers are refused, and all 104 table entries follow the rule"
+    test: "cargo test -p aprender-world --lib -- only_the_64_starts the_push_table"
+    if_fails: "a start outside the 64 exists, or a table entry changed"
+  - id: FALSIFY-WORLD-LANDER-006
+    rule: "the judge"
+    prediction: "7410 cases, at most 14 questions a tick; two broken rules and a clock asking 32 questions are refused"
+    test: "cargo test -p aprender-world --lib -- judge::"
+    if_fails: "a rule changed, or the judge walks or checks less than it says"

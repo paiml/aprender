@@ -710,3 +710,15 @@ models:
       kind: test_witnessed
       test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
       evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
+  - module: ProvableContracts/Theorems/WorldLander/Core.lean
+    model_of: aprender_world::step
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-world/src/tests.rs::the_account_adds_up
+      evidence: FALSIFY-WORLD-LANDER-001..006 (contracts/world-lander-v1.yaml), proves Laws 1-5 and 7-9 (fuel bounds, no free push, termination by tick 3175, earned landing and no mid-air end, final end, 32-bit no-overflow, exact vertical-speed account, crash reason)
+  - module: ProvableContracts/Theorems/WorldLander/Winnable.lean
+    model_of: aprender_world::pilot::fly
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-world/src/tests.rs::the_pilot_lands_every_start
+      evidence: FALSIFY-WORLD-LANDER-004 (contracts/world-lander-v1.yaml), proves Law 6 (every one of the 64 starts can be landed via kernel-verified witnesses)

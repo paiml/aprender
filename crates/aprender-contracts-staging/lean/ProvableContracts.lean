@@ -229,3 +229,5 @@ import ProvableContracts.Theorems.Shacl.VerdictLattice
 import ProvableContracts.Theorems.AprCode.Sovereign
 import ProvableContracts.Theorems.Rooflab.MeasurementRigor
 import ProvableContracts.Theorems.Rooflab.RooflineV2
+import ProvableContracts.Theorems.WorldLander.Core
+import ProvableContracts.Theorems.WorldLander.Winnable

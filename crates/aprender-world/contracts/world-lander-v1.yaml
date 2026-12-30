@@ -1,14 +1,17 @@
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
   created: "2026-12-23"
+  updated: "2026-12-30"
   author: PAIML Engineering
   kind: pattern
-  description: "The rules of a lunar lander in whole numbers, with one step function."
+  description: "The rules and nine Lean-proved laws of a lunar lander in whole numbers, with one step function."
   references:
     - "aprender#9784"
+    - "aprender#9785"
+    - "aprender#9786"
 name: world-lander-v1
-version: "1.4.0"
-scope: "The aprender-world crate: the 64 starts, one tick, the touch-down and its reason, the fingerprint, a pilot, a judge."
+version: "1.5.0"
+scope: "The aprender-world crate: the 64 starts, one tick, the touch-down and its reason, the fingerprint, a pilot, a judge, and the nine laws proved in Lean 4."
 status: active
 equations:
   step:
@@ -26,7 +29,16 @@ equations:
       - "the state came from start by steps"
     postconditions:
       - "a flying state moves exactly one tick"
-    lean_theorem: none — L4 not declared
+    lean_theorem: ProvableContracts.Theorems.WorldLander.fuel_law
+  account:
+    formula: "vy(play k is) = sum_{(up, g) in account(is, start k)} (up + g)"
+    domain: "a start k in 0..64 and any list of presses"
+    codomain: "exact vertical speed decomposition"
+    invariants:
+      - "each flying tick records (engine upward push, -G); ended ticks record nothing"
+    postconditions:
+      - "the sum of engine push less gravity equals the final vertical speed"
+    lean_theorem: ProvableContracts.Theorems.WorldLander.the_explanation_adds_up
   fingerprint:
     formula: "h' = rot5(h) xor FNV-1a(t, x, y, vx, vy, tilt, fuel, phase), low byte first, h = 0 first"
     domain: "the states of a play, in order"
@@ -47,9 +59,76 @@ equations:
       - "accepted: one tick of the clock. Past 31 questions a world asking only its wait is refused; with a second ask in the wait it never returns"
     lean_theorem: none — L4 not declared
 proof_obligations:
-  - type: invariant
-    property: "one tick of the world is one tick of its clock"
-    formal: "for every press p: step(s, p).t = s.t + 1 while flying, else step(s, p) = s"
+  - id: WL-LAW-001
+    type: invariant
+    property: "Law 1: fuel never goes below zero or above full (420)"
+    formal: "0 <= (play k is).fuel <= 420"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.fuel_law
+      status: proved
+  - id: WL-LAW-002
+    type: invariant
+    property: "Law 2: no free push — speed never beats what start, burned fuel and gravity paid for"
+    formal: "s.vy <= 26*(420 - s.fuel) - 7*s.t /\\ |s.vx| <= 160 + 26*(420 - s.fuel)"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.no_free_push
+      status: proved
+  - id: WL-LAW-003
+    type: termination
+    property: "Law 3: every game ends by tick 3175"
+    formal: "3175 <= is.length -> (play k is).phase != flying"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.every_game_ends
+      status: proved
+  - id: WL-LAW-004A
+    type: postcondition
+    property: "Law 4a: a landing is earned — y = 0, slow, upright and on the pad"
+    formal: "(play k is).phase = landed -> s.y = 0 /\\ Safe s.x s.vx s.vy s.tilt"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.landing_is_earned
+      status: proved
+  - id: WL-LAW-004B
+    type: postcondition
+    property: "Law 4b: no play ends in the air — the final tick reached y <= 0 and rests at y = 0"
+    formal: "flying(is) /\\ !flying(is ++ [i]) -> y(is) + vy(is ++ [i]) <= 0 /\\ y(is ++ [i]) = 0"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.no_play_ends_in_the_air
+      status: proved
+  - id: WL-LAW-005
+    type: idempotency
+    property: "Law 5: the end is final — no input after landing or crash changes state"
+    formal: "(play k is).phase != flying -> play k (is ++ js) = play k is"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.the_end_is_final
+      status: proved
+  - id: WL-LAW-006
+    type: soundness
+    property: "Law 6: every one of the 64 starts can be landed"
+    formal: "forall k : Fin 64, exists is, (play k is).phase = landed"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.every_start_can_be_won
+      status: proved
+  - id: WL-LAW-007
+    type: bound
+    property: "Law 7: no state value outgrows signed 32 bits"
+    formal: "forall v in [t, x, y, vx, vy, tilt, fuel], -2^31 < v < 2^31"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.no_overflow
+      status: proved
+  - id: WL-LAW-008
+    type: conservation
+    property: "Law 8: the explanation of vertical speed adds up exactly"
+    formal: "(play k is).vy = sum (account is (start k))"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.the_explanation_adds_up
+      status: proved
+  - id: WL-LAW-009
+    type: invariant
+    property: "Law 9: every crash has a reason — no safe touch-down is ever called a crash"
+    formal: "(play k is).phase = crashed -> !Safe s.x s.vx s.vy s.tilt"
+    lean:
+      theorem: ProvableContracts.Theorems.WorldLander.every_crash_has_a_reason
+      status: proved
 falsification_tests:
   - id: FALSIFY-WORLD-LANDER-001
     rule: "the starts and the fall"
