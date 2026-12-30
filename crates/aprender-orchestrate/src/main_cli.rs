@@ -431,3 +431,7 @@ pub(crate) enum Commands {
         manifest: Option<PathBuf>,
     },
 }
+
+#[cfg(test)]
+#[path = "main_cli_tests.rs"]
+mod tests;

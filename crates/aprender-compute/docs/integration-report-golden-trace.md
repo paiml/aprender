@@ -445,7 +445,7 @@ docker run -d --name jaeger \
   jaegertracing/all-in-one:latest
 
 # Export trace to OTLP
-renacer --otlp http://localhost:4317 -- ./target/release/examples/performance_demo
+renacer --otlp-endpoint http://localhost:4317 -- ./target/release/examples/performance_demo
 
 # View in Jaeger UI
 open http://localhost:16686

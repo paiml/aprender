@@ -153,23 +153,22 @@ fn main() {
     println!("   batuta analyze --languages --tdg /path/to/python_project");
     println!();
 
-    println!("2. Transpile to Rust:");
-    println!("   batuta transpile --input /path/to/python_project \\");
-    println!("                     --output /path/to/rust_project");
+    println!("2. Initialize and transpile to Rust:");
+    println!("   batuta init --source /path/to/python_project \\");
+    println!("               --output /path/to/rust_project");
+    println!("   batuta transpile");
     println!();
 
     println!("3. Optimize with MoE backend selection:");
-    println!("   batuta optimize --enable-gpu --enable-simd \\");
-    println!("                   /path/to/rust_project");
+    println!("   batuta optimize --enable-gpu --enable-simd");
     println!();
 
     println!("4. Validate with syscall tracing:");
-    println!("   batuta validate --trace-syscalls \\");
-    println!("                   /path/to/rust_project");
+    println!("   batuta validate --trace-syscalls");
     println!();
 
     println!("5. Build production binary:");
-    println!("   batuta build --release /path/to/rust_project");
+    println!("   batuta build --release");
     println!();
 
     println!("6. Generate migration report:");
