@@ -48,13 +48,12 @@ impl SettleDecision {
     /// Construct the canonical decision flags for `action`.
     #[must_use]
     pub const fn from_action(action: SettleAction) -> Self {
-        use SettleAction::*;
         let (emit_output, retire_kv, consume_credit, backpressure) = match action {
-            IgnoreStale => (false, false, false, false),
-            DeferBackpressure => (false, false, false, true),
-            EmitAndContinue => (true, false, true, false),
-            EmitAndRetire => (true, true, true, false),
-            SilenceAndRetire => (false, true, false, false),
+            SettleAction::IgnoreStale => (false, false, false, false),
+            SettleAction::DeferBackpressure => (false, false, false, true),
+            SettleAction::EmitAndContinue => (true, false, true, false),
+            SettleAction::EmitAndRetire => (true, true, true, false),
+            SettleAction::SilenceAndRetire => (false, true, false, false),
         };
         Self {
             action,
