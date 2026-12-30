@@ -29,10 +29,10 @@ impl AprV2Header {
         }
     }
 
-    /// Check if header has valid magic number
+    /// Check if header has valid magic number and supported major version
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.magic == MAGIC_V2
+        self.magic == MAGIC_V2 && self.version.0 == VERSION_V2.0
     }
 
     /// Serialize header to bytes
@@ -58,7 +58,8 @@ impl AprV2Header {
     /// Deserialize header from bytes
     ///
     /// # Errors
-    /// Returns error if buffer is too small or magic is invalid.
+    /// Returns error if buffer is too small, magic is invalid, or major version
+    /// is unsupported (must be 2).
     pub fn from_bytes(buf: &[u8]) -> Result<Self, V2FormatError> {
         if buf.len() < HEADER_SIZE_V2 {
             return Err(V2FormatError::InvalidHeader("buffer too small".to_string()));
@@ -74,6 +75,12 @@ impl AprV2Header {
         }
 
         let version = (buf[4], buf[5]);
+        if version.0 != VERSION_V2.0 {
+            return Err(V2FormatError::InvalidHeader(format!(
+                "unsupported APR major version {}.{} (expected {}.x)",
+                version.0, version.1, VERSION_V2.0
+            )));
+        }
         let flags = AprV2Flags::from_bits(u16::from_le_bytes([buf[6], buf[7]]));
         let tensor_count = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
         let metadata_offset = u64::from_le_bytes(buf[12..20].try_into().unwrap_or([0; 8]));
