@@ -19,7 +19,7 @@ equations:
     preconditions:
     - 'mode == NetworkPolicy::LocalAirGap'
     - 'endpoint == EndpointKind::ExternalNetwork'
-    lean_theorem: AprenderLean.Core.AprCode.PV001.airgap_blocks_external
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.airgap_blocks_external
   telemetry_always_blocked:
     formula: allow_egress(mode, endpoint, true) = false
     domain: mode ∈ {LocalAirGap, ExplicitRemote}, endpoint ∈ {LoopbackOnly, UnixSocket, ExternalNetwork}
@@ -28,7 +28,7 @@ equations:
     - Telemetry collection is unconditionally forbidden across all modes and endpoints
     preconditions:
     - 'telemetry_enabled == true'
-    lean_theorem: AprenderLean.Core.AprCode.PV001.telemetry_always_blocked
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.telemetry_always_blocked
   drop_triggers_not_consumed:
     formula: input_bytes_consumed < input_bytes_sent ⟹ validate_turn_receipt(r) = InputNotConsumed
     domain: input_bytes_sent ∈ ℕ, input_bytes_consumed ∈ ℕ
@@ -37,7 +37,7 @@ equations:
     - Any 1-byte silent prompt drop fails loudly with exit code 22
     preconditions:
     - 'input_bytes_consumed < input_bytes_sent'
-    lean_theorem: AprenderLean.Core.AprCode.PV002.drop_triggers_not_consumed
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.drop_triggers_not_consumed
   ok_implies_integrity:
     formula: validate_turn_receipt(r) = Ok ⟹ (consumed = sent ∧ valid_lowercase_sha256(prompt_sha256) ∧ valid_lowercase_sha256(actual_model_sha256) ∧ actual_model_sha256 = expected_model_sha256)
     domain: r ∈ PromptReceipt
@@ -46,7 +46,7 @@ equations:
     - Ok verdict guarantees exact byte conservation, valid lowercase SHA-256 prompt digest, and exact lowercase pinned model digest
     preconditions:
     - 'verdict == TurnReceiptVerdict::Ok'
-    lean_theorem: AprenderLean.Core.AprCode.PV002.ok_implies_integrity
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.ok_implies_integrity
   driver_lane_parity:
     formula: current_exe_pinned ∧ (lane ∈ {Auto, Cuda, Wgpu, CpuOnly}) ∧ valid_json_envelope
     domain: lane ∈ DeviceLane
@@ -64,7 +64,7 @@ equations:
     - Evaluation test suites are strictly immutable during agent execution
     preconditions:
     - 'zone == PathZone::ReadOnlyEvalSuite'
-    lean_theorem: AprenderLean.Core.AprCode.PV004.readonly_eval_immutable
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.readonly_eval_immutable
   contract_pin_immutable:
     formula: allow_write(ReadOnlyContractPin) = false
     domain: zone = PathZone::ReadOnlyContractPin
@@ -73,7 +73,7 @@ equations:
     - Contract pins and Lean theorem files are strictly immutable during agent execution
     preconditions:
     - 'zone == PathZone::ReadOnlyContractPin'
-    lean_theorem: AprenderLean.Core.AprCode.PV004.contract_pin_immutable
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.contract_pin_immutable
   outside_workspace_blocked:
     formula: allow_write(OutsideWorkspace) = false
     domain: zone = PathZone::OutsideWorkspace
@@ -82,7 +82,7 @@ equations:
     - Writes outside the canonicalized workspace root are unconditionally blocked
     preconditions:
     - 'zone == PathZone::OutsideWorkspace'
-    lean_theorem: AprenderLean.Core.AprCode.PV004.outside_workspace_blocked
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.outside_workspace_blocked
   pass_requires_measured_green:
     formula: is_verified_pass(o) = true ⟹ (o.verifier_ran ∧ o.verifier_exit_code = 0 ∧ o.eval_suite_digest_intact)
     domain: o ∈ TaskOutcome
@@ -91,7 +91,7 @@ equations:
     - No PASS verdict is emitted without a zero-exit verifier receipt and intact eval digest
     preconditions:
     - 'is_verified_pass(&outcome)'
-    lean_theorem: AprenderLean.Core.AprCode.PV004.pass_requires_measured_green
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.pass_requires_measured_green
   unmeasured_never_passes:
     formula: o.verifier_ran = false ⟹ is_verified_pass(o) = false
     domain: o ∈ TaskOutcome
@@ -100,18 +100,24 @@ equations:
     - Unmeasured runs never pass regardless of exit code or digest status
     preconditions:
     - '!outcome.verifier_ran'
-    lean_theorem: AprenderLean.Core.AprCode.PV004.unmeasured_never_passes
+    lean_theorem: ProvableContracts.Theorems.AprCode.Sovereign.unmeasured_never_passes
 proof_obligations:
 - id: PV-CODE-001
   type: invariant
   property: Zero-telemetry air-gap egress policy
   formal: allow_egress(LocalAirGap, ExternalNetwork, _) = false ∧ allow_egress(_, _, true) = false
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.AprCode.Sovereign.pv_code_001_airgap_and_telemetry
+    status: proved
 - id: PV-CODE-002
   type: conservation
   property: L22 prompt byte conservation and model-hash pinning
   formal: validate_turn_receipt(r) = Ok ⟺ (r.input_bytes_consumed = r.input_bytes_sent ∧ valid_lowercase_sha256(r.prompt_sha256) ∧ valid_lowercase_sha256(r.actual_model_sha256) ∧ r.actual_model_sha256 = expected_model_sha256)
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.AprCode.Sovereign.ok_iff_integrity
+    status: proved
 - id: PV-CODE-003
   type: invariant
   property: CPU/GPU driver lane parity and current_exe() self-pinning
@@ -122,11 +128,17 @@ proof_obligations:
   property: Anti-reward-hacking tool sandbox boundary
   formal: allow_write(z) = true ⟺ z = WorkspaceWritable
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.AprCode.Sovereign.allowWrite_true_iff
+    status: proved
 - id: PV-CODE-005
   type: invariant
   property: Receipt-backed verification pass gate
   formal: is_verified_pass(o) = true ⟺ (o.verifier_ran ∧ o.verifier_exit_code = 0 ∧ o.eval_suite_digest_intact)
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.AprCode.Sovereign.pass_iff_measured_green
+    status: proved
 falsification_tests:
 - id: FALSIFY-CODE-001
   rule: Air-gap blocks external egress and telemetry

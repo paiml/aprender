@@ -13,7 +13,7 @@ competitors"*.
 | Declarative entry points today | **three separate, unrelated config paths**: `apr distill --config <yaml> --stage precompute\|train` (`crates/apr-cli/src/commands/distill.rs:507`, ALB-011); `apr train plan/apply --config` (`crates/apr-cli/src/train_commands.rs:33,83`); `finetune`'s `config_path: Option<&Path>` (`crates/apr-cli/src/commands/finetune.rs:86`). **No single recipe schema** |
 | Recipe as a `pv` contract | **none**. `contracts/` holds 20+ finetune/distill/LoRA contracts about behaviour (`apr-finetune-metrics-v1`, `distill-per-position-kd-v1`, `apr-qlora-composed-forward-equivalence-beat-v1`, …), but none defines a recipe schema |
 | Competitor engines provisioned on the fleet | **HF TRL + PEFT on gx10 only**: `machines/gx10/forjar.yaml:292` pip-installs `transformers peft bitsandbytes datasets accelerate trl` **unpinned** (no versions). No forjar declaration for Unsloth, Axolotl, torchtune, LLaMA-Factory or MLX-LM on any host |
-| Competitor comparisons in-tree | one beat: `crates/aprender-train/tests/beat_unsloth_coldstart_speed.rs` (**cold start only**, not quality), run by `beat-speed-nightly.yml`. **It records a concession:** "apr CONCEDES in-loop QLoRA fine-tune THROUGHPUT on GPU (Unsloth's Triton-fused kernels + bitsandbytes win the per-step decode/backward race — see docs/BEATS.md Pillar-3 CONCEDED)" (`:25-27`). The book has `ch27-switch-from-unsloth.md` |
+| Competitor comparisons in-tree | one beat: `crates/aprender-train/tests/beat_unsloth_coldstart_speed.rs` (**cold start only**, not quality), run by `beat-speed-nightly.yml`. **It records a concession:** "apr CONCEDES in-loop QLoRA fine-tune THROUGHPUT on GPU (Unsloth's Triton-fused kernels + bitsandbytes win the per-step decode/backward race — see docs/BEATS.md Pillar-3 CONCEDED)" (`:25-27`). *(Note 2026-12-30: this Unsloth GPU QLoRA throughput concession is formally REVOKED by `docs/specifications/APR-ARCH-AUDIT-2026-12.md` §2, `#10111`.)* The book has `ch27-switch-from-unsloth.md` |
 | #3700 (multi-label classify fine-tune) | OPEN, in `backlog` |
 
 ## 2. Exit bar, made measurable
@@ -114,5 +114,5 @@ and the shared checkout is untouched. Conversations: `21331daf`, `e71b87e0`, `c2
 - a rollback checklist for the release manager.
 
 **Operator decision O-1:** must 0.75 close the conceded GPU QLoRA throughput gap against Unsloth, or ship with that
-cell reported RED?
+cell reported RED? *(Resolved 2026-12-30: Unsloth throughput concession REVOKED by `docs/specifications/APR-ARCH-AUDIT-2026-12.md` §2, `#10111`; active parity & `>= 1.0×` climb owned by `#9822`, `#10024`, `#9566`.)*
 

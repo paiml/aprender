@@ -17,11 +17,10 @@ impl InEntry {
     pub fn strict_term(&self) -> Term {
         if self.datatype == IRI_ENTRY {
             Term::Iri(self.lexical.clone())
+        } else if let Some(tag) = &self.lang {
+            Term::lang_string(self.lexical.clone(), tag.clone())
         } else {
-            Term::Literal {
-                value: self.lexical.clone(),
-                datatype: self.datatype.clone(),
-            }
+            Term::typed(self.lexical.clone(), self.datatype.clone())
         }
     }
 }
@@ -104,6 +103,12 @@ fn instant(value: &str, with_time: bool) -> Option<Instant> {
     }
     let seconds = days(date)? * 86_400 + h * 3600 + m * 60 + s - offset.unwrap_or(0);
     Some((seconds, fraction.to_string(), offset.is_some()))
+}
+
+/// Total-order sort key `(has_tz, seconds, fractional_digits)` for `xsd:date` / `xsd:dateTime`.
+pub(crate) fn temporal_sort_key(with_time: bool, value: &str) -> Option<(bool, i64, String)> {
+    let (secs, frac, has_tz) = instant(value, with_time)?;
+    Some((has_tz, secs, frac))
 }
 
 /// [`well_formed`], with dates checked against the calendar when `strict`.

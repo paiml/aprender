@@ -4,7 +4,7 @@ metadata:
   author: PAIML Engineering
   description: Sovereign Hugging Face publishing, receipt-gated Model Cards, tri-format calibration, and immutable lineage contract (APR-PUBLISH-001)
   valid_under:
-  - committed
+    world: committed
   verification_status: track0_falsification_tests_active_kani_and_lean_planned
   references:
   - 'APR-PUBLISH-001: Sovereign Hugging Face Publishing, Quantization & Leaderboard Provenance Standard'
