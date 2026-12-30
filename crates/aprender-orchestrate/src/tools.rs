@@ -51,7 +51,7 @@ impl ToolRegistry {
             trueno: detect_tool("trueno"),
             aprender: detect_tool("aprender"),
             realizar: detect_tool("realizar"),
-            renacer: detect_tool("aprender-profile").or_else(|| detect_tool("renacer")),
+            renacer: detect_tool("aprender-profile"),
             pmat: detect_tool("pmat"),
         }
     }
