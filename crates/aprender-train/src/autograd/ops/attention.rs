@@ -348,14 +348,17 @@ mod tests {
             let grad = parse_f32_csv(cols[2]);
             let expected_dot: f32 = cols[3].parse().expect("valid dot");
             let expected = parse_f32_csv(cols[4]);
-            let dot: f32 = p.iter().zip(&grad).map(|(&a, &b)| a * b).sum();
+            assert!(!cols[5].trim().is_empty(), "case {name}: missing notes column");
+            assert_eq!(p.len(), grad.len(), "case {name}: p/grad length mismatch");
+            assert_eq!(p.len(), expected.len(), "case {name}: p/expected length mismatch");
+            let dot: f32 = p.iter().zip(&grad).fold(0.0_f32, |acc, (&a, &b)| acc + a * b);
             assert_eq!(dot.to_bits(), expected_dot.to_bits(), "case {name}: dot mismatch");
-            let mut out = vec![0.0_f32; p.len()];
+            let mut out = vec![42.0_f32; p.len()];
             softmax_backward_row(&p, &grad, &mut out);
             let out_bits: Vec<u32> = out.iter().map(|v| v.to_bits()).collect();
             let expected_bits: Vec<u32> = expected.iter().map(|v| v.to_bits()).collect();
             assert_eq!(out_bits, expected_bits, "case {name}: hoisted output mismatch");
-            let mut ref_out = vec![0.0_f32; p.len()];
+            let mut ref_out = vec![42.0_f32; p.len()];
             softmax_backward_row_reference(&p, &grad, &mut ref_out);
             let ref_bits: Vec<u32> = ref_out.iter().map(|v| v.to_bits()).collect();
             assert_eq!(out_bits, ref_bits, "case {name}: reference mismatch");
@@ -387,6 +390,22 @@ mod tests {
         }
         assert!(saw_dyadic_2, "expected dyadic_2 case in shared table");
         assert_eq!(checked, 5, "expected all 5 shared table cases");
+
+        // Masked-zero column where g[2] < dot yields 0.0 * (0.0 - 4.0) == -0.0_f32 (value zero).
+        let p_neg = [0.25_f32, 0.75, 0.0];
+        let g_neg = [1.0_f32, 5.0, 0.0];
+        let mut out_neg = [42.0_f32; 3];
+        let mut ref_neg = [42.0_f32; 3];
+        softmax_backward_row(&p_neg, &g_neg, &mut out_neg);
+        softmax_backward_row_reference(&p_neg, &g_neg, &mut ref_neg);
+        assert_eq!(out_neg[0].to_bits(), (-0.75_f32).to_bits());
+        assert_eq!(out_neg[1].to_bits(), 0.75_f32.to_bits());
+        assert_eq!(out_neg[2], 0.0_f32);
+        assert_eq!(out_neg[2].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(
+            out_neg.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            ref_neg.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
     }
 
     /// FALSIFY-ATT-001: Weight normalization (indirect) — uniform V → output equals V

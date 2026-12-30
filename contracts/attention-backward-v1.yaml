@@ -177,6 +177,22 @@ proof_obligations:
     lean:
       theorem: ProvableContracts.RowSumGrad.fault_flipped_diff_falsifies_deriv
       status: proved
+  - id: AB-INV-012
+    type: invariant
+    property: "Hoisted row backward gives the exact directional derivative of softmax for all row lengths (proved over ℝ)"
+    formal: "∀ n, z, v, g: HasDerivAt (t → Σ_k g k · softmaxRow (dirPerturb z v t) k) (Σ_j v j · hoistedBackwardRow (softmaxRow z) g j) 0"
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.RowSumGrad.rowProb_vjp_directional_hasDerivAt
+      status: proved
+  - id: AB-INV-013
+    type: invariant
+    property: "Row backward gradients sum to zero whenever row probabilities sum to 1 (proved over ℝ)"
+    formal: "∀ n, p, g: (Σ_k p k = 1) ⇒ Σ_j hoistedBackwardRow p g j = 0"
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.RowSumGrad.hoisted_sum_zero
+      status: proved
 
 falsification:
   - id: FALSIFY-ATTENTION_BACKWARD_V1_001
