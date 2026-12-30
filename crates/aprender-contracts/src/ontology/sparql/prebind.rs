@@ -88,12 +88,12 @@ pub fn substitute_path(query_src: &str, path: &PropertyPath) -> String {
 }
 fn scan_string(s: &str, start: usize, quote: char) -> usize {
     let q = quote as u8;
-    let step = 1 + 2 * usize::from(s[start..].as_bytes().starts_with(&[q, q, q]));
+    let step = 1 + 2 * usize::from(s.as_bytes()[start..].starts_with(&[q, q, q]));
     let mut i = start + step;
     while let Some(ch) = s[i..].chars().next() {
         if ch == '\\' {
             i += 1 + s[i + 1..].chars().next().map_or(0, char::len_utf8);
-        } else if ch == quote && (step == 1 || s[i..].as_bytes().starts_with(&[q, q, q])) {
+        } else if ch == quote && (step == 1 || s.as_bytes()[i..].starts_with(&[q, q, q])) {
             return i + step;
         } else {
             i += ch.len_utf8();
