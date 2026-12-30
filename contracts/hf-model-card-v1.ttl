@@ -1,0 +1,217 @@
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix hf:    <https://paiml.com/ns/hf-release#> .
+
+# PVHF-001 H0 — Hardened fail-closed SHACL 1.0 Core + SHACL-SPARQL publication
+# gate for Hugging Face model cards (model_card.nt).
+
+hf:ReleaseCardShape
+    a sh:NodeShape ;
+    sh:targetClass hf:ModelRelease ;
+    sh:closed true ;
+    sh:ignoredProperties ( <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ) ;
+    sh:property [
+        sh:path hf:baseModelRev ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9a-f]{40}$" ;
+        sh:message "Base model revision must be a pinned 40-char commit SHA." ;
+    ] ;
+    sh:property [
+        sh:path hf:safetensorsSha256 ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9a-f]{64}$" ;
+        sh:message "safetensors SHA-256 must be a 64-char lowercase hex digest." ;
+    ] ;
+    sh:property [
+        sh:path hf:aprSha256 ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9a-f]{64}$" ;
+        sh:message ".apr SHA-256 must be a 64-char lowercase hex digest." ;
+    ] ;
+    sh:property [
+        sh:path hf:parityMaxLogitDelta ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 0.001 ;
+        sh:message "safetensors <-> .apr max logit delta exceeds 1e-3 parity ceiling." ;
+    ] ;
+    sh:property [
+        sh:path hf:contaminationOverlapCount ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 0 ;
+        sh:message "Non-zero 13-gram contamination overlap detected against held-out benchmarks." ;
+    ] ;
+    sh:property [
+        sh:path hf:leanSorryCount ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 0 ;
+        sh:message "Lean proof bundle must have zero sorry placeholders." ;
+    ] ;
+    sh:property [
+        sh:path hf:mcnemarPValue ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxExclusive 0.01 ;
+        sh:message "Paired McNemar p-value must satisfy p < 0.01." ;
+    ] ;
+    sh:property [
+        sh:path hf:hasArmResult ;
+        sh:node hf:ArmResultShape ;
+        sh:minCount 5 ;
+        sh:message "Release must publish all 5 arms (Arm 0, 1, 2, 3, 3G)." ;
+    ] ;
+    # Close vacuous-arm loophole: require at least one result for each of the 5 distinct arms.
+    sh:property [
+        sh:path hf:hasArmResult ;
+        sh:qualifiedValueShape [
+            sh:property [ sh:path hf:armId ; sh:hasValue "arm0_base" ]
+        ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "Missing required arm result for arm0_base." ;
+    ] ;
+    sh:property [
+        sh:path hf:hasArmResult ;
+        sh:qualifiedValueShape [
+            sh:property [ sh:path hf:armId ; sh:hasValue "arm1_sft_control" ]
+        ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "Missing required arm result for arm1_sft_control." ;
+    ] ;
+    sh:property [
+        sh:path hf:hasArmResult ;
+        sh:qualifiedValueShape [
+            sh:property [ sh:path hf:armId ; sh:hasValue "arm2_shacl_rlvr" ]
+        ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "Missing required arm result for arm2_shacl_rlvr." ;
+    ] ;
+    sh:property [
+        sh:path hf:hasArmResult ;
+        sh:qualifiedValueShape [
+            sh:property [ sh:path hf:armId ; sh:hasValue "arm3_self_play_ungated" ]
+        ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "Missing required arm result for arm3_self_play_ungated." ;
+    ] ;
+    sh:property [
+        sh:path hf:hasArmResult ;
+        sh:qualifiedValueShape [
+            sh:property [ sh:path hf:armId ; sh:hasValue "arm3g_runtime_gated" ]
+        ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "Missing required arm result for arm3g_runtime_gated." ;
+    ] ;
+    sh:sparql [
+        sh:message "Cohort denominator mismatch or missing ungated Arm 3 >= +10pp win over Arm 1 on benchmark {$bench}." ;
+        sh:prefixes [
+            sh:declare [ sh:prefix "hf" ; sh:namespace "https://paiml.com/ns/hf-release#"^^xsd:anyURI ]
+        ] ;
+        sh:select """
+            SELECT $this ?bench
+            WHERE {
+                $this hf:hasArmResult ?r1 .
+                $this hf:hasArmResult ?r3 .
+                ?r1 hf:armId "arm1_sft_control" ;
+                    hf:benchmark ?bench ;
+                    hf:isPrimary true ;
+                    hf:cohortSize ?n1 ;
+                    hf:passBps ?p1 .
+                ?r3 hf:armId "arm3_self_play_ungated" ;
+                    hf:benchmark ?bench ;
+                    hf:isPrimary true ;
+                    hf:cohortSize ?n3 ;
+                    hf:passBps ?p3 .
+                FILTER (?n1 != ?n3 || ?p3 < (?p1 + 1000))
+            }
+        """ ;
+    ] ;
+    sh:sparql [
+        sh:message "Release must include a paired primary benchmark comparing arm1_sft_control and arm3_self_play_ungated." ;
+        sh:prefixes [
+            sh:declare [ sh:prefix "hf" ; sh:namespace "https://paiml.com/ns/hf-release#"^^xsd:anyURI ]
+        ] ;
+        sh:select """
+            SELECT $this
+            WHERE {
+                FILTER NOT EXISTS {
+                    $this hf:hasArmResult ?r1 .
+                    $this hf:hasArmResult ?r3 .
+                    ?r1 hf:armId "arm1_sft_control" ;
+                        hf:benchmark ?bench ;
+                        hf:isPrimary true .
+                    ?r3 hf:armId "arm3_self_play_ungated" ;
+                        hf:benchmark ?bench ;
+                        hf:isPrimary true .
+                }
+            }
+        """ ;
+    ] .
+
+hf:ArmResultShape
+    a sh:NodeShape ;
+    sh:property [
+        sh:path hf:armId ;
+        sh:in ( "arm0_base" "arm1_sft_control" "arm2_shacl_rlvr" "arm3_self_play_ungated" "arm3g_runtime_gated" ) ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path hf:benchmark ;
+        sh:datatype xsd:string ;
+        sh:minLength 1 ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path hf:isPrimary ;
+        sh:datatype xsd:boolean ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path hf:cohortSize ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1 ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path hf:passBps ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 10000 ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path hf:retentionDropBps ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 200 ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:message "Retention drop exceeds 200 bps (2.0 pp) forgetting ceiling." ;
+    ] ;
+    sh:property [
+        sh:path hf:verdictLogSha256 ;
+        sh:datatype xsd:string ;
+        sh:pattern "^[0-9a-f]{64}$" ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] .
