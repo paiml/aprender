@@ -127,14 +127,16 @@ impl ValidationReport {
     pub fn exit_code(&self, strict_severity: bool) -> u8 {
         u8::from(!(self.conforms() && (!strict_severity || self.results.is_empty())))
     }
-    /// Sort and deduplicate `results` into canonical deterministic order.
+    /// Sort `results` into canonical deterministic order, preserving multiplicity
+    /// (W3C SHACL §4.4.5 `uniqueLang` and §4.5.3/§4.5.4 `lessThan` require preserving
+    /// duplicate `ValidationResult` entries).
     pub fn canonicalize(&mut self) {
         self.results.sort();
-        self.results.dedup();
     }
     fn canonical_results(&self) -> Vec<&ValidationResult> {
-        let s: BTreeSet<_> = self.results.iter().collect();
-        s.into_iter().collect()
+        let mut rows: Vec<&ValidationResult> = self.results.iter().collect();
+        rows.sort();
+        rows
     }
     /// Serialize as canonically sorted N-Triples.
     #[must_use]

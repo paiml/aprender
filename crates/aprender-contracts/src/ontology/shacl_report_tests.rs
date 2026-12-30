@@ -50,11 +50,11 @@ fn serializers_are_byte_identical_regardless_of_insertion_order() {
     let r1 = sample_result("z", Severity::Violation, Some("missing"));
     let r2 = sample_result("a", Severity::Warning, Some("check \"quote\""));
 
-    let a = ValidationReport {
-        results: vec![r1.clone(), r2.clone(), r1.clone()],
+    let mut a = ValidationReport {
+        results: vec![r1.clone(), r2.clone()],
     };
     let mut b = ValidationReport {
-        results: vec![r2, r1],
+        results: vec![r2.clone(), r1.clone()],
     };
 
     assert_eq!(a.to_ntriples(), b.to_ntriples());
@@ -78,8 +78,25 @@ fn serializers_are_byte_identical_regardless_of_insertion_order() {
     assert_eq!(parsed["exit_code"], 1);
     assert_eq!(parsed["results"].as_array().unwrap().len(), 2);
 
-    let mut dup = a;
-    dup.canonicalize();
+    a.canonicalize();
     b.canonicalize();
-    assert_eq!(dup, b);
+    assert_eq!(a, b);
+
+    // Multiplicity must be preserved (W3C §4.4.5 uniqueLang / §4.5.3 lessThan-002).
+    let mut mult_a = ValidationReport {
+        results: vec![r1.clone(), r2.clone(), r1.clone()],
+    };
+    let mut mult_b = ValidationReport {
+        results: vec![r1.clone(), r1.clone(), r2.clone()],
+    };
+    assert_eq!(mult_a.to_ntriples(), mult_b.to_ntriples());
+    assert_eq!(mult_a.to_turtle(), mult_b.to_turtle());
+    assert_eq!(mult_a.to_json(), mult_b.to_json());
+    assert!(mult_a.to_turtle().contains("sh:result _:v0, _:v1, _:v2 ."));
+    let parsed_mult: serde_json::Value = serde_json::from_str(&mult_a.to_json()).unwrap();
+    assert_eq!(parsed_mult["results"].as_array().unwrap().len(), 3);
+    mult_a.canonicalize();
+    mult_b.canonicalize();
+    assert_eq!(mult_a, mult_b);
+    assert_eq!(mult_a.results, vec![r2, r1.clone(), r1]);
 }
