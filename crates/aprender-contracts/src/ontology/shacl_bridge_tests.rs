@@ -51,7 +51,6 @@ ex:HandShape
   sh:property [
     sh:path ex:digit ;
     sh:qualifiedValueShape [ sh:class ex:Thumb ] ;
-    sh:qualifiedValueShapesDisjoint true ;
     sh:qualifiedMinCount 1 ;
     sh:qualifiedMaxCount 1 ;
   ] ;
