@@ -1,7 +1,7 @@
 //! PVSHACL-001 B4 — W3C SHACL 1.0 §4 Core constraint components evaluator.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use regex::RegexBuilder;
 
@@ -12,7 +12,7 @@ use crate::ontology::rdf_datatypes;
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_report::{Severity, ValidationResult};
 use crate::ontology::shacl_targets::TargetSpec;
-use crate::ontology::sparql::expr::compare_terms;
+use crate::ontology::sparql::expr::{compare_terms, rdf_equal, TriBool};
 
 const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
 const RDF_LANG_PREFIX: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString@";
@@ -150,7 +150,6 @@ impl CoreShape {
             constraints: Vec::new(),
         }
     }
-    #[allow(dead_code)]
     fn effective_result_path(&self) -> Option<Term> {
         self.path_term.clone().or_else(|| match &self.path {
             Some(PropertyPath::Predicate(iri)) => Some(Term::iri(iri.as_str())),
@@ -251,7 +250,6 @@ fn check_values(
     }
 }
 
-#[allow(dead_code)]
 fn eval_c1_to_c4(
     data: &TripleIndex,
     shape: &CoreShape,
@@ -352,4 +350,140 @@ fn eval_c1_to_c4(
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_pair_cmp(
+    data: &TripleIndex,
+    shape: &CoreShape,
+    focus: &Term,
+    rp: &Option<Term>,
+    values: &[Term],
+    pred: &str,
+    ok: fn(Ordering) -> bool,
+    comp: &str,
+    out: &mut Vec<ValidationResult>,
+) {
+    let other = data.objects_of(focus, &Term::iri(pred));
+    for v in values {
+        for o in &other {
+            if !compare_terms(v, o).is_some_and(ok) {
+                out.push(make_result(shape, focus, rp.clone(), Some(v.clone()), comp));
+            }
+        }
+    }
+}
+
+fn eval_closed(
+    data: &TripleIndex,
+    shapes: &BTreeMap<&Term, &CoreShape>,
+    shape: &CoreShape,
+    focus: &Term,
+    values: &[Term],
+    ignored: &[String],
+    out: &mut Vec<ValidationResult>,
+) {
+    let mut allowed: BTreeSet<&str> = ignored.iter().map(String::as_str).collect();
+    let prop_paths = shape.constraints.iter().filter_map(|c| match c {
+        CoreConstraint::Property(pid) => match shapes.get(pid)?.path.as_ref()? {
+            PropertyPath::Predicate(iri) => Some(iri.as_str()),
+            _ => None,
+        },
+        _ => None,
+    });
+    allowed.extend(prop_paths);
+    for v in values {
+        for t in data
+            .match_pattern(Some(v), None, None)
+            .into_iter()
+            .filter(|t| !allowed.contains(t.predicate.as_str()))
+        {
+            let pred = Some(Term::iri(t.predicate.as_str()));
+            out.push(make_result(
+                shape,
+                focus,
+                pred,
+                Some(t.object.clone()),
+                "Closed",
+            ));
+        }
+    }
+}
+
+#[allow(dead_code, clippy::too_many_arguments)]
+fn eval_c5_and_c8(
+    data: &TripleIndex,
+    shapes: &BTreeMap<&Term, &CoreShape>,
+    shape: &CoreShape,
+    focus: &Term,
+    rp: &Option<Term>,
+    values: &[Term],
+    c: &CoreConstraint,
+    out: &mut Vec<ValidationResult>,
+) -> bool {
+    let mut emit = |v: Option<Term>, comp: &str| {
+        out.push(make_result(shape, focus, rp.clone(), v, comp));
+    };
+    match c {
+        CoreConstraint::Equals(p) => {
+            let other = data.objects_of(focus, &Term::iri(p.as_str()));
+            for v in values
+                .iter()
+                .filter(|v| !other.iter().any(|o| rdf_equal(v, o) == TriBool::True))
+            {
+                emit(Some(v.clone()), "Equals");
+            }
+            for o in other
+                .iter()
+                .filter(|o| !values.iter().any(|v| rdf_equal(v, o) == TriBool::True))
+            {
+                emit(Some((*o).clone()), "Equals");
+            }
+        }
+        CoreConstraint::Disjoint(p) => {
+            let other = data.objects_of(focus, &Term::iri(p.as_str()));
+            for v in values
+                .iter()
+                .filter(|v| other.iter().any(|o| rdf_equal(v, o) == TriBool::True))
+            {
+                emit(Some(v.clone()), "Disjoint");
+            }
+        }
+        CoreConstraint::LessThan(p) => eval_pair_cmp(
+            data,
+            shape,
+            focus,
+            rp,
+            values,
+            p,
+            |o| o == Ordering::Less,
+            "LessThan",
+            out,
+        ),
+        CoreConstraint::LessThanOrEquals(p) => eval_pair_cmp(
+            data,
+            shape,
+            focus,
+            rp,
+            values,
+            p,
+            |o| o != Ordering::Greater,
+            "LessThanOrEquals",
+            out,
+        ),
+        CoreConstraint::Closed { ignored_properties } => {
+            eval_closed(data, shapes, shape, focus, values, ignored_properties, out);
+        }
+        CoreConstraint::HasValue(expected) if !values.iter().any(|v| v == expected) => {
+            emit(None, "HasValue");
+        }
+        CoreConstraint::HasValue(_) => {}
+        CoreConstraint::In(allowed) => {
+            for v in values.iter().filter(|v| !allowed.contains(v)) {
+                emit(Some(v.clone()), "In");
+            }
+        }
+        _ => return false,
+    }
+    true
 }
