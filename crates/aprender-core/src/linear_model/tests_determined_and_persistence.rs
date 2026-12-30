@@ -370,6 +370,102 @@ fn test_ridge_coefficients_length() {
     assert_eq!(model.coefficients().len(), 3);
 }
 
+#[test]
+fn test_ridge_blis_matches_naive_normal_equations_and_speedup() {
+    use std::time::Instant;
+
+    fn make_problem(n: usize, p: usize, seed: u64) -> (Matrix<f32>, Vector<f32>) {
+        let mut s = seed | 1;
+        let mut next = || -> f32 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            ((s >> 40) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0
+        };
+        let mut x_data = vec![0.0f32; n * p];
+        for v in &mut x_data {
+            *v = next();
+        }
+        let true_w: Vec<f32> = (0..p).map(|j| ((j as f32) * 0.1).sin()).collect();
+        let mut y_data = vec![0.0f32; n];
+        for i in 0..n {
+            let mut acc = 2.5f32;
+            for j in 0..p {
+                acc += x_data[i * p + j] * true_w[j];
+            }
+            y_data[i] = acc + 0.05 * next();
+        }
+        (
+            Matrix::from_vec(n, p, x_data).expect("valid"),
+            Vector::from_vec(y_data),
+        )
+    }
+
+    fn naive_ridge(x: &Matrix<f32>, y: &Vector<f32>, alpha: f32, fit_intercept: bool) -> (Vec<f32>, f32) {
+        let (_, p) = x.shape();
+        let xd = if fit_intercept {
+            LinearRegression::add_intercept_column(x)
+        } else {
+            x.clone()
+        };
+        let n_params = if fit_intercept { p + 1 } else { p };
+        let xt = xd.transpose();
+        let mut xtx = xt.matmul(&xd).expect("matmul");
+        for i in 0..n_params {
+            if fit_intercept && i == 0 {
+                continue;
+            }
+            xtx.set(i, i, xtx.get(i, i) + alpha);
+        }
+        let xty = xt.matvec(y).expect("matvec");
+        let beta = xtx.cholesky_solve(&xty).expect("cholesky");
+        if fit_intercept {
+            (beta.slice(1, p + 1).as_slice().to_vec(), beta[0])
+        } else {
+            (beta.as_slice().to_vec(), 0.0)
+        }
+    }
+
+    // Verify both small (dot) and large (BLIS GEMM) paths with and without intercept.
+    for (n, p) in [(80usize, 8usize), (2000, 64)] {
+        let (x, y) = make_problem(n, p, (n * 31 + p) as u64);
+        for fit_intercept in [true, false] {
+            let t0 = Instant::now();
+            let (ref_w, ref_b) = naive_ridge(&x, &y, 1.5, fit_intercept);
+            let naive_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let t1 = Instant::now();
+            let mut model = Ridge::new(1.5).with_intercept(fit_intercept);
+            model.fit(&x, &y).expect("Ridge fit");
+            let opt_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+            let max_w_diff = model
+                .coefficients()
+                .as_slice()
+                .iter()
+                .zip(&ref_w)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            let b_diff = (model.intercept() - ref_b).abs();
+
+            assert!(
+                max_w_diff < 1e-4,
+                "Ridge ({n}x{p}, intercept={fit_intercept}) max_w_diff={max_w_diff}"
+            );
+            assert!(
+                b_diff < 1e-4,
+                "Ridge ({n}x{p}, intercept={fit_intercept}) b_diff={b_diff}"
+            );
+            if n == 2000 && fit_intercept {
+                eprintln!(
+                    "[Ridge 2000x64] naive={naive_ms:.3}ms opt_blis={opt_ms:.3}ms speedup={:.1}x max_w_diff={max_w_diff:.2e} b_diff={b_diff:.2e}",
+                    naive_ms / opt_ms.max(1e-9)
+                );
+            }
+        }
+    }
+}
+
 // Lasso regression tests
 #[test]
 fn test_lasso_new() {

@@ -128,3 +128,51 @@ fn falsify_km_004_single_cluster() {
         centroids.get(0, 1)
     );
 }
+
+#[test]
+fn test_kmeans_register_tiled_speedup_vs_naive() {
+    use std::time::Instant;
+
+    let (n, d, k) = (4000usize, 64usize, 16usize);
+    let mut state = 0x517C_C1B7_2722_0A95u64;
+    let data: Vec<f32> = (0..n * d)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 40) as f32 / ((1u32 << 24) as f32)) * 10.0 - 5.0
+        })
+        .collect();
+    let x = Matrix::from_vec(n, d, data).expect("valid matrix");
+
+    let model = KMeans::new(k).with_random_state(42);
+    let centroids = model.kmeans_plusplus_init(&x);
+    let by_feature = centroids_by_feature(centroids.as_slice(), k);
+
+    // Warm up single-threaded caches
+    let mut naive_labels = vec![0usize; n];
+    assign_by_row(&x, centroids.as_slice(), k, 0, &mut naive_labels);
+    let mut tiled_labels = vec![0usize; n];
+    assign_by_feature(&x, &by_feature, k, 0, &mut tiled_labels);
+    assert_eq!(tiled_labels, naive_labels, "Labels must match bit-for-bit");
+
+    // Apples-to-apples single-threaded comparison: assign_by_row vs 4x8 register-tiled assign_by_feature
+    let t0 = Instant::now();
+    for _ in 0..5 {
+        assign_by_row(&x, centroids.as_slice(), k, 0, &mut naive_labels);
+    }
+    let naive_ms = t0.elapsed().as_secs_f64() * 1000.0 / 5.0;
+
+    let t1 = Instant::now();
+    for _ in 0..5 {
+        assign_by_feature(&x, &by_feature, k, 0, &mut tiled_labels);
+    }
+    let tiled_ms = t1.elapsed().as_secs_f64() * 1000.0 / 5.0;
+
+    assert_eq!(tiled_labels, naive_labels, "Labels must match bit-for-bit");
+    assert_eq!(model.assign_labels(&x, &centroids), naive_labels);
+    eprintln!(
+        "[KMeans assign 4000x64 k=16 (1T)] naive_row={naive_ms:.3}ms opt_tiled={tiled_ms:.3}ms speedup={:.1}x",
+        naive_ms / tiled_ms.max(1e-9)
+    );
+}

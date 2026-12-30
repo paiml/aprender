@@ -180,10 +180,78 @@ impl Ridge {
     }
 }
 
+/// 8-lane unrolled f32 dot product for Ridge normal equations.
+#[inline]
+fn ridge_dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = [0.0f32; 8];
+    let a_chunks = a.chunks_exact(8);
+    let b_chunks = b.chunks_exact(8);
+    let a_rem = a_chunks.remainder();
+    let b_rem = b_chunks.remainder();
+    for (ac, bc) in a_chunks.zip(b_chunks) {
+        for lane in 0..8 {
+            acc[lane] += ac[lane] * bc[lane];
+        }
+    }
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
+    for (&x, &y) in a_rem.iter().zip(b_rem) {
+        sum += x * y;
+    }
+    sum
+}
+
+/// Computes `X^T X` (`p x p`) from `xt` (`[p, n]`) and `x_row` (`[n, p]`),
+/// dispatching larger matrices to `trueno::blis::gemm_blis` and small `p` to
+/// upper-triangle 8-lane SIMD dots.
+fn ridge_gram_matrix(xt: &[f32], x_row: &[f32], n: usize, p: usize) -> Result<Vec<f32>> {
+    let mut gram = vec![0.0f32; p * p];
+    if p >= 16 && n >= 16 {
+        trueno::blis::gemm_blis(p, p, n, xt, x_row, &mut gram, None)
+            .map_err(|e| format!("Ridge Gram GEMM failed: {e}"))?;
+    } else {
+        for i in 0..p {
+            let col_i = &xt[i * n..(i + 1) * n];
+            gram[i * p + i] = ridge_dot_f32(col_i, col_i);
+            for j in (i + 1)..p {
+                let col_j = &xt[j * n..(j + 1) * n];
+                let val = ridge_dot_f32(col_i, col_j);
+                gram[i * p + j] = val;
+                gram[j * p + i] = val;
+            }
+        }
+    }
+    Ok(gram)
+}
+
+/// Computes row-major column means and centered `(x_c, y_c, x_mean, y_mean)`.
+fn ridge_center(x: &[f32], y: &[f32], n: usize, p: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>, f32) {
+    let mut x_mean = vec![0.0f32; p];
+    for row in x.chunks_exact(p) {
+        for (m, &v) in x_mean.iter_mut().zip(row) {
+            *m += v;
+        }
+    }
+    let inv_n = 1.0 / n as f32;
+    for m in &mut x_mean {
+        *m *= inv_n;
+    }
+    let y_mean = y.iter().copied().sum::<f32>() * inv_n;
+
+    let mut x_c = vec![0.0f32; n * p];
+    for (dst_row, src_row) in x_c.chunks_exact_mut(p).zip(x.chunks_exact(p)) {
+        for ((dst, &src), &m) in dst_row.iter_mut().zip(src_row).zip(&x_mean) {
+            *dst = src - m;
+        }
+    }
+    let y_c: Vec<f32> = y.iter().map(|&v| v - y_mean).collect();
+    (x_c, y_c, x_mean, y_mean)
+}
+
 impl Estimator for Ridge {
     /// Fits the Ridge regression model using regularized normal equations.
     ///
-    /// Solves: β = (X^T X + αI)^-1 X^T y
+    /// Solves: β = (X^T X + αI)^-1 X^T y (centered when `fit_intercept` is true,
+    /// avoiding an explicit intercept column in the Gram matrix and Cholesky solve).
     ///
     /// # Errors
     ///
@@ -199,48 +267,53 @@ impl Estimator for Ridge {
             return Err("Cannot fit with zero samples".into());
         }
 
-        // Create design matrix (with or without intercept)
-        let x_design = if self.fit_intercept {
-            LinearRegression::add_intercept_column(x)
-        } else {
-            x.clone()
-        };
-
-        let n_params = if self.fit_intercept {
-            n_features + 1
-        } else {
-            n_features
-        };
-
-        // Compute X^T X
-        let xt = x_design.transpose();
-        let mut xtx = xt.matmul(&x_design)?;
-
-        // Add regularization: X^T X + αI
-        // Note: We don't regularize the intercept term
-        for i in 0..n_params {
-            // Skip intercept if fitting intercept (first column)
-            if self.fit_intercept && i == 0 {
-                continue;
-            }
-            let current = xtx.get(i, i);
-            xtx.set(i, i, current + self.alpha);
+        if n_features == 0 {
+            self.intercept = if self.fit_intercept {
+                y.as_slice().iter().copied().sum::<f32>() / n_samples as f32
+            } else {
+                0.0
+            };
+            self.coefficients = Some(Vector::from_vec(Vec::new()));
+            return Ok(());
         }
 
-        // Compute X^T y
-        let xty = xt.matvec(y)?;
+        let (x_buf, y_buf, x_mean, y_mean) = if self.fit_intercept {
+            let (xc, yc, xm, ym) = ridge_center(x.as_slice(), y.as_slice(), n_samples, n_features);
+            (Some(xc), Some(yc), xm, ym)
+        } else {
+            (None, None, Vec::new(), 0.0)
+        };
+        let x_work = x_buf.as_deref().unwrap_or(x.as_slice());
+        let y_work = y_buf.as_deref().unwrap_or(y.as_slice());
 
-        // Solve regularized normal equations via Cholesky decomposition
+        // Transpose X to [n_features, n_samples] via BLIS transpose and form X^T X + alpha*I.
+        let mut xt = vec![0.0f32; n_features * n_samples];
+        trueno::blis::transpose::transpose(n_samples, n_features, x_work, &mut xt)
+            .map_err(|e| format!("Ridge transpose failed: {e}"))?;
+        let mut gram = ridge_gram_matrix(&xt, x_work, n_samples, n_features)?;
+        for i in 0..n_features {
+            gram[i * n_features + i] += self.alpha;
+        }
+
+        // Compute X^T y using contiguous 8-lane SIMD dots over rows of X^T.
+        let xty_vec: Vec<f32> = (0..n_features)
+            .map(|j| ridge_dot_f32(&xt[j * n_samples..(j + 1) * n_samples], y_work))
+            .collect();
+
+        let xtx = Matrix::from_vec(n_features, n_features, gram)?;
+        let xty = Vector::from_vec(xty_vec);
         let beta = xtx.cholesky_solve(&xty)?;
 
-        // Extract intercept and coefficients
         if self.fit_intercept {
-            self.intercept = beta[0];
-            self.coefficients = Some(beta.slice(1, n_features + 1));
+            let mut intercept = y_mean;
+            for (b, m) in beta.as_slice().iter().zip(&x_mean) {
+                intercept -= b * m;
+            }
+            self.intercept = intercept;
         } else {
             self.intercept = 0.0;
-            self.coefficients = Some(beta);
         }
+        self.coefficients = Some(beta);
 
         Ok(())
     }

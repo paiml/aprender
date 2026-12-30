@@ -324,19 +324,25 @@ impl KMeans {
         let mut new_centroids = vec![0.0; self.n_clusters * n_features];
         let mut counts = vec![0usize; self.n_clusters];
 
-        // Sum points in each cluster
-        for (i, &label) in labels.iter().enumerate() {
-            counts[label] += 1;
-            for j in 0..n_features {
-                new_centroids[label * n_features + j] += x.get(i, j);
+        // Sum points in each cluster using contiguous row slices (exact sample order).
+        if n_features > 0 {
+            let x_slice = x.as_slice();
+            for (x_row, &label) in x_slice.chunks_exact(n_features).zip(labels) {
+                counts[label] += 1;
+                let dst_row = &mut new_centroids[label * n_features..(label + 1) * n_features];
+                for (dst, &val) in dst_row.iter_mut().zip(x_row) {
+                    *dst += val;
+                }
             }
-        }
-
-        // Compute means
-        for k in 0..self.n_clusters {
-            if counts[k] > 0 {
-                for j in 0..n_features {
-                    new_centroids[k * n_features + j] /= counts[k] as f32;
+            for (dst_row, &count) in new_centroids
+                .chunks_exact_mut(n_features)
+                .zip(&counts)
+            {
+                if count > 0 {
+                    let denom = count as f32;
+                    for dst in dst_row {
+                        *dst /= denom;
+                    }
                 }
             }
         }
@@ -347,15 +353,22 @@ impl KMeans {
 
     /// Checks if centroids have converged.
     pub(crate) fn centroids_converged(&self, old: &Matrix<f32>, new: &Matrix<f32>) -> bool {
-        let (n_clusters, n_features) = old.shape();
-
-        for k in 0..n_clusters {
-            let mut dist_sq = 0.0;
-            for j in 0..n_features {
-                let diff = old.get(k, j) - new.get(k, j);
+        let (_, n_features) = old.shape();
+        if n_features == 0 {
+            return true;
+        }
+        let tol_sq = self.tol * self.tol;
+        for (old_row, new_row) in old
+            .as_slice()
+            .chunks_exact(n_features)
+            .zip(new.as_slice().chunks_exact(n_features))
+        {
+            let mut dist_sq = 0.0f32;
+            for (&o, &n) in old_row.iter().zip(new_row) {
+                let diff = o - n;
                 dist_sq += diff * diff;
             }
-            if dist_sq > self.tol * self.tol {
+            if dist_sq > tol_sq {
                 return false;
             }
         }
@@ -448,10 +461,10 @@ fn assign_chunk_ops(by_feature: bool) -> usize {
 /// Whether to advance the distances to all clusters together, one feature at a
 /// time, rather than to compare whole rows. Both ways give the same distances.
 ///
-/// It takes enough clusters to fill the inner loop, and enough samples to pay
-/// for reordering the centroids, which costs most when they outgrow the cache.
-fn compares_by_feature(n_clusters: usize, n_features: usize, n_samples: usize) -> bool {
-    n_samples >= 16 && (n_clusters >= 16 || (n_clusters >= 8 && n_features >= 64))
+/// The register-tiled 4-sample x 8-cluster kernel pays off as soon as there are
+/// at least 4 clusters and 16 samples.
+fn compares_by_feature(n_clusters: usize, _n_features: usize, n_samples: usize) -> bool {
+    n_samples >= 16 && n_clusters >= 4
 }
 
 /// Centroid rows in feature-major order: feature `j` of all clusters is
@@ -492,8 +505,105 @@ fn assign_by_row(
     }
 }
 
+/// Updates `min_dist`/`min_cluster` for 4 samples from a register block of `len` clusters.
+#[inline]
+fn reduce_block_4(
+    d: &[[f32; 8]; 4],
+    k0: usize,
+    len: usize,
+    min_dist: &mut [f32; 4],
+    min_cluster: &mut [usize; 4],
+) {
+    for s in 0..4 {
+        let mut md = min_dist[s];
+        let mut mc = min_cluster[s];
+        for lane in 0..len {
+            let dist = d[s][lane];
+            if dist < md {
+                md = dist;
+                mc = k0 + lane;
+            }
+        }
+        min_dist[s] = md;
+        min_cluster[s] = mc;
+    }
+}
+
+/// Computes squared distances for 4 samples against 8 contiguous clusters in
+/// exact feature order `j = 0..n_features`, keeping all 32 accumulators in
+/// SIMD registers and reusing each centroid load 4x.
+#[inline]
+fn dist_tile_4x8(
+    pts: [&[f32]; 4],
+    by_feature: &[f32],
+    n_clusters: usize,
+    k0: usize,
+) -> [[f32; 8]; 4] {
+    let mut d = [[0.0f32; 8]; 4];
+    for j in 0..pts[0].len() {
+        let c: &[f32; 8] = by_feature[j * n_clusters + k0..j * n_clusters + k0 + 8]
+            .try_into()
+            .expect("8-cluster tile slice");
+        let v = [pts[0][j], pts[1][j], pts[2][j], pts[3][j]];
+        for s in 0..4 {
+            for lane in 0..8 {
+                let diff = v[s] - c[lane];
+                d[s][lane] += diff * diff;
+            }
+        }
+    }
+    d
+}
+
+/// Tail helper for 4 samples against `rem < 8` remaining clusters.
+#[inline]
+fn dist_tile_4x_rem(
+    pts: [&[f32]; 4],
+    by_feature: &[f32],
+    n_clusters: usize,
+    k0: usize,
+    rem: usize,
+) -> [[f32; 8]; 4] {
+    let mut d = [[0.0f32; 8]; 4];
+    for j in 0..pts[0].len() {
+        let c = &by_feature[j * n_clusters + k0..j * n_clusters + k0 + rem];
+        let v = [pts[0][j], pts[1][j], pts[2][j], pts[3][j]];
+        for s in 0..4 {
+            for lane in 0..rem {
+                let diff = v[s] - c[lane];
+                d[s][lane] += diff * diff;
+            }
+        }
+    }
+    d
+}
+
+/// Assigns 4 samples simultaneously using 4x8 register tiling over `by_feature`.
+#[inline]
+fn assign_four_samples(
+    pts: [&[f32]; 4],
+    by_feature: &[f32],
+    n_clusters: usize,
+    out_labels: &mut [usize],
+) {
+    let mut min_dist = [f32::INFINITY; 4];
+    let mut min_cluster = [0usize; 4];
+    let mut k0 = 0;
+    while k0 + 8 <= n_clusters {
+        let d = dist_tile_4x8(pts, by_feature, n_clusters, k0);
+        reduce_block_4(&d, k0, 8, &mut min_dist, &mut min_cluster);
+        k0 += 8;
+    }
+    let rem = n_clusters - k0;
+    if rem > 0 {
+        let d = dist_tile_4x_rem(pts, by_feature, n_clusters, k0, rem);
+        reduce_block_4(&d, k0, rem, &mut min_dist, &mut min_cluster);
+    }
+    out_labels[..4].copy_from_slice(&min_cluster);
+}
+
 /// Labels the samples from row `first` on, comparing each with all centroids
-/// together.
+/// together using 4-sample x 8-cluster register tiling.
 fn assign_by_feature(
     x: &Matrix<f32>,
     by_feature: &[f32],
@@ -502,11 +612,26 @@ fn assign_by_feature(
     labels: &mut [usize],
 ) {
     let n_features = x.n_cols();
-    let mut distances = vec![0.0; n_clusters];
-    for (i, label) in labels.iter_mut().enumerate() {
-        let point = &x.as_slice()[(first + i) * n_features..][..n_features];
-        squared_distances(point, by_feature, &mut distances);
-        *label = nearest(n_clusters, |k| distances[k]);
+    let x_slice = x.as_slice();
+    let mut i = 0;
+    while i + 4 <= labels.len() {
+        let base = (first + i) * n_features;
+        let pts = [
+            &x_slice[base..base + n_features],
+            &x_slice[base + n_features..base + 2 * n_features],
+            &x_slice[base + 2 * n_features..base + 3 * n_features],
+            &x_slice[base + 3 * n_features..base + 4 * n_features],
+        ];
+        assign_four_samples(pts, by_feature, n_clusters, &mut labels[i..i + 4]);
+        i += 4;
+    }
+    if i < labels.len() {
+        let mut distances = vec![0.0; n_clusters];
+        for (offset, label) in labels[i..].iter_mut().enumerate() {
+            let point = &x_slice[(first + i + offset) * n_features..][..n_features];
+            squared_distances(point, by_feature, &mut distances);
+            *label = nearest(n_clusters, |k| distances[k]);
+        }
     }
 }
 
@@ -544,9 +669,8 @@ fn nearest(n_clusters: usize, distance: impl Fn(usize) -> f32) -> usize {
 
 /// Append the `row`-th row of `x` to the flat centroid buffer.
 fn append_row(centroids_data: &mut Vec<f32>, x: &Matrix<f32>, row: usize, n_features: usize) {
-    for j in 0..n_features {
-        centroids_data.push(x.get(row, j));
-    }
+    let start = row * n_features;
+    centroids_data.extend_from_slice(&x.as_slice()[start..start + n_features]);
 }
 
 /// Squared Euclidean distance between two rows, summed in feature order.
