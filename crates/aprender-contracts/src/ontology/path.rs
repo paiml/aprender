@@ -189,3 +189,7 @@ impl Eval<'_> {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[path = "path_tests.rs"]
+mod tests;
