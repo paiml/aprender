@@ -3,6 +3,7 @@
 //! - [`arming`] — which gates enter a repo's meet (`armed_gates` in `contracts/lint-baseline.json`, monotone; §3.9).
 //! - [`capability_cells`] — ONT-4c5: every required ladder cell is Pass or Fail at the current release; NotRun is RED.
 //! - [`extract`] — extractors: each entity type becomes RDF (§3.7; ONT-4b implements `pv_contract`).
+//! - [`index`] — immutable SPO/POS/OSP triple index, `rdfs:subClassOf*` closure, and cycle-safe RDF lists (PVSHACL-001).
 //! - [`owl`] — Σ as OWL 2 EL functional syntax, in-house, and its told-closure TBox, advisory (§3.8; ONT-2c).
 //! - [`readme`] — published READMEs and manifest URLs point at the monorepo, never an archived repo (#5382).
 //! - [`rdf`] — the deterministic graph and its N-Triples writer (R-15; no blank nodes).
@@ -20,6 +21,7 @@ pub mod arming;
 pub mod capability_cells;
 pub mod certificate;
 pub mod extract;
+pub mod index;
 pub mod iri_resolve;
 pub(crate) mod iri_rules;
 pub mod liskov;
