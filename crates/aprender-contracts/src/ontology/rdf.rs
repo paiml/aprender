@@ -12,6 +12,7 @@
 //!
 //! The vocabulary lives here too, as functions rather than strings, so a predicate is spelled once.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -109,6 +110,36 @@ impl Term {
             Self::Literal { value, datatype } => Some((value, datatype)),
         }
     }
+    /// Canonical variant rank: `Iri < Blank < Literal`.
+    const fn canonical_rank(&self) -> u8 {
+        match self {
+            Self::Iri(_) => 0,
+            Self::Blank(_) => 1,
+            Self::Literal { .. } => 2,
+        }
+    }
+    /// Deterministic strict weak total order across all [`Term`] variants.
+    ///
+    /// Variant order is `Iri < Blank < Literal`: IRIs compare lexicographically, blank nodes
+    /// compare numerically by id, and literals compare by `(value, datatype)`.
+    #[must_use]
+    pub fn cmp_canonical(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Iri(a), Self::Iri(b)) => a.cmp(b),
+            (Self::Blank(a), Self::Blank(b)) => a.cmp(b),
+            (
+                Self::Literal {
+                    value: va,
+                    datatype: da,
+                },
+                Self::Literal {
+                    value: vb,
+                    datatype: db,
+                },
+            ) => va.cmp(vb).then_with(|| da.cmp(db)),
+            _ => self.canonical_rank().cmp(&other.canonical_rank()),
+        }
+    }
 }
 
 impl fmt::Display for Term {
@@ -201,6 +232,17 @@ pub struct Triple {
     pub subject: Term,
     pub predicate: String,
     pub object: Term,
+}
+
+impl Triple {
+    /// Deterministic SPO canonical total order via [`Term::cmp_canonical`].
+    #[must_use]
+    pub fn cmp_canonical(&self, other: &Self) -> Ordering {
+        self.subject
+            .cmp_canonical(&other.subject)
+            .then_with(|| self.predicate.cmp(&other.predicate))
+            .then_with(|| self.object.cmp_canonical(&other.object))
+    }
 }
 
 /// A graph: a set of triples. Insertion order is irrelevant; the serialization is canonical order.
@@ -609,3 +651,7 @@ mod tests {
         let _ = alloc.fresh();
     }
 }
+
+#[cfg(test)]
+#[path = "rdf_order_tests.rs"]
+mod order_tests;
