@@ -156,7 +156,9 @@ fn entry(node: &Term, value: &Term) -> Result<InEntry, ShapeError> {
             lexical: i.clone(),
             datatype: IRI_ENTRY.to_string(),
         }),
-        Term::Literal { value, datatype } => Ok(InEntry {
+        Term::Literal {
+            value, datatype, ..
+        } => Ok(InEntry {
             lexical: value.clone(),
             datatype: datatype.clone(),
         }),

@@ -138,10 +138,7 @@ impl InEntry {
         if self.datatype == XSD_STRING_IRI && iri_like {
             Term::Iri(expand(&self.lexical))
         } else {
-            Term::Literal {
-                value: self.lexical.clone(),
-                datatype: self.datatype.clone(),
-            }
+            Term::typed(self.lexical.clone(), self.datatype.clone())
         }
     }
     /// Does `iri` equal this entry, taken as an IRI (prefixed or written in full)?
@@ -906,12 +903,7 @@ fn numeric_bound(
         _ => None,
     };
     bound
-        .map(|(value, local)| {
-            Some(Term::Literal {
-                value,
-                datatype: format!("{XSD_NS}{local}"),
-            })
-        })
+        .map(|(value, local)| Some(Term::typed(value, format!("{XSD_NS}{local}"))))
         .ok_or_else(|| malformed_in(shape, format!("`{key}` is not a finite number")))
 }
 
@@ -1657,10 +1649,12 @@ pub fn compare_terms(a: &Term, b: &Term) -> Option<std::cmp::Ordering> {
         Term::Literal {
             value: av,
             datatype: ad,
+            ..
         },
         Term::Literal {
             value: bv,
             datatype: bd,
+            ..
         },
     ) = (a, b)
     else {
@@ -1931,9 +1925,12 @@ fn check_lexical(
             _ if p.logic.strict => allowed.iter().any(|a| a.strict_term() == *v),
             Term::Blank(_) => false,
             Term::Iri(i) => allowed.iter().any(|a| a.matches_iri(i)),
-            Term::Literal { value, datatype } => {
-                allowed.iter().any(|a| a.matches_literal(value, datatype))
-            }
+            Term::Literal {
+                value,
+                datatype,
+                lang: None,
+            } => allowed.iter().any(|a| a.matches_literal(value, datatype)),
+            Term::Literal { lang: Some(_), .. } => false,
         };
         if !ok {
             // The PATH is in the message, not only in the result's `path` field: a reader who gets one line
@@ -1994,8 +1991,17 @@ pub fn term_short(v: &Term) -> String {
     match v {
         Term::Blank(id) => format!("_:b{id}"),
         Term::Iri(i) => short(i),
-        Term::Literal { value, datatype } if datatype == XSD_STRING_IRI => format!("{value:?}"),
-        Term::Literal { value, datatype } => format!("{value:?}^^{}", short(datatype)),
+        Term::Literal {
+            value,
+            lang: Some(tag),
+            ..
+        } => format!("{value:?}@{tag}"),
+        Term::Literal {
+            value, datatype, ..
+        } if datatype == XSD_STRING_IRI => format!("{value:?}"),
+        Term::Literal {
+            value, datatype, ..
+        } => format!("{value:?}^^{}", short(datatype)),
     }
 }
 
@@ -2105,7 +2111,10 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
         ("minExclusive", &p.min_exclusive),
         ("maxExclusive", &p.max_exclusive),
     ] {
-        if let Some(Term::Literal { value, datatype }) = bound {
+        if let Some(Term::Literal {
+            value, datatype, ..
+        }) = bound
+        {
             lines.push(format!("sh:{facet} \"{value}\"^^<{datatype}>"));
         }
     }
@@ -2725,10 +2734,7 @@ mod tests {
         let s = shape(
             "shape:\n  targetClass: ont:Part\n  properties:\n    - {path: ont:i, lessThanOrEquals: ont:n}\n    - {path: ont:lo, lessThan: ont:hi}\n",
         );
-        let lit = |v: &str, t: &str| Term::Literal {
-            value: v.into(),
-            datatype: format!("{XSD_NS}{t}"),
-        };
+        let lit = |v: &str, t: &str| Term::typed(v, format!("{XSD_NS}{t}"));
         let part = |id: &str, pairs: &[(&str, Term)]| {
             let mut g = Graph::new();
             let s = iri("part", id);
@@ -2797,10 +2803,7 @@ mod tests {
     #[test]
     fn compare_terms_orders_numbers_across_types_and_refuses_mixed_kinds() {
         use std::cmp::Ordering::{Equal, Greater, Less};
-        let lit = |v: &str, t: &str| Term::Literal {
-            value: v.into(),
-            datatype: format!("{XSD_NS}{t}"),
-        };
+        let lit = |v: &str, t: &str| Term::typed(v, format!("{XSD_NS}{t}"));
         assert_eq!(
             compare_terms(&lit("4", "integer"), &lit("4.5", "decimal")),
             Some(Less)
@@ -2872,10 +2875,7 @@ mod tests {
     }
 
     fn num(v: &str, t: &str) -> Term {
-        Term::Literal {
-            value: v.into(),
-            datatype: format!("{XSD_NS}{t}"),
-        }
+        Term::typed(v, format!("{XSD_NS}{t}"))
     }
 
     fn range_components(facet: &str, bound: &str, v: Term) -> Vec<&'static str> {
@@ -3505,7 +3505,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            matches!(&t, Term::Literal { value, datatype } if value == TWO_64 && datatype.ends_with("#integer"))
+            matches!(&t, Term::Literal { value, datatype, .. } if value == TWO_64 && datatype.ends_with("#integer"))
         );
     }
 

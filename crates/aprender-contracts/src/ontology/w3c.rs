@@ -300,25 +300,16 @@ fn object_term(o: &str, prefix: &str) -> Result<Term, CaseError> {
         } else {
             XSD_STRING.to_string()
         };
-        return Ok(Term::Literal { value, datatype });
+        return Ok(Term::typed(value, datatype));
     }
     if o == "true" || o == "false" {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: XSD_BOOLEAN.to_string(),
-        });
+        return Ok(Term::typed(o, XSD_BOOLEAN));
     }
     if o.parse::<i64>().is_ok() {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: XSD_INTEGER.to_string(),
-        });
+        return Ok(Term::typed(o, XSD_INTEGER));
     }
     if o.parse::<f64>().is_ok() && o.contains('.') {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: format!("{XSD_NS}decimal"),
-        });
+        return Ok(Term::typed(o, format!("{XSD_NS}decimal")));
     }
     Ok(Term::iri(iri_term(o, prefix)))
 }

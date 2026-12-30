@@ -72,10 +72,7 @@ impl Writer<'_> {
     }
 
     fn term(&mut self, word: &str) -> Term {
-        let typed = |v: &str, t: &str| Term::Literal {
-            value: v.to_string(),
-            datatype: t.to_string(),
-        };
+        let typed = Term::typed;
         if word == "[" {
             self.property_list()
         } else if word == "(" {
@@ -499,10 +496,7 @@ fn a_literal_that_is_not_judged_is_named() {
         ("true ", XSD_BOOLEAN, false),
         (" 1", XSD_STRING, true),
     ] {
-        let object = Term::Literal {
-            value: value.to_string(),
-            datatype: datatype.to_string(),
-        };
+        let object = Term::typed(value, datatype);
         let mut g = Graph::new();
         g.insert_term(Term::iri(iri("ex:i")), iri("ex:p"), object);
         assert_eq!(unjudged_literal(&g).is_none(), judged, "{value:?}");

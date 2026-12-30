@@ -62,7 +62,7 @@ fn object(s: &str) -> Result<(Term, &str), String> {
         Some(typed) => iri(typed)?,
         None => (XSD_STRING.to_string(), rest),
     };
-    Ok((Term::Literal { value, datatype }, rest))
+    Ok((Term::typed(value, datatype), rest))
 }
 
 /// The unescaped literal after its opening quote, and what follows the closing one.

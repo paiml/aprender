@@ -18,10 +18,7 @@ impl InEntry {
         if self.datatype == IRI_ENTRY {
             Term::Iri(self.lexical.clone())
         } else {
-            Term::Literal {
-                value: self.lexical.clone(),
-                datatype: self.datatype.clone(),
-            }
+            Term::typed(self.lexical.clone(), self.datatype.clone())
         }
     }
 }

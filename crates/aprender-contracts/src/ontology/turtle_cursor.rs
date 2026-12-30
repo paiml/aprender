@@ -147,8 +147,5 @@ impl<'t> Parser<'t, '_> {
 }
 
 pub(super) fn literal(value: &str, datatype: &str) -> Term {
-    Term::Literal {
-        value: value.to_string(),
-        datatype: datatype.to_string(),
-    }
+    Term::typed(value, datatype)
 }

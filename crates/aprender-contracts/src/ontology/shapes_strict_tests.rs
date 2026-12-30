@@ -1,10 +1,7 @@
 use super::*;
 
 fn lit(value: &str, local: &str) -> Term {
-    Term::Literal {
-        value: value.into(),
-        datatype: format!("{XSD_NS}{local}"),
-    }
+    Term::typed(value, format!("{XSD_NS}{local}"))
 }
 
 #[test]
