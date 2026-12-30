@@ -697,7 +697,7 @@ models:
     relation:
       kind: test_witnessed
       test: crates/aprender-orchestrate/src/agent/sovereign/airgap_tests.rs::pv001_airgap_blocks_external_and_telemetry
-      evidence: FALSIFY-CODE-SOV-001..005 (contracts/apr-code-sovereign-v1.yaml), verifies air-gap egress and telemetry blocking, receipt byte conservation, sandbox write boundaries, and measured-pass gating
+      evidence: FALSIFY-CODE-001..005 (contracts/apr-code-sovereign-v1.yaml), verifies air-gap egress and telemetry blocking, receipt byte conservation, sandbox write boundaries, and measured-pass gating
   - module: ProvableContracts/Theorems/Rooflab/MeasurementRigor.lean
     model_of: cgp::analysis::stats_rigor::evaluate_ab_ba
     relation:
