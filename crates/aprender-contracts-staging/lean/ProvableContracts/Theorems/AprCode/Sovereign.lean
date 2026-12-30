@@ -36,6 +36,12 @@ theorem telemetry_always_blocked (mode : NetworkPolicy) (endpoint : EndpointKind
     allowEgress mode endpoint true = false := by
   cases mode <;> cases endpoint <;> rfl
 
+theorem pv_code_001_airgap_and_telemetry
+    (telemetry : Bool) (mode : NetworkPolicy) (endpoint : EndpointKind) :
+    allowEgress .localAirGap .externalNetwork telemetry = false ∧
+    allowEgress mode endpoint true = false :=
+  ⟨airgap_blocks_external telemetry, telemetry_always_blocked mode endpoint⟩
+
 /-- Per-turn prompt accounting and served model identity matching `sovereign/receipt.rs`. -/
 structure PromptReceipt where
   inputBytesSent : Nat
@@ -105,6 +111,20 @@ theorem ok_implies_integrity
     · rw [if_neg hprompt] at hok; cases hok
   · rw [if_neg hbytes] at hok; cases hok
 
+theorem ok_iff_integrity
+    (r : PromptReceipt) (expectedModelSha256 : String) :
+    classifyTurnReceipt r expectedModelSha256 = .ok ↔
+      (r.inputBytesConsumed = r.inputBytesSent
+        ∧ isValidSha256Hex r.promptSha256 = true
+        ∧ isValidSha256Hex r.actualModelSha256 = true
+        ∧ r.actualModelSha256 = expectedModelSha256) := by
+  constructor
+  · exact ok_implies_integrity r expectedModelSha256
+  · rintro ⟨hbytes, hprompt, hactual, hmatch⟩
+    unfold classifyTurnReceipt
+    have hexp : isValidSha256Hex expectedModelSha256 = true := hmatch ▸ hactual
+    rw [if_pos hbytes, if_pos hprompt, if_pos hexp, if_pos hactual, if_pos hmatch]
+
 /-- Canonical path zone classification matching `sovereign/sandbox.rs`. -/
 inductive PathZone where
   | workspaceWritable
@@ -145,6 +165,12 @@ theorem pass_requires_measured_green (o : TaskOutcome)
   unfold isVerifiedPass at hpass
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hpass
   exact ⟨hpass.1.1, hpass.1.2, hpass.2⟩
+
+theorem pass_iff_measured_green (o : TaskOutcome) :
+    isVerifiedPass o = true ↔
+      (o.verifierRan = true ∧ o.verifierExitCode = 0 ∧ o.evalSuiteDigestIntact = true) := by
+  unfold isVerifiedPass
+  simp only [Bool.and_eq_true, decide_eq_true_eq, and_assoc]
 
 theorem unmeasured_never_passes (o : TaskOutcome)
     (hunmeasured : o.verifierRan = false) :

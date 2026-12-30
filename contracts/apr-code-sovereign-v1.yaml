@@ -108,7 +108,7 @@ proof_obligations:
   formal: allow_egress(LocalAirGap, ExternalNetwork, _) = false ∧ allow_egress(_, _, true) = false
   applies_to: all
   lean:
-    theorem: ProvableContracts.Theorems.AprCode.Sovereign.airgap_blocks_external
+    theorem: ProvableContracts.Theorems.AprCode.Sovereign.pv_code_001_airgap_and_telemetry
     status: proved
 - id: PV-CODE-002
   type: conservation
@@ -116,7 +116,7 @@ proof_obligations:
   formal: validate_turn_receipt(r) = Ok ⟺ (r.input_bytes_consumed = r.input_bytes_sent ∧ valid_lowercase_sha256(r.prompt_sha256) ∧ valid_lowercase_sha256(r.actual_model_sha256) ∧ r.actual_model_sha256 = expected_model_sha256)
   applies_to: all
   lean:
-    theorem: ProvableContracts.Theorems.AprCode.Sovereign.ok_implies_integrity
+    theorem: ProvableContracts.Theorems.AprCode.Sovereign.ok_iff_integrity
     status: proved
 - id: PV-CODE-003
   type: invariant
@@ -129,7 +129,7 @@ proof_obligations:
   formal: allow_write(z) = true ⟺ z = WorkspaceWritable
   applies_to: all
   lean:
-    theorem: ProvableContracts.Theorems.AprCode.Sovereign.readonly_eval_immutable
+    theorem: ProvableContracts.Theorems.AprCode.Sovereign.allowWrite_true_iff
     status: proved
 - id: PV-CODE-005
   type: invariant
@@ -137,7 +137,7 @@ proof_obligations:
   formal: is_verified_pass(o) = true ⟺ (o.verifier_ran ∧ o.verifier_exit_code = 0 ∧ o.eval_suite_digest_intact)
   applies_to: all
   lean:
-    theorem: ProvableContracts.Theorems.AprCode.Sovereign.pass_requires_measured_green
+    theorem: ProvableContracts.Theorems.AprCode.Sovereign.pass_iff_measured_green
     status: proved
 falsification_tests:
 - id: FALSIFY-CODE-001

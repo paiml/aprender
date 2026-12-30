@@ -11,6 +11,12 @@ end
 
 section
 namespace ProvableContracts.Theorems.AprCode.Sovereign
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.AprCode.Sovereign.allowWrite_true_iff (z : PathZone) : allowWrite z = true ↔ z = .workspaceWritable := sorry
+end ProvableContracts.Theorems.AprCode.Sovereign
+end
+
+section
+namespace ProvableContracts.Theorems.AprCode.Sovereign
 theorem _root_.PvlChallenge.ProvableContracts.Theorems.AprCode.Sovereign.contract_pin_immutable : allowWrite .readOnlyContractPin = false := sorry
 end ProvableContracts.Theorems.AprCode.Sovereign
 end
@@ -18,6 +24,12 @@ end
 section
 namespace ProvableContracts.Theorems.AprCode.Sovereign
 theorem _root_.PvlChallenge.ProvableContracts.Theorems.AprCode.Sovereign.drop_triggers_not_consumed (r : PromptReceipt) (expectedModelSha256 : String) (hdrop : r.inputBytesConsumed < r.inputBytesSent) : classifyTurnReceipt r expectedModelSha256 = .inputNotConsumed := sorry
+end ProvableContracts.Theorems.AprCode.Sovereign
+end
+
+section
+namespace ProvableContracts.Theorems.AprCode.Sovereign
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.AprCode.Sovereign.ok_iff_integrity (r : PromptReceipt) (expectedModelSha256 : String) : classifyTurnReceipt r expectedModelSha256 = .ok ↔ (r.inputBytesConsumed = r.inputBytesSent ∧ isValidSha256Hex r.promptSha256 = true ∧ isValidSha256Hex r.actualModelSha256 = true ∧ r.actualModelSha256 = expectedModelSha256) := sorry
 end ProvableContracts.Theorems.AprCode.Sovereign
 end
 
@@ -35,7 +47,19 @@ end
 
 section
 namespace ProvableContracts.Theorems.AprCode.Sovereign
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.AprCode.Sovereign.pass_iff_measured_green (o : TaskOutcome) : isVerifiedPass o = true ↔ (o.verifierRan = true ∧ o.verifierExitCode = 0 ∧ o.evalSuiteDigestIntact = true) := sorry
+end ProvableContracts.Theorems.AprCode.Sovereign
+end
+
+section
+namespace ProvableContracts.Theorems.AprCode.Sovereign
 theorem _root_.PvlChallenge.ProvableContracts.Theorems.AprCode.Sovereign.pass_requires_measured_green (o : TaskOutcome) (hpass : isVerifiedPass o = true) : o.verifierRan = true ∧ o.verifierExitCode = 0 ∧ o.evalSuiteDigestIntact = true := sorry
+end ProvableContracts.Theorems.AprCode.Sovereign
+end
+
+section
+namespace ProvableContracts.Theorems.AprCode.Sovereign
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.AprCode.Sovereign.pv_code_001_airgap_and_telemetry (telemetry : Bool) (mode : NetworkPolicy) (endpoint : EndpointKind) : allowEgress .localAirGap .externalNetwork telemetry = false ∧ allowEgress mode endpoint true = false := sorry
 end ProvableContracts.Theorems.AprCode.Sovereign
 end
 
