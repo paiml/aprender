@@ -98,6 +98,21 @@ pub fn parse_endpoint(raw: &str) -> Result<String, EndpointError> {
     Ok(normalized)
 }
 
+/// Resolve the active HuggingFace Hub endpoint from the process environment.
+///
+/// Returns [`DEFAULT_HF_ENDPOINT`] when `HF_ENDPOINT` is unset, or maps
+/// malformed values to [`crate::error::CliError::ValidationFailed`].
+pub fn current_endpoint() -> crate::error::Result<String> {
+    match std::env::var(HF_ENDPOINT_ENV) {
+        Ok(raw) => resolve_endpoint([(HF_ENDPOINT_ENV, raw.as_str())])
+            .map_err(|e| crate::error::CliError::ValidationFailed(e.to_string())),
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_HF_ENDPOINT.to_string()),
+        Err(std::env::VarError::NotUnicode(_)) => Err(crate::error::CliError::ValidationFailed(
+            format!("{HF_ENDPOINT_ENV} is not valid UTF-8"),
+        )),
+    }
+}
+
 /// Build the canonical pull URL for a repo/revision/file against an
 /// already-resolved endpoint. Deterministic, pure.
 ///
@@ -107,6 +122,34 @@ pub fn pull_url(endpoint: &str, repo: &str, revision: &str, file: &str) -> Strin
     let base = endpoint.trim_end_matches('/');
     let file = file.trim_start_matches('/');
     format!("{base}/{repo}/resolve/{revision}/{file}")
+}
+
+/// Build the canonical resolve base URL `{endpoint}/{repo}/resolve/{revision}`
+/// for sharded model downloads (index, shards, and companion files).
+pub fn resolve_base_url(endpoint: &str, repo: &str, revision: &str) -> String {
+    let base = endpoint.trim_end_matches('/');
+    format!("{base}/{repo}/resolve/{revision}")
+}
+
+/// Build the canonical Hub model metadata API URL `{endpoint}/api/models/{repo}`.
+pub fn model_api_url(endpoint: &str, repo: &str) -> String {
+    let base = endpoint.trim_end_matches('/');
+    format!("{base}/api/models/{repo}")
+}
+
+/// Build the canonical dataset file URL
+/// `{endpoint}/datasets/{repo}/resolve/{revision}/{file}`.
+pub fn dataset_file_url(endpoint: &str, repo: &str, revision: &str, file: &str) -> String {
+    let base = endpoint.trim_end_matches('/');
+    let file = file.trim_start_matches('/');
+    format!("{base}/datasets/{repo}/resolve/{revision}/{file}")
+}
+
+/// Build the canonical dataset tree listing API URL
+/// `{endpoint}/api/datasets/{repo}/tree/{revision}?recursive=1`.
+pub fn dataset_tree_api_url(endpoint: &str, repo: &str, revision: &str) -> String {
+    let base = endpoint.trim_end_matches('/');
+    format!("{base}/api/datasets/{repo}/tree/{revision}?recursive=1")
 }
 
 /// Return true iff the URL's host+scheme portion points at the given
@@ -311,5 +354,71 @@ mod tests {
     #[test]
     fn default_endpoint_stable() {
         assert_eq!(DEFAULT_HF_ENDPOINT, "https://huggingface.co");
+    }
+
+    #[test]
+    fn resolve_base_url_uses_custom_and_default_endpoints() {
+        let kipu = resolve_endpoint([("HF_ENDPOINT", "https://kipu.example.org/")]).unwrap();
+        let custom = resolve_base_url(&kipu, "Qwen/Qwen2.5-3B", "main");
+        assert_eq!(
+            custom,
+            "https://kipu.example.org/Qwen/Qwen2.5-3B/resolve/main"
+        );
+        assert!(url_targets_endpoint(&custom, &kipu));
+        assert!(!custom.contains("huggingface.co"));
+
+        let default = resolve_endpoint(std::iter::empty::<(&str, &str)>()).unwrap();
+        assert_eq!(
+            resolve_base_url(&default, "Qwen/Qwen2.5-3B", "main"),
+            "https://huggingface.co/Qwen/Qwen2.5-3B/resolve/main"
+        );
+    }
+
+    #[test]
+    fn model_api_url_uses_custom_and_default_endpoints() {
+        let kipu = resolve_endpoint([("HF_ENDPOINT", "https://kipu.example.org")]).unwrap();
+        let custom = model_api_url(&kipu, "Qwen/Qwen2.5-3B");
+        assert_eq!(
+            custom,
+            "https://kipu.example.org/api/models/Qwen/Qwen2.5-3B"
+        );
+        assert!(url_targets_endpoint(&custom, &kipu));
+        assert!(!custom.contains("huggingface.co"));
+
+        let default = resolve_endpoint(std::iter::empty::<(&str, &str)>()).unwrap();
+        assert_eq!(
+            model_api_url(&default, "Qwen/Qwen2.5-3B"),
+            "https://huggingface.co/api/models/Qwen/Qwen2.5-3B"
+        );
+    }
+
+    #[test]
+    fn dataset_urls_use_custom_and_default_endpoints() {
+        let kipu = resolve_endpoint([("HF_ENDPOINT", "https://kipu.example.org/")]).unwrap();
+        let file_url = dataset_file_url(&kipu, "org/ds", "main", "/data/train.parquet");
+        assert_eq!(
+            file_url,
+            "https://kipu.example.org/datasets/org/ds/resolve/main/data/train.parquet"
+        );
+        assert!(url_targets_endpoint(&file_url, &kipu));
+        assert!(!file_url.contains("huggingface.co"));
+
+        let tree_url = dataset_tree_api_url(&kipu, "org/ds", "main");
+        assert_eq!(
+            tree_url,
+            "https://kipu.example.org/api/datasets/org/ds/tree/main?recursive=1"
+        );
+        assert!(url_targets_endpoint(&tree_url, &kipu));
+        assert!(!tree_url.contains("huggingface.co"));
+
+        let default = resolve_endpoint(std::iter::empty::<(&str, &str)>()).unwrap();
+        assert_eq!(
+            dataset_file_url(&default, "org/ds", "main", "data/train.parquet"),
+            "https://huggingface.co/datasets/org/ds/resolve/main/data/train.parquet"
+        );
+        assert_eq!(
+            dataset_tree_api_url(&default, "org/ds", "main"),
+            "https://huggingface.co/api/datasets/org/ds/tree/main?recursive=1"
+        );
     }
 }
