@@ -1113,6 +1113,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes`.
 - Not proved: runtime step-budget exhaustion (`PathError::BudgetExceeded`) and RDF blank-node list parsing (`parse_property_path`).
 
+**`ProvableContracts.Theorems.Rooflab.MeasurementRigor`** (`contracts/measurement-rigor-v1.yaml`)
+- Proved: confound precedence (`aa_noise_floor_gate` exit 2, `thermal_throttle_void` exit 1, `power_cap_imbalance_gate` >= 15 pp exit 1 vs clean exit 0), bounded clock elasticity clamping and unit-ratio/zero-elasticity identity (`bounded_clock_elasticity`), Miller (2024) discordant-pair SE radicand non-negativity and small-sample zero-discordant inconclusive guard (`miller_discordant_pair_se`), speculative throughput domain guard and exact cross-multiplied speedup identity (`speculative_throughput_identity`), and folded Plackett-Burman exact orthogonality (`folded_pb_orthogonality`).
+- Code: `crates/aprender-cgp/src/analysis/stats_rigor.rs`, `stats_rigor_clock.rs`, `non_inferiority.rs`, and `doe_pb.rs`.
+- Test: `crates/aprender-cgp/src/analysis/stats_rigor_tests.rs::missing_aa_returns_exit_2` (plus companion clock, non-inferiority, and Plackett-Burman tests in `*_tests.rs`).
+- Not proved: IEEE-754 `f64` rounding in OLS slope, `sqrt`, and z-score CI arithmetic, or concrete PB12/20/24/48 generator tables.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

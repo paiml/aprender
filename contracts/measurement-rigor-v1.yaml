@@ -20,7 +20,7 @@ equations:
     - 'Precedence 1: missing A/A calibration always returns NeedsAaCalibration (exit_code == 2)'
     preconditions:
     - 'true'
-    lean_theorem: Theorems.Aa_Noise_Floor_Gate
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.aa_noise_floor_gate
   bounded_clock_elasticity:
     formula: e = clamp(slope, 0.0, 1.0); delta_adj = (1.0 + raw_delta) / clk_ratio^e - 1.0
     domain: slope ∈ ℝ, clk_ratio > 0, raw_delta ∈ ℝ
@@ -30,7 +30,7 @@ equations:
     - clk_ratio == 1.0 or e == 0.0 implies delta_adj == raw_delta
     preconditions:
     - 'clk_ratio > 0.0'
-    lean_theorem: Theorems.Bounded_Clock_Elasticity
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.bounded_clock_elasticity
   thermal_throttle_void:
     formula: 'aa.is_some() && inputs_valid && (thermal_a || thermal_b) ==> VOID_THERMAL (exit_code == 1)'
     domain: aa ∈ Option<AaCalibration>, thermal_a ∈ Bool, thermal_b ∈ Bool
@@ -39,7 +39,7 @@ equations:
     - 'Precedence 3: after A/A presence and input validation, thermal throttling voids the run'
     preconditions:
     - 'aa.is_some() && inputs_valid'
-    lean_theorem: Theorems.Thermal_Throttle_Void
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.thermal_throttle_void
   power_cap_imbalance_gate:
     formula: 'aa.is_some() && inputs_valid && !(thermal_a || thermal_b) && |cap_a - cap_b| >= 15.0 ==> POWER_CAP_CONFOUND (exit_code == 1)'
     domain: cap_a ∈ [0.0, 100.0], cap_b ∈ [0.0, 100.0]
@@ -50,7 +50,7 @@ equations:
     preconditions:
     - 'aa.is_some() && inputs_valid && !(thermal_a || thermal_b)'
     - 'cap_a >= 0.0 && cap_a <= 100.0 && cap_b >= 0.0 && cap_b <= 100.0'
-    lean_theorem: Theorems.Power_Cap_Imbalance_Gate
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.power_cap_imbalance_gate
   miller_discordant_pair_se:
     formula: se = sqrt((b + c) - (b - c)^2 / n) / n; ci95_low_pp = 100 * ((b - c) / n - 1.959963984540054 * se) >= -margin_pp
     domain: n = both_pass + a_only + b_only + both_fail > 0, margin_pp > 0
@@ -60,7 +60,7 @@ equations:
     - Zero discordant pairs with n < 30 returns Inconclusive
     preconditions:
     - 'n > 0 && margin_pp > 0.0'
-    lean_theorem: Theorems.Miller_Discordant_Pair_Se
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.miller_discordant_pair_se
   speculative_throughput_identity:
     formula: tps = 1000.0 * tau / t_step_ms
     domain: tau > 0, t_step_ms > 0
@@ -70,7 +70,7 @@ equations:
     - Speedup ratio equals (tau_1 / tau_0) * (t_step_0 / t_step_1)
     preconditions:
     - 'tau > 0.0 && t_step_ms > 0.0'
-    lean_theorem: Theorems.Speculative_Throughput_Identity
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.speculative_throughput_identity
   folded_pb_orthogonality:
     formula: X^T X = N * I_k (unfolded) and X_fold^T X_fold = 2N * I_k where X_fold = [X; -X]
     domain: N ∈ {12, 20, 24, 48}, k <= N - 1, X ∈ {-1, +1}^{N × k}
@@ -79,7 +79,7 @@ equations:
     - Every entry is strictly in {-1, +1}, diagonal equals N (or 2N), off-diagonal and column sums equal 0
     preconditions:
     - 'N == 12 || N == 20 || N == 24 || N == 48'
-    lean_theorem: Theorems.Folded_Pb_Orthogonality
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.folded_pb_orthogonality
 proof_obligations:
 - id: MR-INV-001
   type: invariant
