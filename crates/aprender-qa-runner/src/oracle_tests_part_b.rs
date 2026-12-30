@@ -20,7 +20,7 @@ fn test_generate_cross_references_low_min_relevance() {
 fn test_oracle_error_display_execution_failed() {
     let err = OracleError::ExecutionFailed("not found".to_string());
     let display = format!("{err}");
-    assert_eq!(display, "Failed to execute batuta: not found");
+    assert_eq!(display, "Failed to execute aprender-orchestrate: not found");
 }
 
 /// Verify OracleError::QueryFailed display format
@@ -47,7 +47,7 @@ fn test_oracle_error_is_error_trait() {
     assert!(err.source().is_none());
     // Verify it implements std::error::Error by using it as a trait object
     let display = format!("{err}");
-    assert!(display.contains("batuta"));
+    assert!(display.contains("aprender-orchestrate"));
 }
 
 /// Verify OracleError debug formatting
@@ -99,7 +99,7 @@ fn test_generate_static_commands_non_conv() {
 #[test]
 fn test_enhance_failure_on_actual_failure() {
     // enhance_failure on a falsified evidence should produce a non-empty context
-    // regardless of whether batuta is available (live oracle or fallback)
+    // regardless of whether aprender-orchestrate is available (live oracle or fallback)
     let enhancer = OracleEnhancer::new();
     let evidence = Evidence::falsified(
         "F-CONV-G-A",
@@ -164,7 +164,7 @@ fn test_enhance_failure_on_crashed_evidence() {
 #[test]
 fn test_enhance_failure_fallback_path() {
     // Force the fallback path by using a very short timeout with an enhancer
-    // that will cause query_oracle to fail (batuta with bad args would fail,
+    // that will cause query_oracle to fail (aprender-orchestrate with bad args would fail,
     // but we can't control that). Instead, test the static generators directly.
     let enhancer = OracleEnhancer::new();
 
