@@ -233,7 +233,7 @@ println!("{}", report.format(ComplyReportFormat::Text));
 
 Ecosystem-wide drift detection for stack maintainers. Checks ALL published PAIML crates for stale inter-dependencies.
 
-> **Note:** The startup drift warning only checks **batuta's own** dependencies. Use this command to audit the full ecosystem.
+> **Note:** The startup drift warning only checks **`aprender-orchestrate`'s own** dependencies. Use this command to audit the full ecosystem.
 
 ### Usage
 
@@ -252,22 +252,22 @@ batuta stack drift [OPTIONS]
 
 ### Startup Self-Drift Check
 
-Batuta checks **its own** published dependencies at startup. If batuta itself depends on stale PAIML crates, it shows a concise warning:
+`aprender-orchestrate` checks **its own** published dependencies at startup. If `aprender-orchestrate` itself depends on stale PAIML crates, it shows a concise warning:
 
 ```bash
-# Running any command when batuta has outdated deps:
+# Running any command when aprender-orchestrate has outdated deps:
 batuta analyze .
 
 # Output:
-# ⚠️  batuta 0.7.2 has outdated dependencies
+# ⚠️  aprender-orchestrate 0.83.1 has outdated dependencies
 #
-#    trueno ^0.15 → 0.16.0
-#    aprender ^0.26 → 0.27.0
+#    aprender-compute ^0.82 → 0.83.1
+#    aprender-core ^0.82 → 0.83.1
 #
-# Update: cargo install batuta
+# Update: cargo install aprender-orchestrate
 ```
 
-This warning appears once per hour and never blocks. It only reports on **batuta itself** — not on other ecosystem crates.
+This warning appears once per hour and never blocks. It only reports on **`aprender-orchestrate` itself** — not on other ecosystem crates.
 
 To enforce blocking (recommended for CI):
 ```bash
