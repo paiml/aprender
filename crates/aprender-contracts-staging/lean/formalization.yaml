@@ -710,3 +710,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
       evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
+  - module: ProvableContracts/Theorems/RowSumGrad/BackwardRowSum.lean
+    model_of: entrenar::autograd::ops::attention::softmax_backward_row
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/autograd/ops/attention.rs::softmax_backward_row_shared_table_and_faults
+      evidence: FALSIFY-ABW-006..009 (contracts/attention-backward-v1.yaml), shared TSV table and fault mutants over softmax_backward_row
