@@ -194,3 +194,7 @@ pub fn rdf_equal(lhs: &Term, rhs: &Term) -> TriBool {
     }
     TriBool::Error
 }
+
+#[cfg(test)]
+#[path = "expr_tests.rs"]
+mod tests;
