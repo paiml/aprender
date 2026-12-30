@@ -395,10 +395,10 @@ proof_obligations:
   type: invariant
   property: Logical stop silences output immediately while deferring physical KV
     retirement until the matching active batch step completes
-  formal: for all stream gates g, request_stop(g) preserves retired_count(g) == 0
+  formal: ∀ stream gates g, request_stop(g) preserves retired_count(g) == 0
     and silences all subsequent output; retire_kv == true iff received_ticket ==
     current_ticket and phase != Retired and (cancelled or (queue_has_room and
-    (final_chunk or eos or remaining == 0))); retired_count(g) <= 1 and
+    (final_chunk or eos or remaining == 0))); retired_count(g) ≤ 1 and
     queue_in_flight(g) <= queue_capacity(g)
   applies_to: api/stream_gate.rs::settle, api/stream_gate.rs::StreamSettlementGate
   discharged_by: FALSIFY-SERVE-CANCEL-012, FALSIFY-SERVE-CANCEL-013

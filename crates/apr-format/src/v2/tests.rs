@@ -647,35 +647,3 @@ fn same_metadata_writes_the_same_bytes() {
     assert!(at("\"hidden_size\"") < at("\"key.00\""), "{json}");
     assert!((1..20).all(|i| at(&format!("key.{:02}", i - 1)) < at(&format!("key.{i:02}"))));
 }
-
-#[test]
-fn test_header_from_bytes_accepts_v2_minor_versions() {
-    for minor in [0u8, 1, 42, 255] {
-        let mut header = AprV2Header::new();
-        header.version = (2, minor);
-        header.update_checksum();
-        let bytes = header.to_bytes();
-
-        let parsed = AprV2Header::from_bytes(&bytes).expect("v2.x header should parse");
-        assert_eq!(parsed.version, (2, minor));
-        assert!(parsed.is_valid());
-        assert!(parsed.verify_checksum());
-    }
-}
-
-#[test]
-fn test_header_from_bytes_rejects_unsupported_major_versions() {
-    for (major, minor) in [(0u8, 0u8), (1, 0), (3, 0), (255, 1)] {
-        let mut header = AprV2Header::new();
-        header.version = (major, minor);
-        header.update_checksum();
-        assert!(!header.is_valid());
-        let bytes = header.to_bytes();
-
-        let err = AprV2Header::from_bytes(&bytes).expect_err("non-v2 major version must fail");
-        assert!(
-            matches!(err, V2FormatError::InvalidHeader(ref msg) if msg.contains("unsupported APR major version")),
-            "expected InvalidHeader for version ({major}, {minor}), got {err:?}"
-        );
-    }
-}

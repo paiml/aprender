@@ -103,23 +103,23 @@ proof_obligations:
 - id: KVL-INV-001
   type: invariant
   property: 'Capacity conservation: occupied(refs) == pinned <= committed <= capacity across all operations (FALSIFY-KVLEDGER-001)'
-  formal: 'forall s: occupied(s.refs) = s.pinned /\ s.pinned <= s.committed /\ s.committed <= s.capacity'
+  formal: '∀ s: occupied(s.refs) = s.pinned ∧ s.pinned ≤ s.committed ∧ s.committed ≤ s.capacity'
 - id: KVL-INV-002
   type: invariant
   property: 'Rejection atomicity: rejected reserve/grow/retract/close leaves refs, pinned, and committed bit-for-bit unchanged (FALSIFY-KVLEDGER-002)'
-  formal: 'forall s, op: rejected(op(s)) => s'' = s'
+  formal: '∀ s, op: rejected(op(s)) ⇒ s'' = s'
 - id: KVL-SND-003
   type: soundness
   property: 'Shared-pin non-theft: ClosedSpent rejects stale/duplicate completions and never decrements peers'' pins (FALSIFY-KVLEDGER-003)'
-  formal: 'forall s, r: r.state = ClosedSpent => close(s, r) = RejectedSpent /\ s'' = s'
+  formal: '∀ s, r: r.state = ClosedSpent ⇒ close(s, r) = RejectedSpent ∧ s'' = s'
 - id: KVL-INV-004
   type: invariant
   property: 'Growth debt preservation: grow trades 1 suffix demand for 1 physical pin with committed unchanged (FALSIFY-KVLEDGER-004)'
-  formal: 'forall s, p: grow(s, p) = true => s''.pinned = s.pinned + 1 /\ s''.committed = s.committed'
+  formal: '∀ s, p: grow(s, p) = true ⇒ s''.pinned = s.pinned + 1 ∧ s''.committed = s.committed'
 - id: KVL-INV-005
   type: invariant
   property: 'Retraction private-only release: retract releases only refs[p] == 1 suffix pages when idle with committed unchanged (FALSIFY-KVLEDGER-005)'
-  formal: 'forall s, k: retract(s, k) = true => issued = completed /\ (forall p in suffix: s.refs[p] = 1 /\ s''.refs[p] = 0) /\ s''.committed = s.committed'
+  formal: '∀ s, k: retract(s, k) = true ⇒ issued = completed ∧ (∀ p ∈ suffix: s.refs[p] = 1 ∧ s''.refs[p] = 0) ∧ s''.committed = s.committed'
 
 qa_gate:
   id: FALSIFY-KVLEDGER-GATE-001

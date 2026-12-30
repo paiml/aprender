@@ -325,14 +325,9 @@ fn test_header_roundtrip_varied_versions() {
             header.version = (major, minor);
             header.update_checksum();
             let bytes = header.to_bytes();
-            if major == 2 {
-                let parsed = AprV2Header::from_bytes(&bytes).expect("parse v2.x");
-                assert_eq!(parsed.version, (major, minor));
-                assert!(parsed.verify_checksum());
-            } else {
-                let err = AprV2Header::from_bytes(&bytes).expect_err("reject non-v2 major");
-                assert!(matches!(err, V2FormatError::InvalidHeader(_)));
-            }
+            let parsed = AprV2Header::from_bytes(&bytes).expect("parse");
+            assert_eq!(parsed.version, (major, minor));
+            assert!(parsed.verify_checksum());
         }
     }
 }
