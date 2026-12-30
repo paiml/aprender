@@ -710,3 +710,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
       evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
+  - module: ProvableContracts/Theorems/BpeMerge/QueueEquiv.lean
+    model_of: entrenar::tokenizer::merge_index::MergeIndex::encode
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/tokenizer/merge_index.rs::bpe_merge_queue_shared_table_and_faults
+      evidence: FALSIFY-BMQ-001 (contracts/bpe-merge-queue-v1.yaml), shared TSV table and parity tests over MergeIndex::encode vs apply_merges

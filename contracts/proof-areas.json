@@ -481,6 +481,7 @@
       "bin-aprender-train-inspect--aprender-train-inspect-v1.yaml",
       "bin-aprender-train-lora--aprender-train-lora-v1.yaml",
       "bin-aprender-train-shell--aprender-train-shell-v1.yaml",
+      "bpe-merge-queue-v1.yaml",
       "bpe-training-perf-v1.yaml",
       "chinchilla-gate-v1.yaml",
       "classification-finetune-v1.yaml",
