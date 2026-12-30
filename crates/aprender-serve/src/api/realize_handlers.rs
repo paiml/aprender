@@ -648,6 +648,9 @@ pub struct CompletionRequest {
     /// Include log probabilities for the top N tokens (0..=5) at each position (#8542).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logprobs: Option<i64>,
+    /// Random seed for reproducible sampling (#9983).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     /// OpenAI `user` identifier (accepted, unused).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
@@ -689,7 +692,7 @@ impl<'de> Deserialize<'de> for CompletionRequest {
                 mut map: A,
             ) -> Result<Self::Value, A::Error> {
                 use serde::de::Error;
-                const KNOWN: &str = "model prompt max_tokens temperature top_p stop stream n echo logprobs user stream_options";
+                const KNOWN: &str = "model prompt max_tokens temperature top_p stop stream n echo logprobs seed user stream_options";
                 let vis =
                     |msg| A::Error::custom(format!("{}{msg}", crate::api::CLIENT_VISIBLE_MARKER));
                 let mut seen = std::collections::HashSet::new();
@@ -824,7 +827,7 @@ mod completion_unknown_field_tests {
 
     #[test]
     fn completions_refuses_unknown_and_unhonoured_fields_naming_them() {
-        let keys = "bogus seed presence_penalty frequency_penalty best_of suffix logit_bias";
+        let keys = "bogus presence_penalty frequency_penalty best_of suffix logit_bias";
         for key in keys.split(' ') {
             let body = format!(r#"{{"model":"m","prompt":"p","{key}":1}}"#);
             let msg = serde_json::from_str::<CompletionRequest>(&body)
@@ -833,14 +836,17 @@ mod completion_unknown_field_tests {
             assert!(msg.contains(key));
             assert!(!msg.contains("expected one of"));
         }
-        let full = r#"{"model":"m","prompt":"p","max_tokens":4,"temperature":0.0,"top_p":1.0,"stop":["\n"],"stream":false,"n":1,"echo":true,"logprobs":1,"user":"u-1","stream_options":{"include_usage":true}}"#;
+        let full = r#"{"model":"m","prompt":"p","max_tokens":4,"temperature":0.0,"top_p":1.0,"stop":["\n"],"stream":false,"n":1,"echo":true,"logprobs":1,"seed":42,"user":"u-1","stream_options":{"include_usage":true}}"#;
         let req: CompletionRequest = serde_json::from_str(full).expect("parse");
-        assert!(req.model == "m" && req.user.as_deref() == Some("u-1") && req.echo);
+        assert!(
+            req.model == "m"
+                && req.seed == Some(42)
+                && req.user.as_deref() == Some("u-1")
+                && req.echo
+        );
         let nulls = r#"{"model":"m","prompt":"p","seed":null,"presence_penalty":null}"#;
-        assert!(serde_json::from_str::<CompletionRequest>(nulls)
-            .expect("null")
-            .max_tokens
-            .is_none());
+        let parsed_nulls = serde_json::from_str::<CompletionRequest>(nulls).expect("null");
+        assert!(parsed_nulls.max_tokens.is_none() && parsed_nulls.seed.is_none());
         let bad_cases = concat!(
             r#"{"model":null,"prompt":"p"}|"#,
             r#"{"model":"a","model":"b","prompt":"p"}|"#,
@@ -852,7 +858,7 @@ mod completion_unknown_field_tests {
         }
     }
 
-    async fn post_err(app: &axum::Router, body: &str) -> (StatusCode, String) {
+    async fn post_json(app: &axum::Router, body: &str) -> (StatusCode, serde_json::Value) {
         let req = Request::post("/v1/completions")
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
@@ -863,6 +869,11 @@ mod completion_unknown_field_tests {
             .await
             .expect("bytes");
         let v: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        (st, v)
+    }
+
+    async fn post_err(app: &axum::Router, body: &str) -> (StatusCode, String) {
+        let (st, v) = post_json(app, body).await;
         (st, v["error"].as_str().expect("error").to_owned())
     }
 
@@ -870,7 +881,10 @@ mod completion_unknown_field_tests {
     async fn http_completions_unknown_duplicate_and_missing_model() {
         let app = create_router(AppState::demo().expect("demo"));
         for (body, key) in [
-            (r#"{"model":"m","prompt":"p","seed":1}"#, "seed"),
+            (
+                r#"{"model":"m","prompt":"p","presence_penalty":1}"#,
+                "presence_penalty",
+            ),
             (r#"{"model":"m","prompt":"p","[request] evil":1}"#, "evil"),
             (r#"{"model":"m","prompt":"p","seed":1,"seed":null}"#, "seed"),
             (r#"{"model":"a","model":"b","prompt":"p"}"#, "duplicate"),
@@ -894,5 +908,26 @@ mod completion_unknown_field_tests {
                 ) && !e.is_empty()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn http_completions_accepts_seed_and_is_deterministic_at_temp_zero() {
+        let app = create_router(AppState::demo().expect("demo"));
+        let body = r#"{"model":"default","prompt":"token5 token6","max_tokens":4,"temperature":0.0,"seed":42}"#;
+        let (st1, v1) = post_json(&app, body).await;
+        let (st2, v2) = post_json(&app, body).await;
+        assert_eq!(st1, StatusCode::OK, "first call failed: {v1}");
+        assert_eq!(st2, StatusCode::OK, "second call failed: {v2}");
+        let t1 = v1["choices"][0]["text"].as_str().expect("choices[0].text");
+        let t2 = v2["choices"][0]["text"].as_str().expect("choices[0].text");
+        assert_eq!(t1, t2, "temp=0 with seed must be deterministic");
+
+        let (bad_st, bad_err) = post_err(
+            &app,
+            r#"{"model":"default","prompt":"token5 token6","max_tokens":4,"temperature":0.0,"seed":42,"bogus_unknown":1}"#,
+        )
+        .await;
+        assert_eq!(bad_st, StatusCode::BAD_REQUEST, "{bad_err}");
+        assert!(bad_err.contains("bogus_unknown"), "{bad_err}");
     }
 }

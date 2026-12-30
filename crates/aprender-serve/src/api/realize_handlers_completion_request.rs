@@ -12,6 +12,7 @@
             stop: Some(vec!["\n".to_string(), "END".to_string()]),
             echo: false,
             logprobs: None,
+            seed: None,
             user: None,
             stream_options: None,
         };
@@ -37,6 +38,7 @@
             stop: None,
             echo: false,
             logprobs: None,
+            seed: None,
             user: None,
             stream_options: None,
         };
@@ -60,6 +62,7 @@
             stop: None,
             echo: false,
             logprobs: None,
+            seed: None,
             user: None,
             stream_options: None,
         };
@@ -81,6 +84,7 @@
             stop: None,
             echo: false,
             logprobs: None,
+            seed: None,
             user: None,
             stream_options: None,
         };

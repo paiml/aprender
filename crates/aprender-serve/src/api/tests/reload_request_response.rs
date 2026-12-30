@@ -33,6 +33,7 @@ fn test_completion_request_serde() {
         stop: Some(vec!["END".to_string()]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };

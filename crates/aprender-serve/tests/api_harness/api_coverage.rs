@@ -827,6 +827,7 @@ fn test_completion_request_serialization() {
         stop: Some(vec!["END".to_string()]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -2759,6 +2760,7 @@ fn test_completion_request_with_multiple_stop_sequences() {
         ]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -3805,6 +3807,7 @@ fn test_completion_request_with_all_params() {
         stop: Some(vec!["THE END".to_string()]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -4433,6 +4436,7 @@ fn test_completion_request_stop_sequences() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -4456,6 +4460,7 @@ fn test_completion_request_stop_sequences() {
         ]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };

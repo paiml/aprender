@@ -273,6 +273,7 @@ fn test_completion_request_serialization() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
