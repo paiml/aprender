@@ -7,33 +7,33 @@
 
 ## Adding to Your Project
 
-Add alimentar to your `Cargo.toml`:
+Add `aprender-data` (library module `alimentar`) to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-alimentar = "0.1"
+aprender-data = "0.83"
 ```
 
 ### Feature Flags
 
-Alimentar uses feature flags to control optional functionality:
+`aprender-data` uses feature flags to control optional functionality:
 
 ```toml
 [dependencies]
-# Default features (local filesystem, tokio runtime)
-alimentar = "0.1"
+# Default features (local filesystem, tokio runtime, cli, repl, mmap, shuffle, provenance)
+aprender-data = "0.83"
 
 # With S3 support
-alimentar = { version = "0.1", features = ["s3"] }
+aprender-data = { version = "0.83", features = ["s3"] }
 
 # With HuggingFace Hub integration
-alimentar = { version = "0.1", features = ["hf-hub"] }
+aprender-data = { version = "0.83", features = ["hf-hub"] }
 
 # For WASM targets
-alimentar = { version = "0.1", default-features = false, features = ["wasm"] }
+aprender-data = { version = "0.83", default-features = false, features = ["wasm"] }
 
 # All features
-alimentar = { version = "0.1", features = ["s3", "hf-hub", "http"] }
+aprender-data = { version = "0.83", features = ["s3", "hf-hub", "http"] }
 ```
 
 ### Available Features
@@ -73,10 +73,10 @@ cargo run
 
 ## CLI Installation
 
-Alimentar includes a command-line tool. Install it globally:
+`aprender-data` includes the `aprender-data` command-line tool (gated behind the `cli` feature, enabled by default). Install it globally:
 
 ```bash
-cargo install alimentar
+cargo install aprender-data --features cli
 ```
 
 Verify the CLI:
@@ -89,17 +89,17 @@ aprender-data --help
 ## Building from Source
 
 ```bash
-git clone https://github.com/paiml/alimentar.git
-cd alimentar
+git clone https://github.com/paiml/aprender.git
+cd aprender
 
 # Run tests
-cargo test --all-features
+cargo test -p aprender-data --all-features
 
 # Build release
-cargo build --release
+cargo build --release -p aprender-data --features cli
 
 # Install CLI
-cargo install --path .
+cargo install --path crates/aprender-data --features cli
 ```
 
 ## WASM Setup

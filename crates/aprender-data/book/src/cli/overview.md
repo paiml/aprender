@@ -1,19 +1,19 @@
 # CLI Overview
 
-The `alimentar` command-line interface provides tools for data inspection, transformation, and management.
+The `aprender-data` command-line interface (library crate `alimentar`) provides tools for data inspection, transformation, and management.
 
 ## Installation
 
-The CLI is included when you install alimentar with the `cli` feature (enabled by default):
+The CLI is included when you install `aprender-data` with the `cli` feature (enabled by default):
 
 ```bash
-cargo install alimentar
+cargo install aprender-data --features cli
 ```
 
 Or build from source:
 
 ```bash
-cargo build --release --features cli
+cargo build --release -p aprender-data --features cli
 ```
 
 ## Commands
