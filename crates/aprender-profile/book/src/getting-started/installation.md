@@ -2,10 +2,10 @@
 
 ## From crates.io (Recommended)
 
-Once published, install the latest stable version:
+Once published, install the latest stable version (`aprender-profile` crate, library module `renacer`):
 
 ```bash
-cargo install renacer
+cargo install aprender-profile
 ```
 
 ## From GitHub (Latest Development Version)
@@ -13,7 +13,7 @@ cargo install renacer
 Install directly from the main branch:
 
 ```bash
-cargo install --git https://github.com/paiml/renacer
+cargo install --git https://github.com/paiml/aprender aprender-profile
 ```
 
 ## From Source
@@ -22,25 +22,25 @@ For development or contributing:
 
 ```bash
 # Clone the repository
-git clone https://github.com/paiml/renacer
-cd renacer
+git clone https://github.com/paiml/aprender
+cd aprender
 
 # Build and install locally
-cargo install --path .
+cargo install --path crates/aprender-profile
 ```
 
 ## Verify Installation
 
-Check that renacer is installed correctly:
+Check that `aprender-profile` is installed correctly:
 
 ```bash
 # Check version
-renacer --version
-# Output: renacer 0.3.2
+aprender-profile --version
+# Output: aprender-profile 0.83.1 (...)
 
 # Try a simple trace
-renacer -- echo "Hello, Renacer!"
-# Should show syscalls like write(1, "Hello, Renacer!\n", 16) = 16
+aprender-profile -- echo "Hello, aprender-profile!"
+# Should show syscalls like write(1, "Hello, aprender-profile!\n", 25) = 25
 ```
 
 ## System Requirements
