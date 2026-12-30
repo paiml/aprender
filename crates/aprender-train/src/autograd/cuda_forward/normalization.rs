@@ -352,10 +352,11 @@ pub fn batched_rope_neox_forward(
     // Qwen2/LLaMA weights -> finite-garbage CE ~13-14, flat loss, NaN adapters.
     let kernel = BatchedRopeNeoxKernel::new(num_heads, head_dim, seq_len, theta);
 
-    // FALSIFY-CUDA-ROPE-THETA-CACHE-KEY-001: cache key MUST include
-    // theta_bits (and seq_len, which is also baked in via grid sizing).
-    // See `rope_neox_forward` rationale.
-    let key = keys::batched_rope_neox_fwd(num_heads, head_dim, seq_len, theta);
+    // FALSIFY-CUDA-ROPE-THETA-CACHE-KEY-001: cache key MUST include theta_bits.
+    // `seq_len` is omitted because `BatchedRopeNeoxKernel::build_ptx` does not
+    // bake `batch_size` into PTX (`batch_idx` comes solely from `CtaIdY`, sized
+    // by `LaunchConfig.grid.1 = seq_len`).
+    let key = keys::batched_rope_neox_fwd(num_heads, head_dim, theta);
     let module = match cache.get_cached(&key) {
         Some(m) => m,
         None => {
@@ -412,10 +413,10 @@ pub fn batched_rope_neox_backward(
     // mirror the NEOX forward above, not the adjacent-pair kernel).
     let kernel = BatchedRopeNeoxBackwardKernel::new(num_heads, head_dim, seq_len, theta);
 
-    // FALSIFY-CUDA-ROPE-THETA-CACHE-KEY-001: cache key MUST include
-    // theta_bits. See `rope_neox_forward` rationale.
-    let theta_bits = theta.to_bits();
-    let key = format!("batched_rope_neox_bwd_{num_heads}_{head_dim}_{seq_len}_th{theta_bits:08x}");
+    // FALSIFY-CUDA-ROPE-THETA-CACHE-KEY-001: cache key MUST include theta_bits.
+    // `seq_len` is omitted because `BatchedRopeNeoxBackwardKernel::build_ptx`
+    // does not bake `batch_size` into PTX (`batch_idx` comes solely from `CtaIdY`).
+    let key = keys::batched_rope_neox_bwd(num_heads, head_dim, theta);
     let module = match cache.get_cached(&key) {
         Some(m) => m,
         None => {
