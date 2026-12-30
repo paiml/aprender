@@ -1,20 +1,20 @@
 //! PVSHACL-001 C7b — W3C SHACL-SPARQL §5 (`sh:sparql`) & §6 (`sh:ConstraintComponent`) evaluator.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ontology::index::TripleIndex;
 use crate::ontology::path::{eval_path, PathError, PropertyPath};
-use crate::ontology::rdf::Term;
+use crate::ontology::rdf::{Term, XSD_BOOLEAN, XSD_STRING};
 use crate::ontology::shacl_core_eval::{DEFAULT_MAX_DEPTH, DEFAULT_PATH_MAX_STEPS};
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_parse_rdf::{
-    CoreConstraint, RdfShape, RdfShapeGraph, SparqlConstraintSpec,
+    ComponentParam, CoreConstraint, CustomComponent, RdfShape, RdfShapeGraph, SparqlConstraintSpec,
 };
 use crate::ontology::shacl_report::{ValidationReport, ValidationResult};
 use crate::ontology::shacl_targets::resolve_targets;
 use crate::ontology::sparql::check::{EXIT_MALFORMED, EXIT_REFUSED};
-use crate::ontology::sparql::eval::{eval_select, BindingRow, EvalError};
-use crate::ontology::sparql::parse::ParsedQuery;
+use crate::ontology::sparql::eval::{eval_ask, eval_select, BindingRow, EvalError};
+use crate::ontology::sparql::parse::{AskQuery, ParsedQuery};
 use crate::ontology::sparql::prebind::{
     interpolate_message, prepare_shacl_query, resolve_sh_prefixes, PrebindEnv, PrebindError,
 };
@@ -22,6 +22,7 @@ use crate::ontology::sparql::prebind::{
 pub const SH_SPARQL_CONSTRAINT_COMPONENT: &str =
     "http://www.w3.org/ns/shacl#SPARQLConstraintComponent";
 pub const DEFAULT_SPARQL_MAX_STEPS: usize = 50_000;
+const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
 
 /// Resource limits for SHACL-SPARQL evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,6 +163,27 @@ impl ResultMeta<'_> {
             message,
         }
     }
+    fn for_ask(&self, focus: &Term, val: Term, pre: &PrebindEnv) -> ValidationResult {
+        let empty = BindingRow::new();
+        let message = self.msg_tpl.map(|tpl| {
+            let mut env = pre.clone();
+            if let Some(p) = &self.def_path {
+                env.bindings
+                    .entry("path".into())
+                    .or_insert_with(|| p.clone());
+            }
+            interpolate_message(tpl, &empty, &env)
+        });
+        ValidationResult {
+            focus_node: focus.clone(),
+            result_path: self.def_path.clone(),
+            value: Some(val),
+            source_shape: self.shape.id.clone(),
+            source_constraint_component: self.comp_iri.to_owned(),
+            severity: self.shape.severity,
+            message,
+        }
+    }
 }
 
 struct SparqlEvaluator<'a> {
@@ -198,6 +220,9 @@ impl SparqlEvaluator<'_> {
     ) -> Res<()> {
         for spec in &shape.sparql {
             self.eval_sparql_spec(shape, spec, focuses, out)?;
+        }
+        for comp in self.shapes.components.values() {
+            self.eval_component(shape, comp, focuses, out)?;
         }
         for c in &shape.constraints {
             if let CoreConstraint::Property(ps_id) = c {
@@ -256,4 +281,185 @@ impl SparqlEvaluator<'_> {
         }
         Ok(())
     }
+    fn eval_component(
+        &self,
+        shape: &RdfShape,
+        comp: &CustomComponent,
+        focuses: &[Term],
+        out: &mut Results,
+    ) -> Res<()> {
+        let combos = param_combinations(self.shapes_index, &shape.id, &comp.parameters)?;
+        if combos.is_empty() {
+            return Ok(());
+        }
+        let vals = if shape.is_property && !comp.property_validators.is_empty() {
+            &comp.property_validators
+        } else if !shape.is_property && !comp.node_validators.is_empty() {
+            &comp.node_validators
+        } else {
+            &comp.validators
+        };
+        let comp_id = component_iri(&comp.id);
+        for val_node in vals {
+            if is_deactivated(self.shapes_index, val_node) {
+                continue;
+            }
+            for params in &combos {
+                self.eval_validator(shape, &comp_id, val_node, params, focuses, out)?;
+            }
+        }
+        Ok(())
+    }
+    fn eval_validator(
+        &self,
+        shape: &RdfShape,
+        comp_id: &str,
+        val_node: &Term,
+        params: &BTreeMap<String, Term>,
+        focuses: &[Term],
+        out: &mut Results,
+    ) -> Res<()> {
+        let ask = opt_single_str(self.shapes_index, val_node, "ask")?;
+        let sel = opt_single_str(self.shapes_index, val_node, "select")?;
+        let pfx_nodes: Vec<Term> = self
+            .shapes_index
+            .objects_of(val_node, &sh("prefixes"))
+            .into_iter()
+            .cloned()
+            .collect();
+        let pfx = resolve_sh_prefixes(self.shapes_index, &pfx_nodes).map_err(map_prebind_err)?;
+        let val_msg = first_message(self.shapes_index, val_node);
+        let meta = ResultMeta {
+            shape,
+            def_path: shape_result_path(self.shapes_index, shape),
+            comp_iri: comp_id,
+            msg_tpl: val_msg
+                .as_deref()
+                .or_else(|| shape.messages.first().map(String::as_str)),
+        };
+        let mut base = PrebindEnv::for_focus(Term::iri("urn:pvshacl:check"));
+        base.bindings.extend(params.clone());
+        match (ask, sel) {
+            (Some(src), None) => {
+                let ask_env = base.with_value(Term::iri("urn:pvshacl:check"));
+                let ParsedQuery::Ask(q) =
+                    prepare_shacl_query(src, &pfx, None, &ask_env).map_err(map_prebind_err)?
+                else {
+                    return Err(bad(format!("validator {val_node} sh:ask must be ASK")));
+                };
+                self.run_ask(&q, &meta, params, focuses, out)
+            }
+            (None, Some(src)) => {
+                let ParsedQuery::Select(q) =
+                    prepare_shacl_query(src, &pfx, shape.path.as_ref(), &base)
+                        .map_err(map_prebind_err)?
+                else {
+                    return Err(bad(format!(
+                        "validator {val_node} sh:select must be SELECT"
+                    )));
+                };
+                for focus in focuses {
+                    let mut env = PrebindEnv::for_focus(focus.clone());
+                    env.bindings.extend(params.clone());
+                    for row in eval_select(self.data, &q, &env.bindings, self.limits.max_steps)? {
+                        out.push(meta.from_row(focus, &row, &env));
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(bad(format!(
+                "validator {val_node} must declare exactly one of sh:ask or sh:select"
+            ))),
+        }
+    }
+    fn run_ask(
+        &self,
+        query: &AskQuery,
+        meta: &ResultMeta<'_>,
+        params: &BTreeMap<String, Term>,
+        focuses: &[Term],
+        out: &mut Results,
+    ) -> Res<()> {
+        for focus in focuses {
+            let values = match &meta.shape.path {
+                Some(p) => eval_path(self.data, focus, p, self.limits.path_max_steps)?,
+                None => vec![focus.clone()],
+            };
+            for val in values {
+                let mut env = PrebindEnv::for_focus(focus.clone()).with_value(val.clone());
+                env.bindings.extend(params.clone());
+                if !eval_ask(self.data, query, &env.bindings, self.limits.max_steps)? {
+                    out.push(meta.for_ask(focus, val, &env));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn local_name(iri: &str) -> Res<&str> {
+    let name = &iri[iri.rfind(['#', '/']).map_or(0, |i| i + 1)..];
+    (!name.is_empty())
+        .then_some(name)
+        .ok_or_else(|| bad(format!("parameter IRI has no local name: {iri}")))
+}
+fn component_iri(id: &Term) -> String {
+    id.as_iri().map_or_else(|| id.to_string(), str::to_owned)
+}
+fn opt_single_str<'a>(idx: &'a TripleIndex, s: &Term, p: &str) -> Res<Option<&'a str>> {
+    match idx.objects_of(s, &sh(p)).as_slice() {
+        [] => Ok(None),
+        [o] => o
+            .as_literal()
+            .filter(|(_, dt)| *dt == XSD_STRING)
+            .map(|(v, _)| Some(v))
+            .ok_or_else(|| bad(format!("sh:{p} on {s} expects xsd:string"))),
+        _ => Err(bad(format!("sh:{p} on {s} has multiple values"))),
+    }
+}
+fn is_deactivated(idx: &TripleIndex, s: &Term) -> bool {
+    idx.objects_of(s, &sh("deactivated"))
+        .into_iter()
+        .any(|o| matches!(o.as_literal(), Some(("true" | "1", XSD_BOOLEAN))))
+}
+fn first_message(idx: &TripleIndex, s: &Term) -> Option<String> {
+    idx.objects_of(s, &sh("message"))
+        .into_iter()
+        .find_map(|o| match o.as_literal() {
+            Some((v, XSD_STRING | RDF_LANG_STRING)) => Some(v.to_owned()),
+            _ => None,
+        })
+}
+fn param_combinations(
+    idx: &TripleIndex,
+    shape_id: &Term,
+    params: &[ComponentParam],
+) -> Res<Vec<BTreeMap<String, Term>>> {
+    if params.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut combos = vec![BTreeMap::new()];
+    for p in params {
+        let name = local_name(&p.path)?;
+        let vals = idx.objects_of(shape_id, &Term::iri(p.path.as_str()));
+        if vals.is_empty() {
+            if !p.optional {
+                return Ok(Vec::new());
+            }
+            continue;
+        }
+        let mut next = Vec::with_capacity(combos.len() * vals.len());
+        for base in &combos {
+            for v in &vals {
+                let mut row = base.clone();
+                row.insert(name.to_owned(), (*v).clone());
+                next.push(row);
+            }
+        }
+        combos = next;
+    }
+    if combos.len() == 1 && combos[0].is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(combos)
 }
