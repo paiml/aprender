@@ -3,9 +3,28 @@
 use std::cmp::Ordering;
 
 use crate::ontology::rdf::Term;
-use crate::ontology::rdf_datatypes::{self, DATATYPES};
+use crate::ontology::rdf_datatypes;
 use crate::ontology::shapes::XSD_NS;
 use crate::ontology::shapes_strict;
+
+const NUMERIC_TYPES: &[&str] = &[
+    "integer",
+    "decimal",
+    "float",
+    "double",
+    "nonPositiveInteger",
+    "negativeInteger",
+    "long",
+    "int",
+    "short",
+    "byte",
+    "nonNegativeInteger",
+    "unsignedLong",
+    "unsignedInt",
+    "unsignedShort",
+    "unsignedByte",
+    "positiveInteger",
+];
 
 mod expr_builtins;
 pub use expr_builtins::*;
@@ -85,7 +104,7 @@ impl From<Ordering> for SparqlCmp {
 }
 
 pub(crate) fn is_numeric_local(local: &str) -> bool {
-    DATATYPES.contains(&local) && !matches!(local, "string" | "boolean" | "date" | "dateTime")
+    NUMERIC_TYPES.contains(&local)
 }
 
 pub(crate) fn is_integer_local(local: &str) -> bool {
@@ -182,7 +201,11 @@ pub fn rdf_equal(lhs: &Term, rhs: &Term) -> TriBool {
     let valid_num = |v, d: &str| {
         d.strip_prefix(XSD_NS).is_some_and(is_numeric_local) && rdf_datatypes::literal(v, d).is_ok()
     };
-    if valid_num(lv, ld) && valid_num(rv, rd) {
+    if valid_num(lv, ld)
+        && valid_num(rv, rd)
+        && (parse_xsd_f64(lv).is_some_and(f64::is_nan)
+            || parse_xsd_f64(rv).is_some_and(f64::is_nan))
+    {
         return TriBool::False;
     }
     if lhs == rhs {
