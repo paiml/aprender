@@ -254,9 +254,7 @@ fn bind_so(base: &Row, tp: &TriplePattern, s: &Term, o: &Term) -> Option<Row> {
 
 /// Evaluate a SPARQL `SELECT` query with initial `prebound` variable bindings.
 pub fn eval_select(idx: &TripleIndex, q: &Query, pre: &Row, max: usize) -> Res<Vec<Row>> {
-    let mut ctx = EvalCtx::with_prebound(idx, pre, max);
-    let rows = ctx.eval_patterns(&q.body, vec![pre.clone()])?;
-    eval_algebra::project_or_group(&mut ctx, q, rows)
+    eval_select_with_modifiers(idx, q, pre, &SolutionModifiers::default(), max)
 }
 
 /// Evaluate a SPARQL `ASK` query with initial `prebound` variable bindings.

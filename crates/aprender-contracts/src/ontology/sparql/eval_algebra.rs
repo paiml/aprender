@@ -4,10 +4,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::eval_expr::{ebv_opt, eval_num_op, eval_row, eval_row_group, Scoped};
-use super::{eval_select, value_term_to_rdf, BindingRow, EvalCtx, Res};
+use super::{value_term_to_rdf, BindingRow, EvalCtx, Res};
 use crate::ontology::index::TripleIndex;
 use crate::ontology::rdf::Term;
-use crate::ontology::sparql::expr::{compare_terms, str_fn};
+use crate::ontology::rdf_datatypes;
+use crate::ontology::shapes::XSD_NS;
+use crate::ontology::sparql::expr::{compare_terms, is_numeric_local, parse_xsd_f64, str_fn};
 use crate::ontology::sparql::parse::{
     AggFunc, BinOp, Expr, GroupCondition, Pattern, Query, SelectItem, ValueTerm,
 };
@@ -34,7 +36,7 @@ pub struct SolutionModifiers {
     pub offset: usize,
     pub limit: Option<usize>,
 }
-/// Evaluate a `SELECT` query and apply `ORDER BY`, `DISTINCT`, `OFFSET`, and `LIMIT`.
+/// Evaluate a `SELECT` query and apply `ORDER BY` (pre-projection), `DISTINCT`, `OFFSET`, `LIMIT`.
 pub fn eval_select_with_modifiers(
     idx: &TripleIndex,
     q: &Query,
@@ -42,7 +44,10 @@ pub fn eval_select_with_modifiers(
     mods: &SolutionModifiers,
     max: usize,
 ) -> Res<Vec<Row>> {
-    apply_modifiers(idx, eval_select(idx, q, pre, max)?, mods, max)
+    let mut ctx = EvalCtx::with_prebound(idx, pre, max);
+    let rows = ctx.eval_patterns(&q.body, vec![pre.clone()])?;
+    let projected = eval_group_order_project(&mut ctx, q, rows, &mods.order_by)?;
+    Ok(apply_distinct_slice(projected, mods))
 }
 
 /// Apply `ORDER BY`, `DISTINCT`, `OFFSET`, and `LIMIT` to a solution sequence.
@@ -54,28 +59,35 @@ pub fn apply_modifiers(
 ) -> Res<Vec<Row>> {
     if !mods.order_by.is_empty() {
         let mut ctx = EvalCtx::new(idx, max);
-        let mut keyed = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut keys = Vec::with_capacity(mods.order_by.len());
-            let mut sc = Scoped::new();
-            for cond in &mods.order_by {
-                ctx.tick()?;
-                keys.push(eval_row(&mut ctx, &row, &mut sc, &cond.expr)?);
-            }
-            keyed.push((keys, row));
-        }
-        keyed.sort_by(|(ka, _), (kb, _)| cmp_key_vecs(ka, kb, &mods.order_by));
-        rows = keyed.into_iter().map(|(_, r)| r).collect();
+        rows = sort_rows(&mut ctx, rows, &mods.order_by)?;
     }
+    Ok(apply_distinct_slice(rows, mods))
+}
+
+fn apply_distinct_slice(mut rows: Vec<Row>, mods: &SolutionModifiers) -> Vec<Row> {
     if mods.distinct {
         let mut seen = BTreeSet::new();
         rows.retain(|r| seen.insert(r.clone()));
     }
     let iter = rows.into_iter().skip(mods.offset);
-    Ok(match mods.limit {
+    match mods.limit {
         Some(n) => iter.take(n).collect(),
         None => iter.collect(),
-    })
+    }
+}
+
+fn sort_rows(ctx: &mut EvalCtx<'_>, rows: Vec<Row>, conds: &[OrderCondition]) -> Res<Vec<Row>> {
+    let mut keyed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (mut keys, mut sc) = (Vec::with_capacity(conds.len()), Scoped::new());
+        for cond in conds {
+            ctx.tick()?;
+            keys.push(eval_row(ctx, &row, &mut sc, &cond.expr)?);
+        }
+        keyed.push((keys, row));
+    }
+    keyed.sort_by(|(ka, _), (kb, _)| cmp_key_vecs(ka, kb, conds));
+    Ok(keyed.into_iter().map(|(_, r)| r).collect())
 }
 
 fn cmp_key_vecs(a: &[Option<Term>], b: &[Option<Term>], conds: &[OrderCondition]) -> Ordering {
@@ -102,8 +114,39 @@ pub(crate) fn cmp_sparql_opt(a: Option<&Term>, b: Option<&Term>) -> Ordering {
     }
 }
 
+fn lit_family_rank(t: &Term) -> u8 {
+    let Some((v, d)) = t.as_literal() else {
+        return 0;
+    };
+    let Some(l) = d.strip_prefix(XSD_NS) else {
+        return 7;
+    };
+    if rdf_datatypes::literal(v, d).is_err() {
+        return 7;
+    }
+    if is_numeric_local(l) {
+        return u8::from(!parse_xsd_f64(v).is_some_and(f64::is_nan));
+    }
+    let has_tz = |s: &str| {
+        let tail = s.split_once('T').map_or(s, |(_, r)| r);
+        tail.ends_with('Z') || tail.rfind(['+', '-']).is_some_and(|i| i > 0)
+    };
+    match l {
+        "boolean" => 2,
+        "dateTime" if has_tz(v.trim()) => 3,
+        "dateTime" => 4,
+        "date" if has_tz(v.trim()) => 5,
+        "date" => 6,
+        _ => 7,
+    }
+}
+
 pub(crate) fn cmp_sparql_term(a: &Term, b: &Term) -> Ordering {
     if a.as_literal().is_some() && b.as_literal().is_some() {
+        let (ra, rb) = (lit_family_rank(a), lit_family_rank(b));
+        if ra != rb {
+            return ra.cmp(&rb);
+        }
         if let Some(ord) = compare_terms(a, b) {
             return ord;
         }
@@ -230,37 +273,86 @@ fn expr_has_agg(e: &Expr) -> bool {
     }
 }
 
-pub(crate) fn project_or_group(ctx: &mut EvalCtx<'_>, q: &Query, rows: Vec<Row>) -> Res<Vec<Row>> {
+fn eval_group_order_project(
+    ctx: &mut EvalCtx<'_>,
+    q: &Query,
+    mut rows: Vec<Row>,
+    order_by: &[OrderCondition],
+) -> Res<Vec<Row>> {
     let grouped = !q.group_by.is_empty()
         || !q.having.is_empty()
         || q.projection
             .iter()
             .any(|i| matches!(i, SelectItem::Expr { expr, .. } if expr_has_agg(expr)));
     if !grouped {
+        if !order_by.is_empty() {
+            rows = sort_rows(ctx, rows, order_by)?;
+        }
         return project_flat(ctx, &q.projection, &rows);
     }
-    let groups = build_groups(ctx, &q.group_by, rows)?;
-    let mut out = Vec::with_capacity(groups.len());
+    let mut kept = filter_groups(ctx, build_groups(ctx, &q.group_by, rows)?, &q.having)?;
+    if !order_by.is_empty() {
+        kept = sort_groups(ctx, kept, order_by)?;
+    }
+    project_groups(ctx, &q.projection, &kept)
+}
+
+fn filter_groups(
+    ctx: &mut EvalCtx<'_>,
+    groups: GroupMap,
+    having: &[Expr],
+) -> Res<Vec<(Row, Vec<Row>)>> {
+    let mut kept = Vec::with_capacity(groups.len());
     'grp: for (_, (rep, members)) in groups {
         let mut sc = Scoped::new();
-        for h in &q.having {
+        for h in having {
             ctx.tick()?;
             if !ebv_opt(eval_row_group(ctx, &rep, &mut sc, &members, h)?).passes_filter() {
                 continue 'grp;
             }
         }
-        let mut proj = Row::new();
-        for item in &q.projection {
+        kept.push((rep, members));
+    }
+    Ok(kept)
+}
+
+fn sort_groups(
+    ctx: &mut EvalCtx<'_>,
+    kept: Vec<(Row, Vec<Row>)>,
+    conds: &[OrderCondition],
+) -> Res<Vec<(Row, Vec<Row>)>> {
+    let mut keyed = Vec::with_capacity(kept.len());
+    for (rep, members) in kept {
+        let (mut keys, mut sc) = (Vec::with_capacity(conds.len()), Scoped::new());
+        for cond in conds {
+            ctx.tick()?;
+            keys.push(eval_row_group(ctx, &rep, &mut sc, &members, &cond.expr)?);
+        }
+        keyed.push((keys, (rep, members)));
+    }
+    keyed.sort_by(|(ka, _), (kb, _)| cmp_key_vecs(ka, kb, conds));
+    Ok(keyed.into_iter().map(|(_, g)| g).collect())
+}
+
+fn project_groups(
+    ctx: &mut EvalCtx<'_>,
+    proj: &[SelectItem],
+    kept: &[(Row, Vec<Row>)],
+) -> Res<Vec<Row>> {
+    let mut out = Vec::with_capacity(kept.len());
+    for (rep, members) in kept {
+        let (mut p, mut sc) = (Row::new(), Scoped::new());
+        for item in proj {
             match item {
-                SelectItem::Var(v) => proj.extend(rep.get(v).map(|t| (v.clone(), t.clone()))),
+                SelectItem::Var(v) => p.extend(rep.get(v).map(|t| (v.clone(), t.clone()))),
                 SelectItem::Expr { expr, alias } => {
-                    if let Some(t) = eval_row_group(ctx, &rep, &mut sc, &members, expr)? {
-                        proj.insert(alias.clone(), t);
+                    if let Some(t) = eval_row_group(ctx, rep, &mut sc, members, expr)? {
+                        p.insert(alias.clone(), t);
                     }
                 }
             }
         }
-        out.push(proj);
+        out.push(p);
     }
     Ok(out)
 }
