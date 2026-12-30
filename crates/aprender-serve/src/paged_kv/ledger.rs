@@ -1,8 +1,9 @@
 //! Pure physical-page ledger for paged KV cache admission, growth, retraction,
 //! and four-state row lifecycle accounting (`occupied(refs) == pinned <= committed <= capacity`).
 
-/// Maximum reference count permitted on a single physical page.
-pub const MAX_REFS: u16 = u16::MAX;
+/// Maximum reference count permitted on a single physical page (reserves MSB for O(1) alias mark).
+pub const MAX_REFS: u16 = u16::MAX >> 1;
+const SEEN_BIT: u16 = 1 << 15;
 /// Monotonic ticket identifying an in-flight execution step for a row.
 pub type Ticket = u64;
 /// Four-state lifecycle for a ledger row.
@@ -48,6 +49,7 @@ pub struct KvPageLedger {
 
 impl KvPageLedger {
     /// Create a new ledger managing `capacity` physical pages.
+    #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
             refs: vec![0; capacity],
@@ -56,23 +58,28 @@ impl KvPageLedger {
         }
     }
     /// Total physical page capacity.
+    #[must_use]
     pub fn capacity(&self) -> usize {
         self.refs.len()
     }
     /// Number of physical pages with `ref_count > 0`.
+    #[must_use]
     pub fn pinned(&self) -> usize {
         self.pinned
     }
     /// Total committed pages (`pinned + sum(reserved_suffix_demand)`).
+    #[must_use]
     pub fn committed(&self) -> usize {
         self.committed
     }
     /// Per-page reference counts slice.
+    #[must_use]
     pub fn refs(&self) -> &[u16] {
         &self.refs
     }
 
     /// Check `occupied(refs) == pinned <= committed <= capacity`.
+    #[must_use]
     pub fn check_invariants(&self) -> bool {
         let occ = self.refs.iter().filter(|&&r| r > 0).count();
         occ == self.pinned && self.pinned <= self.committed && self.committed <= self.refs.len()
@@ -130,14 +137,20 @@ impl KvPageLedger {
         if issued != completed || clear_from > table.len() || demand < table.len() {
             return false;
         }
-        let refs = &self.refs;
-        if !table[clear_from..].iter().all(|&p| refs.get(p) == Some(&1)) {
-            return false;
+        let suffix = &table[clear_from..];
+        for (i, &p) in suffix.iter().enumerate() {
+            if self.refs.get(p) != Some(&1) {
+                for &q in &suffix[..i] {
+                    self.refs[q] &= !SEEN_BIT;
+                }
+                return false;
+            }
+            self.refs[p] |= SEEN_BIT;
         }
-        for &p in &table[clear_from..] {
+        for &p in suffix {
             self.refs[p] = 0;
-            self.pinned -= 1;
         }
+        self.pinned -= suffix.len();
         table.truncate(clear_from);
         true
     }
@@ -173,17 +186,35 @@ impl KvPageLedger {
     }
 
     fn discharge(&mut self, table: &[usize], demand: usize, state: &mut RowState) -> CloseDecision {
-        let refs = &self.refs;
-        if demand < table.len() || !table.iter().all(|&p| refs.get(p).is_some_and(|&r| r > 0)) {
+        if demand < table.len() {
             return CloseDecision::RejectedInvalid;
         }
-        let released = table.iter().filter(|&&p| self.refs[p] == 1).count();
+        let mut released = 0usize;
+        for (i, &p) in table.iter().enumerate() {
+            let Some(&r) = self.refs.get(p) else {
+                for &q in &table[..i] {
+                    self.refs[q] &= !SEEN_BIT;
+                }
+                return CloseDecision::RejectedInvalid;
+            };
+            if r == 0 || (r & SEEN_BIT) != 0 {
+                for &q in &table[..i] {
+                    self.refs[q] &= !SEEN_BIT;
+                }
+                return CloseDecision::RejectedInvalid;
+            }
+            self.refs[p] = r | SEEN_BIT;
+            released += usize::from(r == 1);
+        }
         let total = released + (demand - table.len());
         if total > self.committed || released > self.pinned {
+            for &p in table {
+                self.refs[p] &= !SEEN_BIT;
+            }
             return CloseDecision::RejectedInvalid;
         }
         for &p in table {
-            self.refs[p] -= 1;
+            self.refs[p] = (self.refs[p] & !SEEN_BIT) - 1;
         }
         self.pinned -= released;
         self.committed -= total;
