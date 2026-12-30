@@ -1,5 +1,6 @@
 metadata:
   version: 1.0.0
+  kind: schema
   created: '2026-12-29'
   author: PAIML Engineering
   description: APR-CODE-SOVEREIGN-001 Wave 1 — zero-telemetry air-gap, L22 prompt conservation, sandbox boundary, and receipt-backed verification contracts for apr code
