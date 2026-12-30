@@ -3481,9 +3481,9 @@ mod tests {
     }
 
     /// FALSIFY-SHP-003: SHACL Core logical operators (`and`, `or`, `not`, `xone`) evaluate on
-    /// both node and property shapes; non-Core `sparql` key in YAML is rejected as Malformed.
+    /// both node and property shapes; non-Core `sparql` key in YAML is rejected as Unsupported.
     #[test]
-    fn core_logical_components_evaluate_and_sparql_key_is_malformed() {
+    fn core_logical_components_evaluate_and_sparql_key_is_unsupported() {
         let g = graph_with("a", None);
         let s = shape(
             "entity: {type: pv-contract}\nshape:\n  and:\n    - {properties: [{path: ont:id, minCount: 1}]}\n  xone:\n    - {properties: [{path: ont:id, datatype: xsd:string}]}\n    - {properties: [{path: ont:id, datatype: xsd:integer}]}\n",

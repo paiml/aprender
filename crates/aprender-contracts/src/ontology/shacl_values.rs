@@ -50,7 +50,8 @@ impl Terms<'_> {
         };
         let numeric = v.as_literal().is_some_and(|(value, datatype)| {
             datatype.strip_prefix(XSD_NS).is_some_and(|t| {
-                !matches!(t, "string" | "boolean" | "date" | "dateTime") && DATATYPES.contains(&t)
+                !matches!(t, "string" | "anyURI" | "boolean" | "date" | "dateTime")
+                    && DATATYPES.contains(&t)
             }) && well_formed(value, datatype)
         });
         if !numeric {
