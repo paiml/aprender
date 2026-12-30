@@ -215,6 +215,7 @@ async fn test_imp_085_completions_uses_gpu_model() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -387,6 +388,7 @@ async fn test_imp_116c_completions_uses_cached_model() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };

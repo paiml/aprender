@@ -384,6 +384,7 @@ fn test_completion_request_with_stop_tokens() {
         stop: Some(vec!["</s>".to_string(), "<|endoftext|>".to_string()]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -410,6 +411,7 @@ fn test_completion_request_temperature_extremes() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -429,6 +431,7 @@ fn test_completion_request_temperature_extremes() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -450,6 +453,7 @@ fn test_completion_request_top_p_values() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };

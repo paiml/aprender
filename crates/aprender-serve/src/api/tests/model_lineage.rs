@@ -136,6 +136,7 @@ fn test_completion_request_full_cov2() {
         stop: Some(vec!["\n".to_string(), "END".to_string()]),
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
@@ -158,6 +159,7 @@ fn test_completion_request_minimal_cov() {
         stop: None,
         echo: false,
         logprobs: None,
+        seed: None,
         user: None,
         stream_options: None,
     };
