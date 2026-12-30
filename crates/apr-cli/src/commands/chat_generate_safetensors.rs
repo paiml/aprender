@@ -100,6 +100,11 @@ impl ChatSession {
         }
 
         pub(super) fn add_to_history(&mut self, role: &str, content: &str) {
+            // a reply can spell a mark; remembered so, every later turn would be refused
+            let content = match role {
+                "assistant" => self.control_marks().removed_from(content),
+                _ => content.to_string(),
+            };
             self.history.push(ChatMessage::new(role, content));
         }
 

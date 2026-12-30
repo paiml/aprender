@@ -539,6 +539,26 @@ impl BPETokenizer {
         )
     }
 
+    pub(crate) fn tokens(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.id_to_token
+            .iter()
+            .map(|(&id, token)| (id, token.as_str()))
+    }
+
+    /// Registered special tokens (e.g. `added_tokens` marked `special: true`).
+    pub fn special_tokens(&self) -> impl Iterator<Item = &str> {
+        self.special_tokens.keys().map(String::as_str)
+    }
+
+    /// Register additional special tokens for atomic handling and control-mark checks.
+    pub fn add_special_tokens(&mut self, tokens: impl IntoIterator<Item = (String, u32)>) {
+        for (token, id) in tokens {
+            if !token.trim().is_empty() {
+                self.special_tokens.insert(token, id);
+            }
+        }
+    }
+
     /// Get token for a token ID
     #[must_use]
     pub fn get_token(&self, id: u32) -> Option<&str> {

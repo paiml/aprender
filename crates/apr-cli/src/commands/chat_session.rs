@@ -58,6 +58,8 @@ mod realizar_chat {
         /// once, at session end, to decide the command's exit code. Not reset by
         /// `/clear` — a failed generation happened whether or not the history is kept.
         had_generate_error: bool,
+        /// The control marks of the loaded file, read on first use.
+        marks: std::cell::OnceCell<realizar::control_marks::ControlMarks>,
         /// #3794: set when a turn was generated on an accelerator; reset at the start of
         /// every turn (#4609), so it is THIS turn's backend. Read per turn by the
         /// `--gpu` refusal and at session

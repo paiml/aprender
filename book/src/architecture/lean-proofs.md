@@ -1130,6 +1130,35 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `crates/aprender-cgp/src/analysis/roofline_coupled.rs`.
 - Test: `crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth` (plus graph+host and coupled-bound tests in the same file).
 - Not proved: IEEE-754 `f64` division rounding or hardware-measured P2/P0 memory clock transitions.
+## Messages
+
+**`ProvableContracts.Theorems.Text.MessageText`**
+- Proved: message text is encoded as text. Before the chat template writes a request, the check
+  accepts it exactly if no field, no joined text and not the tool text holds a mark of the model,
+  although only the end of a joined text is read. The number it names is that of the first message
+  at fault. Taking marks out of a reply one after another ends and leaves none.
+  Covers the tokens the model file marks as control tokens, and also turn marks and `<|name|>`
+  tokens; other tokens it marks as user-defined are read as before.
+- Code: `refuse_control_marks` and `removed_from` in `crates/aprender-serve/src/control_marks.rs`.
+  `apr run` on a Qwen4 file asks through `gguf_message_prompt_text`; `apr chat` on one asks before
+  every turn, in `crates/apr-cli/src/commands/chat/chat_qwen4.rs`.
+- Test: `a_mark_joined_from_two_fields_or_two_messages_is_refused`, and for the two Qwen4 commands
+  `apr_run_refuses_a_control_mark_in_a_chat_prompt`, `apr_chat_refuses_a_control_mark_in_a_turn` and
+  `apr_chat_remembers_a_reply_without_its_marks`.
+- Not proved: that a tokenizer makes a control token only out of a listed mark, a mark that the
+  template and a field spell together, and a template that trims some fields and not others. A route
+  whose prompt is the content of the last message alone passes that content as the only field. No
+  theorem says that every entrance asks the check; the tests of each entrance show it.
+
+**`ProvableContracts.Theorems.Text.MessageSearch`**
+- Proved: the search of the program finds a mark exactly if one stands in the text, also where no
+  vocabulary was read, and the loop that takes marks out of a reply leaves none.
+- Code: `spelled_in` and `removed_from` in `crates/aprender-serve/src/control_marks.rs`.
+- Test: `the_cases_of_the_model_hold`, on the table in
+  `ProvableContracts.Theorems.Text.MessageCases`.
+
+**`ProvableContracts.Theorems.Text.MessageCases`**
+- Proves nothing new. It runs the model on a table of short cases, which the test above reads too.
 
 ## Definitions Without a Proof
 

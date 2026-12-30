@@ -1,0 +1,78 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Hugging Face tokenizers, added tokens: https://huggingface.co/docs/tokenizers/api/added-tokens']
+  created: '2026-12-25'
+  author: PAIML Engineering
+  description: Message text is encoded as text. The chat template writes the control tokens of a model; text that comes with a message is not encoded as one
+equations:
+  listed_marks:
+    formula: 'passes(messages, tools) <=> no field, no joined text and not the tool text holds a listed mark'
+    domain: the messages of a request, each a list of fields with the role first, and the text of the tool definitions, for a model file whose vocabulary was read; in bytes. Covers the tokens the model file marks as control tokens, and also turn marks and `<|name|>` tokens; other tokens it marks as user-defined are read as before. A prompt that a chat template renders counts as one message of the user; `apr run` and `apr chat` on a Qwen4 file are among the places that ask.
+    codomain: accepted, or the number of the first message at fault, or the tool text
+    note: a UTF-8 string stands in another in bytes exactly if it does in letters, and the program takes its lengths in bytes. A route whose prompt is the content of the last message alone passes that content as the only field
+    lean_theorem: ProvableContracts.MessageText.bytes_pass_iff
+    invariants:
+    - 'the part of a joined text that is read reaches back (longest mark - 1) bytes before the new message'
+  unread_vocabulary:
+    formula: 'passes(messages, tools) <=> no field, no joined text and not the tool text holds <|x|>, x not empty and without whitespace, or a listed turn mark'
+    domain: the same, for a model file whose vocabulary was not read; in letters. Covers only turn marks and `<|name|>` tokens.
+    codomain: the same
+    note: the whole of the joined texts is read
+    lean_theorem: ProvableContracts.MessageText.letters_pass_iff
+    invariants:
+    - 'spelled_in(t) <=> a mark stands in t'
+  first_message:
+    formula: 'refused = message k => the first k - 1 messages pass and the first k do not'
+    domain: the messages of a request
+    codomain: a number from 1
+    lean_theorem: ProvableContracts.MessageText.first_message_is_named
+    invariants:
+    - '1 <= k <= number of messages'
+  remembered_reply:
+    formula: 'removed_from(reply) holds no mark'
+    domain: a reply of the model, before it is remembered
+    codomain: the reply without the marks it spells
+    lean_theorem: ProvableContracts.MessageText.removed_from_leaves_nothing
+    invariants:
+    - 'each round takes a mark out, so the text gets shorter'
+proof_obligations:
+- id: MSGTEXT-INV-001
+  type: invariant
+  property: The search of the program finds a mark exactly if one stands in the text
+  formal: 'spelled_in(t) ≡ (∃ m ∈ M: t ∋ m)'
+  applies_to: unread_vocabulary
+  lean_theorem: ProvableContracts.MessageText.reads_program
+- id: MSGTEXT-INV-002
+  type: invariant
+  property: Reading only the end of a joined text misses nothing
+  formal: 'window ≥ longest mark - 1 ⇒ (passes ≡ no field, joined text or tool text holds a mark)'
+  applies_to: listed_marks
+  lean_theorem: ProvableContracts.MessageText.passes_iff
+- id: MSGTEXT-INV-003
+  type: invariant
+  property: A reply that spells no mark is kept as it is
+  formal: '(∀ m ∈ M: t ∌ m) ⇒ removed_from(t) = t'
+  applies_to: remembered_reply
+  lean_theorem: ProvableContracts.MessageText.plain_reply_stays
+falsification_tests:
+- id: FALSIFY-MSGTEXT-001
+  description: 'MSGTEXT-INV-001..003: the program and the model agree on the cases of one table'
+  test: cargo test -p aprender-serve --lib the_cases_of_the_model_hold
+  prediction: 'each row of MessageCases.lean gives the number, the tool text, the acceptance or the reply written in it'
+  if_fails: 'the program reads too short an end, keeps the role in a joined text, does not trim or only trims, counts the messages differently, does not ask the tool text, or takes a mark out only once'
+- id: FALSIFY-MSGTEXT-002
+  description: 'listed_marks: a prompt of `apr run` on a Qwen4 file is message text where a template renders it'
+  test: cargo test -p apr-cli --test qwen4_chat_format apr_run_refuses_a_control_mark_in_a_chat_prompt
+  prediction: 'a prompt that spells a mark is refused, with the template of the file and with --chat; without a template it goes as typed'
+  if_fails: 'the run renders the prompt without the check'
+- id: FALSIFY-MSGTEXT-003
+  description: 'listed_marks: every message of a turn of `apr chat` on a Qwen4 file is checked before it is rendered'
+  test: cargo test -p apr-cli --test qwen4_chat_format apr_chat_refuses_a_control_mark_in_a_turn
+  prediction: 'a turn that spells a mark is refused and not remembered, so the next turn is sent as a first turn'
+  if_fails: 'the turn is rendered without the check, or the refused text stays in the history'
+- id: FALSIFY-MSGTEXT-004
+  description: 'remembered_reply: `apr chat` on a Qwen4 file remembers a reply without the marks it spells'
+  test: cargo test -p apr-cli --test qwen4_chat_format apr_chat_remembers_a_reply_without_its_marks
+  prediction: 'a reply that spells a mark does not get the next turn refused'
+  if_fails: 'the reply is remembered as it is'
