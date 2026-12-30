@@ -1095,6 +1095,24 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-core/src/metrics/percentile.rs::ladder_50_95_99_monotone_on_positive` (plus companion `empty_samples_distinct_outcome`, `p100_equals_max`, and `p50_of_sorted_1_to_10_is_5`).
 - Not proved: IEEE-754 `f64` rounding/casting in `(percentile / 100.0 * n).ceil() as usize`, non-integer/non-finite `f64` percentiles, in-place `f64` `sort_by`, CLI `--percentiles` parsing/JSON formatting/live benchmarking (`CE08FD8-INV-005` exempt via `crates/apr-cli/src/commands/bench_brick_name.rs::parse_percentile_accepts_the_documented_range` and integration test `crates/apr-cli/tests/falsification_crux_e_07.rs::falsify_crux_e_07_help_mentions_default_50_95_99`; `FALSIFY-CRUX-E-07-006` blocked on GGUF fixture), and the fact that `crates/apr-cli/src/commands/bench.rs:536-545` loops over `compute_percentile` directly (mapping non-`Ok` to `null`) rather than calling `compute_percentile_ladder`.
 
+**`ProvableContracts.Theorems.Shacl.TriBool`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: Kleene K3 three-valued logic (`True`, `False`, `Error`) satisfies commutativity, associativity, idempotence, involution, De Morgan laws, distributivity, absorption, and SPARQL 1.1 §17.2 `passesFilter` semantics (`passesFilter x = true ↔ x = .t`).
+- Code: `TriBool` in `crates/aprender-contracts/src/ontology/sparql/expr.rs`.
+- Test: `crates/aprender-contracts/src/ontology/sparql/expr_tests.rs::tribool_kleene_truth_tables_and_filter`.
+- Not proved: XSD lexical parsing and IEEE-754 floating-point edge cases in `effective_boolean_value` and `compare_terms`.
+
+**`ProvableContracts.Theorems.Shacl.VerdictLattice`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: `ShaclVerdict.merge` forms a bounded join-semilattice (`Conforms < Violation < Malformed < Refused`) with commutativity, associativity, idempotence, `Conforms` identity, `Refused` absorption, monotone `exitCode` (`0/1/2/3`), and fail-closed `toCoreVerdict` mapping.
+- Code: `ShaclVerdict::merge` in `crates/aprender-contracts/src/ontology/shacl_verdict.rs`.
+- Test: `crates/aprender-contracts/src/ontology/shacl_verdict.rs::merge_exit_code_monotone` (plus commutativity, associativity, identity, and absorption tests in the same module).
+- Not proved: CLI argument parsing or OS process exit-code propagation outside `ShaclVerdict::exit_code`.
+
+**`ProvableContracts.Theorems.Shacl.PathClosure`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: finite-graph BFS closure (`bfsZeroOrMore`, `bfsOneOrMore`) terminates on arbitrary cyclic finite graphs (`Fin n`) and is sound and complete (`zeroOrMore_iff`, `oneOrMore_iff`) with respect to reflexive-transitive and transitive reachability.
+- Code: `eval_path` in `crates/aprender-contracts/src/ontology/path.rs`.
+- Test: `crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes`.
+- Not proved: runtime step-budget exhaustion (`PathError::BudgetExceeded`) and RDF blank-node list parsing (`parse_property_path`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

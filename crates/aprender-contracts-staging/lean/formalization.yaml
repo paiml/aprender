@@ -674,3 +674,21 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/metrics/percentile.rs::ladder_50_95_99_monotone_on_positive
       evidence: FALSIFY-CRUX-E-07-002..005 (contracts/crux-E-07-v1.yaml), verifies nearest-rank percentile monotonicity, positivity, distinct ill-formed outcomes, p100=max, and percentile ladder invariants
+  - module: ProvableContracts/Theorems/Shacl/TriBool.lean
+    model_of: provable_contracts::ontology::sparql::expr::TriBool
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/sparql/expr_tests.rs::tribool_kleene_truth_tables_and_filter
+      evidence: FALSIFY-SHACL-002 (contracts/shacl-engine-v1.yaml), verifies Kleene K3 three-valued truth tables, De Morgan laws, and SPARQL 1.1 §17.2 filter-error rejection
+  - module: ProvableContracts/Theorems/Shacl/VerdictLattice.lean
+    model_of: provable_contracts::ontology::shacl_verdict::ShaclVerdict::merge
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/shacl_verdict.rs::merge_exit_code_monotone
+      evidence: FALSIFY-SHACL-003 (contracts/shacl-engine-v1.yaml), verifies fail-closed join-semilattice laws (commutativity, associativity, idempotence, Conforms identity, Refused absorption) and monotone exit codes 0/1/2/3
+  - module: ProvableContracts/Theorems/Shacl/PathClosure.lean
+    model_of: provable_contracts::ontology::path::eval_path
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes
+      evidence: FALSIFY-SHACL-005 (contracts/shacl-engine-v1.yaml), verifies cycle-safe finite-graph BFS termination and zeroOrMore/oneOrMore reachability soundness and completeness

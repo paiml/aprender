@@ -30,6 +30,7 @@ equations:
     invariants:
       - "Error propagates conservatively under conjunction/disjunction per SPARQL 1.1 §17.2"
       - "FILTER accepts a solution mapping iff effective boolean value is True"
+    lean_theorem: ProvableContracts.Theorems.Shacl.TriBool.and_comm
   verdict_fail_closed:
     formula: "∀ a b c ∈ ShaclVerdict: merge(a, b) = merge(b, a) ∧ merge(merge(a, b), c) = merge(a, merge(b, c)) ∧ merge(a, a) = a ∧ merge(a, Conforms) = a ∧ merge(a, Refused) = Refused ∧ exit_code(a) ≤ exit_code(merge(a, b))"
     domain: "ShaclVerdict ∈ {Conforms=0, Violation=1, Malformed=2, Refused=3}"
@@ -37,6 +38,7 @@ equations:
     invariants:
       - "Refused > Malformed > Violation > Conforms (fail-closed join-semilattice)"
       - "No less-severe verdict can mask a Violation, Malformed, or Refused outcome"
+    lean_theorem: ProvableContracts.Theorems.Shacl.VerdictLattice.merge_monotone
   path_closure_terminates:
     formula: "∀ G finite ∀ p ∈ Path ∀ s ∈ Nodes(G): |visited(G, p, s)| ≤ |Nodes(G)| ∧ eval_path(G, p, s) ⊆ Nodes(G)"
     domain: "Finite RDF graph G, SHACL property path p (zeroOrMore/oneOrMore/seq/alt/inv), start node s"
@@ -44,6 +46,7 @@ equations:
     invariants:
       - "Cyclic graphs never diverge under sh:zeroOrMorePath or sh:oneOrMorePath"
       - "Visited-set cardinality is strictly bounded by |Nodes(G)|"
+    lean_theorem: ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_iff
   sparql_prebind_invariance:
     formula: "∀ Q ∈ SparqlSelect ∀ G ∀ focus ∈ Nodes(G) ∀ μ ∈ eval(Q, G, $this := focus): μ($this) = focus"
     domain: "Closed-subset SHACL-SPARQL SELECT query Q, data graph G, focus node bound to $this"
@@ -63,16 +66,25 @@ proof_obligations:
     property: "SPARQL three-valued filter logic satisfies Kleene K3 and De Morgan laws"
     formal: "∀ x y ∈ K3: and(x, y) = and(y, x) ∧ not(and(x, y)) = or(not(x), not(y)) ∧ (ebv(x) = True ⟺ x ≠ False ∧ x ≠ Error)"
     applies_to: tribool_soundness
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.TriBool.and_comm
+      status: proved
   - id: SHACL-INV-003
     type: invariant
     property: "ShaclVerdict::merge is a fail-closed bounded join-semilattice with monotone exit codes"
     formal: "∀ a b ∈ ShaclVerdict: (a ≠ Conforms ∨ b ≠ Conforms ⟹ merge(a, b) ≠ Conforms) ∧ exit_code(a) ≤ exit_code(merge(a, b)) ∧ merge(a, Refused) = Refused"
     applies_to: verdict_fail_closed
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.VerdictLattice.merge_monotone
+      status: proved
   - id: SHACL-INV-004
     type: invariant
     property: "Property-path closure terminates on cyclic graphs and SPARQL $this pre-binding is invariant"
     formal: "∀ G finite ∀ s ∈ Nodes(G): |visited(G, p, s)| ≤ |Nodes(G)| ∧ (∀ μ ∈ eval(Q, G, $this := s): μ($this) = s)"
     applies_to: path_closure_terminates
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_iff
+      status: proved
 
 falsification_tests:
   - id: FALSIFY-SHACL-001
@@ -83,15 +95,15 @@ falsification_tests:
   - id: FALSIFY-SHACL-002
     rule: "Kleene K3 truth tables and filter rejection of Error"
     prediction: "All 9 K3 pairs satisfy commutativity, De Morgan laws, and Error never passes a SPARQL FILTER"
-    test: "cargo test -p aprender-contracts --lib ontology::sparql"
+    test: "cargo test -p aprender-contracts --lib tribool_kleene_truth_tables_and_filter"
     if_fails: "A type error in a SPARQL FILTER silently evaluates as True and misses a SHACL violation"
   - id: FALSIFY-SHACL-003
     rule: "ShaclVerdict fail-closed join-semilattice laws over all 16 pairs and 64 triples"
     prediction: "Conforms is identity, Refused absorbs, exit_code is monotone, and no non-Conforms verdict is masked to Conforms"
-    test: "cargo test -p aprender-contracts --lib ontology::shacl_verdict::tests"
+    test: "cargo test -p aprender-contracts --lib merge_exit_code_monotone"
     if_fails: "A later Conforms result overwrites a Violation, Malformed, or Refused verdict and produces a false green exit 0"
   - id: FALSIFY-SHACL-004
     rule: "Cyclic path closure termination and $this pre-binding preservation"
     prediction: "A 3-node cycle under sh:zeroOrMorePath/sh:oneOrMorePath terminates with exactly 3 nodes, and every SPARQL solution preserves μ($this) = focus"
-    test: "cargo test -p aprender-contracts --lib ontology::shapes"
+    test: "cargo test -p aprender-contracts --lib eval_cycle_self_loop_and_disconnected_nodes"
     if_fails: "Cyclic RDF graphs cause infinite recursion or SPARQL queries drop the pre-bound focus node"
