@@ -275,6 +275,7 @@ Workspace crates:
 | `aprender-monte-carlo` | Monte Carlo simulations for finance, stock market, and business forecasting |
 | `aprender-notebook` | APR-NB-001 declarative notebook core: schema, shapes, canonical JSON and the hash-chained record |
 | `aprender-orchestrate` | Sovereign AI orchestration: autonomous agents, ML serving, code analysis, and transpilation pipelines |
+| `aprender-physics` | Pure-Rust articulated rigid-body physics engine with Featherstone spatial algebra and dynamics. |
 | `aprender-present-cli` | CLI for Presentar WASM apps - serve and bundle |
 | `aprender-present-core` | Core types and traits for Presentar UI framework |
 | `aprender-present-layout` | Layout engine for Presentar UI framework |
