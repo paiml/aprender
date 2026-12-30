@@ -1113,6 +1113,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes`.
 - Not proved: runtime step-budget exhaustion (`PathError::BudgetExceeded`) and RDF blank-node list parsing (`parse_property_path`).
 
+**`ProvableContracts.Theorems.AprCode.Sovereign`** (`contracts/apr-code-sovereign-v1.yaml`)
+- Proved: `allowEgress` blocks external network sockets in `localAirGap` mode and unconditionally blocks telemetry across all modes and endpoints; `classifyTurnReceipt` returns `inputNotConsumed` on any prompt byte drop and `ok` implies exact byte conservation, valid 64-character lowercase hex SHA-256 prompt and model digests, and exact pinned model digest equality; `allowWrite` blocks writes to `readOnlyEvalSuite`, `readOnlyContractPin`, and `outsideWorkspace` (`allowWrite z = true ↔ z = .workspaceWritable`); and `isVerifiedPass` requires `verifierRan = true`, `verifierExitCode = 0`, and `evalSuiteDigestIntact = true`, while unmeasured runs (`verifierRan = false`) never pass.
+- Code: `allow_egress`, `classify_turn_receipt`, `allow_write`, and `is_verified_pass` in `crates/aprender-orchestrate/src/agent/sovereign/{airgap,receipt,sandbox}.rs`.
+- Test: `airgap_tests::pv001_airgap_blocks_external_and_telemetry`, `receipt_tests::pv002_planted_drop_and_model_reroute_fail_loudly`, `sandbox_tests::pv004_sandbox_blocks_traversal_and_detects_tampering`, and `sandbox_tests::pv005_unmeasured_or_nonzero_verifier_never_passes`.
+- Not proved: Linux `unshare -r -n` network namespace isolation, OS filesystem symlink/TOCTOU enforcement, or SHA-256/BLAKE3 cryptographic collision resistance.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
