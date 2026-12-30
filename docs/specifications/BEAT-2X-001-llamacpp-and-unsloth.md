@@ -345,10 +345,9 @@ Both rivals ship almost daily. Expect any 2× lead to expire.
 
 - K̂ **3,270** = W0 570 + WT 540 + W1 420 + W2 750 + W3 990. K **3,597** (1.1 × K̂). Andon at **2,878** (0.8 × K). All `[A]`, scaled from the 118 minutes per row in APR-EMBED-001. Recalibrate after the first three rows.
 - Per row: K = ⌈1.1 · K̂⌉, andon at 0.8 · K. At andon: WIP commit, draft PR, `PARTIAL(andon)`, list what is left.
-- Rows go agy-first, per the operator's draft of 2026-12-24, on the standing agy loop (R817, R818, R822, R823) `[O]`. A later ruling on lambda overrides this line. A `gemini-4-hydrogen-low` worker writes, sandboxed, in its own worktree, at most 4 per cop. On the first failed test run the cop (`gemini-4-neon-medium`) takes over. On the second the Advisor (`gemini-4-neon-high --mode plan`) rules and the cop drives again. On the third: halt, with a BLOCKER line. The Advisor also rules on any gate or spec decision.
-- Never: Orchestrator, `gemini-4-carbon-*`, `hydrogen-high`, any `*-xhigh`, `claude -p`.
-- Fable 5.2 writes no row. It may audit the spec or a profile, read-only.
-- New work pauses when `agy usage --json` shows under 15% left.
+- Rows run strictly on `agy` (`Gemini Neon` workers in isolated worktrees, up to 4 concurrent) per the operator's draft of 2026-12-24 and 2026-12-30 remediation (`APR-ARCH-AUDIT-2026-12.md` §6, `#10111`): unauthorized `gemini-4-hydrogen-low` worker downgrades and `Orchestrator`/`*-xhigh` bans are removed. On the second failed test run or any gate/spec decision, escalate to `gemini-4-neon-high` planning review; on the third, halt with a `BLOCKER` report.
+- Zero Claude models touch ML/AI specs, kernels, profiles, or training rows (prior read-only Fable audit clause removed 2026-12-30).
+- New work runs at full parallel speed above `1%` remaining quota; throttle/stop new workers **only** at `<= 1%` remaining quota for clean session handoff (prior `15%` pause cap removed 2026-12-30).
 - This work never competes with the current train for runners. The cop grants the GPU slot.
 
 ---
@@ -418,8 +417,8 @@ next:    <row id>
 |---|---|---|---|
 | D-1 | May a ratio above 1.50 count when the receipt carries its time split and passes the physics veto? (G7) | No change | Nothing for W0 to W3. No 2× claim can be published |
 | D-2 | May the llama.cpp pin move? It names a commit from 2026-09-15 and runs to 2027-01-10. I-3 wants 14 days | Race a second build beside the pin | The same |
-| D-3 | Who owns raw QLoRA speed against Unsloth? The July roadmap conceded it. #8016 now aims for parity | #8016 owns the climb to parity. This spec starts past it | T1 stays in W4 |
-| D-4 | Who writes the kernel and trainer rows first? The 12-24 draft asked for the Advisor's model from the start | The standing loop of §6: worker, then cop, then Advisor | Slower first passes on 2X-10, 2X-20 to 2X-22 and 2X-30 to 2X-32. The other choice spends Advisor quota on every row |
+| D-3 | Who owns raw QLoRA speed against Unsloth? *(July roadmap concession formally REVOKED 2026-12-30 by `APR-ARCH-AUDIT-2026-12.md` §2, `#10111`; `#8016`/`#9822` actively drive to parity and `>1.0×`)* | `#8016` owns the climb to parity. This spec starts past it | T1 stays in W4 |
+| D-4 | Who writes the kernel and trainer rows first? The 12-24 draft asked for Neon from the start | **Neon workers from the start** (updated 2026-12-30; unauthorized `hydrogen-low` downgrade removed in `#10111`) | Zero artificial downgrade on 2X-10, 2X-20 to 2X-22, and 2X-30 to 2X-32 |
 
 Proposed for D-1 `[A]`: admit a ratio above 1.50 when its receipt passes I-4 and I-9. It waits for the operator (`needs-operator`).
 

@@ -313,3 +313,23 @@ We replace passive capability concessions with **strict, non-negotiable engineer
 3. **Explicit `NOT_MEASURED` Over Silent Skips:** Any hardware lane that did not run (missing runner, thermal throttle `>= 80 C`, busy GPU) must emit `NOT_MEASURED` or `eligible = false` — never a deceptive green pass.
 4. **Honest Withdrawal & No Status-Flip Theater:** Withdrawn claims stay recorded in `docs/BEATS.md` with their replacing measurements; roadmap items (`PMAT-737`, etc.) may never flip to `completed` without a reproducible artifact and fresh-binary verification receipt.
 5. **Single Source of Truth:** Contract definitions (`contracts/*.yaml`), Lean 4 proofs (`crates/aprender-contracts-staging/lean/`), SHACL shapes (`*.ttl`), and generated README/OIDC/manifest artifacts must be derived mechanically via `pv` and `apr` — never hand-maintained in parallel prose.
+
+---
+
+## §6 Complete Post-June-2026 Spec Audit & Mitigation Register
+
+An exhaustive deterministic sweep of all **85 live specifications** under `docs/specifications/` touched since `2026-06-09` identified **6 contaminated in-tree specifications** carrying blanket capability concessions, omitted AI/ML scope, or unauthorized worker/quota throttling. All 6 are mitigated directly in `#10111` / `#10112`, while the remaining **79 live in-tree specifications** were verified clean (containing only scoped milestone non-goals or already affirming *"never blanket-concede speed"* as in `APR-RELEASE-001-train-and-build-kaizen.md:963`):
+
+| # | In-Tree Specification | Defect Found | Mitigation Applied (`#10111`) |
+|---|---|---|---|
+| 1 | `docs/specifications/fable-architectural-review.md` | 0 pre-training mentions, blanket §7c concessions (P1–P4), omitted `PMAT-737`, 15/18 hygiene backlog | Superseded via `[!WARNING]` banner (lines 3–6); §7c revoked by §2; lines 7–307 retained verbatim for history |
+| 2 | `docs/specifications/PP-066-release-spec.md` | `D-2` (line 34) cited `#2292` §7c as standing doctrine holding back Unsloth training parity (`T-7`) | `D-2` updated to **REVOKED (2026-12-30)** citing §2 (`#10111`) and active parity climb (`#9822`) |
+| 3 | `docs/specifications/roadmap-next-wave-2026-07-05.md` | Verbatim replication of `#2292` §7c in §3 (`lines 92, 95, 155–165`), conceding P1/P2/P3/P4 speed | Superseded via `[!WARNING]` banner revoking §3; historical body preserved verbatim |
+| 4 | `docs/specifications/EPIC-0.75-crux-finetune-distill-plan.md` | Propagated Unsloth GPU QLoRA throughput `"CONCEDED"` claim (`lines 16, 116`) into `O-1` | Annotated line 16 and resolved `O-1`: Unsloth concession **REVOKED** (`#9822`, `#10024`, `#9566`) |
+| 5 | `docs/specifications/APR-EMBED-001-embeddinggemma-2-support.md` | `G16` (`line 81`) inherited `"apr concedes in-loop QLoRA throughput on GPU"` from `EPIC-0.75` | Annotated `G16` as **REVOKED (2026-12-30)** by §2 (`#10111`) |
+| 6 | `docs/specifications/BEAT-2X-001-llamacpp-and-unsloth.md` | §6 (`lines 348–351`) & `D-3`/`D-4` (`lines 421–422`) embedded unauthorized `gemini-4-hydrogen-low` worker downgrade, `15%` quota pause cap, read-only Fable audit clause, and July concession | Restored Neon workers from start per 2026-12-24 draft, removed Claude read-only clause, aligned pause cap to `<= 1%` handoff-only, and marked `D-3` concession **REVOKED** |
+
+### Tracked Code & Roadmap Follow-Ups (Outside Docs-Only PR `#10112`)
+1. `docs/roadmaps/roadmap.yaml:10781` (`PMAT-737`): reopen and pair with a fresh-binary `apr bench --no-gpu` CPU Q4_K decode parity receipt against `llama-cli` (§3 Rank 1).
+2. `crates/aprender-train/tests/beat_unsloth_coldstart_speed.rs:25-27`: remove stale `"apr CONCEDES in-loop QLoRA fine-tune THROUGHPUT on GPU"` comment alongside Rank 3 / Rank 16.
+
