@@ -53,13 +53,8 @@ fn test_cpu_gpu_rmsnorm_parity() {
     use realizar::cuda::CudaExecutor;
 
     // Skip if CUDA not available
-    let mut executor = match CudaExecutor::new(0) {
-        Ok(e) => e,
-        Err(_) => {
-            eprintln!("CUDA not available, skipping GPU test");
-            return;
-        },
-    };
+    let mut executor = CudaExecutor::new(0)
+        .unwrap_or_else(|e| panic!("CUDA not available ({e:?}); refusing silent skip"));
 
     // Test with TinyLlama hidden_dim = 2048
     let hidden_size = 2048usize;

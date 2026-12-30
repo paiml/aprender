@@ -77,18 +77,29 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+fn require_first_existing(candidates: &[&'static str], label: &str) -> &'static str {
+    candidates
+        .iter()
+        .copied()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or_else(|| {
+            panic!("{label}: no cached GGUF in {candidates:?}; refusing silent skip")
+        })
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_first_existing_refuses_silent_skip_when_absent() {
+    let _ = require_first_existing(&["/nonexistent/qwen3-coder.gguf"], "QW3-MOE-GPU-PARITY");
+}
+
 #[test]
 #[ignore]
 fn falsify_qw3_moe_gpu_parity_001_cosine_vs_cpu() {
-    let Some(gguf_path) = CANONICAL_QWEN3_CODER_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
-        eprintln!(
-            "FALSIFY-QW3-MOE-GPU-PARITY-001: skipped — no cached Qwen3-Coder GGUF in {CANONICAL_QWEN3_CODER_GGUF_PATHS:?}"
-        );
-        return;
-    };
+    let gguf_path = require_first_existing(
+        CANONICAL_QWEN3_CODER_GGUF_PATHS,
+        "FALSIFY-QW3-MOE-GPU-PARITY-001",
+    );
 
     eprintln!("FALSIFY-QW3-MOE-GPU-PARITY-001: cosine vs CPU LAZY-FUSED-MATVEC");
     eprintln!("  gguf:    {gguf_path}");
@@ -306,15 +317,10 @@ fn falsify_qw3_moe_gpu_parity_001_cosine_vs_cpu() {
 #[test]
 #[ignore = "requires cached Qwen3-Coder-30B-A3B-Instruct-Q4_K_M GGUF + CUDA RTX 4090; ~30s per prompt × N prompts"]
 fn falsify_qw3_moe_gpu_argmax_agreement() {
-    let Some(gguf_path) = CANONICAL_QWEN3_CODER_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
-        eprintln!(
-            "FALSIFY-QW3-MOE-GPU-ARGMAX-AGREEMENT: skipped — no cached Qwen3-Coder GGUF in {CANONICAL_QWEN3_CODER_GGUF_PATHS:?}"
-        );
-        return;
-    };
+    let gguf_path = require_first_existing(
+        CANONICAL_QWEN3_CODER_GGUF_PATHS,
+        "FALSIFY-QW3-MOE-GPU-ARGMAX-AGREEMENT",
+    );
 
     // Canonical prompts span code/text/multilingual to surface any
     // prompt-dependent L47-divergence-→-argmax-flip cases. If argmax

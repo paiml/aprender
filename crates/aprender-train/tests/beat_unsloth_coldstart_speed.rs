@@ -67,7 +67,7 @@ fn median(xs: &[f64]) -> f64 {
 /// Builds a small rank-8 PEFT adapter over the four attention projections of a
 /// toy model and writes adapter_config.json + adapter_model.safetensors — the
 /// standard PEFT bundle that `peft.PeftModel.from_pretrained()` can load.
-fn apr_lora_workload() {
+fn apr_lora_workload_at(out: &std::path::Path) {
     use entrenar::lora::{LoRAConfig, LoRALayer, PeftAdapterBundle};
     use entrenar::Tensor;
 
@@ -83,10 +83,28 @@ fn apr_lora_workload() {
         bundle.add_adapter(format!("model.layers.0.self_attn.{proj}"), &layer);
     }
 
-    let out = std::env::temp_dir().join("apr_unsloth_beat_adapter");
-    bundle.save_peft(&out).expect("apr PEFT export");
+    bundle.save_peft(out).expect("apr PEFT export");
     assert!(out.join("adapter_config.json").exists());
     assert!(out.join("adapter_model.safetensors").exists());
+}
+
+fn apr_lora_workload() {
+    let out = std::env::temp_dir().join("apr_unsloth_beat_adapter");
+    apr_lora_workload_at(&out);
+}
+
+#[test]
+fn apr_lora_workload_exports_valid_peft_bundle_and_median_is_exact() {
+    assert!((median(&[5.0, 1.0, 3.0]) - 3.0).abs() < 1e-12);
+    assert!((median(&[4.0, 1.0, 3.0, 2.0]) - 2.5).abs() < 1e-12);
+    let dir = tempfile::tempdir().expect("tempdir");
+    apr_lora_workload_at(dir.path());
+    let cfg = std::fs::read_to_string(dir.path().join("adapter_config.json")).expect("read config");
+    assert!(cfg.contains("\"r\": 8") || cfg.contains("\"r\":8"), "{cfg}");
+    let st_len = std::fs::metadata(dir.path().join("adapter_model.safetensors"))
+        .expect("safetensors metadata")
+        .len();
+    assert!(st_len > 0, "adapter_model.safetensors must be non-empty");
 }
 
 /// Time apr's OWN process end-to-end by re-exec'ing the test binary in a

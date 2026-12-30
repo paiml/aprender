@@ -291,46 +291,29 @@ mod tests {
             },
         }
 
-        // GPU forward (if CUDA available)
+        // GPU forward (requires CUDA)
         eprintln!("\nAttempting GPU forward...");
 
-        match CudaExecutor::new(0) {
-            Ok(mut executor) => {
-                // Upload weights
-                match AprQ4ToGpuAdapter::upload_weights(&apr, &mut executor) {
-                    Ok(bytes) => eprintln!("Uploaded {} bytes to GPU", bytes),
-                    Err(e) => {
-                        eprintln!("❌ Weight upload failed: {:?}", e);
-                        return;
-                    },
-                }
+        let mut executor = CudaExecutor::new(0)
+            .unwrap_or_else(|e| panic!("CUDA not available ({e:?}); refusing silent skip"));
+        let bytes = AprQ4ToGpuAdapter::upload_weights(&apr, &mut executor)
+            .unwrap_or_else(|e| panic!("Weight upload failed: {e:?}"));
+        eprintln!("Uploaded {} bytes to GPU", bytes);
 
-                let gpu_model = AprQ4ToGpuAdapter::create_model(&apr);
-                let gpu_logits = gpu_model.forward(&mut executor, &[token_id as usize]);
-
-                match gpu_logits {
-                    Ok(logits) => {
-                        let l2 = logits.iter().map(|x| x * x).sum::<f32>().sqrt();
-                        let top1 = logits
-                            .iter()
-                            .enumerate()
-                            .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
-                            .map(|(idx, _)| idx)
-                            .unwrap_or(0);
-                        eprintln!("GPU Logits L2: {:.6}", l2);
-                        eprintln!("GPU Top-1: {}", top1);
-                        eprintln!("GPU Logits[0..5]: {:?}", &logits[..5.min(logits.len())]);
-                    },
-                    Err(e) => {
-                        eprintln!("❌ GPU forward failed: {:?}", e);
-                    },
-                }
-            },
-            Err(e) => {
-                eprintln!("⚠️ CUDA not available: {:?}", e);
-                eprintln!("Skipping GPU portion of test");
-            },
-        }
+        let gpu_model = AprQ4ToGpuAdapter::create_model(&apr);
+        let logits = gpu_model
+            .forward(&mut executor, &[token_id as usize])
+            .unwrap_or_else(|e| panic!("GPU forward failed: {e:?}"));
+        let l2 = logits.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let top1 = logits
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        eprintln!("GPU Logits L2: {:.6}", l2);
+        eprintln!("GPU Top-1: {}", top1);
+        eprintln!("GPU Logits[0..5]: {:?}", &logits[..5.min(logits.len())]);
     }
 
     /// Test 4: Layer norm weight parity
