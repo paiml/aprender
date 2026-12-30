@@ -301,6 +301,7 @@ Every compute target in `contracts/hardware-parity-matrix-v1.yaml` dispatches th
 | `metal_arm64` | Quantized MSL matvec + FlashAttention | `llama.cpp` Metal, `Ollama MLX` | Apple Silicon UMA zero-copy |
 | `jetson_uma` / `amd_gpu_wgpu` | UMA-guarded CUDA / Vulkan WGSL | `llama.cpp` CUDA/Vulkan | `>= 1.5 GiB` OS headroom, thermal `< 80 C` (`J-1..J-3`) |
 | `wasm_webgpu` / `wasm_simd128` | WebGPU storage-bounded -> SIMD128 fallback | `web-llm`, `wllama` | `<= 2 GiB` linear memory, `<= 16 ms` cooperative slices (`W-1..W-3`) |
+| `hybrid_gpu_cpu` | Split-layer / MoE CPU+GPU offload (`aprender-serve` + `aprender-compute`) | `llama.cpp` `-ngl` partial offload | PCIe/UMA transfer budget & explicit layer-split receipt (never silent fallback) |
 
 ---
 
@@ -318,16 +319,16 @@ We replace passive capability concessions with **strict, non-negotiable engineer
 
 ## §6 Complete Post-June-2026 Spec Audit & Mitigation Register
 
-An exhaustive deterministic sweep of all **85 live specifications** under `docs/specifications/` touched since `2026-06-09` identified **6 contaminated in-tree specifications** carrying blanket capability concessions, omitted AI/ML scope, or unauthorized worker/quota throttling. All 6 are mitigated directly in `#10111` / `#10112`, while the remaining **79 live in-tree specifications** were verified clean (containing only scoped milestone non-goals or already affirming *"never blanket-concede speed"* as in `APR-RELEASE-001-train-and-build-kaizen.md:963`):
+An exhaustive deterministic sweep of all **85 live specifications** under `docs/specifications/` touched since `2026-06-09` (reproducible at `8689ea41361` via `git log --since=2026-06-09 --name-only --pretty=format: -- docs/specifications/ | sort -u | while read f; do [ -f "$f" ] && echo "$f"; done | grep -E '\.md$' | wc -l`) identified **6 contaminated in-tree specifications** carrying blanket capability concessions, omitted AI/ML scope, or unauthorized worker/quota throttling. Five are mitigated directly in `#10112` and the sixth (`PP-066-release-spec.md`) in companion PR `#10113` (both under `#10111`), while the remaining **79 live in-tree specifications** were verified clean (containing only scoped milestone non-goals or already affirming *"never blanket-concede speed"* as in `APR-RELEASE-001-train-and-build-kaizen.md:963`):
 
 | # | In-Tree Specification | Defect Found | Mitigation Applied (`#10111`) |
 |---|---|---|---|
 | 1 | `docs/specifications/fable-architectural-review.md` | 0 pre-training mentions, blanket §7c concessions (P1–P4), omitted `PMAT-737`, 15/18 hygiene backlog | Superseded via `[!WARNING]` banner (lines 3–6); §7c revoked by §2; lines 7–307 retained verbatim for history |
-| 2 | `docs/specifications/PP-066-release-spec.md` | `D-2` (line 34) cited `#2292` §7c as standing doctrine holding back Unsloth training parity (`T-7`) | `D-2` formally **REVOKED (2026-12-30)** by §2 (`#10111`); 1-line spec update lands on sibling `agent/pp-066-revoke-d2` PR (satisfying `check_row_pr_write_set`) |
-| 3 | `docs/specifications/roadmap-next-wave-2026-07-05.md` | Verbatim replication of `#2292` §7c in §3 (`lines 92, 95, 155–165`), conceding P1/P2/P3/P4 speed | Superseded via `[!WARNING]` banner revoking §3; historical body preserved verbatim |
+| 2 | `docs/specifications/PP-066-release-spec.md` | `D-2` (lines 34, 869, 934) cited `#2292` §7c as standing doctrine holding back Unsloth training parity (`T-7`) | `D-2` formally **REVOKED (2026-12-30)** by §2 (`#10111`); all three sites (lines 34, 869, 934) updated in companion PR `#10113` |
+| 3 | `docs/specifications/roadmap-next-wave-2026-07-05.md` | Verbatim replication of `#2292` §7c in §3 (`lines 92, 95, 155–165`), conceding P1/P2/P3/P4 speed | §3 superseded via `[!WARNING]` banner (matching line 7 scope); historical body preserved verbatim |
 | 4 | `docs/specifications/EPIC-0.75-crux-finetune-distill-plan.md` | Propagated Unsloth GPU QLoRA throughput `"CONCEDED"` claim (`lines 16, 116`) into `O-1` | Annotated line 16 and resolved `O-1`: Unsloth concession **REVOKED** (`#9822`, `#10024`, `#9566`) |
 | 5 | `docs/specifications/APR-EMBED-001-embeddinggemma-2-support.md` | `G16` (`line 81`) inherited `"apr concedes in-loop QLoRA throughput on GPU"` from `EPIC-0.75` | Annotated `G16` as **REVOKED (2026-12-30)** by §2 (`#10111`) |
-| 6 | `docs/specifications/BEAT-2X-001-llamacpp-and-unsloth.md` | §6 (`lines 348–351`) & `D-3`/`D-4` (`lines 421–422`) embedded unauthorized `gemini-4-hydrogen-low` worker downgrade, `15%` quota pause cap, read-only Fable audit clause, and July concession | Restored Neon workers from start per 2026-12-24 draft, removed Claude read-only clause, aligned pause cap to `<= 1%` handoff-only, and marked `D-3` concession **REVOKED** |
+| 6 | `docs/specifications/BEAT-2X-001-llamacpp-and-unsloth.md` | §6 (`lines 348–351`) & `D-3`/`D-4` (`lines 421–422`) embedded unauthorized `gemini-4-hydrogen-low` worker downgrade, `15%` quota pause cap, read-only Fable audit clause, and July concession | Preserved original §6 & `D-3`/`D-4` provenance verbatim; added §6 `[!NOTE]` remediation restoring Neon workers + complete 1st/2nd/3rd ladder + `sandboxed` + `agy usage --json <= 1%` probe + explicit ban list, and reconciled `D-3` columns |
 
 ### Tracked Code & Roadmap Follow-Ups (Outside Docs-Only PR `#10112`)
 1. `docs/roadmaps/roadmap.yaml:10781` (`PMAT-737`): reopen and pair with a fresh-binary `apr bench --no-gpu` CPU Q4_K decode parity receipt against `llama-cli` (§3 Rank 1).
