@@ -67,6 +67,7 @@ impl SettleDecision {
 
 /// Pure two-phase settlement predicate for a single completing batch step.
 #[must_use]
+#[allow(clippy::fn_params_excessive_bools)]
 pub const fn settle(
     current_ticket: StreamTicket,
     received_ticket: StreamTicket,
