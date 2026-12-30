@@ -11,9 +11,13 @@
 
 use super::crates_io::{CratesIoClient, DependencyData};
 use super::{is_paiml_crate, PAIML_CRATES};
+use crate::ansi_colors::Colorize;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// Published crate name for this package, checked by [`DriftChecker::detect_self_drift`].
+pub const SELF_CRATE_NAME: &str = "aprender-orchestrate";
 
 /// Severity of version drift
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,11 +108,11 @@ impl DriftChecker {
         Ok(())
     }
 
-    /// Detect drift for batuta's own dependencies only.
+    /// Detect drift for `aprender-orchestrate`'s own dependencies only.
     ///
-    /// Checks whether the published batuta crate uses the latest versions
-    /// of other PAIML stack crates. This is the startup check — it only
-    /// reports on batuta itself, not the entire ecosystem.
+    /// Checks whether the published `aprender-orchestrate` crate uses the latest
+    /// versions of other PAIML stack crates. This is the startup check — it only
+    /// reports on `aprender-orchestrate` itself, not the entire ecosystem.
     #[cfg(feature = "native")]
     pub async fn detect_self_drift(
         &mut self,
@@ -118,21 +122,30 @@ impl DriftChecker {
             self.fetch_latest_versions(client).await?;
         }
 
-        let mut drifts = Vec::new();
-
-        let crate_version = match self.latest_versions.get("batuta") {
+        let crate_version = match self.latest_versions.get(SELF_CRATE_NAME) {
             Some(v) => v.to_string(),
-            None => return Ok(drifts),
+            None => return Ok(Vec::new()),
         };
 
-        let deps = match client.get_dependencies("batuta", &crate_version).await {
+        let deps = match client.get_dependencies(SELF_CRATE_NAME, &crate_version).await {
             Ok(d) => d,
-            Err(_) => return Ok(drifts),
+            Err(_) => return Ok(Vec::new()),
         };
 
-        self.check_deps_for_drift("batuta", &crate_version, &deps, &mut drifts);
+        Ok(self.check_self_deps(&crate_version, &deps))
+    }
+
+    /// Check a pre-fetched dependency list for `aprender-orchestrate` self-drift
+    /// against cached latest versions.
+    pub fn check_self_deps(
+        &self,
+        crate_version: &str,
+        deps: &[DependencyData],
+    ) -> Vec<DriftReport> {
+        let mut drifts = Vec::new();
+        self.check_deps_for_drift(SELF_CRATE_NAME, crate_version, deps, &mut drifts);
         Self::sort_drifts(&mut drifts);
-        Ok(drifts)
+        drifts
     }
 
     /// Detect drift across the entire PAIML stack (maintainer tool).
@@ -302,6 +315,88 @@ pub fn format_drift_errors(drifts: &[DriftReport]) -> String {
 /// Format drift reports as JSON
 pub fn format_drift_json(drifts: &[DriftReport]) -> Result<String> {
     Ok(serde_json::to_string_pretty(drifts)?)
+}
+
+/// Outcome of applying the startup self-drift enforcement policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelfDriftOutcome {
+    /// No drift detected, or warning was already shown in this session.
+    Clean,
+    /// Non-strict mode: emit a non-blocking warning message.
+    Warning(String),
+}
+
+/// Format self-drift as a concise non-blocking warning.
+pub fn format_self_drift_warning(crate_version: &str, drifts: &[DriftReport]) -> String {
+    let mut output = String::new();
+    output.push_str(&format!(
+        "{}\n\n",
+        format!("⚠️  {} {} has outdated dependencies", SELF_CRATE_NAME, crate_version)
+            .bright_yellow()
+            .bold()
+    ));
+
+    for drift in drifts {
+        output.push_str(&format!(
+            "   {} {} → {}\n",
+            drift.dependency, drift.uses_version, drift.latest_version
+        ));
+    }
+
+    output.push_str(&format!(
+        "\n{}",
+        format!("Update: cargo install {}\n", SELF_CRATE_NAME).dimmed()
+    ));
+
+    output
+}
+
+/// Format self-drift as a blocking error.
+pub fn format_self_drift_error(crate_version: &str, drifts: &[DriftReport]) -> String {
+    let mut output = String::new();
+    output.push_str(&format!(
+        "🔴 {} {} has outdated dependencies\n\n",
+        SELF_CRATE_NAME, crate_version
+    ));
+
+    for drift in drifts {
+        output.push_str(&format!(
+            "   {} {} → {}\n",
+            drift.dependency, drift.uses_version, drift.latest_version
+        ));
+    }
+
+    output.push_str(&format!("\nUpdate: cargo install {}\n", SELF_CRATE_NAME));
+    output.push_str("Or use --allow-drift to bypass.\n");
+
+    output
+}
+
+/// Apply the startup self-drift policy for `aprender-orchestrate`.
+///
+/// - No drifts -> `Ok(SelfDriftOutcome::Clean)`
+/// - `strict_mode = true` -> `Err(...)` (caller exits non-zero)
+/// - `strict_mode = false` and `!already_shown` -> `Ok(SelfDriftOutcome::Warning(..))`
+/// - `strict_mode = false` and `already_shown` -> `Ok(SelfDriftOutcome::Clean)`
+pub fn apply_self_drift_policy(
+    crate_version: &str,
+    drifts: &[DriftReport],
+    strict_mode: bool,
+    already_shown: bool,
+) -> Result<SelfDriftOutcome> {
+    if drifts.is_empty() {
+        return Ok(SelfDriftOutcome::Clean);
+    }
+
+    if strict_mode {
+        anyhow::bail!("{}", format_self_drift_error(crate_version, drifts));
+    }
+
+    if !already_shown {
+        Ok(SelfDriftOutcome::Warning(format_self_drift_warning(crate_version, drifts)))
+    } else {
+        Ok(SelfDriftOutcome::Clean)
+    }
 }
 
 #[cfg(test)]
@@ -799,8 +894,10 @@ mod tests {
 
         let mut checker = DriftChecker::new();
         // Pre-populate so fetch_latest_versions is skipped
-        checker.latest_versions.insert("batuta".to_string(), semver::Version::new(0, 7, 2));
-        checker.latest_versions.insert("trueno".to_string(), semver::Version::new(0, 16, 0));
+        checker.latest_versions.insert(SELF_CRATE_NAME.to_string(), semver::Version::new(0, 83, 1));
+        checker
+            .latest_versions
+            .insert("aprender-compute".to_string(), semver::Version::new(0, 83, 1));
 
         // Offline client can't get_dependencies → empty result
         let drifts = checker.detect_self_drift(&mut client).await.expect("async operation failed");
@@ -809,57 +906,135 @@ mod tests {
 
     #[cfg(feature = "native")]
     #[tokio::test]
-    async fn test_detect_self_drift_no_batuta_published() {
+    async fn test_detect_self_drift_no_self_crate_published() {
         let mut client = CratesIoClient::new();
         client.set_offline(true);
 
         let mut checker = DriftChecker::new();
-        // Only trueno published, not batuta → should return empty
-        checker.latest_versions.insert("trueno".to_string(), semver::Version::new(0, 16, 0));
+        // Only aprender-compute published, not aprender-orchestrate → should return empty
+        checker
+            .latest_versions
+            .insert("aprender-compute".to_string(), semver::Version::new(0, 83, 1));
 
         let drifts = checker.detect_self_drift(&mut client).await.expect("async operation failed");
         assert!(drifts.is_empty());
     }
 
-    /// Falsification: if batuta's deps are current, self-drift must return empty.
+    /// Falsification: if aprender-orchestrate's deps are current, self-drift must return empty.
     #[test]
     fn test_detect_self_drift_all_current() {
         let mut checker = DriftChecker::new();
-        checker.latest_versions.insert("batuta".to_string(), semver::Version::new(0, 7, 2));
-        checker.latest_versions.insert("trueno".to_string(), semver::Version::new(0, 16, 0));
-        checker.latest_versions.insert("aprender".to_string(), semver::Version::new(0, 27, 0));
+        checker.latest_versions.insert(SELF_CRATE_NAME.to_string(), semver::Version::new(0, 83, 1));
+        checker
+            .latest_versions
+            .insert("aprender-compute".to_string(), semver::Version::new(0, 83, 1));
+        checker.latest_versions.insert("aprender-core".to_string(), semver::Version::new(0, 83, 1));
 
-        // Simulate batuta depending on current versions
         let deps = vec![
-            make_dep("trueno", "^0.16", "normal"),
-            make_dep("aprender", "^0.27", "normal"),
+            make_dep("aprender-compute", "^0.83.1", "normal"),
+            make_dep("aprender-core", "^0.83.1", "normal"),
             make_dep("serde", "1.0", "normal"), // non-PAIML, ignored
         ];
-        let mut drifts = Vec::new();
-        checker.check_deps_for_drift("batuta", "0.7.2", &deps, &mut drifts);
+        let drifts = checker.check_self_deps("0.83.1", &deps);
         assert!(drifts.is_empty(), "No drift expected when deps are current");
     }
 
-    /// Falsification: self-drift must never produce reports for non-batuta crates.
+    /// Falsification: self-drift must only report aprender-orchestrate and catch outdated current PAIML deps.
     #[test]
     fn test_detect_self_drift_never_reports_other_crates() {
         let mut checker = DriftChecker::new();
-        checker.latest_versions.insert("batuta".to_string(), semver::Version::new(0, 7, 2));
-        checker.latest_versions.insert("trueno".to_string(), semver::Version::new(0, 16, 0));
+        checker.latest_versions.insert(SELF_CRATE_NAME.to_string(), semver::Version::new(0, 83, 1));
+        checker
+            .latest_versions
+            .insert("aprender-compute".to_string(), semver::Version::new(0, 84, 0));
 
-        // Even if we fabricate deps for batuta, all reports must have crate_name == "batuta"
-        let deps = vec![make_dep("trueno", "^0.11", "normal")]; // stale
-        let mut drifts = Vec::new();
-        checker.check_deps_for_drift("batuta", "0.7.2", &deps, &mut drifts);
+        let deps = vec![make_dep("aprender-compute", "^0.83.1", "normal")];
+        let drifts = checker.check_self_deps("0.83.1", &deps);
 
-        for d in &drifts {
-            assert_eq!(
-                d.crate_name, "batuta",
-                "Self-drift must only report batuta, got: {}",
-                d.crate_name
-            );
-        }
         assert_eq!(drifts.len(), 1);
+        assert_eq!(
+            drifts[0].crate_name, SELF_CRATE_NAME,
+            "Self-drift must only report aprender-orchestrate, got: {}",
+            drifts[0].crate_name
+        );
+        assert_eq!(drifts[0].dependency, "aprender-compute");
+    }
+
+    #[test]
+    fn test_self_drift_outdated_dep_warns_by_default() {
+        let mut checker = DriftChecker::new();
+        checker.latest_versions.insert(SELF_CRATE_NAME.to_string(), semver::Version::new(0, 83, 1));
+        checker.latest_versions.insert("aprender-core".to_string(), semver::Version::new(0, 84, 0));
+
+        let deps = vec![make_dep("aprender-core", "^0.83.1", "normal")];
+        let drifts = checker.check_self_deps("0.83.1", &deps);
+        assert_eq!(drifts.len(), 1);
+
+        let outcome =
+            apply_self_drift_policy("0.83.1", &drifts, false, false).expect("default mode warns");
+        match outcome {
+            SelfDriftOutcome::Warning(msg) => {
+                assert!(msg.contains("aprender-orchestrate"));
+                assert!(msg.contains("0.83.1"));
+                assert!(msg.contains("aprender-core"));
+                assert!(msg.contains("0.84.0"));
+                assert!(msg.contains("cargo install aprender-orchestrate"));
+            }
+            SelfDriftOutcome::Clean => panic!("expected warning for outdated dependency"),
+        }
+    }
+
+    #[test]
+    fn test_self_drift_outdated_dep_errors_with_strict() {
+        let mut checker = DriftChecker::new();
+        checker.latest_versions.insert(SELF_CRATE_NAME.to_string(), semver::Version::new(0, 83, 1));
+        checker
+            .latest_versions
+            .insert("aprender-serve".to_string(), semver::Version::new(0, 84, 0));
+
+        let deps = vec![make_dep("aprender-serve", "^0.83.1", "normal")];
+        let drifts = checker.check_self_deps("0.83.1", &deps);
+        assert_eq!(drifts.len(), 1);
+
+        let err = apply_self_drift_policy("0.83.1", &drifts, true, false)
+            .expect_err("--strict must return an error on outdated dependency");
+        let msg = err.to_string();
+        assert!(msg.contains("aprender-orchestrate"));
+        assert!(msg.contains("aprender-serve"));
+        assert!(msg.contains("0.84.0"));
+        assert!(msg.contains("--allow-drift"));
+    }
+
+    #[test]
+    fn test_self_drift_policy_strict_blocks_even_when_already_shown() {
+        let mut checker = DriftChecker::new();
+        checker
+            .latest_versions
+            .insert("aprender-common".to_string(), semver::Version::new(0, 84, 0));
+
+        let deps = vec![make_dep("aprender-common", "^0.83.1", "normal")];
+        let drifts = checker.check_self_deps("0.83.1", &deps);
+        assert_eq!(drifts.len(), 1);
+
+        // Non-strict deduplicates if already shown in this session
+        let non_strict = apply_self_drift_policy("0.83.1", &drifts, false, true)
+            .expect("non-strict should not error");
+        assert_eq!(non_strict, SelfDriftOutcome::Clean);
+
+        // Strict mode still fails even when already_shown is true
+        assert!(apply_self_drift_policy("0.83.1", &drifts, true, true).is_err());
+    }
+
+    #[test]
+    fn test_self_drift_policy_clean_when_no_drifts() {
+        assert_eq!(
+            apply_self_drift_policy("0.83.1", &[], false, false).expect("clean"),
+            SelfDriftOutcome::Clean
+        );
+        assert_eq!(
+            apply_self_drift_policy("0.83.1", &[], true, false).expect("clean"),
+            SelfDriftOutcome::Clean
+        );
     }
 
     #[cfg(feature = "native")]
