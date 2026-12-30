@@ -2,8 +2,6 @@ use proptest::prelude::*;
 
 use super::*;
 
-const LANG_DT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
-
 fn assert_pairwise_strict<T: fmt::Debug>(ordered: &[T], cmp: fn(&T, &T) -> Ordering) {
     for (i, a) in ordered.iter().enumerate() {
         for (j, b) in ordered.iter().enumerate() {
@@ -35,10 +33,7 @@ fn assert_total_order<T: Eq + fmt::Debug>(
 
 #[test]
 fn term_cmp_canonical_variant_and_tiebreak_order() {
-    let lit = |v: &str, dt: &str| Term::Literal {
-        value: v.into(),
-        datatype: dt.into(),
-    };
+    let lit = |v: &str, dt: &str| Term::typed(v, dt);
     let ordered = [
         Term::iri(""),
         Term::iri("urn:a"),
@@ -48,14 +43,22 @@ fn term_cmp_canonical_variant_and_tiebreak_order() {
         Term::blank(10),
         Term::blank(u32::MAX),
         lit("", XSD_BOOLEAN),
-        lit("1", &format!("{LANG_DT}@de")),
-        lit("1", &format!("{LANG_DT}@en")),
+        Term::lang_string("1", "de"),
+        Term::lang_string("1", "en"),
+        Term::lang_string("1", "en-US"),
         lit("1", XSD_BOOLEAN),
         lit("1", XSD_INTEGER),
         lit("1", XSD_STRING),
         lit("2", XSD_BOOLEAN),
     ];
     assert_pairwise_strict(&ordered, Term::cmp_canonical);
+    let en = Term::lang_string("hello", "en-US");
+    assert_eq!(en.lang(), Some("en-US"));
+    assert_eq!(en.as_literal(), Some(("hello", RDF_LANG_STRING)));
+    assert_eq!(en.to_string(), "\"hello\"@en-US");
+    assert_eq!(Term::string("hello").lang(), None);
+    assert_eq!(Term::iri("urn:a").lang(), None);
+    assert_eq!(Term::blank(0).lang(), None);
 }
 
 #[test]
@@ -85,17 +88,17 @@ fn triple_cmp_canonical_spo_precedence_and_determinism() {
 }
 
 fn arb_term() -> impl Strategy<Value = Term> {
-    let dt = prop_oneof![
+    let typed_dt = prop_oneof![
         Just(XSD_STRING.to_string()),
         Just(XSD_INTEGER.to_string()),
         Just(XSD_BOOLEAN.to_string()),
         Just(XSD_DOUBLE.to_string()),
-        "[a-z]{2,4}".prop_map(|tag| format!("{LANG_DT}@{tag}")),
     ];
     prop_oneof![
         "[a-z0-9:_/.-]{0,12}".prop_map(Term::Iri),
         any::<u32>().prop_map(Term::Blank),
-        ("[a-z0-9 ]{0,8}", dt).prop_map(|(value, datatype)| Term::Literal { value, datatype }),
+        ("[a-z0-9 ]{0,8}", typed_dt).prop_map(|(value, datatype)| Term::typed(value, datatype)),
+        ("[a-z0-9 ]{0,8}", "[a-z]{2,4}").prop_map(|(value, tag)| Term::lang_string(value, tag)),
     ]
 }
 

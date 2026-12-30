@@ -17,11 +17,10 @@ impl InEntry {
     pub fn strict_term(&self) -> Term {
         if self.datatype == IRI_ENTRY {
             Term::Iri(self.lexical.clone())
+        } else if let Some(tag) = &self.lang {
+            Term::lang_string(self.lexical.clone(), tag.clone())
         } else {
-            Term::Literal {
-                value: self.lexical.clone(),
-                datatype: self.datatype.clone(),
-            }
+            Term::typed(self.lexical.clone(), self.datatype.clone())
         }
     }
 }

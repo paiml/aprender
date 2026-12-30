@@ -20,7 +20,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::ontology::rdf::{Graph, Term, XSD_BOOLEAN, XSD_INTEGER, XSD_STRING};
+use crate::ontology::ntriples;
+use crate::ontology::rdf::{Graph, Term, RDF_LANG_STRING, XSD_BOOLEAN, XSD_INTEGER, XSD_STRING};
 use crate::ontology::shapes::{self, NodeShape, Severity, RDF_NS, XSD_NS};
 
 /// The embedded translations: `(id, yaml)`.
@@ -286,39 +287,46 @@ fn iri_term(s: &str, prefix: &str) -> String {
     expand_term(s, prefix)
 }
 
+fn quoted_object(o: &str, rest: &str, prefix: &str) -> Result<Term, CaseError> {
+    let Some(end) = rest.rfind('"') else {
+        return Err(CaseError(format!("unterminated literal `{o}`")));
+    };
+    let value = rest[..end].to_string();
+    let tail = &rest[end + 1..];
+    if let Some(after_at) = tail.strip_prefix('@') {
+        let (tag, rem) = ntriples::lang_tag(after_at).map_err(CaseError)?;
+        if !rem.is_empty() {
+            return Err(CaseError(format!("invalid language tag in `{o}`")));
+        }
+        return Ok(Term::lang_string(value, tag));
+    }
+    if let Some(dt) = tail.strip_prefix("^^") {
+        let dt = iri_term(dt, prefix);
+        if dt == RDF_LANG_STRING {
+            return Err(CaseError(format!(
+                "rdf:langString without a language tag in `{o}`"
+            )));
+        }
+        return Ok(Term::typed(value, dt));
+    }
+    if !tail.is_empty() {
+        return Err(CaseError(format!("unexpected literal suffix in `{o}`")));
+    }
+    Ok(Term::typed(value, XSD_STRING))
+}
+
 fn object_term(o: &str, prefix: &str) -> Result<Term, CaseError> {
     if let Some(rest) = o.strip_prefix('"') {
-        let Some(end) = rest.rfind('"') else {
-            return Err(CaseError(format!("unterminated literal `{o}`")));
-        };
-        let value = rest[..end].to_string();
-        let tail = &rest[end + 1..];
-        let datatype = if let Some(dt) = tail.strip_prefix("^^") {
-            iri_term(dt, prefix)
-        } else if tail.starts_with('@') {
-            format!("{RDF_NS}langString")
-        } else {
-            XSD_STRING.to_string()
-        };
-        return Ok(Term::Literal { value, datatype });
+        return quoted_object(o, rest, prefix);
     }
     if o == "true" || o == "false" {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: XSD_BOOLEAN.to_string(),
-        });
+        return Ok(Term::typed(o, XSD_BOOLEAN));
     }
     if o.parse::<i64>().is_ok() {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: XSD_INTEGER.to_string(),
-        });
+        return Ok(Term::typed(o, XSD_INTEGER));
     }
     if o.parse::<f64>().is_ok() && o.contains('.') {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: format!("{XSD_NS}decimal"),
-        });
+        return Ok(Term::typed(o, format!("{XSD_NS}decimal")));
     }
     Ok(Term::iri(iri_term(o, prefix)))
 }
@@ -543,6 +551,7 @@ mod tests {
             o.as_literal().map(|(_, d)| d),
             Some(format!("{RDF_NS}langString").as_str())
         );
+        assert_eq!(o.lang(), Some("en"));
         let (_, _, o) = parse_line("ex:a ex:p 11.1 .", p).expect("ok").expect("t");
         assert_eq!(
             o.as_literal(),
@@ -557,6 +566,16 @@ mod tests {
         );
         assert!(parse_line("ex:a ex:p", p).is_err());
         assert!(parse_line("# comment", p).expect("ok").is_none());
+        for bad in [
+            "ex:a ex:p \"x\"@ .",
+            "ex:a ex:p \"x\"@123 .",
+            "ex:a ex:p \"x\"@en- .",
+            "ex:a ex:p \"x\"@en_US .",
+            "ex:a ex:p \"x\"@en^^xsd:string .",
+            "ex:a ex:p \"x\"^^rdf:langString .",
+        ] {
+            assert!(parse_line(bad, p).is_err(), "expected error for `{bad}`");
+        }
     }
 
     #[test]

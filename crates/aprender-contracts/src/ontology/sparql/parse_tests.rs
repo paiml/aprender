@@ -9,10 +9,7 @@ fn ex_prefixes() -> BTreeMap<String, String> {
 }
 
 fn any_uri(s: &str) -> Term {
-    Term::Literal {
-        value: s.into(),
-        datatype: XSD_ANY_URI.into(),
-    }
+    Term::typed(s, XSD_ANY_URI)
 }
 
 fn iri_term(s: &str) -> TermOrVar {

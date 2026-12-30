@@ -19,20 +19,25 @@ use std::fmt;
 /// The ontology's IRI root. Everything the extractors emit is under it.
 pub const ONT_BASE: &str = "https://ont.paiml.dev/v1alpha1/";
 pub const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+pub const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
 pub const PROV_ENTITY: &str = "http://www.w3.org/ns/prov#Entity";
 pub const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 pub const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
 pub const XSD_BOOLEAN: &str = "http://www.w3.org/2001/XMLSchema#boolean";
 pub const XSD_DOUBLE: &str = "http://www.w3.org/2001/XMLSchema#double";
 
-/// An RDF term: a blank node, an IRI, or a typed literal.
+/// An RDF term: a blank node, an IRI, or a typed/language-tagged literal.
 ///
 /// Variant order fixes the canonical total order (`Blank < Iri < Literal`, PVSHACL-001 §2).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Term {
     Blank(u32),
     Iri(String),
-    Literal { value: String, datatype: String },
+    Literal {
+        value: String,
+        datatype: String,
+        lang: Option<String>,
+    },
 }
 
 impl Term {
@@ -45,41 +50,43 @@ impl Term {
         Self::Iri(s.into())
     }
     #[must_use]
-    pub fn string(s: impl Into<String>) -> Self {
+    pub fn typed(value: impl Into<String>, datatype: impl Into<String>) -> Self {
         Self::Literal {
-            value: s.into(),
-            datatype: XSD_STRING.to_string(),
+            value: value.into(),
+            datatype: datatype.into(),
+            lang: None,
         }
+    }
+    /// An RDF 1.1 language-tagged string (`"value"@lang`, datatype `rdf:langString`).
+    #[must_use]
+    pub fn lang_string(value: impl Into<String>, lang: impl Into<String>) -> Self {
+        Self::Literal {
+            value: value.into(),
+            datatype: RDF_LANG_STRING.to_string(),
+            lang: Some(lang.into()),
+        }
+    }
+    #[must_use]
+    pub fn string(s: impl Into<String>) -> Self {
+        Self::typed(s, XSD_STRING)
     }
     #[must_use]
     pub fn integer(n: u64) -> Self {
-        Self::Literal {
-            value: n.to_string(),
-            datatype: XSD_INTEGER.to_string(),
-        }
+        Self::typed(n.to_string(), XSD_INTEGER)
     }
     #[must_use]
     pub fn boolean(b: bool) -> Self {
-        Self::Literal {
-            value: b.to_string(),
-            datatype: XSD_BOOLEAN.to_string(),
-        }
+        Self::typed(b.to_string(), XSD_BOOLEAN)
     }
     /// A double, written the way `serde_json` prints it so two extractions agree byte for byte.
     #[must_use]
     pub fn double(x: f64) -> Self {
-        Self::Literal {
-            value: x.to_string(),
-            datatype: XSD_DOUBLE.to_string(),
-        }
+        Self::typed(x.to_string(), XSD_DOUBLE)
     }
     /// A signed integer (JSON allows them; the shapes' `xsd:integer` does too).
     #[must_use]
     pub fn signed(n: i64) -> Self {
-        Self::Literal {
-            value: n.to_string(),
-            datatype: XSD_INTEGER.to_string(),
-        }
+        Self::typed(n.to_string(), XSD_INTEGER)
     }
     /// The blank-node id, when this term is one.
     #[must_use]
@@ -102,12 +109,54 @@ impl Term {
             Self::Blank(_) | Self::Literal { .. } => None,
         }
     }
-    /// The literal's lexical value, when this term is one.
+    /// The literal's lexical value and datatype IRI, when this term is one.
     #[must_use]
     pub fn as_literal(&self) -> Option<(&str, &str)> {
         match self {
             Self::Blank(_) | Self::Iri(_) => None,
-            Self::Literal { value, datatype } => Some((value, datatype)),
+            Self::Literal {
+                value, datatype, ..
+            } => Some((value, datatype)),
+        }
+    }
+    /// The language tag, when this term is a language-tagged literal (`rdf:langString`).
+    #[must_use]
+    pub fn lang(&self) -> Option<&str> {
+        match self {
+            Self::Literal { lang, .. } => lang.as_deref(),
+            Self::Blank(_) | Self::Iri(_) => None,
+        }
+    }
+    /// Canonical variant rank: `Iri < Blank < Literal`.
+    const fn canonical_rank(&self) -> u8 {
+        match self {
+            Self::Iri(_) => 0,
+            Self::Blank(_) => 1,
+            Self::Literal { .. } => 2,
+        }
+    }
+    /// Deterministic strict weak total order across all [`Term`] variants.
+    ///
+    /// Variant order is `Iri < Blank < Literal`: IRIs compare lexicographically, blank nodes
+    /// compare numerically by id, and literals compare by `(value, datatype, lang)`.
+    #[must_use]
+    pub fn cmp_canonical(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Iri(a), Self::Iri(b)) => a.cmp(b),
+            (Self::Blank(a), Self::Blank(b)) => a.cmp(b),
+            (
+                Self::Literal {
+                    value: va,
+                    datatype: da,
+                    lang: la,
+                },
+                Self::Literal {
+                    value: vb,
+                    datatype: db,
+                    lang: lb,
+                },
+            ) => va.cmp(vb).then_with(|| da.cmp(db)).then_with(|| la.cmp(lb)),
+            _ => self.canonical_rank().cmp(&other.canonical_rank()),
         }
     }
     /// Canonical variant rank: `Iri < Blank < Literal`.
@@ -147,9 +196,16 @@ impl fmt::Display for Term {
         match self {
             Self::Blank(id) => write!(f, "_:b{id}"),
             Self::Iri(s) => write!(f, "<{s}>"),
-            Self::Literal { value, datatype } => {
-                write!(f, "\"{}\"^^<{datatype}>", escape_literal(value))
-            }
+            Self::Literal {
+                value,
+                lang: Some(tag),
+                ..
+            } => write!(f, "\"{}\"@{tag}", escape_literal(value)),
+            Self::Literal {
+                value,
+                datatype,
+                lang: None,
+            } => write!(f, "\"{}\"^^<{datatype}>", escape_literal(value)),
         }
     }
 }
