@@ -563,6 +563,7 @@
       "lora-adapter-trains-base-frozen-v1.yaml",
       "lora-algebra-v1.yaml",
       "lora-dropout-placement-v1.yaml",
+      "lora-frozen-base-grad-v1.yaml",
       "lora-gradient-flow-v1.yaml",
       "lora-merge-forward-equivalence-v1.yaml",
       "lora-merge-multiple-v1.yaml",

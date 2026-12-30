@@ -710,3 +710,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
       evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
+  - module: ProvableContracts/Theorems/LoRA/FrozenBaseGrad.lean
+    model_of: entrenar::train::transformer_trainer::trainer::TransformerTrainer::freeze_base_weights
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/train/transformer_trainer/tests.rs::test_ent_lora_002_shared_case_table_and_faults
+      evidence: FALSIFY-LFBG-001, FALSIFY-LFBG-003 (contracts/lora-frozen-base-grad-v1.yaml), Rust tests test_ent_lora_002_frozen_base_trains_bit_identically and test_ent_lora_002_shared_case_table_and_faults
