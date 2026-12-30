@@ -27,12 +27,19 @@
 pub mod checkpoint;
 mod ensemble;
 mod loss;
+mod minitron;
 mod progressive;
 
+#[cfg(test)]
+mod minitron_tests;
 #[cfg(test)]
 mod tests;
 
 pub use checkpoint::{save_student_checkpoint, DistillationCheckpoint};
 pub use ensemble::EnsembleDistiller;
 pub use loss::DistillationLoss;
+pub use minitron::{
+    l2_channel_importance, MinitronConfig, MinitronError, MinitronPipeline, MinitronPlan,
+    MinitronRecoveryMetrics, MinitronReport,
+};
 pub use progressive::ProgressiveDistiller;
