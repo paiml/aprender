@@ -77,7 +77,9 @@ pub fn orthonormalize_columns(
     if frob == 0.0 {
         return Ok(0);
     }
-    mat.iter_mut().for_each(|v| *v = (f64::from(*v) / frob) as f32);
+    for v in mat.iter_mut() {
+        *v = (f64::from(*v) / frob) as f32;
+    }
     let rel_eps = f64::from(eps);
     let mut active = Vec::with_capacity(cols);
     for j in 0..cols {
