@@ -1,6 +1,12 @@
 version: 1.0.0
 target_crate: aprender
 bindings:
+- contract: hf-release-ablation-v1.yaml
+  equation: release_gate_approval
+  module_path: provable_contracts::hf_ablation
+  function: release_approved
+  status: implemented
+  notes: 'PVHF-001 H0 (#10099): #[contract]-bound fail-closed Hugging Face release ablation gate'
 - contract: adamw-kernel-v1.yaml
   equation: weight_update
   module_path: aprender::nn::optim::rm_sprop

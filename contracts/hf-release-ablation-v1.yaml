@@ -1,0 +1,81 @@
+metadata:
+  version: "1.0.0"
+  kind: schema
+  created: "2026-12-30"
+  author: PAIML Engineering
+  description: >
+    PVHF-001 H0 — Fail-closed controlled ablation, safetensors/APR parity, and
+    Hugging Face model-card publication gate contract. Enforces matched cohort
+    denominators, ungated Arm 3 >= +10pp gain over equal-compute SFT Arm 1,
+    retention drop <= 200 bps, paired McNemar p < 0.01, and zero contamination.
+  references:
+    - "contracts/hf-model-card-v1.ttl — SHACL 1.0 Core + SHACL-SPARQL publication gate"
+    - "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Release/AblationGate.lean"
+    - "crates/aprender-contracts/src/hf_ablation.rs — #[contract]-bound release_approved()"
+
+equations:
+  release_gate_approval:
+    formula: "∀ σ ∈ Σ(ArmMetrics × ArmMetrics): approved(σ.arm1, σ.arm3, g, f) ⟺ n₁ > 0 ∧ n₁ = n₃ ∧ p₃ ≥ p₁ + g ∧ drop₃ ≤ f ∧ parity₁ ∧ parity₃"
+    domain: "σ = (arm1, arm3) ∈ Σ, g = 1000 bps (+10.0pp), f = 200 bps (2.0pp)"
+    codomain: "Bool"
+    invariants:
+      - "Cohort denominators n₁ and n₃ must match exactly (n₁ > 0 ∧ n₁ = n₃)"
+      - "Ungated Arm 3 must strictly beat equal-compute SFT control Arm 1 by ≥ min_gain_bps"
+      - "Retention drop must remain within ≤ max_forget_bps (200 bps)"
+      - "safetensors ↔ .apr parity (max |Δ logit| ≤ 1e-3) must hold on both arms"
+    preconditions:
+      - "min_gain_bps > 0"
+    postconditions:
+      - "!ret || (arm1.cohort_size > 0 && arm1.cohort_size == arm3.cohort_size && arm3.pass_bps >= arm1.pass_bps + min_gain_bps && arm3.retention_drop_bps <= max_forget_bps && arm1.parity_pass && arm3.parity_pass)"
+    lean_theorem: ProvableContracts.Theorems.Release.AblationGate.approved_implies_strict_gain
+
+proof_obligations:
+  - id: HF-ABL-001
+    type: invariant
+    property: "Approved release implies non-empty aligned cohorts"
+    formal: "∀ arm1 arm3 g f: releaseApproved(arm1, arm3, g, f) = true ⟹ arm1.cohortSize > 0 ∧ arm1.cohortSize = arm3.cohortSize"
+    applies_to: release_gate_approval
+    lean:
+      theorem: ProvableContracts.Theorems.Release.AblationGate.approved_implies_aligned_cohorts
+      status: proved
+  - id: HF-ABL-002
+    type: invariant
+    property: "Approved release with positive gain threshold implies strict Arm 3 gain over Arm 1"
+    formal: "∀ arm1 arm3 g f: g > 0 ∧ releaseApproved(arm1, arm3, g, f) = true ⟹ arm1.passBps < arm3.passBps"
+    applies_to: release_gate_approval
+    lean:
+      theorem: ProvableContracts.Theorems.Release.AblationGate.approved_implies_strict_gain
+      status: proved
+  - id: HF-ABL-003
+    type: invariant
+    property: "Approved release guarantees retention bound and dual-format parity on both arms"
+    formal: "∀ arm1 arm3 g f: releaseApproved(arm1, arm3, g, f) = true ⟹ arm3.retentionDropBps ≤ f ∧ arm1.parityPass ∧ arm3.parityPass"
+    applies_to: release_gate_approval
+    lean:
+      theorem: ProvableContracts.Theorems.Release.AblationGate.approved_implies_retention_and_parity
+      status: proved
+  - id: HF-ABL-004
+    type: invariant
+    property: "Mismatched cohort denominators are never approved"
+    formal: "∀ arm1 arm3 g f: arm1.cohortSize ≠ arm3.cohortSize ⟹ releaseApproved(arm1, arm3, g, f) = false"
+    applies_to: release_gate_approval
+    lean:
+      theorem: ProvableContracts.Theorems.Release.AblationGate.mismatched_cohort_never_approved
+      status: proved
+
+falsification_tests:
+  - id: FALSIFY-HF-001
+    rule: "Mismatched cohort sizes between Arm 1 and Arm 3 fail closed"
+    prediction: "Mutating arm3.cohortSize by 1 flips validate_shacl_full on hf-model-card-v1.ttl to non-conforming and release_approved() to false"
+    test: "cargo test -p aprender-contracts --lib hf_ablation::tests::falsify_hf_001"
+    if_fails: "Denominator drift allowed onto public Hugging Face model card"
+  - id: FALSIFY-HF-002
+    rule: "safetensors <-> .apr logit drift above 1e-3 blocks publication"
+    prediction: "Setting hf:parityMaxLogitDelta to 0.002 flips validate_shacl_full on hf-model-card-v1.ttl to non-conforming and parity_pass=false flips release_approved() to false"
+    test: "cargo test -p aprender-contracts --lib hf_ablation::tests::falsify_hf_002"
+    if_fails: "Divergent .apr weights could ship alongside safetensors"
+  - id: FALSIFY-HF-003
+    rule: "Vacuous arm duplication, missing paired primary benchmark, excess forgetting, or weak McNemar p-value fail closed"
+    prediction: "5 copies of arm0_base, missing isPrimary pair, retentionDropBps=201, or mcnemarPValue=0.01 each fail hf-model-card-v1.ttl validation"
+    test: "cargo test -p aprender-contracts --lib hf_ablation::tests::falsify_hf_003"
+    if_fails: "Model card publication gate can be bypassed with vacuous arms or statistical noise"
