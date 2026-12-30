@@ -50,7 +50,7 @@ mp4 = "0.14"
 
 # CLI (Phase 1)
 clap = { version = "4.5", features = ["derive", "env", "unicode", "wrap_help"] }
-indicatif = "0.17"
+indicatif = "0.18"
 console = "0.15"
 
 # File watching (Phase 6)

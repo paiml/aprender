@@ -1481,7 +1481,7 @@ dependencies = [
  "half",
  "http-body-util",
  "hyper",
- "indicatif 0.17.11",
+ "indicatif",
  "jsonschema",
  "libc",
  "llguidance",
@@ -1639,7 +1639,7 @@ dependencies = [
  "console 0.15.11",
  "futures",
  "glob",
- "indicatif 0.17.11",
+ "indicatif",
  "mime_guess",
  "notify",
  "predicates",
@@ -1976,7 +1976,7 @@ dependencies = [
  "arrow 60.0.0",
  "clap",
  "criterion 0.7.0",
- "indicatif 0.17.11",
+ "indicatif",
  "parquet",
  "pest",
  "pest_derive",
@@ -6842,7 +6842,7 @@ dependencies = [
  "dirs",
  "futures",
  "http 1.4.2",
- "indicatif 0.18.4",
+ "indicatif",
  "libc",
  "log",
  "native-tls",
@@ -7364,19 +7364,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "indicatif"
-version = "0.17.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "183b3088984b400f4cfac3620d5e076c84da5364016b4f49473de574b2586235"
-dependencies = [
- "console 0.15.11",
- "number_prefix",
- "portable-atomic",
- "unicode-width 0.2.0",
- "web-time",
 ]
 
 [[package]]
@@ -8866,12 +8853,6 @@ dependencies = [
  "hermit-abi 0.5.2",
  "libc",
 ]
-
-[[package]]
-name = "number_prefix"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "830b246a0e5f20af87141b25c173cd1b609bd7779a4617d6ec582abaf90870f3"
 
 [[package]]
 name = "nvml-wrapper"
@@ -12298,7 +12279,7 @@ dependencies = [
  "esaxx-rs",
  "fancy-regex 0.14.0",
  "getrandom 0.3.4",
- "indicatif 0.18.4",
+ "indicatif",
  "itertools 0.14.0",
  "log",
  "macro_rules_attribute",
