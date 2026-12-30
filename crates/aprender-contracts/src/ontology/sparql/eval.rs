@@ -10,8 +10,13 @@ use crate::ontology::sparql::parse::{
 };
 use crate::ontology::sparql::plan;
 
+#[path = "eval_algebra.rs"]
+mod eval_algebra;
 #[path = "eval_expr.rs"]
 mod eval_expr;
+pub use eval_algebra::{
+    apply_modifiers, eval_select_with_modifiers, OrderCondition, OrderDirection, SolutionModifiers,
+};
 pub use eval_expr::eval_expr;
 
 /// One SPARQL solution mapping from variable name (without `?`/`$`) to bound RDF [`Term`].
@@ -66,7 +71,14 @@ impl<'a> EvalCtx<'a> {
                 Pattern::Filter(e) => filters.push(e),
                 Pattern::Bgp(ts) => rows = self.eval_bgp(ts, rows)?,
                 Pattern::Group(sub) => rows = self.eval_patterns(sub, rows)?,
-                _ => {}
+                Pattern::Optional(sub) => rows = eval_algebra::eval_optional(self, sub, rows)?,
+                Pattern::Union(bs) => rows = eval_algebra::eval_union(self, bs, rows)?,
+                Pattern::Bind { expr, var } => {
+                    rows = eval_algebra::eval_bind(self, expr, var, rows)?;
+                }
+                Pattern::Values { vars, rows: vr } => {
+                    rows = eval_algebra::eval_values(self, vars, vr, rows)?;
+                }
             }
         }
         eval_expr::apply_filters(self, &filters, rows)
