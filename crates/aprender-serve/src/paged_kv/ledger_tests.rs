@@ -297,139 +297,137 @@ fn assert_shadow_matches(ledger: &KvPageLedger, rows: &[SimRow]) {
     assert_eq!(ledger.committed(), shadow_pinned + live_suffix);
 }
 
-#[test]
-fn seeded_adversarial_fault_replay_preserves_invariants_and_drains_to_zero() {
-    let cap = 24usize;
-    let mut ledger = KvPageLedger::new(cap);
-    let mut scratch = vec![0xDEAD_BEEF; cap];
-    let mut rng = XorShift64(0x9981_CAFE_BABE_1234);
-    let mut rows: Vec<SimRow> = Vec::new();
-    let mut next_ticket: Ticket = 1;
-
-    for _step in 0..800 {
-        let action = rng.gen_range(10);
-        match action {
-            // Fork from an existing active row or create a fresh row.
-            0 | 1 | 2 => {
-                let mut prefix = Vec::new();
-                let live_idx: Vec<usize> = rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.state != RowState::ClosedSpent && !r.table.is_empty())
-                    .map(|(i, _)| i)
-                    .collect();
-                if !live_idx.is_empty() && rng.gen_range(3) != 0 {
-                    let parent = &rows[live_idx[rng.gen_range(live_idx.len())]];
-                    let take = 1 + rng.gen_range(parent.table.len());
-                    prefix.extend_from_slice(&parent.table[..take]);
-                } else {
-                    let p = rng.gen_range(cap);
-                    prefix.push(p);
-                }
-                // Inject duplicate alias fault ~20% of the time.
-                if rng.gen_range(5) == 0 && !prefix.is_empty() {
-                    let dup = prefix[rng.gen_range(prefix.len())];
-                    prefix.push(dup);
-                    let snap = ledger.clone();
-                    assert!(!ledger.reserve(&prefix, prefix.len() + 1, &mut scratch));
-                    assert_eq!(ledger, snap);
-                } else {
-                    let demand = prefix.len() + rng.gen_range(4);
-                    let snap = ledger.clone();
-                    if ledger.reserve(&prefix, demand, &mut scratch) {
-                        rows.push(SimRow {
-                            table: prefix,
-                            demand,
-                            state: RowState::OpenIdle,
-                            issued: 0,
-                            completed: 0,
-                        });
-                    } else {
-                        assert_eq!(ledger, snap);
-                    }
-                }
-            },
-            // Grow an active row by claiming an unpinned page.
-            3 | 4 => {
-                if !rows.is_empty() {
-                    let idx = rng.gen_range(rows.len());
-                    if rows[idx].state == RowState::OpenIdle {
-                        let page = rng.gen_range(cap);
-                        let snap = ledger.clone();
-                        let ok = ledger.grow(&mut rows[idx].table, rows[idx].demand, page);
-                        if !ok {
-                            assert_eq!(ledger, snap);
-                        }
-                    }
-                }
-            },
-            // Issue an execution step on an OpenIdle row.
-            5 => {
-                if !rows.is_empty() {
-                    let idx = rng.gen_range(rows.len());
-                    if rows[idx].state == RowState::OpenIdle {
-                        let t = next_ticket;
-                        next_ticket += 1;
-                        rows[idx].issued = t;
-                        rows[idx].state = RowState::OpenIssued(t);
-                    }
-                }
-            },
-            // Retract suffix (including hostile in-flight or shared-prefix attempts).
-            6 => {
-                if !rows.is_empty() {
-                    let idx = rng.gen_range(rows.len());
-                    if rows[idx].state != RowState::ClosedSpent {
-                        let clear_from = rng.gen_range(rows[idx].table.len() + 1);
-                        let snap = ledger.clone();
-                        let ok = ledger.retract(
-                            &mut rows[idx].table,
-                            rows[idx].demand,
-                            rows[idx].issued,
-                            rows[idx].completed,
-                            clear_from,
-                        );
-                        if !ok {
-                            assert_eq!(ledger, snap);
-                        }
-                    }
-                }
-            },
-            // Adversarial close/complete/stop/stale-ticket/late-post-stop-completion.
-            _ => {
-                if !rows.is_empty() {
-                    let idx = rng.gen_range(rows.len());
-                    let stop = rng.gen_range(2) == 0;
-                    let completed_ticket = match rng.gen_range(4) {
-                        0 => None,
-                        1 => Some(rows[idx].issued),
-                        2 => Some(rows[idx].issued.saturating_sub(1)),
-                        _ => Some(next_ticket + 7),
-                    };
-                    let was_spent = rows[idx].state == RowState::ClosedSpent;
-                    let snap = ledger.clone();
-                    let dec = ledger.close(
-                        &rows[idx].table,
-                        rows[idx].demand,
-                        &mut rows[idx].state,
-                        stop,
-                        completed_ticket,
-                    );
-                    if was_spent {
-                        assert_eq!(dec, CloseDecision::RejectedSpent);
-                        assert_eq!(ledger, snap);
-                    }
-                    if dec == CloseDecision::CompletedToIdle {
-                        rows[idx].completed = rows[idx].issued;
-                    }
-                }
-            },
-        }
-        assert_shadow_matches(&ledger, &rows);
+fn replay_reserve(
+    ledger: &mut KvPageLedger,
+    rows: &mut Vec<SimRow>,
+    scratch: &mut [usize],
+    rng: &mut XorShift64,
+    cap: usize,
+) {
+    let mut prefix = Vec::new();
+    let live_idx: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.state != RowState::ClosedSpent && !r.table.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    if !live_idx.is_empty() && rng.gen_range(3) != 0 {
+        let parent = &rows[live_idx[rng.gen_range(live_idx.len())]];
+        let take = 1 + rng.gen_range(parent.table.len());
+        prefix.extend_from_slice(&parent.table[..take]);
+    } else {
+        prefix.push(rng.gen_range(cap));
     }
+    if rng.gen_range(5) == 0 && !prefix.is_empty() {
+        let dup = prefix[rng.gen_range(prefix.len())];
+        prefix.push(dup);
+        let snap = ledger.clone();
+        assert!(!ledger.reserve(&prefix, prefix.len() + 1, scratch));
+        assert_eq!(*ledger, snap);
+        return;
+    }
+    let demand = prefix.len() + rng.gen_range(4);
+    let snap = ledger.clone();
+    if ledger.reserve(&prefix, demand, scratch) {
+        rows.push(SimRow {
+            table: prefix,
+            demand,
+            state: RowState::OpenIdle,
+            issued: 0,
+            completed: 0,
+        });
+    } else {
+        assert_eq!(*ledger, snap);
+    }
+}
 
-    // Drain every remaining live row cleanly.
-    for row in &mut rows {
+fn replay_close(
+    ledger: &mut KvPageLedger,
+    rows: &mut [SimRow],
+    rng: &mut XorShift64,
+    next_ticket: Ticket,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let idx = rng.gen_range(rows.len());
+    let stop = rng.gen_range(2) == 0;
+    let completed_ticket = match rng.gen_range(4) {
+        0 => None,
+        1 => Some(rows[idx].issued),
+        2 => Some(rows[idx].issued.saturating_sub(1)),
+        _ => Some(next_ticket + 7),
+    };
+    let was_spent = rows[idx].state == RowState::ClosedSpent;
+    let snap = ledger.clone();
+    let dec = ledger.close(
+        &rows[idx].table,
+        rows[idx].demand,
+        &mut rows[idx].state,
+        stop,
+        completed_ticket,
+    );
+    if was_spent {
+        assert_eq!(dec, CloseDecision::RejectedSpent);
+        assert_eq!(*ledger, snap);
+    }
+    if dec == CloseDecision::CompletedToIdle {
+        rows[idx].completed = rows[idx].issued;
+    }
+}
+
+fn replay_grow_or_issue(
+    ledger: &mut KvPageLedger,
+    rows: &mut [SimRow],
+    rng: &mut XorShift64,
+    cap: usize,
+    next_ticket: &mut Ticket,
+    is_issue: bool,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let idx = rng.gen_range(rows.len());
+    if rows[idx].state != RowState::OpenIdle {
+        return;
+    }
+    if is_issue {
+        let t = *next_ticket;
+        *next_ticket += 1;
+        rows[idx].issued = t;
+        rows[idx].state = RowState::OpenIssued(t);
+        return;
+    }
+    let page = rng.gen_range(cap);
+    let snap = ledger.clone();
+    if !ledger.grow(&mut rows[idx].table, rows[idx].demand, page) {
+        assert_eq!(*ledger, snap);
+    }
+}
+
+fn replay_retract(ledger: &mut KvPageLedger, rows: &mut [SimRow], rng: &mut XorShift64) {
+    if rows.is_empty() {
+        return;
+    }
+    let idx = rng.gen_range(rows.len());
+    if rows[idx].state == RowState::ClosedSpent {
+        return;
+    }
+    let clear_from = rng.gen_range(rows[idx].table.len() + 1);
+    let snap = ledger.clone();
+    if !ledger.retract(
+        &mut rows[idx].table,
+        rows[idx].demand,
+        rows[idx].issued,
+        rows[idx].completed,
+        clear_from,
+    ) {
+        assert_eq!(*ledger, snap);
+    }
+}
+
+fn replay_drain_all(ledger: &mut KvPageLedger, rows: &mut [SimRow]) {
+    for row in rows {
         match row.state {
             RowState::OpenIdle => {
                 assert_eq!(
@@ -445,7 +443,6 @@ fn seeded_adversarial_fault_replay_preserves_invariants_and_drains_to_zero() {
             },
             RowState::ClosedSpent => {},
         }
-        // Negative control: second release on every drained row must be RejectedSpent.
         let snap = ledger.clone();
         assert_eq!(
             ledger.close(
@@ -457,11 +454,79 @@ fn seeded_adversarial_fault_replay_preserves_invariants_and_drains_to_zero() {
             ),
             CloseDecision::RejectedSpent
         );
-        assert_eq!(ledger, snap);
+        assert_eq!(*ledger, snap);
+    }
+}
+
+#[test]
+fn seeded_adversarial_fault_replay_preserves_invariants_and_drains_to_zero() {
+    let cap = 24usize;
+    let mut ledger = KvPageLedger::new(cap);
+    let mut scratch = vec![0xDEAD_BEEF; cap];
+    let mut rng = XorShift64(0x9981_CAFE_BABE_1234);
+    let mut rows: Vec<SimRow> = Vec::new();
+    let mut next_ticket: Ticket = 1;
+
+    for _step in 0..800 {
+        match rng.gen_range(10) {
+            0 | 1 | 2 => replay_reserve(&mut ledger, &mut rows, &mut scratch, &mut rng, cap),
+            3 | 4 => replay_grow_or_issue(
+                &mut ledger,
+                &mut rows,
+                &mut rng,
+                cap,
+                &mut next_ticket,
+                false,
+            ),
+            5 => replay_grow_or_issue(
+                &mut ledger,
+                &mut rows,
+                &mut rng,
+                cap,
+                &mut next_ticket,
+                true,
+            ),
+            6 => replay_retract(&mut ledger, &mut rows, &mut rng),
+            _ => replay_close(&mut ledger, &mut rows, &mut rng, next_ticket),
+        }
+        assert_shadow_matches(&ledger, &rows);
     }
 
+    replay_drain_all(&mut ledger, &mut rows);
     assert_eq!(ledger.pinned(), 0);
     assert_eq!(ledger.committed(), 0);
     assert!(ledger.refs().iter().all(|&r| r == 0));
+    assert!(ledger.check_invariants());
+}
+
+#[test]
+fn close_rejects_duplicate_page_alias_without_stealing_peer_pin() {
+    let mut ledger = KvPageLedger::new(4);
+    let mut scratch = vec![0; 4];
+    assert!(ledger.reserve(&[0], 2, &mut scratch));
+    assert!(ledger.reserve(&[0], 2, &mut scratch));
+    assert_eq!(ledger.refs()[0], 2);
+
+    let snap = ledger.clone();
+    let mut st = RowState::OpenIdle;
+    assert_eq!(
+        ledger.close(&[0, 0], 2, &mut st, true, None),
+        CloseDecision::RejectedInvalid
+    );
+    assert_eq!(st, RowState::OpenIdle);
+    assert_eq!(ledger, snap);
+    assert!(ledger.check_invariants());
+}
+
+#[test]
+fn retract_rejects_duplicate_page_alias_atomically() {
+    let mut ledger = KvPageLedger::new(4);
+    let mut scratch = vec![0; 4];
+    assert!(ledger.reserve(&[0, 1], 3, &mut scratch));
+    let snap = ledger.clone();
+    let mut bad_table = vec![0, 1, 1];
+    assert!(!ledger.retract(&mut bad_table, 3, 1, 1, 1));
+    assert_eq!(bad_table, vec![0, 1, 1]);
+    assert_eq!(ledger, snap);
     assert!(ledger.check_invariants());
 }
