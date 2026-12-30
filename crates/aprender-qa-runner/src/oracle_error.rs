@@ -1,7 +1,7 @@
 /// Error type for oracle operations
 #[derive(Debug)]
 pub enum OracleError {
-    /// Failed to execute batuta
+    /// Failed to execute aprender-orchestrate
     ExecutionFailed(String),
     /// Oracle query returned error
     QueryFailed(String),
@@ -12,7 +12,7 @@ pub enum OracleError {
 impl std::fmt::Display for OracleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ExecutionFailed(e) => write!(f, "Failed to execute batuta: {e}"),
+            Self::ExecutionFailed(e) => write!(f, "Failed to execute aprender-orchestrate: {e}"),
             Self::QueryFailed(e) => write!(f, "Oracle query failed: {e}"),
             Self::Timeout => write!(f, "Oracle query timed out"),
         }

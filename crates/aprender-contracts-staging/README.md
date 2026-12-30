@@ -106,7 +106,7 @@ provable-contracts = "0.2"
 ### CLI
 
 ```bash
-cargo install provable-contracts-cli
+cargo install aprender-contracts-cli
 ```
 
 This installs the `pv` binary.

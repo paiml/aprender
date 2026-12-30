@@ -48,28 +48,28 @@ impl ValidationStage {
         Ok(Self::compare_traces(&original_trace, &transpiled_trace))
     }
 
-    /// Trace a binary using Renacer and capture syscall output
+    /// Trace a binary using aprender-profile and capture syscall output
     pub fn trace_binary(binary: &std::path::Path) -> Result<Vec<String>> {
         use std::process::Command;
 
-        // Run the binary with renacer tracing
-        // Note: This is a simplified approach - ideally we'd use the renacer library directly
-        let output = Command::new("renacer")
+        // Run the binary with aprender-profile tracing
+        // Note: This is a simplified approach - ideally we'd use the aprender-profile library directly
+        let output = Command::new("aprender-profile")
             .arg(binary.to_string_lossy().to_string())
             .output()
-            .context("Failed to run renacer")?;
+            .context("Failed to run aprender-profile")?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("Renacer failed: {}", stderr);
+            anyhow::bail!("aprender-profile failed: {}", stderr);
         }
 
         Ok(Self::parse_syscall_output(&output.stdout))
     }
 
-    /// Parse raw renacer stdout bytes into a list of syscall strings.
+    /// Parse raw aprender-profile stdout bytes into a list of syscall strings.
     ///
-    /// Filters out renacer's own messages (lines starting with `[`).
+    /// Filters out profiler status messages (lines starting with `[`).
     pub fn parse_syscall_output(stdout: &[u8]) -> Vec<String> {
         let text = String::from_utf8_lossy(stdout);
         text.lines().filter(|line| !line.starts_with('[')).map(|s| s.to_string()).collect()
@@ -107,9 +107,9 @@ impl PipelineStage for ValidationStage {
     async fn execute(&self, mut ctx: PipelineContext) -> Result<PipelineContext> {
         info!("Validating semantic equivalence");
 
-        // If syscall tracing is enabled, use Renacer to verify equivalence
+        // If syscall tracing is enabled, use aprender-profile to verify equivalence
         if self.trace_syscalls {
-            info!("Tracing syscalls with Renacer");
+            info!("Tracing syscalls with aprender-profile");
 
             // Find original and transpiled binaries
             let original_binary = ctx.input_path.join("original_binary");
@@ -330,13 +330,13 @@ mod tests {
             PipelineContext::new(input_dir.path().to_path_buf(), output_dir.path().to_path_buf());
 
         let result = stage.execute(ctx).await.expect("async operation failed");
-        // Renacer is not installed, so trace_and_compare should fail
+        // aprender-profile is not installed, so trace_and_compare should fail
         // This should produce a validation result with passed=false
         assert!(!result.validation_results.is_empty());
         assert!(!result.validation_results[0].passed);
         assert!(
             result.validation_results[0].message.contains("error")
-                || result.validation_results[0].message.contains("renacer")
+                || result.validation_results[0].message.contains("aprender-profile")
                 || result.validation_results[0].message.contains("Syscall tracing error")
         );
     }
@@ -350,7 +350,7 @@ mod tests {
         let result = ValidationStage::trace_binary(std::path::Path::new("/nonexistent/binary"));
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
-        assert!(err.contains("renacer") || err.contains("Failed"));
+        assert!(err.contains("aprender-profile") || err.contains("Failed"));
     }
 
     // =========================================================================
