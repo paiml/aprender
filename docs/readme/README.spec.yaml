@@ -3,6 +3,7 @@ blocks:
   - {id: frontmatter, kind: derived, generator: frontmatter, doc_kind: library, entrypoints: [crates/aprender-contracts-cli]}
   - {id: title, kind: derived, generator: cargo-meta, field: title}
   - {id: badges, kind: derived, generator: badges, workflows: [ci.yml], license_file: LICENSE, crates_io: true}
+  - {id: verification, kind: prose, file: docs/readme/prose/00-verification.md, owner: aprender, reviewed: "2026-12-30", max_words: 120}
   - {id: what, kind: prose, file: docs/readme/prose/01-what.md, owner: aprender, reviewed: "2026-11-30", max_words: 120}
   - {id: install, kind: derived, generator: cargo-meta, field: install, comment: "CPU build, no GPU backend", heading: Install}
   - {id: install-more, kind: prose, file: docs/readme/prose/02-install.md, owner: aprender, reviewed: "2026-11-30"}

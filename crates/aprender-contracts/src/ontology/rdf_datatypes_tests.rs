@@ -11,6 +11,16 @@ fn literals_in_and_out_of_their_lexical_space() {
     let cases: &[(&str, &[&str], &[&str])] = &[
         ("string", &["", " x "], &[]),
         (
+            "anyURI",
+            &[
+                "",
+                "https://example.org/a",
+                "urn:ex:1",
+                " https://example.org/a ",
+            ],
+            &["https://example.org/a b", "a\tb", "a\x00b"],
+        ),
+        (
             "boolean",
             &["true", "false", "1", "0", " true"],
             &["TRUE", "yes", ""],
@@ -126,12 +136,12 @@ fn what_is_not_known_is_refused() {
         "duration",
         "hexBinary",
         "token",
-        "anyURI",
         "noSuchType",
     ] {
         let why = xsd(name, "x").expect_err(name);
         assert!(why.contains("not supported"), "{why}");
     }
+    assert_eq!(literal("<span>Hello</span>", &format!("{RDF}HTML")), Ok(()));
     assert!(literal("x", &format!("{RDF}XMLLiteral")).is_err());
     assert!(literal("x", "http://example.org/dt").is_err());
     assert!(literal("x", "http://w3id.org/awslabs/neptune/SPARQL-CDTs/List").is_err());
