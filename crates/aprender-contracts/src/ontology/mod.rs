@@ -7,6 +7,7 @@
 //! - [`owl`] — Σ as OWL 2 EL functional syntax, in-house, and its told-closure TBox, advisory (§3.8; ONT-2c).
 //! - [`path`] — W3C SHACL 1.0 §2.3.1 property path AST, RDF parser, and cycle-safe evaluator (PVSHACL-001).
 //! - [`readme`] — published READMEs and manifest URLs point at the monorepo, never an archived repo (#5382).
+//! - [`shacl_parse_rdf`] — W3C SHACL 1.0 RDF-to-`RdfShapeGraph` extractor over `TripleIndex` (PVSHACL-001).
 //! - [`rdf`] — the deterministic graph and its N-Triples writer (R-15; no blank nodes).
 //! - `run_memo` — what one lint run has already read, shared by its gates (documents, contracts, bindings).
 //! - [`shapes`] — the in-house SHACL-Core-subset validator and the Turtle export (§3.6; ONT-4b).
@@ -36,6 +37,7 @@ pub mod readme;
 pub mod receipts;
 pub(crate) mod run_memo;
 pub mod shacl_known;
+pub mod shacl_parse_rdf;
 pub mod shacl_pattern;
 pub mod shacl_rdf;
 pub mod shacl_report;
