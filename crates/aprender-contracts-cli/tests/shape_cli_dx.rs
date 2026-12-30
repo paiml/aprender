@@ -242,12 +242,46 @@ fn shape_validate_ttl_violation_malformed_and_refused() {
     );
     assert_eq!(code, 3);
 
-    // Exit 3: Fail-closed on active sh:sparql until full SHACL-SPARQL evaluator is wired (Finding #1)
-    let (code, _, _) = run_pv(
+    // End-to-end live SHACL-SPARQL evaluation via validate_shacl_full:
+    // conforming order (total >= 0) => exit 0; violating order (total < 0) => exit 1.
+    std::fs::write(
+        dir.path().join("order_ok.ttl"),
+        "@prefix ex: <http://example.org/> .\nex:o1 a ex:Order ; ex:total 10 .\n",
+    )
+    .expect("write order_ok");
+    std::fs::write(
+        dir.path().join("order_bad.ttl"),
+        "@prefix ex: <http://example.org/> .\nex:o2 a ex:Order ; ex:total -5 .\n",
+    )
+    .expect("write order_bad");
+    let (code, _, stderr) = run_pv(
         dir.path(),
-        &["shape-validate", "bad.ttl", "--shapes", "sparql_safe.ttl"],
+        &[
+            "shape-validate",
+            "order_ok.ttl",
+            "--shapes",
+            "sparql_safe.ttl",
+        ],
     );
-    assert_eq!(code, 3);
+    assert_eq!(code, 0, "expected SPARQL conforms, stderr: {stderr}");
+    let (code, stdout, stderr) = run_pv(
+        dir.path(),
+        &[
+            "shape-validate",
+            "order_bad.ttl",
+            "--shapes",
+            "sparql_safe.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(code, 1, "expected SPARQL violation, stderr: {stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("valid json");
+    assert_eq!(parsed["conforms"], serde_json::json!(false));
+    assert_eq!(
+        parsed["results"][0]["source_constraint_component"],
+        serde_json::json!("http://www.w3.org/ns/shacl#SPARQLConstraintComponent")
+    );
 
     // Exit 3: Empty data graph / nothing judged must NOT emit `conforms` or `"exit_code": 0` (Finding #2)
     let (code, stdout, stderr) = run_pv(

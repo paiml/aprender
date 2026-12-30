@@ -11,9 +11,9 @@ use std::path::Path;
 
 use provable_contracts::ontology::ntriples;
 use provable_contracts::ontology::rdf::{BlankAllocator, Graph, Term, RDF_TYPE};
-use provable_contracts::ontology::shacl_core_eval::validate_core;
 use provable_contracts::ontology::shacl_known::SH_NS;
 use provable_contracts::ontology::shacl_report::{Severity, ValidationReport, ValidationResult};
+use provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full;
 use provable_contracts::ontology::shacl_targets::resolve_targets;
 use provable_contracts::ontology::shapes::{
     expand, parse_shapes_str, validate, NodeShape, Report as YamlReport, Severity as YamlSeverity,
@@ -24,8 +24,8 @@ use crate::cli::ShapeFormat;
 
 use super::rdf_file;
 use super::shacl_cli::{
-    check_all_sparql_queries, extract_sparql_queries, has_active_sparql_or_components, is_rdf_path,
-    load_rdf_index, load_rdf_shapes, to_core_shapes, RdfCliError,
+    check_all_sparql_queries, extract_sparql_queries, is_rdf_path, load_rdf_index, load_rdf_shapes,
+    RdfCliError,
 };
 
 pub fn run(
@@ -78,16 +78,14 @@ fn eval_rdf(
     }
     let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
     let _ = check_all_sparql_queries(&queries)?;
-    if has_active_sparql_or_components(&shape_graph) {
-        return Err(RdfCliError::Refused(
-            "active sh:sparql / custom sh:ConstraintComponent evaluation is refused until full SHACL-SPARQL evaluator is wired"
-                .into(),
-        ));
-    }
     let data_idx = load_rdf_index(data, &mut blanks)?;
-    let core_shapes = to_core_shapes(&shapes_idx, &shape_graph);
-    let report = validate_core(&data_idx, &core_shapes)
-        .map_err(|e| RdfCliError::Malformed(e.to_string()))?;
+    let report = validate_shacl_full(&data_idx, &shapes_idx).map_err(|e| {
+        if e.exit_code() == 3 {
+            RdfCliError::Refused(e.to_string())
+        } else {
+            RdfCliError::Malformed(e.to_string())
+        }
+    })?;
     let focus_nodes_n: usize = shape_graph
         .shapes
         .values()
