@@ -189,3 +189,7 @@ fn classify_parse(err: &ParseError) -> CheckFailure {
         diagnostics: vec![SafetyDiagnostic { kind, detail }],
     }
 }
+
+#[cfg(test)]
+#[path = "check_tests.rs"]
+mod tests;
