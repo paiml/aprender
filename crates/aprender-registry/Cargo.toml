@@ -84,6 +84,10 @@ path = "src/lib.rs"
 name = "content_address"
 harness = false
 
+[[example]]
+name = "signing_demo"
+required-features = ["signing"]
+
 [lints.rust]
 unsafe_code = "allow"
 # APR-MONO: declare the kani proof cfg (matches the root workspace check-cfg) so
