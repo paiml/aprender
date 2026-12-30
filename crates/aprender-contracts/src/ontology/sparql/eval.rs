@@ -196,3 +196,7 @@ pub fn eval_ask(idx: &TripleIndex, q: &AskQuery, pre: &Row, max: usize) -> Res<b
         .eval_patterns(&q.body, vec![pre.clone()])?
         .is_empty())
 }
+
+#[cfg(test)]
+#[path = "eval_tests.rs"]
+mod tests;
