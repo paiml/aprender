@@ -21,10 +21,11 @@ think blocks, prose and fences as apr printed them. The oracle extracts the last
 python block itself.
 
 protocol_fault (the cell ran and the verb broke, so it is RED whatever `text` says):
-  exit_<rc>         apr code exited non-zero
-  not_json          stdout is not the JSON envelope
-  is_error          the envelope says is_error / status != ok
-  empty_text        the envelope's result is empty
+  startup_readiness_timeout  apr code exited non-zero after its server failed readiness wait
+  exit_<rc>                  apr code exited non-zero
+  not_json                   stdout is not the JSON envelope
+  is_error                   the envelope says is_error / status != ok
+  empty_text                 the envelope's result is empty
 
 Usage: crux_apr_code.py --apr BIN --model M --prompt-file P.json --max-tokens N
                         [--backend gpu|cpu] [--thinking off] [--timeout 600] --out O.json
@@ -52,6 +53,57 @@ def clip_tail(s, n):
     return s if len(s) <= n else f"[{len(s) - n} earlier chars dropped] {s[-n:]}"
 
 
+_READINESS_TIMEOUT_MARKERS = (
+    "did not become ready",
+    "startup readiness timeout",
+    "startup_readiness_timeout",
+    "readiness timeout",
+    "startup timeout",
+)
+
+
+def _is_startup_readiness_timeout(stderr):
+    low = (stderr or "").lower()
+    return any(m in low for m in _READINESS_TIMEOUT_MARKERS)
+
+
+def _nonzero_fault(rc, stderr):
+    if _is_startup_readiness_timeout(stderr):
+        return "startup_readiness_timeout: apr code exited %d during startup readiness wait" % rc
+    return "exit_%d: apr code exited non-zero" % rc
+
+
+def _decode_envelope(stdout):
+    if not stdout.strip():
+        return None
+    try:
+        return json.loads(stdout.strip().splitlines()[-1])
+    except ValueError:
+        return None
+
+
+def _check_envelope(env, out):
+    keys = ("type", "subtype", "status", "is_error", "num_turns", "tokens_in", "tokens_out", "session_id")
+    out["reported"]["envelope"] = {k: env.get(k) for k in keys}
+    if env.get("is_error") or env.get("status") not in (None, "ok"):
+        out["protocol_fault"] = "is_error: the envelope reports status=%r is_error=%r" % (env.get("status"),
+                                                                                         env.get("is_error"))
+        return 3
+    if not env.get("result"):
+        out["protocol_fault"] = "empty_text: the envelope's result is empty"
+        return 3
+    out["text"] = env["result"]
+    return 0
+
+
+def _parse_envelope(stdout, out):
+    env = _decode_envelope(stdout)
+    if not isinstance(env, dict):
+        out["protocol_fault"] = "not_json: stdout is not the --output-format json envelope: %s" % clip_head(repr(stdout), 160)
+        return 3
+    return _check_envelope(env, out)
+
+
 def has_controls(apr):
     """Does this apr's `code` take the #3978 flags? Read from its own --help, never assumed."""
     try:
@@ -61,12 +113,47 @@ def has_controls(apr):
     return all(f in h for f in ("--no-gpu", "--max-tokens", "--thinking"))
 
 
-def main(argv):
-    if argv[:1] == ["controls"]:
-        ap = argparse.ArgumentParser()
-        ap.add_argument("--apr", required=True)
-        print("yes" if has_controls(ap.parse_args(argv[1:]).apr) else "no")
-        return 0
+def _build_out(a, ctl, flags):
+    return {"text": None, "protocol_fault": None, "refused": None,
+            "reported": {"interface": "apr code -p --output-format json --max-turns 1 " + " ".join(flags),
+                         "backend_control": ("passed: %s" % flags[0]) if ctl else
+                         "none: apr code spawns `apr serve run <model> --gpu` (agent/driver/apr_serve.rs); "
+                         "it has no backend flag before #3978",
+                         "max_tokens_requested": a.max_tokens,
+                         "max_tokens_control": "passed: --max-tokens" if ctl else "none: apr code has no --max-tokens",
+                         "thinking_requested": a.thinking,
+                         "thinking_control": "passed: --thinking" if ctl else "none: apr code has no thinking switch",
+                         "envelope": None, "stderr_tail": None}}
+
+
+def _run_apr_code(a, flags, user_msg, out):
+    project = tempfile.mkdtemp(prefix="crux-code-project-")
+    try:
+        p = subprocess.run([a.apr, "code", "-p", "--model", a.model, "--project", project,
+                            "--max-turns", "1", "--output-format", "json", *flags, "--", user_msg],
+                           capture_output=True, text=True, timeout=a.timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as exc:
+        out["protocol_fault"] = "timeout: apr code did not finish in %ss" % a.timeout
+        err = exc.stderr or b""
+        out["reported"]["stderr_tail"] = clip_tail(err.decode("utf-8", "replace") if isinstance(err, bytes) else err, 600)
+        return None
+    finally:
+        shutil.rmtree(project, ignore_errors=True)
+    return p
+
+
+def _record_serve_pids(stderr, pid_file, out):
+    # apr code's own `apr serve` child is invisible to the cell otherwise. It dies with
+    # its parent (PR_SET_PDEATHSIG), but the cell's teardown PROVES that, off the GPU
+    # too, before the lock drops.
+    served = re.findall(r"Launched apr serve on port \d+ \(pid (\d+)", stderr)
+    out["reported"]["serve_pids"] = [int(x) for x in served]
+    if pid_file and served:
+        with open(pid_file, "a") as fh:
+            fh.write("".join(x + "\n" for x in served))
+
+
+def _parse_args(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--apr", required=True)
     ap.add_argument("--model", required=True)
@@ -78,78 +165,56 @@ def main(argv):
     ap.add_argument("--serve-pid-file", default="",
                     help="append the pid of the `apr serve` child apr code launched, for the cell's teardown")
     ap.add_argument("--out", required=True)
-    a = ap.parse_args(argv)
+    return ap.parse_args(argv)
+
+
+def _control_flags(a, ctl):
+    if not ctl:
+        return []
+    be = "no-gpu" if a.backend == "cpu" else "gpu"
+    return ["--%s" % be, "--max-tokens", str(a.max_tokens), "--thinking", a.thinking]
+
+
+def _finish(path, out, rc):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False)
+    return rc
+
+
+def _refuse_reason(a, ctl, prompt, users):
+    if a.backend == "cpu" and not ctl:
+        return ("apr code has no backend flag: it always spawns `apr serve run --gpu` "
+                "(agent/driver/apr_serve.rs), so it cannot be run on the cpu lane (#3978)")
+    if len(users) != 1:
+        return "the code verb drives one user turn; prompt %s has %d" % (prompt.get("id"), len(users))
+    return None
+
+
+def main(argv):
+    if argv[:1] == ["controls"]:
+        ap = argparse.ArgumentParser()
+        ap.add_argument("--apr", required=True)
+        print("yes" if has_controls(ap.parse_args(argv[1:]).apr) else "no")
+        return 0
+    a = _parse_args(argv)
     prompt = json.load(open(a.prompt_file))
     users = [m["content"] for m in prompt["messages"] if m.get("role") == "user"]
     ctl = has_controls(a.apr)
-    flags = ["--%s" % ("no-gpu" if a.backend == "cpu" else "gpu"), "--max-tokens", str(a.max_tokens),
-             "--thinking", a.thinking] if ctl else []
-    out = {"text": None, "protocol_fault": None, "refused": None,
-           "reported": {"interface": "apr code -p --output-format json --max-turns 1 " + " ".join(flags),
-                        "backend_control": ("passed: %s" % flags[0]) if ctl else
-                        "none: apr code spawns `apr serve run <model> --gpu` (agent/driver/apr_serve.rs); "
-                        "it has no backend flag before #3978",
-                        "max_tokens_requested": a.max_tokens,
-                        "max_tokens_control": "passed: --max-tokens" if ctl else "none: apr code has no --max-tokens",
-                        "thinking_requested": a.thinking,
-                        "thinking_control": "passed: --thinking" if ctl else "none: apr code has no thinking switch",
-                        "envelope": None, "stderr_tail": None}}
-
-    def finish(rc):
-        with open(a.out, "w", encoding="utf-8") as fh:
-            json.dump(out, fh, ensure_ascii=False)
-        return rc
-
-    if a.backend == "cpu" and not ctl:
-        out["refused"] = ("apr code has no backend flag: it always spawns `apr serve run --gpu` "
-                          "(agent/driver/apr_serve.rs), so it cannot be run on the cpu lane (#3978)")
-        return finish(4)
-    if len(users) != 1:
-        out["refused"] = "the code verb drives one user turn; prompt %s has %d" % (prompt.get("id"), len(users))
-        return finish(4)
-    project = tempfile.mkdtemp(prefix="crux-code-project-")
-    try:
-        try:
-            p = subprocess.run([a.apr, "code", "-p", "--model", a.model, "--project", project,
-                                "--max-turns", "1", "--output-format", "json", *flags, "--", users[0]],
-                               capture_output=True, text=True, timeout=a.timeout, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired as exc:
-            out["protocol_fault"] = "timeout: apr code did not finish in %ss" % a.timeout
-            err = exc.stderr or b""
-            out["reported"]["stderr_tail"] = clip_tail(err.decode("utf-8", "replace") if isinstance(err, bytes) else err, 600)
-            return finish(3)
-    finally:
-        shutil.rmtree(project, ignore_errors=True)
+    flags = _control_flags(a, ctl)
+    out = _build_out(a, ctl, flags)
+    refused = _refuse_reason(a, ctl, prompt, users)
+    if refused:
+        out["refused"] = refused
+        return _finish(a.out, out, 4)
+    p = _run_apr_code(a, flags, users[0], out)
+    if p is None:
+        return _finish(a.out, out, 3)
     out["reported"]["stderr_tail"] = clip_tail(p.stderr, 600)
-    # apr code's own `apr serve` child is invisible to the cell otherwise. It dies with
-    # its parent (PR_SET_PDEATHSIG), but the cell's teardown PROVES that, off the GPU
-    # too, before the lock drops.
-    served = re.findall(r"Launched apr serve on port \d+ \(pid (\d+)", p.stderr)
-    out["reported"]["serve_pids"] = [int(x) for x in served]
-    if a.serve_pid_file and served:
-        with open(a.serve_pid_file, "a") as fh:
-            fh.write("".join(x + "\n" for x in served))
+    _record_serve_pids(p.stderr, a.serve_pid_file, out)
     if p.returncode != 0:
-        out["protocol_fault"] = "exit_%d: apr code exited non-zero" % p.returncode
-        return finish(3)
-    try:
-        env = json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else None
-    except ValueError:
-        env = None
-    if not isinstance(env, dict):
-        out["protocol_fault"] = "not_json: stdout is not the --output-format json envelope: %s" % clip_head(repr(p.stdout), 160)
-        return finish(3)
-    out["reported"]["envelope"] = {k: env.get(k) for k in ("type", "subtype", "status", "is_error", "num_turns",
-                                                            "tokens_in", "tokens_out", "session_id")}
-    if env.get("is_error") or env.get("status") not in (None, "ok"):
-        out["protocol_fault"] = "is_error: the envelope reports status=%r is_error=%r" % (env.get("status"),
-                                                                                         env.get("is_error"))
-        return finish(3)
-    if not env.get("result"):
-        out["protocol_fault"] = "empty_text: the envelope's result is empty"
-        return finish(3)
-    out["text"] = env["result"]
-    return finish(0)
+        out["protocol_fault"] = _nonzero_fault(p.returncode, p.stderr)
+        return _finish(a.out, out, 3)
+    return _finish(a.out, out, _parse_envelope(p.stdout, out))
 
 
 if __name__ == "__main__":

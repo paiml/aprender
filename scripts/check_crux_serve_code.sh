@@ -382,6 +382,7 @@ case "${FAKE_APR_MODE:-ok}" in
   is_error) printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"status":"error","result":"boom"}' ;;
   not_json) printf 'Launched apr serve\nplain text\n' ;;
   exit1)    printf 'apr: model not found\n' >&2; exit 1 ;;
+  ready_timeout) printf 'Launched apr serve on port 43210 (pid 4242)\nError: apr serve did not become ready within 120s (override via APR_SERVE_READY_TIMEOUT_S)\n' >&2; exit 1 ;;
   empty)    printf '%s\n' '{"type":"result","is_error":false,"status":"ok","result":""}' ;;
 esac
 SH
@@ -402,7 +403,14 @@ if [ "$(field "$TMP/code.json" 'd["text"].startswith("```python")')" = True ]; t
 crow "C2 MUST-RED is_error envelope" "$CODE_PY" is_error p1 3 is_error
 crow "C3 MUST-RED stdout that is not the envelope" "$CODE_PY" not_json p1 3 not_json
 crow "C4 MUST-RED a non-zero exit" "$CODE_PY" exit1 p1 3 exit_1
+if [ "$(field "$TMP/code.json" '"apr: model not found" in (d["reported"].get("stderr_tail") or "")')" = True ]; then
+  ok "C4b non-zero exit preserves apr stderr tail in reported.stderr_tail"
+else bad "C4b stderr_tail missing on non-zero exit"; fi
 crow "C5 MUST-RED an empty result" "$CODE_PY" empty p1 3 empty_text
+crow "C9 MUST-RED startup readiness timeout is classified explicitly" "$CODE_PY" ready_timeout p1 3 startup_readiness_timeout
+if [ "$(field "$TMP/code.json" '"did not become ready within 120s" in (d["reported"].get("stderr_tail") or "")')" = True ]; then
+  ok "C9b startup readiness timeout preserves apr stderr tail in reported.stderr_tail"
+else bad "C9b stderr_tail missing on startup readiness timeout"; fi
 crow "C6 a multi-turn prompt is REFUSED for the code verb" "$CODE_PY" ok p2 4 -
 crow "C7 MUST-RED the cpu lane is REFUSED when apr code has no backend flag" "$CODE_PY" ok p1 4 - --backend cpu
 export FAKE_APR_FLAGS=1 FAKE_ARGV="$TMP/argv.txt"
