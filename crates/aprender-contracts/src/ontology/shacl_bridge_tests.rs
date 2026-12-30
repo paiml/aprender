@@ -1,4 +1,5 @@
 use super::*;
+use crate::ontology::rdf::BlankAllocator;
 use crate::ontology::turtle_parse;
 
 #[test]
@@ -22,7 +23,9 @@ ex:NodeShape
 ex:Valid ex:age 21 .
 ex:Bad ex:age -5 .
 "#;
-    let graph = turtle_parse::parse(ttl, "http://example.org/").expect("parse");
+    let mut alloc = BlankAllocator::default();
+    let graph = turtle_parse::parse(ttl, "test.ttl", Some("http://example.org/"), &mut alloc)
+        .expect("parse");
     let idx = TripleIndex::from_graph(&graph);
     let report = validate_rdf_shapes(&idx, &idx).expect("validate");
     assert!(!report.conforms());
@@ -64,7 +67,9 @@ ex:f a ex:Finger .
 ex:GoodHand ex:digit ex:t, ex:f .
 ex:BadHand ex:digit ex:t .
 "#;
-    let graph = turtle_parse::parse(ttl, "http://example.org/").expect("parse");
+    let mut alloc = BlankAllocator::default();
+    let graph = turtle_parse::parse(ttl, "test.ttl", Some("http://example.org/"), &mut alloc)
+        .expect("parse");
     let idx = TripleIndex::from_graph(&graph);
     let report = validate_rdf_shapes(&idx, &idx).expect("validate");
     assert!(!report.conforms());

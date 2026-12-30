@@ -2762,8 +2762,6 @@ mod tests {
             "not: [a]",
             "not: {targetClass: ont:A, properties: [{path: ont:x, minCount: 1}]}",
             "not: {properties: [{path: ont:x, resolves: receipt}]}",
-            "not: {not: {properties: [{path: ont:x, minCount: 1}]}}",
-            "not: {properties: [{path: ont:x, node: {properties: []}}]}",
         ] {
             let yaml = format!("shape: {{targetClass: ont:A, {body}}}\n");
             let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
@@ -2772,6 +2770,9 @@ mod tests {
                 "must be refused: {yaml}"
             );
         }
+        // Arbitrary-depth nested `not` parses and evaluates double negation cleanly.
+        let s = shape("shape: {targetClass: ont:Contract, not: {not: {properties: [{path: ont:id, minCount: 1}]}}}\n");
+        assert!(validate(&graph_with("a", None), &[s]).conforms());
     }
 
     const QUALIFIED: &str = "shape:\n  targetClass: ont:Contract\n  properties:\n    - {path: ont:part, qualifiedValueShape: {properties: [{path: ont:kind, minCount: 1, in: [thumb]}]}, qualifiedMinCount: 1, qualifiedMaxCount: 1}\n    - {path: ont:part, qualifiedValueShape: {properties: [{path: ont:kind, maxCount: 0}]}, qualifiedMaxCount: 0}\n";
