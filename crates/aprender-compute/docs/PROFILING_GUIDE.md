@@ -120,7 +120,7 @@ make profile
 renacer --function-time --source -- cargo bench sum
 
 # Detect I/O bottlenecks (>1ms threshold)
-renacer --syscall-time -- cargo bench sum | grep -E "read|write|mmap"
+renacer --timing -- cargo bench sum | grep -E "read|write|mmap"
 
 # Profile test suite
 make profile-test
