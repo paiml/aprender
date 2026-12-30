@@ -162,8 +162,8 @@ proof_obligations:
   applies_to: all
 - id: SM54B5-POST-002
   type: postcondition
-  property: Output is a valid probability distribution
-  formal: 'len(σ(x)) = len(x) ∧ ∀i: 0 < σ(x)_i < 1 ∧ |Σ σ(x)_i - 1| < ε'
+  property: 'Output is a valid probability distribution (f32: 0.0 <= v <= 1.0; strict (0, 1) holds over reals)'
+  formal: 'len(σ(x)) = len(x) ∧ ∀i: 0.0 <= σ(x)_i <= 1.0 ∧ |Σ σ(x)_i - 1| < ε (over reals: 0 < σ(x)_i < 1 for n >= 2; in f32, underflow yields 0.0 e.g. softmax([0, -104]) = [1.0, 0.0] and rounding yields 1.0 e.g. softmax([0, -17]) = [1.0, 4.1399378e-8])'
   tolerance: 1.0e-06
   requires: SM-PRE-001
   applies_to: all
@@ -188,11 +188,11 @@ proof_obligations:
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.ExpDeriv
     - Mathlib.Algebra.BigOperators.Group.Finset
-    notes: Proof over reals; f32 gap addressed by error-bound lemma
+    notes: Lean theorems hold over reals (ℝ); IEEE-754 f32 satisfies 0.0 <= v <= 1.0 with sum within tolerance
 - id: SM54B5-INV-005
   type: invariant
-  property: All outputs strictly positive
-  formal: σ(x)_i > 0 for all i
+  property: All outputs non-negative in f32 (strictly positive over reals)
+  formal: 'σ(x)_i >= 0.0 for all i in f32 (over reals: σ(x)_i > 0; in f32, exp underflows to 0.0 e.g. softmax([0, -104]) = [1.0, 0.0])'
   applies_to: all
   lean:
     theorem: Softmax.softmax_pos
@@ -202,11 +202,11 @@ proof_obligations:
     - Real.exp_pos
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.ExpDeriv
-    notes: Follows from exp_pos and positivity of denominator
+    notes: Proved strictly positive over reals (ℝ); IEEE-754 f32 satisfies 0.0 <= v <= 1.0 due to exp underflow
 - id: SM54B5-BND-006
   type: bound
-  property: Each output bounded in (0,1)
-  formal: 0 < σ(x)_i < 1 for all i
+  property: Each output bounded in [0.0, 1.0] in f32 ((0, 1) over reals for n >= 2)
+  formal: '0.0 <= σ(x)_i <= 1.0 for all i in f32 (over reals: 0 < σ(x)_i < 1 for n >= 2; in f32, underflow reaches 0.0 e.g. softmax([0, -104]) = [1.0, 0.0] and rounding reaches 1.0 e.g. softmax([0, -17]) = [1.0, 4.1399378e-8])'
   applies_to: all
   lean:
     theorem: Softmax.softmax_bounded
@@ -217,7 +217,7 @@ proof_obligations:
     - Softmax.partition_of_unity
     mathlib_imports:
     - Mathlib.Analysis.SpecialFunctions.ExpDeriv
-    notes: Upper bound from partition-of-unity; lower bound from positivity
+    notes: Proved over reals (ℝ) for strict (0, 1) when n >= 2; IEEE-754 f32 satisfies 0.0 <= v <= 1.0
 - id: SM54B5-MON-007
   type: monotonicity
   property: Order preservation

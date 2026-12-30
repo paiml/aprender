@@ -629,7 +629,8 @@ mod softmax_contract_tests {
         );
     }
 
-    /// FALSIFY-SM-002: All outputs strictly positive
+    /// FALSIFY-SM-002: All outputs strictly positive on moderate-range inputs
+    /// (f32 satisfies `0.0 <= v <= 1.0` in general; see `falsify_sm_002_f32_underflow_and_rounding_bounds`)
     #[test]
     fn falsify_sm_002_strictly_positive() {
         let logits: Vec<f32> = (0..50).map(|i| (i as f32 - 25.0) * 2.0).collect();
@@ -640,6 +641,65 @@ mod softmax_contract_tests {
                 p > 0.0,
                 "FALSIFIED SM-002: probs[{i}] = {p} not strictly positive"
             );
+        }
+    }
+
+    /// FALSIFY-SM-002b: IEEE-754 f32 boundary cases (underflow to 0.0 and rounding to 1.0).
+    ///
+    /// Contract (`softmax-kernel-v1.yaml`): real-valued softmax lies in `(0, 1)`, whereas
+    /// IEEE-754 `f32` satisfies `0.0 <= v <= 1.0` with sum within tolerance:
+    /// - `softmax([0.0, -17.0]) = [1.0, 4.1399378e-8]` (dominant entry rounds to `1.0`)
+    /// - `softmax([0.0, -104.0]) = [1.0, 0.0]` (`exp(-104.0)` underflows to `0.0`)
+    #[test]
+    fn falsify_sm_002_f32_underflow_and_rounding_bounds() {
+        let cases: [(&str, [f32; 2], f32, bool); 2] = [
+            ("rounding", [0.0, -17.0], 1.0, false),
+            ("underflow", [0.0, -104.0], 1.0, true),
+        ];
+
+        for (label, input, expected_first, expect_second_zero) in cases {
+            let probs_1d = softmax_1d(&input);
+            let probs_tensor = softmax(&Tensor::new(&input, &[1, 2]), -1);
+            let probs_td = probs_tensor.data();
+
+            for (api, probs) in [("softmax_1d", probs_1d.as_slice()), ("softmax", probs_td)] {
+                assert_eq!(
+                    probs.len(),
+                    2,
+                    "FALSIFIED SM-002b ({label}/{api}): len != 2"
+                );
+                for (i, &p) in probs.iter().enumerate() {
+                    assert!(
+                        p.is_finite() && (0.0..=1.0).contains(&p),
+                        "FALSIFIED SM-002b ({label}/{api}): probs[{i}] = {p} not in [0.0, 1.0]"
+                    );
+                }
+                let sum: f32 = probs.iter().sum();
+                assert!(
+                    (sum - 1.0).abs() < 1e-5,
+                    "FALSIFIED SM-002b ({label}/{api}): sum = {sum} not within 1e-5 of 1.0"
+                );
+                assert_eq!(
+                    probs[0].to_bits(),
+                    expected_first.to_bits(),
+                    "FALSIFIED SM-002b ({label}/{api}): expected probs[0] == {expected_first}, got {}",
+                    probs[0]
+                );
+                if expect_second_zero {
+                    assert_eq!(
+                        probs[1].to_bits(),
+                        0.0_f32.to_bits(),
+                        "FALSIFIED SM-002b ({label}/{api}): expected probs[1] == 0.0, got {}",
+                        probs[1]
+                    );
+                } else {
+                    assert!(
+                        probs[1] > 0.0 && probs[1] < 1e-7,
+                        "FALSIFIED SM-002b ({label}/{api}): expected probs[1] in (0, 1e-7), got {}",
+                        probs[1]
+                    );
+                }
+            }
         }
     }
 
@@ -810,7 +870,7 @@ mod softmax_proptest_falsify {
         }
     }
 
-    // FALSIFY-SM-002-prop: Strict positivity for random inputs
+    // FALSIFY-SM-002-prop: IEEE-754 f32 bounds [0.0, 1.0] for random inputs
     // YAML: "proptest with extreme values near f32::MIN/MAX"
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(500))]
@@ -821,8 +881,8 @@ mod softmax_proptest_falsify {
             let probs = softmax_1d(&logits);
             for (i, &p) in probs.iter().enumerate() {
                 prop_assert!(
-                    p >= 0.0,
-                    "FALSIFIED SM-002-prop: probs[{}] = {} negative (n={})", i, p, logits.len()
+                    (0.0..=1.0).contains(&p),
+                    "FALSIFIED SM-002-prop: probs[{}] = {} outside [0.0, 1.0] (n={})", i, p, logits.len()
                 );
                 prop_assert!(
                     p.is_finite(),

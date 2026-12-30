@@ -1,7 +1,7 @@
 {
-  "liskov_sha256": "469bcc39934277e680a45936484c28f6d5f9735bfc3cc1ffd213e97050678d70",
+  "liskov_sha256": "df71c4b107f16a3c994353581c73eb989fc5ac25c0217fc6a7eda8fb953ba12c",
   "pairs_checked": 1,
-  "reasoner_git_sha": "c0435711a3bad24afd55b108ee71253e22d079d0",
+  "reasoner_git_sha": "56155d3058b31e62687fecf480a3c589080de609",
   "pc_reasoner": "fired",
   "pairs": [
     {
