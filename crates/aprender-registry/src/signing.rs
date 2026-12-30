@@ -43,6 +43,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 // SIGN-001: Key Types - Proper Ed25519 Implementation
 // ============================================================================
 
+/// Error returned by signing and verification entry points when built without `signing`.
+#[cfg(not(feature = "signing"))]
+fn unavailable(operation: &str) -> PachaError {
+    PachaError::UnsupportedOperation {
+        operation: operation.to_string(),
+        reason: "pacha was built without the `signing` feature \
+                 (Ed25519 via ed25519-dalek); refusing to fall back to a \
+                 non-cryptographic implementation. Rebuild with `--features signing`."
+            .to_string(),
+    }
+}
+
 /// Ed25519 signing key (private key)
 ///
 /// This wraps ed25519-dalek's SigningKey for proper Ed25519 signatures
@@ -52,133 +64,81 @@ pub struct SigningKey {
     #[cfg(feature = "signing")]
     inner: ed25519_dalek::SigningKey,
     #[cfg(not(feature = "signing"))]
-    bytes: [u8; 32],
+    _private: (),
 }
 
 impl SigningKey {
-    /// Generate a new random signing key using a cryptographically secure RNG
+    /// Generate a new random signing key using a cryptographically secure RNG.
+    ///
+    /// Only available when the `signing` feature is enabled.
+    #[cfg(feature = "signing")]
     #[must_use]
     pub fn generate() -> Self {
-        #[cfg(feature = "signing")]
-        {
-            use rand::RngCore;
-            let mut bytes = [0u8; 32];
-            rand::rng().fill_bytes(&mut bytes);
-            Self { inner: ed25519_dalek::SigningKey::from_bytes(&bytes) }
-        }
-        #[cfg(not(feature = "signing"))]
-        {
-            use std::collections::hash_map::RandomState;
-            use std::hash::{BuildHasher, Hasher};
-
-            let mut bytes = [0u8; 32];
-            let hasher_state = RandomState::new();
-
-            for (i, byte) in bytes.iter_mut().enumerate() {
-                let mut hasher = hasher_state.build_hasher();
-                hasher.write_usize(i);
-                hasher.write_u64(
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_nanos() as u64)
-                        .unwrap_or(0),
-                );
-                *byte = (hasher.finish() & 0xFF) as u8;
-            }
-
-            Self { bytes }
-        }
+        use rand::RngCore;
+        let mut bytes = [0u8; 32];
+        rand::rng().fill_bytes(&mut bytes);
+        Self { inner: ed25519_dalek::SigningKey::from_bytes(&bytes) }
     }
 
     /// Create from raw bytes (32 bytes for Ed25519 secret key)
     ///
     /// # Errors
     ///
-    /// Returns error if bytes length is not 32
+    /// Returns error if bytes length is not 32 or if the `signing` feature is disabled
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() != 32 {
-            return Err(PachaError::Validation(format!(
-                "Invalid key length: expected 32, got {}",
-                bytes.len()
-            )));
-        }
-
         #[cfg(feature = "signing")]
         {
+            if bytes.len() != 32 {
+                return Err(PachaError::Validation(format!(
+                    "Invalid key length: expected 32, got {}",
+                    bytes.len()
+                )));
+            }
+
             let mut key_bytes = [0u8; 32];
             key_bytes.copy_from_slice(bytes);
             Ok(Self { inner: ed25519_dalek::SigningKey::from_bytes(&key_bytes) })
         }
         #[cfg(not(feature = "signing"))]
         {
-            let mut key_bytes = [0u8; 32];
-            key_bytes.copy_from_slice(bytes);
-            Ok(Self { bytes: key_bytes })
+            let _ = bytes;
+            Err(unavailable("model signing"))
         }
     }
 
-    /// Get raw key bytes
+    /// Get raw key bytes.
+    ///
+    /// Only available when the `signing` feature is enabled.
+    #[cfg(feature = "signing")]
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {
-        #[cfg(feature = "signing")]
-        {
-            self.inner.as_bytes()
-        }
-        #[cfg(not(feature = "signing"))]
-        {
-            &self.bytes
-        }
+        self.inner.as_bytes()
     }
 
-    /// Derive the verifying (public) key
+    /// Derive the verifying (public) key.
+    ///
+    /// Only available when the `signing` feature is enabled.
+    #[cfg(feature = "signing")]
     #[must_use]
     pub fn verifying_key(&self) -> VerifyingKey {
-        #[cfg(feature = "signing")]
-        {
-            VerifyingKey { inner: self.inner.verifying_key() }
-        }
-        #[cfg(not(feature = "signing"))]
-        {
-            // Simplified: deterministic derivation for fallback
-            let mut public = [0u8; 32];
-            let hash = blake3::hash(&self.bytes);
-            public.copy_from_slice(&hash.as_bytes()[..32]);
-            VerifyingKey { bytes: public }
-        }
+        VerifyingKey { inner: self.inner.verifying_key() }
     }
 
-    /// Sign a message using Ed25519
+    /// Sign a message using Ed25519.
+    ///
+    /// Only available when the `signing` feature is enabled.
+    #[cfg(feature = "signing")]
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
-        #[cfg(feature = "signing")]
-        {
-            use ed25519_dalek::Signer;
-            let sig = self.inner.sign(message);
-            Signature { bytes: sig.to_bytes() }
-        }
-        #[cfg(not(feature = "signing"))]
-        {
-            // Simplified BLAKE3-based signature for fallback
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(&self.bytes);
-            hasher.update(message);
-            let r_hash = hasher.finalize();
-
-            let mut hasher2 = blake3::Hasher::new();
-            hasher2.update(r_hash.as_bytes());
-            hasher2.update(&self.verifying_key().bytes);
-            hasher2.update(message);
-            let s_hash = hasher2.finalize();
-
-            let mut signature_bytes = [0u8; 64];
-            signature_bytes[..32].copy_from_slice(r_hash.as_bytes());
-            signature_bytes[32..].copy_from_slice(s_hash.as_bytes());
-
-            Signature { bytes: signature_bytes }
-        }
+        use ed25519_dalek::Signer;
+        let sig = self.inner.sign(message);
+        Signature { bytes: sig.to_bytes() }
     }
 
-    /// Export to PEM format
+    /// Export to PEM format.
+    ///
+    /// Only available when the `signing` feature is enabled.
+    #[cfg(feature = "signing")]
     #[must_use]
     pub fn to_pem(&self) -> String {
         let encoded = base64_encode(self.as_bytes());
@@ -191,25 +151,37 @@ impl SigningKey {
     ///
     /// # Errors
     ///
-    /// Returns error if PEM format is invalid
+    /// Returns error if PEM format is invalid or if the `signing` feature is disabled
     pub fn from_pem(pem: &str) -> Result<Self> {
-        let pem = pem.trim();
+        #[cfg(feature = "signing")]
+        {
+            let pem = pem.trim();
 
-        // Support both old and new PEM headers
-        let (start, end) = if pem.contains("ED25519") {
-            ("-----BEGIN PACHA ED25519 SIGNING KEY-----", "-----END PACHA ED25519 SIGNING KEY-----")
-        } else {
-            ("-----BEGIN PACHA SIGNING KEY-----", "-----END PACHA SIGNING KEY-----")
-        };
+            // Support both old and new PEM headers
+            let (start, end) = if pem.contains("ED25519") {
+                (
+                    "-----BEGIN PACHA ED25519 SIGNING KEY-----",
+                    "-----END PACHA ED25519 SIGNING KEY-----",
+                )
+            } else {
+                ("-----BEGIN PACHA SIGNING KEY-----", "-----END PACHA SIGNING KEY-----")
+            };
 
-        if !pem.starts_with(start) || !pem.ends_with(end) {
-            return Err(PachaError::Validation("Invalid PEM format".to_string()));
+            if !pem.starts_with(start) || !pem.ends_with(end) {
+                return Err(PachaError::Validation("Invalid PEM format".to_string()));
+            }
+
+            let content =
+                pem.trim_start_matches(start).trim_end_matches(end).trim().replace('\n', "");
+
+            let bytes = base64_decode(&content)?;
+            Self::from_bytes(&bytes)
         }
-
-        let content = pem.trim_start_matches(start).trim_end_matches(end).trim().replace('\n', "");
-
-        let bytes = base64_decode(&content)?;
-        Self::from_bytes(&bytes)
+        #[cfg(not(feature = "signing"))]
+        {
+            let _ = pem;
+            Err(unavailable("model signing"))
+        }
     }
 }
 
@@ -297,6 +269,10 @@ impl VerifyingKey {
     }
 
     /// Verify a signature using Ed25519
+    ///
+    /// # Errors
+    ///
+    /// Returns error if the signature is invalid or if the `signing` feature is disabled
     pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<()> {
         #[cfg(feature = "signing")]
         {
@@ -306,21 +282,8 @@ impl VerifyingKey {
         }
         #[cfg(not(feature = "signing"))]
         {
-            // Simplified verification for fallback
-            let r = &signature.bytes[..32];
-            let s = &signature.bytes[32..];
-
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(r);
-            hasher.update(&self.bytes);
-            hasher.update(message);
-            let expected_s = hasher.finalize();
-
-            if s != expected_s.as_bytes() {
-                return Err(PachaError::SignatureInvalid);
-            }
-
-            Ok(())
+            let _ = (message, signature);
+            Err(unavailable("signature verification"))
         }
     }
 
@@ -496,25 +459,33 @@ impl ModelSignature {
     ///
     /// # Errors
     ///
-    /// Returns error if verification fails
+    /// Returns error if verification fails or if the `signing` feature is disabled
     pub fn verify(&self, model_data: &[u8]) -> Result<()> {
-        // Verify content hash matches
-        let actual_hash = blake3::hash(model_data);
-        let actual_hex = hex_encode(actual_hash.as_bytes());
-
-        if actual_hex != self.content_hash {
-            return Err(PachaError::HashMismatch {
-                expected: self.content_hash.clone(),
-                actual: actual_hex,
-            });
+        #[cfg(not(feature = "signing"))]
+        {
+            let _ = model_data;
+            Err(unavailable("signature verification"))
         }
+        #[cfg(feature = "signing")]
+        {
+            // Verify content hash matches
+            let actual_hash = blake3::hash(model_data);
+            let actual_hex = hex_encode(actual_hash.as_bytes());
 
-        // Verify signature
-        let signature = Signature::from_hex(&self.signature)?;
-        let signer_key = VerifyingKey::from_hex(&self.signer_key)?;
+            if actual_hex != self.content_hash {
+                return Err(PachaError::HashMismatch {
+                    expected: self.content_hash.clone(),
+                    actual: actual_hex,
+                });
+            }
 
-        // Sign the content hash, not the raw data (for efficiency)
-        signer_key.verify(self.content_hash.as_bytes(), &signature)
+            // Verify signature
+            let signature = Signature::from_hex(&self.signature)?;
+            let signer_key = VerifyingKey::from_hex(&self.signer_key)?;
+
+            // Sign the content hash, not the raw data (for efficiency)
+            signer_key.verify(self.content_hash.as_bytes(), &signature)
+        }
     }
 
     /// Save to file
@@ -660,20 +631,28 @@ pub fn sign_model(model_data: &[u8], signing_key: &SigningKey) -> Result<ModelSi
 ///
 /// # Errors
 ///
-/// Returns error if signing fails
+/// Returns error if signing fails or if the `signing` feature is disabled
 pub fn sign_model_with_id(
     model_data: &[u8],
     signing_key: &SigningKey,
     signer_id: Option<String>,
 ) -> Result<ModelSignature> {
-    // Hash the model content
-    let content_hash = blake3::hash(model_data);
-    let content_hex = hex_encode(content_hash.as_bytes());
+    #[cfg(feature = "signing")]
+    {
+        // Hash the model content
+        let content_hash = blake3::hash(model_data);
+        let content_hex = hex_encode(content_hash.as_bytes());
 
-    // Sign the hash (not raw data, for efficiency with large models)
-    let signature = signing_key.sign(content_hex.as_bytes());
+        // Sign the hash (not raw data, for efficiency with large models)
+        let signature = signing_key.sign(content_hex.as_bytes());
 
-    Ok(ModelSignature::new(content_hex, signature, &signing_key.verifying_key(), signer_id))
+        Ok(ModelSignature::new(content_hex, signature, &signing_key.verifying_key(), signer_id))
+    }
+    #[cfg(not(feature = "signing"))]
+    {
+        let _ = (model_data, signing_key, signer_id);
+        Err(unavailable("model signing"))
+    }
 }
 
 /// Verify a model signature
@@ -802,7 +781,7 @@ fn base64_decode(encoded: &str) -> Result<Vec<u8>> {
 // Tests - Extreme TDD
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, feature = "signing"))]
 mod tests {
     use super::*;
 
@@ -1201,7 +1180,7 @@ mod tests {
 // does NOT provide.
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, feature = "signing"))]
 mod adversarial_2590 {
     use super::*;
 
@@ -1417,3 +1396,7 @@ mod adversarial_2590 {
         assert!(empty.default_key().is_err(), "an empty keyring must have no default key");
     }
 }
+
+#[cfg(test)]
+#[path = "signing_tests.rs"]
+mod fail_closed_tests;
