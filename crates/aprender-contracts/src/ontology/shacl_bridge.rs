@@ -51,7 +51,7 @@ fn record_parent_siblings<'a>(
         let entry = out.entry(*pid).or_default();
         let others = all_qvs
             .iter()
-            .filter(|(opid, oq)| opid != pid && oq != qshape)
+            .filter(|(_, oq)| oq != qshape)
             .map(|(_, oq)| (*oq).clone());
         entry.extend(others);
     }
@@ -189,7 +189,7 @@ fn map_parse_err(err: RdfShapeParseError) -> CoreEvalError {
     match err {
         RdfShapeParseError::Path(p) => CoreEvalError::Path(p),
         RdfShapeParseError::List(l) => CoreEvalError::Path(PathError::List(l)),
-        RdfShapeParseError::Malformed(m) => CoreEvalError::Path(PathError::MalformedPath(m)),
+        RdfShapeParseError::Malformed(m) => CoreEvalError::Malformed(m),
     }
 }
 

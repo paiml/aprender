@@ -539,9 +539,9 @@ fn parse_node_shape(
     for key in map.keys() {
         let k = key.as_str().unwrap_or("?");
         if !NODE_KEYS.contains(&k) {
-            return Err(ShapeError::Malformed {
+            return Err(ShapeError::Unsupported {
                 shape: id.to_string(),
-                what: format!("unknown shape key `{k}`"),
+                component: k.to_string(),
             });
         }
     }
@@ -656,7 +656,12 @@ fn parse_node_logic(
 ) -> Result<Logic, ShapeError> {
     let severity = match map.get("severity") {
         None => None,
-        Some(v) => Some(parse_severity(id, v.as_str())?),
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| malformed_in(id, "`severity` is not a string".into()))?;
+            Some(parse_severity(id, Some(s))?)
+        }
     };
     let message = match map.get("message") {
         None => None,
@@ -814,6 +819,15 @@ fn check_qualified(
     }
 }
 
+fn logic_has_constraints(l: &Logic) -> bool {
+    !l.and.is_empty()
+        || !l.or.is_empty()
+        || !l.xone.is_empty()
+        || !l.not.is_empty()
+        || !l.node.is_empty()
+        || !l.disjoint.is_empty()
+}
+
 /// Can this property ever produce a result? A bare `path`, or `minCount: 0`, never does.
 fn constrains(p: &PropertyShape) -> bool {
     p.min_count.is_some_and(|n| n > 0)
@@ -836,6 +850,7 @@ fn constrains(p: &PropertyShape) -> bool {
         || p.min_exclusive.is_some()
         || p.max_exclusive.is_some()
         || p.resolves.is_some()
+        || logic_has_constraints(&p.logic)
 }
 
 /// One `or` branch or the `not` shape: constraints on the focus node itself, with no target of its own.
@@ -1568,7 +1583,7 @@ fn check_disjoint(
                 term_short(v),
                 short(other)
             );
-            push(p.severity, Some(&p.path), "disjoint", message);
+            push(p.severity, prop_path(p), "disjoint", message);
         }
     }
 }
@@ -1641,7 +1656,7 @@ fn check_range(
         if !in_range {
             push(
                 p.severity,
-                Some(&p.path),
+                prop_path(p),
                 component,
                 format!(
                     "{}: {} is not {op} {}",
@@ -1674,7 +1689,7 @@ fn check_equals(
     for term in unmatched {
         push(
             p.severity,
-            Some(&p.path),
+            prop_path(p),
             "equals",
             format!(
                 "{}: {} is not shared with {}",
@@ -1702,7 +1717,7 @@ fn check_has_value(
     if !values.iter().any(|v| **v == term) {
         push(
             p.severity,
-            Some(&p.path),
+            prop_path(p),
             "hasValue",
             format!("{}: no value is {}", short(&p.path), wanted),
         );
@@ -1736,7 +1751,7 @@ fn check_pairs(
                 if !ordered {
                     push(
                         p.severity,
-                        Some(&p.path),
+                        prop_path(p),
                         component,
                         format!(
                             "{}: {} is not {} {} of {}",
@@ -2355,13 +2370,21 @@ fn turtle_literal(v: &InEntry) -> String {
     }
 }
 
-/// One `sh:property [ … ] ;` block. Every implemented component has a line; nothing else is emitted.
+/// One `sh:property [ … ] ;` block (or direct `sh:NodeShape` constraints when `p.path` is empty).
 fn turtle_property(p: &PropertyShape) -> String {
-    let mut o = String::from("    sh:property [\n");
-    let mut line = |s: String| o.push_str(&format!("        {s} ;\n"));
-    match p.path.split_once(' ') {
-        None => line(format!("sh:path <{}>", p.path)),
-        Some(_) => line(format!("sh:path ( <{}> )", p.path.replace(' ', "> <"))),
+    let mut o = String::new();
+    let indent = if p.path.is_empty() {
+        "    "
+    } else {
+        o.push_str("    sh:property [\n");
+        "        "
+    };
+    let mut line = |s: String| o.push_str(&format!("{indent}{s} ;\n"));
+    if !p.path.is_empty() {
+        match p.path.split_once(' ') {
+            None => line(format!("sh:path <{}>", p.path)),
+            Some(_) => line(format!("sh:path ( <{}> )", p.path.replace(' ', "> <"))),
+        }
     }
     if let Some(n) = p.min_count {
         line(format!("sh:minCount {n}"));
@@ -2420,7 +2443,9 @@ fn turtle_property(p: &PropertyShape) -> String {
             inner.id
         ));
     }
-    o.push_str("    ] ;\n");
+    if !p.path.is_empty() {
+        o.push_str("    ] ;\n");
+    }
     o
 }
 
@@ -3084,17 +3109,41 @@ mod tests {
         );
         assert!(validate(&g, &[prop_or]).conforms());
 
-        // Unknown / non-Core keys are rejected as Malformed (never Unsupported).
-        for yaml in [
-            "shape:\n  unknownKey: x\n",
+        // Unknown legacy YAML node keys return Unsupported; unknown property keys return Malformed.
+        let node_doc: serde_yaml::Value =
+            serde_yaml::from_str("shape:\n  unknownKey: x\n").unwrap();
+        assert!(matches!(
+            parse_shape_with("t", &node_doc, &pv_map()),
+            Err(ShapeError::Unsupported { .. })
+        ));
+        let prop_doc: serde_yaml::Value = serde_yaml::from_str(
             "entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, unknownProp: true}]\n",
-        ] {
-            let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
-            assert!(
-                matches!(parse_shape_with("t", &doc, &pv_map()), Err(ShapeError::Malformed { .. })),
-                "{yaml}: expected Malformed"
-            );
-        }
+        )
+        .unwrap();
+        assert!(matches!(
+            parse_shape_with("t", &prop_doc, &pv_map()),
+            Err(ShapeError::Malformed { .. })
+        ));
+
+        // Non-string severity on a node shape is Malformed (not coerced to Violation).
+        let bad_sev: serde_yaml::Value =
+            serde_yaml::from_str("entity: {type: pv-contract}\nshape:\n  severity: 123\n").unwrap();
+        assert!(matches!(
+            parse_shape_with("t", &bad_sev, &pv_map()),
+            Err(ShapeError::Malformed { .. })
+        ));
+
+        // NodeShape-level value constraints emit directly on sh:NodeShape in to_turtle (no sh:path <>).
+        let node_val = shape("entity: {type: pv-contract}\nshape:\n  nodeKind: IRI\n");
+        let ttl = to_turtle(&[node_val]);
+        assert!(ttl.contains("sh:nodeKind sh:IRI"), "{ttl}");
+        assert!(!ttl.contains("sh:path <>"), "{ttl}");
+
+        // Property branch with only `disjoint` is recognized by `constrains`.
+        let disj_branch = shape(
+            "entity: {type: pv-contract}\nshape:\n  or:\n    - {properties: [{path: ont:a, disjoint: ont:b}]}\n",
+        );
+        assert!(validate(&g, &[disj_branch]).conforms());
     }
 
     /// SHACL-PATCH (#7365): `sh:minInclusive` / `maxInclusive` / `minExclusive` / `maxExclusive`, numeric.
@@ -3445,7 +3494,7 @@ mod tests {
             serde_yaml::from_str("entity: {type: pv-contract}\nshape:\n  sparql: {}\n").unwrap();
         assert!(matches!(
             parse_shape_with("t", &doc, &pv_map()),
-            Err(ShapeError::Malformed { .. })
+            Err(ShapeError::Unsupported { .. })
         ));
     }
 

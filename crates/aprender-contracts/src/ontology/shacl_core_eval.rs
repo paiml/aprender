@@ -35,6 +35,8 @@ pub enum CoreEvalError {
     },
     #[error("property path evaluation failed: {0}")]
     Path(#[from] PathError),
+    #[error("malformed SHACL shape: {0}")]
+    Malformed(String),
 }
 /// W3C SHACL 1.0 §4.1.3 `sh:nodeKind` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

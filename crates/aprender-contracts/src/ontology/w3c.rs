@@ -135,7 +135,8 @@ pub const CASES: &[(&str, &str)] = &[
         "path/path-sequence-001",
         include_str!("../../w3c/path-path-sequence-001.yaml"),
     ),
-    // PVSHACL-001 B5: remaining 16 W3C SHACL 1.0 Core cases (verbatim Turtle manifests)
+    // PVSHACL-001 B5: 15 verbatim W3C SHACL 1.0 Core manifests + 1 synthetic 3-level
+    // qualifiedValueShape fixture (`property-qualifiedValueShape-001.ttl`)
     (
         "node/class-001",
         include_str!("../../w3c/node-class-001.ttl"),
@@ -686,55 +687,17 @@ pub fn reports_isomorphic(actual: &CoreReport, expected: &CoreReport) -> bool {
     )
 }
 
-const RDF_HTML: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#HTML";
-const HTML_SENTINEL_DT: &str = "http://www.w3.org/2001/XMLSchema#unsignedByte";
-
-fn restore_html_term(term: &Term) -> Term {
-    match term {
-        Term::Literal {
-            value,
-            datatype,
-            lang: None,
-        } if datatype == HTML_SENTINEL_DT => Term::typed(value.clone(), RDF_HTML),
-        other => other.clone(),
-    }
-}
-
-fn parse_w3c_turtle(id: &str, ttl: &str, base: &str) -> Result<Graph, CaseError> {
+fn run_turtle_case(id: &str, ttl: &str) -> Result<CaseResult, CaseError> {
+    let base = format!("http://datashapes.org/sh/tests/core/{id}.ttl");
     let mut alloc = BlankAllocator::default();
-    let has_html = ttl.contains("^^rdf:HTML");
-    let owned;
-    let src = if has_html {
-        owned = ttl.replace("^^rdf:HTML", "^^xsd:unsignedByte");
-        owned.as_str()
-    } else {
-        ttl
-    };
     let graph = turtle_parse::read(
-        src,
+        ttl,
         id,
-        turtle_parse::Source::Turtle(Some(base)),
+        turtle_parse::Source::Turtle(Some(&base)),
         turtle_parse::Texts::Any,
         &mut alloc,
     )
     .map_err(|e| CaseError(format!("{id}: {e}")))?;
-    if !has_html {
-        return Ok(graph);
-    }
-    let mut restored = Graph::new();
-    for t in graph.iter() {
-        restored.insert_term(
-            restore_html_term(&t.subject),
-            t.predicate.clone(),
-            restore_html_term(&t.object),
-        );
-    }
-    Ok(restored)
-}
-
-fn run_turtle_case(id: &str, ttl: &str) -> Result<CaseResult, CaseError> {
-    let base = format!("http://datashapes.org/sh/tests/core/{id}.ttl");
-    let graph = parse_w3c_turtle(id, ttl, &base)?;
     let idx = TripleIndex::from_graph(&graph);
     let (exp_conforms, expected) = extract_expected_report(&idx)?;
     let actual = shacl_bridge::validate_rdf_shapes(&idx, &idx)
