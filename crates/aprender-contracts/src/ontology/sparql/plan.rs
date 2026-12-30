@@ -173,25 +173,28 @@ fn build_nodes(pats: &[Pattern], bound: &mut BTreeSet<String>) -> Vec<PlanNode> 
                     children: Vec::new(),
                 }
             }
-            Pattern::Filter(expr) => {
-                let mut ex = Vec::new();
-                collect_exists(expr, &mut ex);
-                let kids = ex
-                    .into_iter()
-                    .map(|(t, b)| node(t, build_nodes(b, &mut bound.clone())))
-                    .collect();
-                node("FILTER", kids)
-            }
+            Pattern::Filter(expr) => node("FILTER", exists_children(expr, bound)),
             Pattern::Optional(sub) => node("OPTIONAL", build_nodes(sub, &mut bound.clone())),
-            Pattern::Union(br) => node(
-                "UNION",
-                br.iter()
-                    .map(|b| node("BRANCH", build_nodes(b, &mut bound.clone())))
-                    .collect(),
-            ),
-            Pattern::Bind { var, .. } => {
+            Pattern::Union(br) => {
+                let mut kids = Vec::with_capacity(br.len());
+                let mut common: Option<BTreeSet<String>> = None;
+                for b in br {
+                    let mut bset = bound.clone();
+                    kids.push(node("BRANCH", build_nodes(b, &mut bset)));
+                    common = Some(match common {
+                        None => bset,
+                        Some(acc) => acc.intersection(&bset).cloned().collect(),
+                    });
+                }
+                if let Some(vars) = common {
+                    bound.extend(vars);
+                }
+                node("UNION", kids)
+            }
+            Pattern::Bind { expr, var } => {
+                let kids = exists_children(expr, bound);
                 bound.insert(var.clone());
-                node("BIND", Vec::new())
+                node("BIND", kids)
             }
             Pattern::Values { vars, .. } => {
                 bound.extend(vars.iter().cloned());
@@ -199,6 +202,14 @@ fn build_nodes(pats: &[Pattern], bound: &mut BTreeSet<String>) -> Vec<PlanNode> 
             }
             Pattern::Group(sub) => node("GROUP", build_nodes(sub, bound)),
         })
+        .collect()
+}
+
+fn exists_children(expr: &Expr, bound: &BTreeSet<String>) -> Vec<PlanNode> {
+    let mut ex = Vec::new();
+    collect_exists(expr, &mut ex);
+    ex.into_iter()
+        .map(|(t, b)| node(t, build_nodes(b, &mut bound.clone())))
         .collect()
 }
 
