@@ -8,6 +8,7 @@ mod syscall_handling;
 
 use anyhow::{Context, Result};
 use nix::sys::ptrace;
+use nix::sys::signal::Signal;
 use nix::sys::wait::{waitpid, WaitStatus};
 use nix::unistd::{fork, ForkResult, Pid};
 use std::os::unix::process::CommandExt;
@@ -328,22 +329,19 @@ fn initialize_tracers(config: &TracerConfig) -> Tracers {
     }
 }
 
-/// Initialize ptrace options for the child process
+/// Initialize ptrace options for the traced program. The processes it starts
+/// inherit them.
 fn setup_ptrace_options(child: Pid, follow_forks: bool) -> Result<()> {
-    setup_ptrace_options_internal(child, follow_forks, true)
-}
+    // Wait for the initial stop (exec after PTRACE_TRACEME)
+    trace!(pid = %child, "waiting for initial stop");
+    let status = waitpid(child, None).context("Failed to wait for child")?;
+    trace!(pid = %child, status = ?status, "initial wait completed");
 
-/// Initialize ptrace options with optional initial wait
-fn setup_ptrace_options_internal(child: Pid, follow_forks: bool, wait_first: bool) -> Result<()> {
-    // Wait for initial SIGSTOP (from PTRACE_TRACEME or fork event)
-    if wait_first {
-        trace!(pid = %child, "waiting for initial SIGSTOP");
-        let status = waitpid(child, None).context("Failed to wait for child")?;
-        trace!(pid = %child, status = ?status, "initial wait completed");
-    }
-
-    // Set ptrace options to trace syscalls
-    let mut options = ptrace::Options::PTRACE_O_TRACESYSGOOD | ptrace::Options::PTRACE_O_EXITKILL;
+    // Set ptrace options to trace syscalls. TRACEEXEC turns an exec into an event
+    // stop, so no SIGTRAP of the tracer's own making is left among the signals
+    let mut options = ptrace::Options::PTRACE_O_TRACESYSGOOD
+        | ptrace::Options::PTRACE_O_EXITKILL
+        | ptrace::Options::PTRACE_O_TRACEEXEC;
 
     // Add fork following options if enabled
     if follow_forks {
@@ -384,70 +382,42 @@ fn load_dwarf_context(child: Pid) -> Option<crate::dwarf::DwarfContext> {
 }
 
 /// Handle ptrace fork/vfork/clone events (Sprint 18: Multi-process tracing)
+///
+/// The new child is not waited for or resumed here. It stops with `SIGSTOP`, and
+/// the main loop takes that stop, before or after this event, and resumes it.
 fn handle_ptrace_event(
     pid: Pid,
     event: i32,
     processes: &mut std::collections::HashMap<Pid, ProcessState>,
-    config: &TracerConfig,
 ) -> Result<()> {
     use nix::libc;
 
-    // Check if this is a fork/vfork/clone event
-    match event {
-        libc::PTRACE_EVENT_FORK | libc::PTRACE_EVENT_VFORK | libc::PTRACE_EVENT_CLONE => {
-            // Extract the new child PID
-            let new_pid_raw = ptrace::getevent(pid)
-                .context("Failed to get event message for fork/vfork/clone")?;
-            let new_pid = Pid::from_raw(new_pid_raw as i32);
+    // Other ptrace events are ignored
+    if matches!(
+        event,
+        libc::PTRACE_EVENT_FORK | libc::PTRACE_EVENT_VFORK | libc::PTRACE_EVENT_CLONE
+    ) {
+        let new_pid_raw =
+            ptrace::getevent(pid).context("Failed to get event message for fork/vfork/clone")?;
+        let new_pid = Pid::from_raw(new_pid_raw as i32);
 
-            // Wait for the new child to stop
-            let wait_status = waitpid(new_pid, None).context("Failed to wait for new child")?;
-
-            // Check if child is still alive and can be continued
-            match wait_status {
-                WaitStatus::Exited(_, _) | WaitStatus::Signaled(_, _, _) => {
-                    // Child already exited, nothing to continue
-                    eprintln!("[renacer: Process {pid} forked child {new_pid} (already exited)]");
-                }
-                _ => {
-                    // Setup ptrace options for the new child (already waited)
-                    if let Err(e) =
-                        setup_ptrace_options_internal(new_pid, config.follow_forks, false)
-                    {
-                        // Child may have exited between waitpid and setoptions
-                        warn!("Failed to setup ptrace options for child {}: {}", new_pid, e);
-                        return Ok(());
-                    }
-
-                    // Add to tracking
-                    processes.insert(new_pid, ProcessState::new());
-
-                    // Continue the new child process
-                    // Handle ESRCH gracefully - child may have exited between waitpid and syscall
-                    match ptrace::syscall(new_pid, None) {
-                        Ok(()) => {
-                            eprintln!("[renacer: Process {pid} forked child {new_pid}]");
-                        }
-                        Err(nix::errno::Errno::ESRCH) => {
-                            // Child already exited, remove from tracking
-                            processes.remove(&new_pid);
-                            eprintln!(
-                                "[renacer: Process {pid} forked child {new_pid} (exited immediately)]"
-                            );
-                        }
-                        Err(e) => {
-                            return Err(anyhow::anyhow!("Failed to continue new child: {e}"));
-                        }
-                    }
-                }
-            }
-        }
-        _ => {
-            // Unknown ptrace event, ignore
-        }
+        // Tracked from here on, so the loop goes on if the parent ends first
+        processes.entry(new_pid).or_insert_with(ProcessState::new_child);
+        eprintln!("[renacer: Process {pid} forked child {new_pid}]");
     }
 
     Ok(())
+}
+
+/// A tracee can be killed while it is stopped (`exit_group` in another thread).
+/// ptrace then answers ESRCH and the exit is reported next: the trace goes on.
+fn ignore_gone(result: Result<()>) -> Result<()> {
+    match result {
+        Err(e) if e.downcast_ref::<nix::errno::Errno>() == Some(&nix::errno::Errno::ESRCH) => {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Handle syscall event (entry or exit)
@@ -595,6 +565,8 @@ struct ProcessState {
     syscall_entry_time: Option<std::time::Instant>,
     dwarf_ctx: Option<crate::dwarf::DwarfContext>,
     dwarf_loaded: bool,
+    /// A new child has not yet taken the SIGSTOP the kernel starts it with
+    first_stop_due: bool,
 }
 
 impl ProcessState {
@@ -605,8 +577,41 @@ impl ProcessState {
             syscall_entry_time: None,
             dwarf_ctx: None,
             dwarf_loaded: false,
+            first_stop_due: false,
         }
     }
+
+    fn new_child() -> Self {
+        Self { first_stop_due: true, ..Self::new() }
+    }
+}
+
+/// The signal to resume a tracee with after it stopped with `sig`. ptrace(2): "If
+/// sig is 0, then a signal is not delivered. Otherwise, the signal sig is delivered."
+fn signal_to_deliver(
+    pid: Pid,
+    sig: Signal,
+    processes: &mut std::collections::HashMap<Pid, ProcessState>,
+) -> Option<Signal> {
+    // A new child's first SIGSTOP is the kernel's, before or after the fork event
+    if sig == Signal::SIGSTOP {
+        let state = processes.entry(pid).or_insert_with(ProcessState::new_child);
+        if std::mem::take(&mut state.first_stop_due) {
+            return None;
+        }
+    }
+
+    // A group stop looks like the signal's delivery. ptrace(2): "If
+    // PTRACE_GETSIGINFO fails with EINVAL, then it is definitely a group-stop."
+    // The signal was delivered before it, so the tracee is resumed with none. It
+    // does not stay stopped: that needs PTRACE_SEIZE and PTRACE_LISTEN.
+    let stops =
+        matches!(sig, Signal::SIGSTOP | Signal::SIGTSTP | Signal::SIGTTIN | Signal::SIGTTOU);
+    if stops && matches!(ptrace::getsiginfo(pid), Err(nix::errno::Errno::EINVAL)) {
+        return None;
+    }
+
+    Some(sig)
 }
 
 /// Handle wait status and update process tracking
@@ -615,7 +620,6 @@ fn handle_traced_process_status(
     processes: &mut std::collections::HashMap<Pid, ProcessState>,
     main_pid: Pid,
     main_exit_code: &mut i32,
-    config: &TracerConfig,
 ) -> Result<Option<Pid>> {
     match status {
         WaitStatus::Exited(p, code) => {
@@ -635,8 +639,17 @@ fn handle_traced_process_status(
         }
         WaitStatus::PtraceSyscall(p) => Ok(Some(p)),
         WaitStatus::PtraceEvent(p, _sig, event) => {
-            handle_ptrace_event(p, event, processes, config)?;
-            ptrace::syscall(p, None).context("Failed to PTRACE_SYSCALL after event")?;
+            ignore_gone(handle_ptrace_event(p, event, processes).and_then(|()| {
+                ptrace::syscall(p, None).context("Failed to PTRACE_SYSCALL after event")
+            }))?;
+            Ok(None)
+        }
+        // A signal on its way to the tracee: it goes on to the tracee
+        WaitStatus::Stopped(p, sig) => {
+            let sig = signal_to_deliver(p, sig, processes);
+            ignore_gone(
+                ptrace::syscall(p, sig).context("Failed to PTRACE_SYSCALL with the signal"),
+            )?;
             Ok(None)
         }
         _ => {
@@ -669,7 +682,7 @@ fn process_syscall_for_pid(
     }
 
     // Handle syscall entry/exit
-    handle_syscall_event(
+    let handled = handle_syscall_event(
         pid,
         &mut state.in_syscall,
         &mut state.current_syscall_entry,
@@ -677,9 +690,11 @@ fn process_syscall_for_pid(
         state.dwarf_ctx.as_ref(),
         config,
         tracers,
-    )?;
+    );
 
-    ptrace::syscall(pid, None).context("Failed to PTRACE_SYSCALL")
+    ignore_gone(
+        handled.and_then(|()| ptrace::syscall(pid, None).context("Failed to PTRACE_SYSCALL")),
+    )
 }
 
 /// Start the OTLP root span if the feature is enabled and exporter is configured.
@@ -716,12 +731,8 @@ fn build_analysis_config(config: &TracerConfig) -> AnalysisConfig {
 }
 
 /// Wait for next process event, returning the wait status.
-/// Returns `Ok(None)` when all processes have exited.
-fn wait_for_event(
-    config: &TracerConfig,
-    child: Pid,
-    processes: &std::collections::HashMap<Pid, ProcessState>,
-) -> Result<Option<nix::sys::wait::WaitStatus>> {
+/// Returns `Ok(None)` when no process is left to wait for.
+fn wait_for_event(config: &TracerConfig, child: Pid) -> Result<Option<nix::sys::wait::WaitStatus>> {
     let wait_result =
         if config.follow_forks { waitpid(Pid::from_raw(-1), None) } else { waitpid(child, None) };
 
@@ -730,10 +741,9 @@ fn wait_for_event(
             trace!(status = ?s, "waitpid returned");
             Ok(Some(s))
         }
-        Err(_) if processes.is_empty() => {
-            trace!("waitpid error but processes empty, breaking");
-            Ok(None)
-        }
+        // A child that ran to its end before its parent's fork event was taken
+        // leaves an entry in `processes`; ECHILD ends the trace then
+        Err(nix::errno::Errno::ECHILD) => Ok(None),
         Err(e) => {
             warn!(error = %e, "waitpid failed");
             Err(e).context("Failed to waitpid")
@@ -765,17 +775,13 @@ fn trace_child(child: Pid, config: TracerConfig) -> Result<i32> {
     info!("entering main wait loop");
     while !processes.is_empty() {
         trace!(num_processes = processes.len(), "calling waitpid");
-        let Some(status) = wait_for_event(&config, child, &processes)? else {
+        let Some(status) = wait_for_event(&config, child)? else {
             break;
         };
 
-        let pid = if let Some(p) = handle_traced_process_status(
-            status,
-            &mut processes,
-            main_pid,
-            &mut main_exit_code,
-            &config,
-        )? {
+        let pid = if let Some(p) =
+            handle_traced_process_status(status, &mut processes, main_pid, &mut main_exit_code)?
+        {
             trace!(pid = %p, "handle_traced_process_status returned pid");
             p
         } else {

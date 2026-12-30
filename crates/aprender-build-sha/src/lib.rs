@@ -33,6 +33,27 @@ pub const SHORT_SHA_LEN: usize = 9;
 /// `git rev-parse` flag for [`SHORT_SHA_LEN`]; `emit_tests` pins the two together.
 const SHORT_ARG: &str = "--short=9";
 
+/// The env var key `#[contract(contract, equation = equation)]` reads.
+///
+/// A producer (a consuming crate's `build.rs`) must emit its
+/// `cargo:rustc-env` vars under exactly this key, plus `_PRE_COUNT`,
+/// `_PRE_<i>`, `_POST_COUNT` and `_POST_<i>`. Call this instead of
+/// re-deriving the format: a hand-rolled copy that drifts makes every
+/// condition land under a name the macro never reads (#2699 §4). It is
+/// tested equal to the macro's own `contract_env_key!`.
+///
+/// It lives in this dependency-free crate because every producer is a `build.rs`: when it lived
+/// in `aprender-contracts`, each build compiled that whole crate a second time for the host, to
+/// call these three lines. `aprender-contracts` re-exports it as
+/// `provable_contracts::build_helper::env_key` and carries the equality test against the macro.
+/// It stays in this file, not a module of its own: `emit_tests` compiles `lib.rs` alone.
+#[must_use]
+pub fn env_key(contract: &str, equation: &str) -> String {
+    let contract_part = contract.to_uppercase().replace(['-', '.'], "_");
+    let equation_part = equation.to_uppercase().replace(['-', '.'], "_");
+    format!("CONTRACT_{contract_part}_{equation_part}")
+}
+
 /// Resolve `APR_GIT_SHA`, print it as `cargo:rustc-env`, and register the
 /// rerun-if-changed triggers. Call once from `build.rs`.
 pub fn emit() {

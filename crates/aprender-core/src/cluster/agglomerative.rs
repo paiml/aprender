@@ -112,12 +112,15 @@ impl NearestLater {
         best
     }
 
-    /// The two closest active clusters and their distance.
-    fn closest_pair(&self) -> (usize, usize, f32) {
-        let mut closest = (0, 1, f32::INFINITY);
+    /// The two closest active clusters and their distance, or `None` when no
+    /// two active clusters are a finite distance apart.
+    fn closest_pair(&self) -> Option<(usize, usize, f32)> {
+        let mut closest = None;
+        let mut best = f32::INFINITY;
         for (row, &(dist, column)) in self.rows.iter().enumerate() {
-            if dist < closest.2 {
-                closest = (row, column, dist);
+            if dist < best {
+                best = dist;
+                closest = Some((row, column, dist));
             }
         }
         closest
@@ -300,8 +303,16 @@ impl AgglomerativeClustering {
 impl UnsupervisedEstimator for AgglomerativeClustering {
     type Labels = Vec<usize>;
 
+    /// # Errors
+    ///
+    /// Returns an error if `n_clusters` is 0 but there are samples, or if the
+    /// clusters left are not a finite distance apart (NaN, infinite or very
+    /// large values), so that `n_clusters` cannot be reached.
     fn fit(&mut self, x: &Matrix<f32>) -> Result<()> {
         let n_samples = x.shape().0;
+        if self.n_clusters == 0 && n_samples > 0 {
+            return Err("n_clusters must be at least 1".into());
+        }
 
         // Initialize: each point is its own cluster
         let mut clusters: Vec<Vec<usize>> = (0..n_samples).map(|i| vec![i]).collect();
@@ -317,7 +328,11 @@ impl UnsupervisedEstimator for AgglomerativeClustering {
         // Merge until reaching target number of clusters
         while clusters.iter().filter(|c| !c.is_empty()).count() > self.n_clusters {
             // Find closest pair
-            let (i, j, dist) = nearest.closest_pair();
+            let Some((i, j, dist)) = nearest.closest_pair() else {
+                return Err(
+                    "Cannot reach n_clusters: no finite distance between the clusters left".into(),
+                );
+            };
 
             // Merge cluster j into cluster i
             let merged_cluster = clusters[j].clone();

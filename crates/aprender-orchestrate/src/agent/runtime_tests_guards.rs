@@ -240,8 +240,11 @@ async fn test_tool_timeout_produces_error() {
 }
 
 /// Retry exhaustion: all retries fail with retryable error.
-#[tokio::test]
+///
+/// The clock is paused, so the backoff passes in virtual time and its schedule can be checked.
+#[tokio::test(start_paused = true)]
 async fn test_retry_exhaustion() {
+    let started = tokio::time::Instant::now();
     let manifest = default_manifest();
 
     struct AlwaysFailDriver;
@@ -273,6 +276,7 @@ async fn test_retry_exhaustion() {
         matches!(err, crate::agent::result::AgentError::Driver(_)),
         "expected Driver error after exhaustion, got: {err}"
     );
+    assert_eq!(started.elapsed().as_secs(), 1 + 2 + 4, "one backoff between each of the 4 tries");
 }
 
 /// Consecutive MaxTokens triggers circuit break.

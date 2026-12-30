@@ -20,6 +20,7 @@
 use crate::error::{CliError, Result};
 use aprender::format::v2::AprV2Reader;
 use aprender::models::bert::{BertConfig, CrossEncoder};
+use aprender::text::tokenize::WordPieceTokenizer;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -134,62 +135,96 @@ fn load_vocab(path: &Path) -> Result<HashMap<String, u32>> {
     }
 }
 
-/// Tokenise `[CLS] query [SEP] passage [SEP]` using a WordPiece vocab
-/// (GH-326 Phase 3b). Returns `(input_ids, token_type_ids)` ready to feed
-/// `CrossEncoder::forward`.
+/// A WordPiece tokenizer plus the special-token ids every BERT input needs.
 ///
-/// `token_type_ids` is 0 for the `[CLS]`+query+first `[SEP]` segment and 1
-/// for the passage+second `[SEP]` segment, matching the HuggingFace BERT
-/// cross-encoder convention.
+/// Building one parses and hashes the whole vocabulary, so a command that
+/// encodes many texts builds it once. Shared with `apr embed`.
+pub(super) struct BertTokenizer {
+    tokenizer: WordPieceTokenizer,
+    cls_id: u32,
+    sep_id: u32,
+}
+
+impl BertTokenizer {
+    /// Check `vocab`, as loaded from `vocab_path`, for the required tokens.
+    pub(super) fn new(vocab: HashMap<String, u32>, vocab_path: &Path) -> Result<Self> {
+        let missing = |token: &str| {
+            CliError::ValidationFailed(format!(
+                "vocab {} missing required token {token}",
+                vocab_path.display()
+            ))
+        };
+        let cls_id = *vocab.get("[CLS]").ok_or_else(|| missing("[CLS]"))?;
+        let sep_id = *vocab.get("[SEP]").ok_or_else(|| missing("[SEP]"))?;
+        // [UNK] presence is verified by WordPieceTokenizer::from_vocab at encode
+        // time; we surface a clearer error here if the user passes the wrong file.
+        if !vocab.contains_key("[UNK]") {
+            return Err(missing("[UNK]"));
+        }
+        Ok(Self {
+            tokenizer: WordPieceTokenizer::from_vocab(vocab),
+            cls_id,
+            sep_id,
+        })
+    }
+
+    /// Encode `text` without special tokens. `label` starts the error message.
+    fn encode(&self, text: &str, label: &str) -> Result<Vec<u32>> {
+        self.tokenizer
+            .encode(text)
+            .map_err(|e| CliError::ValidationFailed(format!("{label} failed: {e:?}")))
+    }
+
+    /// `[CLS] text [SEP]`, the single-segment input of a bi-encoder. Returns
+    /// `(input_ids, token_type_ids)`; the latter is all 0s.
+    pub(super) fn encode_single(&self, text: &str) -> Result<(Vec<u32>, Vec<u32>)> {
+        let body_ids = self.encode(text, "tokenisation")?;
+        let mut input_ids = Vec::with_capacity(body_ids.len() + 2);
+        input_ids.push(self.cls_id);
+        input_ids.extend(&body_ids);
+        input_ids.push(self.sep_id);
+        let token_type_ids = vec![0u32; input_ids.len()];
+        Ok((input_ids, token_type_ids))
+    }
+
+    fn encode_query(&self, query: &str) -> Result<Vec<u32>> {
+        self.encode(query, "query tokenisation")
+    }
+
+    /// `[CLS] query [SEP] passage [SEP]` (GH-326 Phase 3b) from an encoded
+    /// query. Returns `(input_ids, token_type_ids)` ready to feed
+    /// `CrossEncoder::forward`.
+    ///
+    /// `token_type_ids` is 0 for the `[CLS]`+query+first `[SEP]` segment and 1
+    /// for the passage+second `[SEP]` segment, matching the HuggingFace BERT
+    /// cross-encoder convention.
+    fn encode_pair(&self, q_ids: &[u32], passage: &str) -> Result<(Vec<u32>, Vec<u32>)> {
+        let p_ids = self.encode(passage, "passage tokenisation")?;
+
+        let mut input_ids = Vec::with_capacity(1 + q_ids.len() + 1 + p_ids.len() + 1);
+        input_ids.push(self.cls_id);
+        input_ids.extend(q_ids);
+        input_ids.push(self.sep_id);
+        input_ids.extend(&p_ids);
+        input_ids.push(self.sep_id);
+
+        let mut token_type_ids = Vec::with_capacity(input_ids.len());
+        token_type_ids.extend(std::iter::repeat_n(0u32, 1 + q_ids.len() + 1));
+        token_type_ids.extend(std::iter::repeat_n(1u32, p_ids.len() + 1));
+
+        Ok((input_ids, token_type_ids))
+    }
+}
+
+/// Load the vocabulary and encode one (query, passage) pair.
 fn tokenize_query_passage(
     query: &str,
     passage: &str,
     vocab_path: &Path,
 ) -> Result<(Vec<u32>, Vec<u32>)> {
-    use aprender::text::tokenize::WordPieceTokenizer;
-
-    let vocab = load_vocab(vocab_path)?;
-    let cls_id = *vocab.get("[CLS]").ok_or_else(|| {
-        CliError::ValidationFailed(format!(
-            "vocab {} missing required token [CLS]",
-            vocab_path.display()
-        ))
-    })?;
-    let sep_id = *vocab.get("[SEP]").ok_or_else(|| {
-        CliError::ValidationFailed(format!(
-            "vocab {} missing required token [SEP]",
-            vocab_path.display()
-        ))
-    })?;
-    // [UNK] presence is verified by WordPieceTokenizer::from_vocab at encode
-    // time; we surface a clearer error here if the user passes the wrong file.
-    if !vocab.contains_key("[UNK]") {
-        return Err(CliError::ValidationFailed(format!(
-            "vocab {} missing required token [UNK]",
-            vocab_path.display()
-        )));
-    }
-
-    let tokenizer = WordPieceTokenizer::from_vocab(vocab);
-    let q_ids = tokenizer
-        .encode(query)
-        .map_err(|e| CliError::ValidationFailed(format!("query tokenisation failed: {e:?}")))?;
-    let p_ids = tokenizer
-        .encode(passage)
-        .map_err(|e| CliError::ValidationFailed(format!("passage tokenisation failed: {e:?}")))?;
-
-    let mut input_ids = Vec::with_capacity(1 + q_ids.len() + 1 + p_ids.len() + 1);
-    input_ids.push(cls_id);
-    input_ids.extend(&q_ids);
-    input_ids.push(sep_id);
-    input_ids.extend(&p_ids);
-    input_ids.push(sep_id);
-
-    let mut token_type_ids = Vec::with_capacity(input_ids.len());
-    token_type_ids.extend(std::iter::repeat_n(0u32, 1 + q_ids.len() + 1));
-    token_type_ids.extend(std::iter::repeat_n(1u32, p_ids.len() + 1));
-
-    Ok((input_ids, token_type_ids))
+    let tokenizer = BertTokenizer::new(load_vocab(vocab_path)?, vocab_path)?;
+    let q_ids = tokenizer.encode_query(query)?;
+    tokenizer.encode_pair(&q_ids, passage)
 }
 
 /// Entry point for `apr rerank` — loads the model, scores the pair, prints
@@ -279,7 +314,7 @@ pub(crate) fn run(
         ))
     })?;
 
-    let mut cross_encoder = CrossEncoder::new(&config, num_labels, with_pooler);
+    let mut cross_encoder = CrossEncoder::placeholder(&config, num_labels, with_pooler);
     cross_encoder
         .load_from_reader(&reader, &config)
         .map_err(|e| CliError::ValidationFailed(format!("BERT weight loading failed: {e}")))?;
@@ -301,7 +336,7 @@ pub(crate) fn run(
         );
     };
 
-    let logit_tensor = cross_encoder.forward(&input_ids, &token_type_ids);
+    let logit_tensor = score_pair(&cross_encoder, &input_ids, &token_type_ids);
     let logits: &[f32] = logit_tensor.data();
 
     print_single_pair(model, &input_ids, &token_type_ids, logits, raw_logit, json);
@@ -355,6 +390,18 @@ fn resolve_single_pair(
         .validate_ids(&input_ids, &token_type_ids)
         .map_err(|e| CliError::ValidationFailed(format!("invalid tokens: {e}")))?;
     Ok((input_ids, token_type_ids))
+}
+
+/// Scores one (query, passage) pair without recording an autograd tape.
+///
+/// Reranking never calls `backward`, so a recorded tape would only hold every
+/// intermediate tensor of every pair until the process ends.
+fn score_pair(
+    cross_encoder: &CrossEncoder,
+    input_ids: &[u32],
+    token_type_ids: &[u32],
+) -> aprender::autograd::Tensor {
+    aprender::autograd::no_grad(|| cross_encoder.forward(input_ids, token_type_ids))
 }
 
 /// Single-pair output: logits or sigmoid scores, as JSON or one line each.
@@ -429,18 +476,22 @@ fn run_batch(
         ));
     };
 
+    // The vocabulary and the query are the same for every passage.
+    let tokenizer = BertTokenizer::new(load_vocab(vocab)?, vocab)?;
+    let q_ids = tokenizer.encode_query(query)?;
+
     // Score every (query, passage) pair. Indices preserved so we can
     // include the original passage text in the JSON output even after
     // sort.
     let mut scored: Vec<(usize, f32, f32)> = Vec::with_capacity(passages.len());
     for (i, p) in passages.iter().enumerate() {
-        let (input_ids, token_type_ids) = tokenize_query_passage(query, p, vocab)?;
+        let (input_ids, token_type_ids) = tokenizer.encode_pair(&q_ids, p)?;
         config
             .validate_ids(&input_ids, &token_type_ids)
             .map_err(|e| {
                 CliError::ValidationFailed(format!("invalid tokens for passage {i}: {e}"))
             })?;
-        let logit_tensor = cross_encoder.forward(&input_ids, &token_type_ids);
+        let logit_tensor = score_pair(cross_encoder, &input_ids, &token_type_ids);
         let logit = logit_tensor.data()[0];
         let score = 1.0 / (1.0 + (-logit).exp());
         scored.push((i, logit, score));
@@ -708,6 +759,106 @@ mod tests {
         }
     }
 
+    /// The per-pair tokenisation that `run_batch` used to call: it loads the
+    /// vocabulary and encodes the query again for every passage.
+    fn tokenize_query_passage_reference(
+        query: &str,
+        passage: &str,
+        vocab_path: &Path,
+    ) -> Result<(Vec<u32>, Vec<u32>)> {
+        let vocab = load_vocab(vocab_path)?;
+        let id = |token: &str| {
+            vocab.get(token).copied().ok_or_else(|| {
+                CliError::ValidationFailed(format!(
+                    "vocab {} missing required token {token}",
+                    vocab_path.display()
+                ))
+            })
+        };
+        let (cls_id, sep_id, _) = (id("[CLS]")?, id("[SEP]")?, id("[UNK]")?);
+        let tokenizer = WordPieceTokenizer::from_vocab(vocab);
+        let q_ids = tokenizer.encode(query).expect("query");
+        let p_ids = tokenizer.encode(passage).expect("passage");
+        let input_ids = [&[cls_id], &q_ids[..], &[sep_id], &p_ids[..], &[sep_id]].concat();
+        let query_len = q_ids.len() + 2;
+        let token_type_ids = (0..input_ids.len())
+            .map(|i| u32::from(i >= query_len))
+            .collect();
+        Ok((input_ids, token_type_ids))
+    }
+
+    /// One tokenizer reused for a batch gives every pair the ids it gets from
+    /// a freshly loaded one, for both vocabulary formats.
+    #[test]
+    fn one_tokenizer_encodes_a_batch_like_a_fresh_one_per_pair() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let txt = dir.path().join("vocab.txt");
+        std::fs::write(
+            &txt,
+            "[PAD]\n[UNK]\n[CLS]\n[SEP]\nhello\nwor\n##ld\n##s\nparis\n?\n,\nfoo\nfoo\n",
+        )
+        .expect("write");
+        let json = dir.path().join("tokenizer.json");
+        std::fs::write(
+            &json,
+            r###"{"added_tokens":[{"content":"[CLS]","id":101},{"content":"[SEP]","id":102},
+                {"content":"[UNK]","id":100}],
+                "model":{"vocab":{"hello":7,"wor":8,"##ld":9,"##s":10,"paris":11,"?":12}}}"###,
+        )
+        .expect("write");
+
+        let texts = [
+            "",
+            "hello",
+            "Hello worlds?",
+            "PARIS, hello",
+            "zzz unknown \u{e9}t\u{e9}",
+            "  \t ",
+            "foo???",
+        ];
+        for path in [&txt, &json] {
+            let tokenizer =
+                BertTokenizer::new(load_vocab(path).expect("vocab"), path).expect("tokenizer");
+            for query in texts {
+                let q_ids = tokenizer.encode_query(query).expect("query");
+                for passage in texts {
+                    let expected =
+                        tokenize_query_passage_reference(query, passage, path).expect("reference");
+                    assert_eq!(
+                        tokenizer.encode_pair(&q_ids, passage).expect("pair"),
+                        expected,
+                        "{query:?} / {passage:?}"
+                    );
+                    assert_eq!(
+                        tokenize_query_passage(query, passage, path).expect("one pair"),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    /// The first missing special token is named, in the same order and with
+    /// the same text as before; so is an unreadable file.
+    #[test]
+    fn vocabulary_errors_keep_their_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vocab.txt");
+        for vocab in ["", "[UNK]\n", "[CLS]\n", "[CLS]\n[SEP]\n", "[SEP]\n[UNK]\n"] {
+            std::fs::write(&path, vocab).expect("write");
+            assert_eq!(
+                validation_message(tokenize_query_passage("a", "b", &path).map(|_| ())),
+                validation_message(tokenize_query_passage_reference("a", "b", &path).map(|_| ())),
+                "{vocab:?}"
+            );
+        }
+        let missing = dir.path().join("absent.json");
+        assert_eq!(
+            validation_message(tokenize_query_passage("a", "b", &missing).map(|_| ())),
+            validation_message(tokenize_query_passage_reference("a", "b", &missing).map(|_| ()))
+        );
+    }
+
     // ── `apr rerank --with-pooler` CLI surface ───────────────────────
     //
     // `--help` documents "Cross-encoders that skip the pooler should
@@ -823,5 +974,41 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("Use `apr embed`"), "{msg}");
         assert!(!msg.contains("vocab"), "{msg}");
+    }
+
+    /// FND-20261224-embed-tape-grows-per-text: `apr rerank` scored every pair with the
+    /// tape on. Scoring several pairs must leave it empty with the same logits.
+    #[test]
+    fn rerank_pairs_record_no_tape() {
+        use aprender::autograd::{clear_graph, graph_tape_len};
+        let (config, bytes) = crate::commands::embed::tests::stub_bert(true);
+        let reader = AprV2Reader::from_bytes(&bytes).expect("stub parses");
+        let fresh = CrossEncoder::new(&config, 1, false);
+        let mut model = CrossEncoder::new(&config, 1, false);
+        model
+            .load_from_reader(&reader, &config)
+            .expect("cross encoder load");
+
+        let pairs: [(&[u32], &[u32]); 3] = [
+            (&[2, 7, 3, 9, 3], &[0, 0, 0, 1, 1]),
+            (&[2, 11, 3, 5, 6, 3], &[0, 0, 0, 1, 1, 1]),
+            (&[2, 39, 3, 4, 3], &[0, 0, 0, 1, 1]),
+        ];
+        clear_graph();
+        for (ids, tt) in pairs {
+            let got = score_pair(&model, ids, tt);
+            assert_eq!(got.data(), model.forward(ids, tt).data());
+        }
+        clear_graph();
+        for (ids, tt) in pairs {
+            let _ = score_pair(&model, ids, tt);
+            let _ = score_pair(&fresh, ids, tt);
+        }
+        assert_eq!(graph_tape_len(), 0, "inference must record nothing");
+        for (ids, tt) in pairs {
+            let _ = fresh.forward(ids, tt);
+        }
+        assert!(graph_tape_len() > 0, "the unguarded control must record");
+        clear_graph();
     }
 }

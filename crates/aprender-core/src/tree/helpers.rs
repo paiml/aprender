@@ -4,6 +4,7 @@
 //! and ensemble methods.
 
 use super::{Leaf, Node, RegressionLeaf, RegressionNode, RegressionTreeNode, TreeNode};
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 // ============================================================================
@@ -570,62 +571,87 @@ pub(super) fn split_indices_by_threshold(
     }
 }
 
-/// Build a decision tree recursively.
-
+/// Build a decision tree.
+///
+/// Nodes that still have to be built wait on an explicit stack, so the depth of
+/// the tree is not limited by the stack of the calling thread, which is only
+/// 2 MiB on a rayon worker. A node, its left subtree and its right subtree are
+/// built in this order, as by recursion.
 pub(super) fn build_tree(
     x: &crate::primitives::Matrix<f32>,
     y: &[usize],
     depth: usize,
     max_depth: Option<usize>,
 ) -> TreeNode {
-    let n_samples = y.len();
+    let leaf = |class_label, n_samples, impurity| {
+        TreeNode::Leaf(Leaf {
+            class_label,
+            n_samples,
+            impurity,
+        })
+    };
+    let mut root = leaf(0, 0, 0.0);
+    let mut pending = vec![(&mut root, Cow::Borrowed(x), Cow::Borrowed(y), depth)];
 
-    // Impurity (gini) of the samples reaching this node, computed BEFORE the
-    // split. Drives MDI feature-importance (tree-feature-importances-mdi-v1).
-    let node_impurity = gini_impurity(y);
+    while let Some((slot, x, y, depth)) = pending.pop() {
+        let n_samples = y.len();
 
-    // Check stopping criteria
-    if let Some(leaf) = check_stopping_criteria(y, depth, max_depth) {
-        return leaf;
+        // Impurity (gini) of the samples reaching this node, computed BEFORE the
+        // split. Drives MDI feature-importance (tree-feature-importances-mdi-v1).
+        let node_impurity = gini_impurity(&y);
+
+        // Check stopping criteria
+        if let Some(leaf) = check_stopping_criteria(&y, depth, max_depth) {
+            *slot = leaf;
+            continue;
+        }
+
+        // Try to find the best split and divide the data by its threshold
+        let split = find_best_split(&x, &y).and_then(|(feature_idx, threshold, _gain)| {
+            let sides = split_indices_by_threshold(&x, feature_idx, threshold, n_samples)?;
+            Some((feature_idx, threshold, sides))
+        });
+        let Some((feature_idx, threshold, (left_indices, right_indices))) = split else {
+            *slot = leaf(majority_class(&y), n_samples, node_impurity);
+            continue;
+        };
+
+        // Create left and right datasets
+        let (left_matrix, left_labels) = split_data_by_indices(&x, &y, &left_indices);
+        let (right_matrix, right_labels) = split_data_by_indices(&x, &y, &right_indices);
+
+        // The children are placeholders until their turn comes
+        *slot = TreeNode::Node(Node {
+            feature_idx,
+            threshold,
+            impurity: node_impurity,
+            n_node_samples: n_samples,
+            left: Box::new(leaf(0, 0, 0.0)),
+            right: Box::new(leaf(0, 0, 0.0)),
+        });
+        if let TreeNode::Node(node) = slot {
+            let (left, right) = (Cow::Owned(left_matrix), Cow::Owned(right_matrix));
+            pending.push((&mut node.right, right, Cow::Owned(right_labels), depth + 1));
+            pending.push((&mut node.left, left, Cow::Owned(left_labels), depth + 1));
+        }
     }
+    root
+}
 
-    // Try to find best split
-    let Some((feature_idx, threshold, _gain)) = find_best_split(x, y) else {
-        return TreeNode::Leaf(Leaf {
-            class_label: majority_class(y),
-            n_samples,
-            impurity: node_impurity,
-        });
-    };
-
-    // Split data based on threshold
-    let Some((left_indices, right_indices)) =
-        split_indices_by_threshold(x, feature_idx, threshold, n_samples)
-    else {
-        return TreeNode::Leaf(Leaf {
-            class_label: majority_class(y),
-            n_samples,
-            impurity: node_impurity,
-        });
-    };
-
-    // Create left and right datasets
-    let (left_matrix, left_labels) = split_data_by_indices(x, y, &left_indices);
-    let (right_matrix, right_labels) = split_data_by_indices(x, y, &right_indices);
-
-    // Recursively build subtrees
-    let left_child = build_tree(&left_matrix, &left_labels, depth + 1, max_depth);
-    let right_child = build_tree(&right_matrix, &right_labels, depth + 1, max_depth);
-
-    TreeNode::Node(Node {
-        feature_idx,
-        threshold,
-        impurity: node_impurity,
-        n_node_samples: n_samples,
-        left: Box::new(left_child),
-        right: Box::new(right_child),
-    })
+/// Drop a tree with an explicit stack; the drop glue of nested boxes recurses
+/// once per level.
+pub(super) fn drop_tree(tree: Option<TreeNode>) {
+    let mut pending: Vec<TreeNode> = tree.into_iter().collect();
+    while let Some(node) = pending.pop() {
+        if let TreeNode::Node(node) = node {
+            pending.extend([*node.left, *node.right]);
+        }
+    }
 }
 
 include!("regression_helpers.rs");
 include!("helpers_tests.rs");
+
+#[cfg(test)]
+#[path = "tests_build_stack.rs"]
+mod tests_build_stack;

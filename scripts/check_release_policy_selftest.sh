@@ -112,18 +112,25 @@ row backslash-kept        0 1 "$(plant bs 's/^    quote: .*$/    quote: "a\\\\nb
 # A synthesized copy that cannot be written is rc 2, never the uncovered ladder.
 TMPDIR="$tmp/no-such-dir" row mktemp-failed 2 0 "$ladder" 0.71.0 'mktemp failed'
 
-# rp_known_failures: the release notes' known-failures list. A gh stub answers the nightly issue search.
+# rp_known_failures: the release notes' known-failures list. A gh stub answers the rollup ticket's view (KF_VIEW,
+# a JSON body; KF_VIEW_FAIL=1 fails it) and the nightly issue search (KF_JSON; KF_FAIL=1 fails it).
+A=$(printf "a%.0s" $(seq 40)); B=$(printf "b%.0s" $(seq 40))
 cat > "$tmp/gh" <<'GH'
 #!/usr/bin/env bash
+if [ "$1 $2" = "issue view" ]; then
+    [ "${KF_VIEW_FAIL:-}" != 1 ] || exit 1
+    printf '%s\n' "${KF_VIEW:-{\"body\":\"<!-- models-nightly-reds:begin -->\\nmodels-nightly@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\nnone red at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n<!-- models-nightly-reds:end -->\\n\"\}}"
+    exit 0
+fi
 [ "${KF_FAIL:-}" != 1 ] || exit 1
 printf '%s\n' "$KF_JSON"
 GH
 chmod +x "$tmp/gh"
-# kf NAME WANT_RC LADDER ISSUES-JSON FAIL PATTERN [FORBID]
+# kf NAME WANT_RC LADDER ISSUES-JSON FAIL PATTERN [FORBID]   (KFV, KFVF in the environment: the rollup view)
 kf() {
     local out rc
     n=$((n + 1))
-    out=$(RP_GH="$tmp/gh" KF_JSON="$4" KF_FAIL="$5" rp_known_failures "$3" o/r 2>&1) && rc=0 || rc=$?
+    out=$(RP_GH="$tmp/gh" KF_JSON="$4" KF_FAIL="$5" KF_VIEW="${KFV:-}" KF_VIEW_FAIL="${KFVF:-}" rp_known_failures "$3" o/r 2>&1) && rc=0 || rc=$?
     if [ "$rc" != "$2" ] || ! grep -qE -- "$6" <<< "$out" || { [ -n "${7:-}" ] && grep -qE -- "$7" <<< "$out"; }; then
         printf 'FAIL %s: rc %s (want %s), output:\n%s\n' "$1" "$rc" "$2" "$out"; fail=$((fail + 1)); return 0
     fi
@@ -143,6 +150,132 @@ kf kf-full-search-unread    0 "$ladder" "$(jq -nc '[range(1000) | {number: (. + 
     'could not be read when this release was cut \(not measured\)' 'red in the models nightly'
 kf kf-999-rows-listed       0 "$ladder" "$(jq -nc '[range(999) | {number: (. + 1), title: "models-nightly red: r\(.) on gx10"}]')" "" \
     '^- r998 on gx10: red in the models nightly, #999$' 'not measured'
+# the rollup ticket's checklist: its rows are listed under #9392; a row an old per-row ticket also names is listed once
+# The rollup body grammar (rp_reds): the begin marker, then models-nightly@<40-hex>, then EITHER "none red at <same
+# 40-hex>" (green) OR checklist rows; the end marker. kv wraps a block as the issue JSON; nm wraps the lines.
+kv() { jq -nc --arg b "$1" '{body:$b}'; }
+nm() { printf '<!-- models-nightly-reds:begin -->\n%s\n<!-- models-nightly-reds:end -->\n' "$1"; }
+NK=$(plant nokr '/^  known_red:$/,/^      ruling:/d')
+NOT='could not be read when this release was cut \(not measured\)'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1 on gx10: why")") \
+    kf kf-rollup-row-listed 0 "$ladder" '[]' "" '^- fx-1 on gx10: red in the models nightly, #9392$' 'not measured'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1 on gx10: why")") \
+    kf kf-rollup-row-listed-once 0 "$ladder" '[{"number":12,"title":"models-nightly red: fx-1 on gx10"}]' "" \
+    '^- fx-1 on gx10: red in the models nightly, #9392$' '#12'
+KFV=$(kv "$(nm "models-nightly@$A
+- [ ] fx-1 on gx10: why
+- [x] fx-2 on mini: ticked is red too")") \
+    kf kf-rollup-two-rows-red 0 "$NK" '[]' "" '^- fx-2 on mini: red in the models nightly, #9392$' 'not measured'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $A")") \
+    kf kf-rollup-green-none 0 "$NK" '[]' "" '^- none$' 'not measured'
+KFVF=1 kf kf-rollup-unread-said 0 "$ladder" '[]' "" "$NOT" '^- none$'
+# Each malformed block is "not measured": the rows and "- none" are both absent.
+KFV=$(kv "$(nm "")") \
+    kf kf-empty-block-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A")") \
+    kf kf-only-commit-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@aaaaaaaa")") \
+    kf kf-truncated-commit-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+hello there")") \
+    kf kf-unknown-text-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $B")") \
+    kf kf-none-red-other-commit-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $A
+- [ ] fx-1 on gx10: why")") \
+    kf kf-both-forms-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "- [ ] fx-1 on gx10: why")") \
+    kf kf-red-without-commit-line-not-measured 0 "$NK" '[]' "" "$NOT" '^- fx-1 on gx10'
+KFV=$(kv "$(nm "models-nightly@aaaaaaaa
+- [ ] fx-1 on gx10: why")") \
+    kf kf-short-commit-not-measured 0 "$NK" '[]' "" "$NOT" '^- fx-1 on gx10'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $A
+hello there")") \
+    kf kf-none-red-plus-unknown-not-measured 0 "$NK" '[]' "" "$NOT" '^- none$'
+KFV=$(kv "$(nm "models-nightly@$A
+none red at $B
+- [ ] fx-1 on gx10: why")") \
+    kf kf-none-red-other-with-row-not-measured 0 "$NK" '[]' "" "$NOT" '^- fx-1 on gx10'
+KFV=$(kv "$(printf '<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\n- [ ] fx-1 on gx10: why' "$A")") \
+    kf kf-rollup-unclosed-said 0 "$ladder" '[]' "" "$NOT" '^- none$'
+# A row the readers cannot carry exactly is refused (not measured), never dropped: a TAB anywhere in the row line
+# (the readers keep only two-field lines), or a backslash in the row name (awk -v reads it as an escape, so it
+# would skip the wrong old ticket).
+TB=$(printf '\t')
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1 on gx10: boom%s tail' "$A" "$TB")")") kf kf-row-tab-in-why-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1%s on gx10: why' "$A" "$TB")")") kf kf-row-tab-in-name-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1 on gx10: why%s' "$A" "$TB")")") kf kf-row-trailing-tab-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] a\\nb on gx10: why' "$A")")") kf kf-row-backslash-not-measured 0 "$NK" '[]' "" "$NOT" 'red in the models nightly|^- none$'
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] a\\nb on gx10: why' "$A")")") kf kf-row-backslash-keeps-old-ticket 0 "$NK" '[{"number":12,"title":"models-nightly red: a"}]' "" '^- a: red in the models nightly, #12$'
+# Multi-row dedup exercises multiline keys in awk -v ks="$keys"; missing/bad rollup_ticket fails closed with no stderr leak.
+KFV=$(kv "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1 on gx10: w1\n- [x] fx-2 on mini: w2' "$A")")") \
+    kf kf-rollup-multi-row-dedup 0 "$NK" '[{"number":12,"title":"models-nightly red: fx-1 on gx10"},{"number":13,"title":"models-nightly red: fx-2 on mini"},{"number":14,"title":"models-nightly red: fx-3 on host3"}]' "" '^- fx-3 on host3: red in the models nightly, #14$' '#12|#13|not measured'
+printf '# empty\n' > "$tmp/rollup-empty.conf"
+printf 'rollup_ticket: "#0"\n' > "$tmp/rollup-zero.conf"
+printf "rollup_ticket: '#42'\n" > "$tmp/rollup-sq.conf"
+printf 'rollup_ticket: models-team\n' > "$tmp/rollup-name.conf"
+printf 'rollup_ticket: "#9392"\nrollup_ticket: "#9393"\n' > "$tmp/rollup-dup.conf"
+printf 'other_key: "#9392"\n' > "$tmp/rollup-unk.conf"
+printf 'rollup_ticket: "#9392"\r\n' > "$tmp/rollup-crlf.conf"
+printf 'rollup_ticket: ""\n' > "$tmp/rollup-empty-val.conf"
+printf 'rollup_ticket: "#9392" # note\n' > "$tmp/rollup-inline.conf"
+printf 'rollup_ticket: ERR\tspoof\nother_key: "#9392"\n' > "$tmp/rollup-err-spoof.conf"
+RP_ROLLUP_CONF="$tmp/rollup-empty.conf" kf kf-rollup-missing-ticket 0 "$ladder" '[]' "" "$NOT" 'rollup_ticket|^- none$'
+RP_ROLLUP_CONF="$tmp/rollup-zero.conf"  kf kf-rollup-bad-ticket     0 "$ladder" '[]' "" "$NOT" 'rollup_ticket|^- none$'
+RP_ROLLUP_CONF="$tmp/rollup-none.conf"  kf kf-rollup-missing-conf   0 "$ladder" '[]' "" "$NOT" 'rollup_ticket|^- none$'
+
+# rp_rollup_ticket: rc 0 stdout, rc 2 + RP_WHY, zero stderr.
+rt() {
+    local out err="$tmp/rt.err.$((++n))" rc got
+    out=$(rp_rollup_ticket "$3" 2> "$err") && rc=0 || rc=$?
+    rp_rollup_ticket "$3" > /dev/null 2>> "$err" || true
+    if [ "$rc" != "$2" ] || [ -s "$err" ] || { [ "$rc" = 0 ] && got="$out" || got="$RP_WHY"; ! grep -qE -- "$4" <<< "$got"; }; then
+        printf 'FAIL %s: rc %s (want %s), out "%s", why "%s", err "%s"\n' "$1" "$rc" "$2" "$out" "$RP_WHY" "$(cat "$err")"; fail=$((fail + 1)); return 0
+    fi
+    printf 'ok   %s (rc %s%s)\n' "$1" "$rc" "${RP_WHY:+: $RP_WHY}"
+}
+rt rollup-real           0 "$ladder" '^#9392$'
+RP_ROLLUP_CONF="$tmp/rollup-sq.conf"        rt rollup-single-quoted  0 "$ladder" '^#42$'
+RP_ROLLUP_CONF="$tmp/rollup-crlf.conf"      rt rollup-conf-crlf      0 "$ladder" '^#9392$'
+RP_ROLLUP_CONF="$tmp/rollup-empty.conf"     rt rollup-missing        2 "$ladder" 'rollup config has no rollup_ticket'
+RP_ROLLUP_CONF="$tmp/rollup-empty-val.conf" rt rollup-conf-empty-val 2 "$ladder" 'rollup config has no rollup_ticket'
+RP_ROLLUP_CONF="$tmp/rollup-inline.conf"    rt rollup-conf-inline    2 "$ladder" 'rollup_config\.rollup_ticket .* is not #N'
+RP_ROLLUP_CONF="$tmp/rollup-err-spoof.conf" rt rollup-conf-err-spoof 2 "$ladder" 'unrecognised line in rollup config'
+RP_ROLLUP_CONF="$tmp/rollup-none.conf"      rt rollup-conf-missing   2 "$ladder" 'cannot read rollup config'
+RP_ROLLUP_CONF="$tmp/rollup-dup.conf"       rt rollup-conf-dup       2 "$ladder" 'duplicate rollup_ticket'
+RP_ROLLUP_CONF="$tmp/rollup-unk.conf"       rt rollup-conf-unknown   2 "$ladder" 'unrecognised line in rollup config'
+RP_ROLLUP_CONF="$tmp/rollup-zero.conf"      rt rollup-zero           2 "$ladder" "rollup_ticket '#0' is not #N"
+RP_ROLLUP_CONF="$tmp/rollup-name.conf"      rt rollup-name           2 "$ladder" "rollup_ticket 'models-team' is not #N"
+rt rollup-ladder-override 0 "$(plant rlov '/^    ticket_owner:/a\    rollup_ticket: "#77"')" '^#77$'
+rt rollup-ladder-empty    2 "$(plant rlemp '/^    ticket_owner:/a\    rollup_ticket: ""')" 'release_policy has no rollup_ticket'
+rt rollup-no-block       2 "$(plant rtnopol '/^  release_policy:/,/^    release_notes:/d')" 'no release_policy block, so no rollup ticket'
+rt rollup-ladder-missing 2 "$tmp/none.yaml" 'cannot read the ladder'
+
+# rp_reds: CRLF, duplicate/out-of-order markers, duplicate none-red, empty name/reason, ERR row name.
+reds() {
+    local out rc got; n=$((n + 1))
+    if out=$(rp_reds "$3" 2>&1); then rc=0; else rc=$?; fi
+    rp_reds "$3" > /dev/null 2>&1 || true
+    if [ "$rc" != "$2" ] || { [ "$rc" = 0 ] && got="$out" || got="$RP_WHY"; ! grep -qE -- "$4" <<< "$got"; }; then
+        printf 'FAIL %s: rc %s (want %s), out "%s", why "%s"\n' "$1" "$rc" "$2" "$out" "$RP_WHY"; fail=$((fail + 1)); return 0
+    fi
+    printf 'ok   %s (rc %s%s)\n' "$1" "$rc" "${RP_WHY:+: $RP_WHY}"
+}
+reds reds-crlf-red          0 "$(printf '<!-- models-nightly-reds:begin -->\r\nmodels-nightly@%s\r\n- [ ] fx-1 on gx10: why\r\n<!-- models-nightly-reds:end -->\r\n' "$A")" '^fx-1 on gx10	why$'
+reds reds-crlf-green        0 "$(printf '<!-- models-nightly-reds:begin -->\r\nmodels-nightly@%s\r\nnone red at %s\r\n<!-- models-nightly-reds:end -->\r\n' "$A" "$A")" '^$'
+reds reds-dup-begin         2 "$(printf '<!-- models-nightly-reds:begin -->\n<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\nnone red at %s\n<!-- models-nightly-reds:end -->\n' "$A" "$A")" 'begin marker is duplicated'
+reds reds-end-before-begin  2 "$(printf '<!-- models-nightly-reds:end -->\n<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\nnone red at %s\n<!-- models-nightly-reds:end -->\n' "$A" "$A")" 'end marker is out of order'
+reds reds-dup-end           2 "$(printf '<!-- models-nightly-reds:begin -->\nmodels-nightly@%s\nnone red at %s\n<!-- models-nightly-reds:end -->\n<!-- models-nightly-reds:end -->\n' "$A" "$A")" 'end marker is out of order'
+reds reds-dup-none-red      2 "$(nm "$(printf 'models-nightly@%s\nnone red at %s\nnone red at %s' "$A" "$A" "$A")")" 'repeats none red'
+reds reds-empty-row-name    2 "$(nm "$(printf 'models-nightly@%s\n- [ ] : why' "$A")")" 'unreadable checklist row'
+reds reds-empty-reason      2 "$(nm "$(printf 'models-nightly@%s\n- [ ] fx-1 on gx10: ' "$A")")" 'has no reason'
+reds reds-err-row-then-fail 2 "$(nm "$(printf 'models-nightly@%s\n- [ ] ERR: ok\nbogus line' "$A")")" 'unknown line in the block: bogus line'
 
 # rp_ticket_owner: the one owner every nightly red-row ticket names. No owner, no ticket.
 # own NAME WANT_RC LADDER PATTERN  (rc 0: PATTERN matches stdout; rc 2: PATTERN matches RP_WHY)

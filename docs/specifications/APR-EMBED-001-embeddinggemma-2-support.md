@@ -78,7 +78,7 @@ Marks: `[V]` measured 2026-10-07 on `origin/main` @ `409800713` by the probe bes
 | G13 | Train map: 0.72 is E5 "Agent Ready" (issue 4000, budget 5, 9 rows) and its plan puts new model support out of scope. 0.74 is "Any Model". 0.75 is "CRUX Fine-Tune/Distill". "Train What You Serve": **0** hits | `[V]` | `docs/roadmaps/epics.yaml`; `docs/specifications/EPIC-0.72-agent-ready-plan.md` §5 |
 | G14 | A tag carries named scope only through the release-critical table | `[V]` | `docs/specifications/APR-RELEASE-001-train-and-build-kaizen.md` §1.5 |
 | G15 | Debt baselines this spec must not raise: shared attention and FFN blocks are called by 0 of 8 production forward files; 42 files match on quant type | `[A]` 2026-09-23 | `docs/specifications/EPIC-0.74-any-model-plan.md` §1 and §6 |
-| G16 | No fleet host declares Unsloth. `apr` concedes in-loop QLoRA throughput on GPU | `[A]` 2026-09-23 | `docs/specifications/EPIC-0.75-crux-finetune-distill-plan.md` §1 |
+| G16 | No fleet host declares Unsloth. `apr` concedes in-loop QLoRA throughput on GPU *(REVOKED 2026-12-30 by `docs/specifications/APR-ARCH-AUDIT-2026-12.md` §2, `#10111`)* | `[A]` 2026-09-23 | `docs/specifications/EPIC-0.75-crux-finetune-distill-plan.md` §1 |
 | G17 | Capacity sample: 8 to 20 merged PRs per train | `[A]` 2026-09-10 | `docs/specifications/06x-release-schedule.md` §1.2 |
 
 ### 1.2 The model — all `[X]` until EG-0 measures the files

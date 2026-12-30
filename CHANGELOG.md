@@ -10,11 +10,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `apr compile` generated HTTP server (`--serve`) now binds `127.0.0.1` by default (pass `--host` to override) and enforces API-key authentication via `--api-key`, `APR_API_KEY_HASH`, or `APR_API_KEY` matching `apr serve`.
-- **aprender-contracts** `pv lint --gate refinement`, `PV-ONT-033` (the owner's decision of 2026-12-23): a new proof is level 3 when its `models:` entry names a lib test that runs (`relation.test`) and a contract that binds the module names that test. An entry without `test:` earns no level, and a level lost against the base is red. A test counts only when a `mod` line with no cfg but `cfg(test)` reaches its file in a member crate with lib tests on, and only a `cargo test` line that can run it names it. A new proof with a `sorry`, `sorryAx` or other escape is red at every level, and `sorryAx` is now an escape for `pv discharge` too. Library: `refinement::Model` gained `test`, `Judged` gained `tested`, and `refinement_gate::measure` takes the repo root (`#7073`).
+- **aprender-contracts**: `ontology::extract::pv_contract::documents` and `lint::relations_gate::corpus_documents` return `Rc<serde_yaml::Value>` instead of `serde_yaml::Value`, so one lint run parses each file once. The closure of `discharge::refinement::workspace_resolver` is no longer `Send`.
+- **aprender-core**: a new `BertLayer`, and the pooler and classifier of a new `CrossEncoder`, start at zero weights that track no gradient, as their documentation already said of the values. They used to start at random ones. To train from scratch, install weights that require a gradient with `set_weight` and `set_bias`; writing into them in place is not enough.
+- **aprender-train**: `SGD`, `Adam` and `AdamW` panic when a gradient does not have the length of its parameter. Tensors under 16 elements used to broadcast. They also panic when such a tensor's parameter or gradient is not contiguous, as larger ones did.
+- **aprender-serve**: `Attention::forward` returns an error for a query that holds fewer values than its shape says, which only `Deserialize` can build. It used to panic.
+- **aprender-viz**, **aprender-simulate**, **aprender-gpu**: the libraries are `rlib` only, so native builds no longer compile their dependencies twice. The browser artifact of aprender-viz is the example `trueno_viz_web`; for the other two use `cargo rustc --lib --crate-type cdylib`.
+- **aprender-orchestrate**: the optional dependency `pmcp`, which no code used, is gone. The feature `pmcp` still resolves and does nothing more than order JSON keys.
+- **aprender-contracts** `pv lint --gate refinement`, `PV-ONT-033` (the owner's decision of 2026-12-23): a new proof is level 3 when its `models:` entry names a lib test that runs (`relation.test`) and a contract that binds the module names that test. An entry without `test:` earns no level, and a level lost against the base is red. A test counts only when a `mod` line with no cfg but `cfg(test)` or a feature that `default` switches on reaches its file in a member crate with lib tests on, and only a `cargo test` line that can run it names it (with `--no-default-features` no feature counts). A new proof with a `sorry`, `sorryAx` or other escape is red at every level, and `sorryAx` is now an escape for `pv discharge` too. Library: `refinement::Model` gained `test`, `Judged` gained `tested`, and `refinement_gate::measure` takes the repo root (`#7073`).
 
 ### Fixed
 
+- **aprender-contracts** `pv discharge check --comparator` and `pv discharge run` start the proof comparator for four Challenge files at a time, so its memory no longer grows with the number of files. The rows of all starts are judged together, and `--lake-timeout` stays one limit for all starts. A red start stops the later ones, so their errors show only after it is repaired. A run also rejects when `scripts/Comparator.lean` or the number of Challenge files changes under it.
 - `apr data quality` reads every column type. A date, decimal or other column it did not know was reported as constant, and rows that differ only there counted as duplicates. A missing value and the text `NULL` no longer give the same row. A column with a value that cannot be shown is refused by name, and so are a union or run-length column and a column name that occurs twice (before, the two columns were counted as one).
+- **`batuta deploy docker` writes a Dockerfile that serves the model (#9744)**: it installed the
+  retired `realizar` crate and never passed the model to the server. It now installs `aprender` at
+  the generator's own version, runs `apr serve run <model>`, and installs `curl` for the
+  health check. The multi-stage file builds on Debian bookworm, so the binary also starts on bases
+  with a newer glibc.
+  `--multi-stage=false` now selects the single-stage file; the flag could not be turned off before.
+- **`aprender-train` messages (#9744)**: a build without the `hub-publish` feature no longer
+  suggests `cargo install entrenar`; it names `apr publish` or `apr pull` instead.
+
+## [0.83.1] - 2026-12-29
+
+Patch rescue release of the 0.83 line: ARM64 NEON `Q5_K`/`Q6_K` decode restoration, `apr serve` thread cap, optional `aprender-present-core` WASM features, streaming `apr quantize` config merge, truthful `apr bench` CUDA fallback reporting, and release/CI closing-step hardening.
+Full list: https://github.com/paiml/aprender/compare/v0.83.0...v0.83.1
+
+### Added
+
+- **aprender-contracts / aprender-contracts-cli**: native Turtle/N-Triples parser (`pv rdf nq`), RFC 3986 IRI resolution, and `pv shacl validate` over Turtle and N-Triples graphs (`#10031`).
+- **ci-tools**: `speed-ab OLD NEW MODEL` release speed regression comparator (`#10040`, `#10057`).
+
+### Fixed
+
+- **aprender-serve**: restore ARM64 NEON `Q5_K`/`Q6_K` multi-core matvec throughput and cap `apr serve` worker threads to the allowed core limit (`#10032`).
+- **aprender-serve**: fail-closed `quantize_with_absmax` consumer for FP8 block128 (`#9442` via `#10057`).
+- **aprender-present-core**: make `browser-time` and `scene3d` optional features and enforce the `<= 65,536 B` gzipped WASM brick size test (`#10035`).
+- **aprender-core**: make streaming `apr quantize` threshold thread-local and merge sibling `config.json` metadata (`#10036`).
+- **apr-cli**: report truthful `compute_class` and `backend` fallback metadata in `apr bench` text and `--json` output on CUDA-to-CPU fallback (`#10048` via `#10057`); fail closed on generation and forward errors in `apr bench` across GGUF, APR, and SafeTensors (`#10060`); fail closed on invalid `--learning-rate` in `apr finetune` (`#9600` via `#10057`).
+- **release & CI**: harden `make coverage` on killed parts, post-publish CRUX receipt wiring and install scratch cleanup, milestone `vX.Y.Z — <Two Words>` matching, speed receipt core-cap refusal, and repo contract graph freshness (`#10033`, `#10039`, `#10055`, `#10057`).
+
+### Performance Notes
+
+- **apr serve (ARM64 Q6_K concurrency)**: Measured on one 20-core ARM machine with a 1.5B Q6_K model: a single request to apr serve takes about half the time of 0.83.0; 16 requests at the same time take about a quarter longer.
 
 ## [0.83.0] - 2026-12-23
 
@@ -75,6 +113,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **`GRU`, `LSTM` and `Bidirectional` returned mixed-up rows for a batch (#6532)**: with two or more samples and two or more steps, the sequence output was stored step by step but shaped `[batch, seq_len, hidden]`, so rows belonged to another sample or step, in training and in inference. One sample alone and the returned last states (`h`, `c`) were right. The rows are mixed since aprender 0.12.0 (published 27 Nov 2025, the first version with these layers). Train again, or check, any model trained on these outputs from batches.
 - **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.
 - **`aprender-profile validate` compares system calls (`#9743`)**: `--generate` now records the system calls and timing of the command, and `--baseline` compares them. Before, both sides were empty and every command passed. Baselines written by 0.82.0 or earlier hold no system calls and are refused with exit code 3: record them again with `--generate`. A command that cannot be traced now fails `--generate` and leaves an existing baseline unchanged. Thread-scheduling calls such as `futex` are skipped unless `--strict` is set.
+- **A temperature close to 0 drew the least likely token (#7073)**: below about 1e-37 `logit / temperature` does not fit an `f32`, every probability became NaN and the last candidate was taken. The likeliest token is drawn now by the shared sampler of `aprender-serve`, its sampler for mixture-of-experts models, its batched CUDA sampler and its sampler over tensors. Samplers in other crates are not changed. Where the quotients fit, the tokens are the same as before.
 - **Security**: HF bearer token sent only to the exact HuggingFace host allowlist (`#9362`).
 - **GPU correctness**: fused DP4A `dmin_hi` shift and Q8_1 warp-shuffle UB (`#9699`); graph input validation (`#9497`); `n_ops` underflow (`#9504`); `BatchedFusedResidualRmsNorm` PTX on all arches (`#9450`).
 - **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
@@ -86,6 +125,7 @@ Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc fa
 - **A learnable quantization scale is refused (#6532)**: `FakeQuantConfig::with_learnable` had no effect on the scale. The quantizers and observers that take such a config now panic.
 - **`CutMixParams::apply` refuses a box outside the image**: it needs `x1 <= x2 <= width` and `y1 <= y2 <= height`, and checks the image size for overflow.
 - **`RandAugment` translations of an empty image**: a side of 0 gave a division by zero, and `h * w` could wrap in a release build.
+- **`pv challenge gen` and `let` in a statement**: the statement is no longer cut at the `:=` of a `let` or `have`; where its end cannot be told, the theorem is reported as not restated (`aprender-contracts`).
 
 ## [0.82.0] - 2026-12-19
 

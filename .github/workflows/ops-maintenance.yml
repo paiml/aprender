@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "Maintenance lane to run (advisory-andon | ci-unwedge | kfocus-shadow-lab | mini-probe | full-run-clock)"
+        description: "Maintenance lane to run (advisory-andon | ci-unwedge | kfocus-shadow-lab | mini-probe | full-run-clock | pages-deploy)"
         required: false
         default: "ci-unwedge"
         type: choice
@@ -25,13 +25,14 @@ on:
           - kfocus-shadow-lab
           - mini-probe
           - full-run-clock
+          - pages-deploy
       dry_run:
         description: "ci-unwedge, full-run-clock: say what would be done and change nothing"
         required: false
         default: false
         type: boolean
       sha:
-        description: "kfocus-shadow-lab: commit to test (full 40-char sha)"
+        description: "kfocus-shadow-lab, pages-deploy: commit to test/deploy (full 40-char sha)"
         required: false
         default: ""
         type: string
@@ -733,3 +734,49 @@ jobs:
           if-no-files-found: warn
     permissions:
       contents: read
+  book-deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'workflow_dispatch' && inputs.lane == 'pages-deploy'
+    runs-on: [self-hosted, Linux, X64, clean-room, release]
+    timeout-minutes: 60
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Guard inputs.sha (40-hex and an ancestor of main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ inputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ $DEPLOY_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::inputs.sha is not a full 40-char lowercase sha"; exit 1; }
+          st=$(gh api "repos/${REPO}/compare/main...${DEPLOY_SHA}" --jq .status) || { echo "::error::compare main...${DEPLOY_SHA} failed; not checking out an unverified sha"; exit 1; }
+          case "$st" in
+            behind|identical) echo "inputs.sha is an ancestor of main (compare status: $st)" ;;
+            *) echo "::error::inputs.sha is not an ancestor of main (compare status: $st)"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+      - name: Install mdBook
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL https://github.com/rust-lang/mdBook/releases/download/v0.4.40/mdbook-v0.4.40-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build book
+        run: mdbook build book
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ./book/book
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

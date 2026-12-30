@@ -3,7 +3,8 @@
 #
 #   scripts/ci/pr_fast_plan.sh BASE HEAD OUTDIR
 #
-# Writes OUTDIR/mode.txt, OUTDIR/crates.txt and OUTDIR/tests.txt (SOME: the non-gated test targets of direct crates).
+# Writes OUTDIR/mode.txt, OUTDIR/crates.txt, OUTDIR/tests.txt (SOME: the non-gated test targets of direct crates) and
+# OUTDIR/benches.txt (SOME: every bench of every planned crate, one "<crate> <bench> [<required-features>]" per line).
 #   ALL   the whole workspace (pr_fast_cargo.sh states the commands). Root Cargo.toml, Cargo.lock, toolchain,
 #         .cargo/, .github/, ci/, scripts/, a crate manifest, build.rs or non-.rs crate file, a CORE crate, a
 #         build-input contract/doc/evidence file, an empty diff, and ANY path that cannot be mapped to a package.
@@ -33,6 +34,8 @@ git -c core.quotepath=off diff --no-renames --name-only "$base...$head" > "$out/
 # SOME only: "<crate> <test target>" for each direct crate's test target WITHOUT required-features (a target with
 # features that are off makes `cargo test --test <name>` fail). Made here because the sovereign-ci image has no jq.
 : > "$out/tests.txt"
+# Present only when SOME may type-check benches by name; without it pr_fast_cargo.sh checks --all-targets.
+rm -f -- "$out/benches.txt"
 finish() { # mode reason
   echo "$1" > "$out/mode.txt"
   [ "$1" = SOME ] || : > "$out/crates.txt"
@@ -151,4 +154,12 @@ while IFS= read -r c; do
     done <<< "$tl"
   fi
 done < "$out/names.txt"
+# Every bench, with its required-features comma-joined. pr_fast_cargo.sh asks cargo which of those features are on.
+planned="$(jq -R -s 'split("\n") | map(select(. != ""))' "$out/names.txt")"
+if benches="$(jq -r --argjson planned "$planned" '.packages[] | .name as $n | select($planned | index($n)) | .targets[]
+      | select(.kind == ["bench"]) | [$n, .name, ((.["required-features"] // []) | join(","))] | map(select(. != ""))
+      | join(" ")' \
+    "$meta_file" 2>/dev/null)"; then
+  printf '%s' "${benches:+$benches$'\n'}" > "$out/benches.txt"
+fi
 finish SOME "changed packages and their reverse dependencies"

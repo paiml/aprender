@@ -256,12 +256,17 @@ impl Run {
     }
 }
 
-/// The fixture exactly as committed (variant synthetic-fixture).
-fn synthetic_copy() -> Run {
+/// A private byte copy of the run dir `from`.
+fn copy_of(from: &Path) -> Run {
     let tmp = TempDir::new().expect("tempdir");
     let dir = tmp.path().join("run");
-    copy_dir(&fixture_dir(), &dir);
+    copy_dir(from, &dir);
     Run { _tmp: tmp, dir }
+}
+
+/// The fixture exactly as committed (variant synthetic-fixture).
+fn synthetic_copy() -> Run {
+    copy_of(&fixture_dir())
 }
 
 /// A production copy under the 1.4.0 median rule (the default every accept path uses): seeds
@@ -2502,12 +2507,52 @@ fn accepted_unchanged(
     }
 }
 
+/// Every file under `dir`, by relative path, with its bytes.
+fn tree_bytes(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).expect("read dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let rel = path.strip_prefix(dir).expect("under dir").to_path_buf();
+                out.insert(rel, std::fs::read(&path).expect("read file"));
+            }
+        }
+    }
+    out
+}
+
+/// Building the fullest copy twice gives the same files byte for byte, in two different temp
+/// dirs, and verifying one writes nothing into it. So a copy of one build stands for a fresh
+/// build in the field sweep.
+#[test]
+fn the_fullest_copy_is_deterministic() {
+    let policy = permissive_policy();
+    let base = fullest_copy(&policy);
+    let rebuilt = tree_bytes(&fullest_copy(&policy).dir);
+    base.verify(&policy).expect("the fullest copy verifies");
+    let copied = tree_bytes(&copy_of(&base.dir).dir);
+    // Names, then each file: comparing the two maps would print the whole checkpoint on a mismatch.
+    assert_eq!(
+        copied.keys().collect::<Vec<_>>(),
+        rebuilt.keys().collect::<Vec<_>>()
+    );
+    for (rel, bytes) in &rebuilt {
+        assert!(copied[rel] == *bytes, "{} differs", rel.display());
+    }
+}
+
 /// The verdict check [`every_run_field_is_bound_or_report_only`] applies to one mutated run.
 type Expect<'a> = dyn Fn(&Result<VerifyReport, VerifyError>, &str) -> Option<String> + 'a;
 
 /// A `membership_report_only` leaf (a `calibration.slice_ids` entry): a duplicate id is
 /// refused (structure), and a same-class fit row in its place still verifies (membership).
+/// `run` and the copy made here both start as unmutated copies of `base`.
 fn slice_membership_failure(
+    base: &Run,
     run: &Run,
     policy: &VerifyPolicy,
     file: &str,
@@ -2526,7 +2571,7 @@ fn slice_membership_failure(
     set_leaf(run, file, ptr, ids[(i + 1) % n].clone());
     let structure = expect_refused(&run.verify(policy), "a duplicate id");
     // Membership: a same-class fit row in its place still verifies.
-    let run = fullest_copy(policy);
+    let run = copy_of(&base.dir);
     let swapped = swap_slice_member(&run, i);
     set_leaf(&run, file, "/calibration/slice_ids", swapped);
     let rid = sha256_hex(
@@ -2578,7 +2623,8 @@ fn every_run_field_is_bound_or_report_only() {
         let expect_accepted = |got: &Result<VerifyReport, VerifyError>, what: &str| {
             accepted_unchanged(got, &control, &leaf, what)
         };
-        let run = fullest_copy(&policy);
+        // A copy of `base`, not a rebuild: `the_fullest_copy_is_deterministic` holds the two equal.
+        let run = copy_of(&base.dir);
         let old = read_json(&run.path(file))
             .pointer(&ptr)
             .expect("leaf")
@@ -2610,7 +2656,15 @@ fn every_run_field_is_bound_or_report_only() {
                 expect_accepted(&got, "a non-shipped seed's row")
             }
         } else if row_str(row, "membership_report_only").is_some() {
-            slice_membership_failure(&run, &policy, file, &ptr, &expect_refused, &expect_accepted)
+            slice_membership_failure(
+                &base,
+                &run,
+                &policy,
+                file,
+                &ptr,
+                &expect_refused,
+                &expect_accepted,
+            )
         } else {
             set_leaf(&run, file, &ptr, mutate_leaf(&old));
             expect_refused(&run.verify(&policy), "bound")

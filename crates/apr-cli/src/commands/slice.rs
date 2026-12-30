@@ -105,11 +105,13 @@ fn decode_st_slice(
 #[allow(clippy::disallowed_methods)]
 fn slice_gguf(
     opts: &HexOptions,
+    bytes: &[u8],
     tensor_name: &str,
     start: usize,
     end: usize,
 ) -> Result<(), CliError> {
-    let (data, shape) = get_gguf_tensor_f32(&opts.file, tensor_name)?;
+    let reader = parse_gguf(&opts.file, bytes)?;
+    let (data, shape) = get_gguf_tensor_f32(&reader, bytes, tensor_name)?;
     let num_elements = data.len();
 
     if start >= end {
@@ -124,8 +126,7 @@ fn slice_gguf(
     }
 
     let values: Vec<f32> = data[start..end].to_vec();
-    let info = parse_gguf(&opts.file)?;
-    let dtype_name = info
+    let dtype_name = reader
         .tensors
         .iter()
         .find(|t| t.name == tensor_name)
@@ -139,13 +140,12 @@ fn slice_gguf(
 #[allow(clippy::disallowed_methods)]
 fn slice_apr(
     opts: &HexOptions,
+    bytes: &[u8],
     tensor_name: &str,
     start: usize,
     end: usize,
 ) -> Result<(), CliError> {
-    let file_bytes = std::fs::read(&opts.file)
-        .map_err(|e| CliError::InvalidFormat(format!("Failed to read file: {e}")))?;
-    let reader = AprV2Reader::from_bytes(&file_bytes)
+    let reader = AprV2ReaderRef::from_bytes(bytes)
         .map_err(|e| CliError::InvalidFormat(format!("Failed to read APR: {e}")))?;
 
     let data = reader.get_tensor_as_f32(tensor_name).ok_or_else(|| {

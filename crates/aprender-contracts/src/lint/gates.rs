@@ -6,7 +6,7 @@
 //! Extended gates (verify, enforce) are in `gates_extended.rs`.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::audit::audit_contract;
 use crate::binding::{parse_binding, BindingRegistry};
@@ -18,12 +18,28 @@ use super::finding::LintFinding;
 use super::rules::RuleSeverity;
 use super::{GateDetail, GateResult, Verdict};
 
+/// What [`load_corpus`] read.
+pub(crate) struct Corpus {
+    /// `(stem, contract)`, by stem.
+    pub contracts: Vec<(String, Contract)>,
+    /// `paths[i]` is the file `contracts[i]` was read from.
+    pub paths: Vec<PathBuf>,
+    /// `(stem, error)` for every file that did not parse, by path.
+    pub parse_errors: Vec<(String, String)>,
+}
+
 /// Load and parse all YAML contracts from a directory.
 ///
 /// Returns successfully parsed contracts and a list of parse errors.
 #[allow(clippy::type_complexity)]
 pub(crate) fn load_contracts(dir: &Path) -> (Vec<(String, Contract)>, Vec<(String, String)>) {
-    let mut contracts = Vec::new();
+    let corpus = load_corpus(dir);
+    (corpus.contracts, corpus.parse_errors)
+}
+
+/// [`load_contracts`], with the file each contract came from.
+pub(crate) fn load_corpus(dir: &Path) -> Corpus {
+    let mut parsed: Vec<(PathBuf, (String, Contract))> = Vec::new();
     let mut parse_errors = Vec::new();
     let mut yaml_paths = Vec::new();
     if dir.is_file() {
@@ -45,32 +61,54 @@ pub(crate) fn load_contracts(dir: &Path) -> (Vec<(String, Contract)>, Vec<(Strin
     // Collapsing is handled by refusing ambiguous stems — see `duplicate_stems.rs`.
     yaml_paths.sort();
 
-    for (path, parsed) in yaml_paths.iter().zip(read_contracts(&yaml_paths)) {
+    for (path, contract) in yaml_paths.iter().zip(read_contracts(&yaml_paths)) {
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("unknown")
             .to_string();
-        match parsed {
-            Ok(c) => contracts.push((stem, c)),
+        match contract {
+            Ok(c) => parsed.push((path.clone(), (stem, c))),
             Err(e) => parse_errors.push((stem, e.to_string())),
         }
     }
-    contracts.sort_by(|a, b| a.0.cmp(&b.0));
-    (contracts, parse_errors)
+    // Stable: files sharing a stem stay in path order.
+    parsed.sort_by(|a, b| a.1 .0.cmp(&b.1 .0));
+    let (paths, contracts) = parsed.into_iter().unzip();
+    Corpus {
+        contracts,
+        paths,
+        parse_errors,
+    }
+}
+
+/// The time gates 1-3 spent on each contract, in contract order: what the per-contract timings report.
+pub(crate) struct Spent(Vec<Duration>);
+
+impl Spent {
+    pub(crate) fn over(contracts: usize) -> Self {
+        Self(vec![Duration::ZERO; contracts])
+    }
+
+    /// Run `work` for the contract at `at` and charge its time to it.
+    fn charge<R>(&mut self, at: usize, work: impl FnOnce() -> R) -> R {
+        let start = Instant::now();
+        let out = work();
+        self.0[at] += start.elapsed();
+        out
+    }
+
+    /// Milliseconds per contract, in contract order.
+    pub(crate) fn millis(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0
+            .iter()
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
+    }
 }
 
 /// [`parse_contract`] of every file, in the order of `files`.
-pub(crate) fn read_contracts(files: &[PathBuf]) -> Vec<Result<Contract, ContractError>> {
+fn read_contracts(files: &[PathBuf]) -> Vec<Result<Contract, ContractError>> {
     crate::par::map(files, |file| parse_contract(file))
-}
-
-/// Every file as raw YAML, in the order of `files`; `None` for one that cannot be read or does not parse.
-pub(crate) fn read_values(files: &[PathBuf]) -> Vec<Option<serde_yaml::Value>> {
-    crate::par::map(files, |file| {
-        let raw = std::fs::read_to_string(file).ok()?;
-        serde_yaml::from_str(&raw).ok()
-    })
 }
 
 /// Directories [`collect_yaml_files`] never descends into, at any depth. Named
@@ -115,6 +153,7 @@ pub(crate) fn load_binding(path: Option<&Path>) -> Option<BindingRegistry> {
 pub(crate) fn run_validate_gate(
     contracts: &[(String, Contract)],
     parse_errors: &[(String, String)],
+    spent: &mut Spent,
 ) -> (GateResult, Vec<LintFinding>) {
     let start = Instant::now();
     let mut total_errors = 0usize;
@@ -136,8 +175,8 @@ pub(crate) fn run_validate_gate(
         );
     }
 
-    for (stem, contract) in contracts {
-        let violations = validate_contract(contract);
+    for (at, (stem, contract)) in contracts.iter().enumerate() {
+        let violations = spent.charge(at, || validate_contract(contract));
         for v in &violations {
             let sev = match v.severity {
                 Severity::Error => {
@@ -181,14 +220,17 @@ pub(crate) fn run_validate_gate(
     (result, findings)
 }
 
-pub(crate) fn run_audit_gate(contracts: &[(String, Contract)]) -> (GateResult, Vec<LintFinding>) {
+pub(crate) fn run_audit_gate(
+    contracts: &[(String, Contract)],
+    spent: &mut Spent,
+) -> (GateResult, Vec<LintFinding>) {
     let start = Instant::now();
     let mut total_findings = 0usize;
     let mut finding_messages = Vec::new();
     let mut findings = Vec::new();
 
-    for (stem, contract) in contracts {
-        let report = audit_contract(contract);
+    for (at, (stem, contract)) in contracts.iter().enumerate() {
+        let report = spent.charge(at, || audit_contract(contract));
         for v in &report.violations {
             let sev = match v.severity {
                 Severity::Error => {
@@ -233,14 +275,15 @@ pub(crate) fn run_score_gate(
     contracts: &[(String, Contract)],
     binding: Option<&BindingRegistry>,
     threshold: f64,
+    spent: &mut Spent,
 ) -> (GateResult, Vec<LintFinding>) {
     let start = Instant::now();
     let mut scores: Vec<ContractScore> = Vec::new();
     let mut below_threshold = Vec::new();
     let mut findings = Vec::new();
 
-    for (stem, contract) in contracts {
-        let s = score_contract(contract, binding, stem);
+    for (at, (stem, contract)) in contracts.iter().enumerate() {
+        let s = spent.charge(at, || score_contract(contract, binding, stem));
         if s.composite < threshold {
             below_threshold.push(format!(
                 "{} — {:.2} (Grade {}, threshold {:.2})",
@@ -337,6 +380,49 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts")
     }
 
+    fn spent_on(contracts: &[(String, Contract)]) -> Spent {
+        Spent::over(contracts.len())
+    }
+
+    /// Each contract keeps the file it was read from, also when two files share a stem, and each gate charges the
+    /// contract it judged.
+    #[test]
+    fn load_corpus_pairs_every_contract_with_its_file_and_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for (sub, stem, about) in [("a", "z", "one"), ("b", "k", "two"), ("c", "z", "three")] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            let text = format!("metadata:\n  version: \"1.0.0\"\n  description: {about}\n");
+            std::fs::write(dir.join(sub).join(format!("{stem}.yaml")), text).unwrap();
+        }
+        std::fs::write(dir.join("bad.yaml"), "not: valid: yaml: {{{{").unwrap();
+        let corpus = load_corpus(dir);
+        let got: Vec<(&str, &Path, &str)> = corpus
+            .contracts
+            .iter()
+            .zip(&corpus.paths)
+            .map(|((stem, c), path)| {
+                let rel = path.strip_prefix(dir).unwrap();
+                (stem.as_str(), rel, c.metadata.description.as_str())
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("k", Path::new("b/k.yaml"), "two"),
+                ("z", Path::new("a/z.yaml"), "one"),
+                ("z", Path::new("c/z.yaml"), "three"),
+            ]
+        );
+        assert_eq!(corpus.parse_errors.len(), 1);
+
+        let mut spent = Spent::over(2);
+        spent.charge(1, || std::thread::sleep(Duration::from_millis(2)));
+        spent.charge(1, || std::thread::sleep(Duration::from_millis(2)));
+        let ms: Vec<u64> = spent.millis().collect();
+        assert!(ms[0] == 0 && ms[1] >= 4, "{ms:?}");
+    }
+
     /// The corpus readers, one file after another: what they must return whatever the threads do.
     #[test]
     fn corpus_readers_equal_reading_the_files_in_turn() {
@@ -366,14 +452,12 @@ mod tests {
             let got: Vec<String> = read_contracts(files).iter().map(contract).collect();
             let want: Vec<String> = files.iter().map(|f| contract(&parse_contract(f))).collect();
             assert_eq!(got, want);
-            let want: Vec<Option<serde_yaml::Value>> = files
-                .iter()
-                .map(|f| serde_yaml::from_str(&std::fs::read_to_string(f).ok()?).ok())
-                .collect();
-            assert_eq!(read_values(files), want);
         }
-        let ok = read_values(&files).iter().flatten().count();
-        assert!(ok > 20 && ok < 100, "both outcomes must occur, {ok} parsed");
+        let ok = read_contracts(&files).iter().flatten().count();
+        assert!(
+            (20..100).contains(&ok),
+            "both outcomes must occur, {ok} parsed"
+        );
     }
 
     #[test]
@@ -404,7 +488,7 @@ mod tests {
     #[test]
     fn validate_gate_fails_on_parse_errors() {
         let parse_errors = vec![("bad".into(), "invalid YAML".into())];
-        let (result, findings) = run_validate_gate(&[], &parse_errors);
+        let (result, findings) = run_validate_gate(&[], &parse_errors, &mut Spent::over(0));
         assert!(!result.passed);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].rule_id, "PV-VAL-001");
@@ -414,21 +498,21 @@ mod tests {
     #[test]
     fn validate_gate_passes() {
         let (contracts, errors) = load_contracts(&contracts_dir());
-        let (result, _findings) = run_validate_gate(&contracts, &errors);
+        let (result, _findings) = run_validate_gate(&contracts, &errors, &mut spent_on(&contracts));
         assert!(result.passed);
     }
 
     #[test]
     fn audit_gate_passes() {
         let (contracts, _) = load_contracts(&contracts_dir());
-        let (result, _findings) = run_audit_gate(&contracts);
+        let (result, _findings) = run_audit_gate(&contracts, &mut spent_on(&contracts));
         assert!(result.passed);
     }
 
     #[test]
     fn score_gate_passes_zero_threshold() {
         let (contracts, _) = load_contracts(&contracts_dir());
-        let (result, findings) = run_score_gate(&contracts, None, 0.0);
+        let (result, findings) = run_score_gate(&contracts, None, 0.0, &mut spent_on(&contracts));
         assert!(result.passed);
         assert!(findings.is_empty());
     }
@@ -436,7 +520,7 @@ mod tests {
     #[test]
     fn score_gate_fails_high_threshold() {
         let (contracts, _) = load_contracts(&contracts_dir());
-        let (result, findings) = run_score_gate(&contracts, None, 0.99);
+        let (result, findings) = run_score_gate(&contracts, None, 0.99, &mut spent_on(&contracts));
         assert!(!result.passed);
         assert!(!findings.is_empty());
         assert!(findings.iter().all(|f| f.rule_id == "PV-SCR-001"));

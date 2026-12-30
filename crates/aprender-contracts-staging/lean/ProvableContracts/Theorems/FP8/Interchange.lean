@@ -158,6 +158,14 @@ theorem gridRound_mono (ulp : ℝ) (h : ulp > 0) {x₁ x₂ : ℝ} (hle : x₁ �
     apply div_le_div_of_nonneg_right hle (le_of_lt h)
   exact_mod_cast Int.floor_mono (by linarith)
 
+/-- `FP8-SIGN`: Combined sign (non-underflow) and zero preservation for FP8 encode-decode. -/
+theorem sign_preservation (ulp maxv x : ℝ) :
+    (0 < x → 0 < clampMag maxv (gridRound ulp |x|) → 0 < fp8 ulp maxv x) ∧
+    (x < 0 → 0 < clampMag maxv (gridRound ulp |x|) → fp8 ulp maxv x < 0) ∧
+    gridRound ulp 0 = 0 ∧ (0 ≤ maxv → fp8 ulp maxv 0 = 0) :=
+  ⟨sign_preservation_pos ulp maxv x, sign_preservation_neg ulp maxv x,
+   zero_roundtrip ulp, fun hmax => by simp [fp8, zero_roundtrip, clampMag, hmax]⟩
+
 -- Verification checks
 #check @roundtrip_e4m3
 #check @roundtrip_e5m2
@@ -165,6 +173,7 @@ theorem gridRound_mono (ulp : ℝ) (h : ulp > 0) {x₁ x₂ : ℝ} (hle : x₁ �
 #check @range_e5m2
 #check @sign_preservation_pos
 #check @sign_preservation_neg
+#check @sign_preservation
 #check @zero_roundtrip
 #check @gridRound_mono
 

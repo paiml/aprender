@@ -59,8 +59,9 @@ pub(crate) fn simd_dot_f32(a: &[f32], b: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     {
         if crate::isa::cpu_feature!("avx2") && crate::isa::cpu_feature!("fma") && a.len() >= 8 {
-            // SAFETY: AVX2+FMA verified by is_x86_feature_detected!, len >= 8 checked above
-            return unsafe { simd_dot_f32_avx2(a, b) };
+            assert!(b.len() >= a.len(), "SIMD dot: second slice too short");
+            // SAFETY: AVX2+FMA verified by cpu_feature!, `b` holds at least `a.len()` values
+            return unsafe { trueno::scalar_kernels::dot_avx2_fma(a, b) };
         }
     }
 
@@ -74,51 +75,6 @@ pub(crate) fn simd_dot_f32(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
-/// AVX2 dot product implementation (PMAT-103)
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2", enable = "fma")]
-// SAFETY: Caller must satisfy the documented preconditions
-unsafe fn simd_dot_f32_avx2(a: &[f32], b: &[f32]) -> f32 {
-    // SAFETY: Memory safety ensured by bounds checking before SIMD operations
-    unsafe {
-        use std::arch::x86_64::{
-            _mm256_castps256_ps128, _mm256_extractf128_ps, _mm256_fmadd_ps, _mm256_loadu_ps,
-            _mm256_setzero_ps, _mm_add_ps, _mm_cvtss_f32, _mm_hadd_ps,
-        };
-
-        let n = a.len();
-        let mut acc = _mm256_setzero_ps();
-
-        // Process 8 elements at a time
-        let chunks = n / 8;
-        for i in 0..chunks {
-            let offset = i * 8;
-            let va = _mm256_loadu_ps(a.as_ptr().add(offset));
-            let vb = _mm256_loadu_ps(b.as_ptr().add(offset));
-            acc = _mm256_fmadd_ps(va, vb, acc);
-        }
-
-        // Horizontal sum of 8 floats
-        let hi = _mm256_extractf128_ps(acc, 1);
-        let lo = _mm256_castps256_ps128(acc);
-        let sum128 = _mm_add_ps(lo, hi);
-        let sum128 = _mm_hadd_ps(sum128, sum128);
-        let sum128 = _mm_hadd_ps(sum128, sum128);
-        let mut result = _mm_cvtss_f32(sum128);
-
-        // Handle remaining elements
-        let remainder = n % 8;
-        if remainder > 0 {
-            let start = chunks * 8;
-            for i in start..n {
-                result += a[i] * b[i];
-            }
-        }
-
-        result
-    }
-}
-
 /// SIMD weighted accumulation: out[i] += weight * val[i] (PMAT-103)
 ///
 /// Uses AVX2 FMA for efficient multiply-accumulate operations.
@@ -129,8 +85,12 @@ pub(crate) fn simd_add_weighted(out: &mut [f32], val: &[f32], weight: f32) {
     #[cfg(target_arch = "x86_64")]
     {
         if crate::isa::cpu_feature!("avx2") && crate::isa::cpu_feature!("fma") && out.len() >= 8 {
-            // SAFETY: is_x86_feature_detected! ensures CPU supports AVX2/FMA before calling
-            unsafe { simd_add_weighted_avx2(out, val, weight) };
+            assert!(
+                val.len() >= out.len(),
+                "SIMD add_weighted: values too short"
+            );
+            // SAFETY: AVX2+FMA verified by cpu_feature!, `val` holds at least `out.len()` values
+            unsafe { trueno::scalar_kernels::add_weighted_avx2_fma(out, val, weight) };
             return;
         }
     }
@@ -141,39 +101,41 @@ pub(crate) fn simd_add_weighted(out: &mut [f32], val: &[f32], weight: f32) {
     }
 }
 
-/// AVX2 weighted accumulation implementation (PMAT-103)
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2", enable = "fma")]
-// SAFETY: Caller must satisfy the documented preconditions
-unsafe fn simd_add_weighted_avx2(out: &mut [f32], val: &[f32], weight: f32) {
-    // SAFETY: Memory safety ensured by bounds checking before SIMD operations
-    unsafe {
-        use std::arch::x86_64::{
-            _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_set1_ps, _mm256_storeu_ps,
-        };
-
-        let n = out.len();
-        let w = _mm256_set1_ps(weight);
-
-        // Process 8 elements at a time
-        let chunks = n / 8;
-        for i in 0..chunks {
-            let offset = i * 8;
-            let v_out = _mm256_loadu_ps(out.as_ptr().add(offset));
-            let v_val = _mm256_loadu_ps(val.as_ptr().add(offset));
-            let result = _mm256_fmadd_ps(w, v_val, v_out);
-            _mm256_storeu_ps(out.as_mut_ptr().add(offset), result);
-        }
-
-        // Handle remaining elements
-        let remainder = n % 8;
-        if remainder > 0 {
-            let start = chunks * 8;
-            for i in start..n {
-                out[i] += weight * val[i];
-            }
-        }
+/// Do the feature gates allow the AVX2+FMA kernels?
+///
+/// The row helpers below ask once per call; [`simd_dot_f32`] asks for every row.
+#[inline]
+fn avx2_fma_allowed() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        crate::isa::cpu_feature!("avx2") && crate::isa::cpu_feature!("fma")
     }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// `out[r] = simd_dot_f32(x, row r)`, where row `r` starts at `rows[r * stride]`.
+pub(crate) fn simd_dot_rows(x: &[f32], rows: &[f32], stride: usize, out: &mut [f32]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    for (r, o) in out.iter_mut().enumerate() {
+        *o = simd_dot_f32(x, &rows[r * stride..r * stride + x.len()]);
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    trueno::scalar_kernels::dot_rows(x, rows, stride, avx2_fma_allowed(), out);
+}
+
+/// `simd_add_weighted(out, row r, weights[r])` for each `r` in turn, where row `r` starts at
+/// `rows[r * stride]`.
+pub(crate) fn simd_add_weighted_rows(
+    out: &mut [f32],
+    weights: &[f32],
+    rows: &[f32],
+    stride: usize,
+) {
+    trueno::scalar_kernels::add_weighted_rows(out, weights, rows, stride, avx2_fma_allowed());
 }
 
 // ============================================================================
@@ -243,10 +205,7 @@ fn f32_matvec_parallel(
         .enumerate()
         .for_each(|(chunk_idx, out_chunk)| {
             let o_start = chunk_idx * F32_PARALLEL_CHUNK;
-            for (local_o, out_val) in out_chunk.iter_mut().enumerate() {
-                let o = o_start + local_o;
-                *out_val = simd_dot_f32(input, &weight[o * in_dim..(o + 1) * in_dim]);
-            }
+            simd_dot_rows(input, &weight[o_start * in_dim..], in_dim, out_chunk);
         });
 }
 
@@ -258,9 +217,7 @@ fn f32_matvec_sequential(
     out_dim: usize,
     output: &mut [f32],
 ) {
-    for o in 0..out_dim {
-        output[o] = simd_dot_f32(input, &weight[o * in_dim..(o + 1) * in_dim]);
-    }
+    simd_dot_rows(input, weight, in_dim, &mut output[..out_dim]);
 }
 
 /// Scalar fallback for matmul (PMAT-095: weight is [out_dim, in_dim] row-major)
@@ -432,7 +389,7 @@ mod determinism_tests {
     /// If this test PASSES: §28 parallel-reduction hypothesis is
     /// FALSIFIED. SHIP-007 root cause is elsewhere (likely f32 reduction
     /// order DIFFERENCE between APR and GGUF — APR uses
-    /// `simd_dot_f32_avx2` 4-wide unrolled FMA; GGUF
+    /// `trueno::scalar_kernels::dot_avx2_fma` 4-wide unrolled FMA; GGUF
     /// `fused_q4k_q8k_parallel_matvec_into` may use different unroll
     /// or block boundaries).
     ///
@@ -509,7 +466,7 @@ mod determinism_tests {
     }
 
     /// FALSIFY-FFN-GGUF-006 / M-FFN-GGUF-4 step (b):
-    /// APR's `simd_dot_f32_avx2` (AVX2 8-wide FMA) and the scalar
+    /// APR's `trueno::scalar_kernels::dot_avx2_fma` (AVX2 8-wide FMA) and the scalar
     /// fallback (`iter().zip().map(*).sum()`) produce **byte-identical**
     /// f32 results for typical synthetic inputs.
     ///
@@ -578,8 +535,8 @@ mod determinism_tests {
             .map(|i| ((i as f32) * 0.7 - 50.0) * 0.05 + ((i % 11) as f32) * 0.011)
             .collect();
 
-        // SAFETY: AVX2+FMA verified above
-        let result_simd = unsafe { simd_dot_f32_avx2(&a, &b) };
+        // SAFETY: AVX2+FMA verified above, and both slices have the same length
+        let result_simd = unsafe { trueno::scalar_kernels::dot_avx2_fma(&a, &b) };
 
         // Scalar reduction: left-fold sum (Rust's default Iterator::sum)
         let result_scalar: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();

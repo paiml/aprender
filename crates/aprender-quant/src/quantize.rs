@@ -13,13 +13,11 @@ use crate::{f32_to_f16, F16_MIN_NORMAL};
 /// Returns (`sub_scales`, `sub_mins`) for 8 sub-blocks of 32 elements each.
 /// `quant_max` is the maximum quantized value (15 for `Q4_K`, 31 for `Q5_K`).
 pub(crate) fn compute_sub_block_stats(padded: &[f32; 256], quant_max: f32) -> ([f32; 8], [f32; 8]) {
-    const SUB_BLOCK_SIZE: usize = 32;
     let mut sub_scales = [0.0f32; 8];
     let mut sub_mins = [0.0f32; 8];
 
-    for (j, sub_block) in padded.chunks(SUB_BLOCK_SIZE).enumerate().take(8) {
-        let min = sub_block.iter().fold(f32::INFINITY, |a, &b| a.min(b));
-        let max = sub_block.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+    for (j, sub_block) in padded.as_chunks::<32>().0.iter().enumerate() {
+        let (min, max) = min_max(sub_block);
         let range = max - min;
 
         sub_scales[j] = if range > F16_MIN_NORMAL {
@@ -84,14 +82,95 @@ pub(crate) fn write_kquant_header(
     result.extend_from_slice(&scales_packed);
 }
 
-/// Quantize a single value: (value + `min_val`) / scale, clamped to [0, `max_q`].
+/// `x.round().clamp(min, max)` for whole numbers `min <= max`, and 0 for NaN. The range must lie
+/// within -4096 to 4096.
+///
+/// Clamps first, so the rounding only sees small values. Adding and taking away 2^23, from where on
+/// floats have no fraction, leaves one of the nearest whole numbers; if that is the lower one of
+/// two equally near ones, step up. Adding one half and cutting off would be wrong for the largest
+/// `f32` below one half, whose sum is rounded up to 1. Without a call to `roundf` the loops around
+/// this function can be vectorized.
 #[inline]
-pub(crate) fn quantize_one(value: f32, min_val: f32, scale: f32, max_q: f32) -> u8 {
+pub(crate) fn round_level(x: f32, min: f32, max: f32) -> f32 {
+    let x = if x.is_nan() { 0.0 } else { x };
+    let x = if x > min { x } else { min };
+    let x = if x < max { x } else { max };
+    let size = x.abs();
+    let near = (size + NO_FRACTION) - NO_FRACTION;
+    let whole = if size - near >= 0.5 { near + 1.0 } else { near };
+    whole.copysign(x)
+}
+
+/// 2^23. The last bits of `NO_FRACTION + n` are the whole number `n`.
+const NO_FRACTION: f32 = 8_388_608.0;
+
+/// A whole number from 0 to 255 as a byte. `as u8` would check the range of each value, which
+/// keeps a loop from being vectorized well.
+#[inline]
+fn level_byte(level: f32) -> u8 {
+    (level + NO_FRACTION).to_bits() as u8
+}
+
+/// Quantize the 32 values of one sub-block: (value + `min_val`) / scale, rounded to a level
+/// from 0 to `max_q`.
+#[inline]
+pub(crate) fn quantize_sub_block(
+    values: &[f32; 32],
+    min_val: f32,
+    scale: f32,
+    max_q: f32,
+) -> [u8; 32] {
+    let mut levels = [0u8; 32];
     if scale > 1e-10 {
-        ((value + min_val) / scale).round().clamp(0.0, max_q) as u8
-    } else {
-        0
+        for i in 0..32 {
+            levels[i] = level_byte(round_level((values[i] + min_val) / scale, 0.0, max_q));
+        }
     }
+    levels
+}
+
+/// Smallest and largest value; `NaN` is skipped.
+///
+/// Eight running values instead of one, which the compiler keeps in vectors.
+#[inline]
+fn min_max<const N: usize>(values: &[f32; N]) -> (f32, f32) {
+    const LANES: usize = 8;
+    let mut mins = [f32::INFINITY; LANES];
+    let mut maxs = [f32::NEG_INFINITY; LANES];
+    for chunk in values.as_chunks::<LANES>().0 {
+        for i in 0..LANES {
+            let x = chunk[i];
+            mins[i] = if x < mins[i] { x } else { mins[i] };
+            maxs[i] = if x > maxs[i] { x } else { maxs[i] };
+        }
+    }
+    let (mut min, mut max) = (mins[0], maxs[0]);
+    for i in 1..LANES {
+        min = min.min(mins[i]);
+        max = max.max(maxs[i]);
+    }
+    (min, max)
+}
+
+/// Quantize each row of `data` with `quantize`, which emits `block_bytes` per 256 values and
+/// fills a short last block with zeros.
+///
+/// A row that `data` does not hold in full is stored as zeros.
+fn quantize_rows(
+    data: &[f32],
+    rows: usize,
+    cols: usize,
+    block_bytes: usize,
+    quantize: fn(&[f32], &mut Vec<u8>),
+) -> Vec<u8> {
+    let mut result = Vec::with_capacity(rows * cols.div_ceil(256) * block_bytes);
+    for row in 0..rows {
+        match data.get(row * cols..(row + 1) * cols) {
+            Some(values) => quantize(values, &mut result),
+            None => quantize(&vec![0.0; cols], &mut result),
+        }
+    }
+    result
 }
 
 // ============================================================================
@@ -108,16 +187,16 @@ pub(crate) fn quantize_one(value: f32, min_val: f32, scale: f32, max_q: f32) -> 
 /// - Low nibbles use scale[is], high nibbles use scale[is+1]
 #[must_use]
 pub fn quantize_q4_k(data: &[f32]) -> Vec<u8> {
-    const SUPER_BLOCK_SIZE: usize = 256;
-    const SUPER_BLOCK_BYTES: usize = 144;
+    let mut result = Vec::with_capacity(data.len().div_ceil(256) * 144);
+    quantize_q4_k_into(data, &mut result);
+    result
+}
 
-    if data.is_empty() {
-        return vec![];
-    }
+/// [`quantize_q4_k`], appending to `result`.
+fn quantize_q4_k_into(data: &[f32], result: &mut Vec<u8>) {
+    const SUPER_BLOCK_SIZE: usize = 256;
 
     let num_blocks = data.len().div_ceil(SUPER_BLOCK_SIZE);
-    let mut result = Vec::with_capacity(num_blocks * SUPER_BLOCK_BYTES);
-
     for block_idx in 0..num_blocks {
         let block_start = block_idx * SUPER_BLOCK_SIZE;
         let block_end = (block_start + SUPER_BLOCK_SIZE).min(data.len());
@@ -128,28 +207,26 @@ pub fn quantize_q4_k(data: &[f32]) -> Vec<u8> {
 
         let (sub_scales, sub_mins) = compute_sub_block_stats(&padded, 15.0);
         let (d, dmin, scales_6bit, mins_6bit) = compute_global_scales(&sub_scales, &sub_mins);
-        write_kquant_header(&mut result, d, dmin, &scales_6bit, &mins_6bit);
+        write_kquant_header(result, d, dmin, &scales_6bit, &mins_6bit);
 
         // Quantize values into 4-bit packed nibbles
+        let sub_blocks = padded.as_chunks::<32>().0;
         let mut qs = [0u8; 128];
         for chunk in 0..4 {
-            let chunk_start = chunk * 64;
             let is = chunk * 2;
             let scale_lo = d * f32::from(scales_6bit[is]);
             let min_lo = dmin * f32::from(mins_6bit[is]);
             let scale_hi = d * f32::from(scales_6bit[is + 1]);
             let min_hi = dmin * f32::from(mins_6bit[is + 1]);
 
+            let q_lo = quantize_sub_block(&sub_blocks[is], min_lo, scale_lo, 15.0);
+            let q_hi = quantize_sub_block(&sub_blocks[is + 1], min_hi, scale_hi, 15.0);
             for l in 0..32 {
-                let q_lo = quantize_one(padded[chunk_start + l], min_lo, scale_lo, 15.0);
-                let q_hi = quantize_one(padded[chunk_start + l + 32], min_hi, scale_hi, 15.0);
-                qs[chunk * 32 + l] = (q_lo & 0x0F) | ((q_hi & 0x0F) << 4);
+                qs[chunk * 32 + l] = q_lo[l] | (q_hi[l] << 4);
             }
         }
         result.extend_from_slice(&qs);
     }
-
-    result
 }
 
 /// Quantize F32 matrix to `Q4_K` format with proper row layout
@@ -157,34 +234,10 @@ pub fn quantize_q4_k(data: &[f32]) -> Vec<u8> {
 /// Processes each row independently to maintain row-major layout.
 #[must_use]
 pub fn quantize_q4_k_matrix(data: &[f32], shape: &[usize]) -> Vec<u8> {
-    const SUPER_BLOCK_SIZE: usize = 256;
-    const SUPER_BLOCK_BYTES: usize = 144;
-
-    if shape.len() != 2 {
-        return quantize_q4_k(data);
+    match *shape {
+        [rows, cols] => quantize_rows(data, rows, cols, 144, quantize_q4_k_into),
+        _ => quantize_q4_k(data),
     }
-
-    let rows = shape[0];
-    let cols = shape[1];
-
-    let super_blocks_per_row = cols.div_ceil(SUPER_BLOCK_SIZE);
-    let padded_cols = super_blocks_per_row * SUPER_BLOCK_SIZE;
-
-    let mut result = Vec::with_capacity(rows * super_blocks_per_row * SUPER_BLOCK_BYTES);
-
-    for row_idx in 0..rows {
-        let mut padded_row = vec![0.0f32; padded_cols];
-        let row_start = row_idx * cols;
-        let row_end = row_start + cols;
-        if row_end <= data.len() {
-            padded_row[..cols].copy_from_slice(&data[row_start..row_end]);
-        }
-
-        let row_q4k = quantize_q4_k(&padded_row);
-        result.extend_from_slice(&row_q4k);
-    }
-
-    result
 }
 
 // ============================================================================
@@ -197,16 +250,16 @@ pub fn quantize_q4_k_matrix(data: &[f32], shape: &[usize]) -> Vec<u8> {
 /// Layout: d (2B) + dmin (2B) + scales (12B) + qh (32B) + qs (128B)
 #[must_use]
 pub fn quantize_q5_k(data: &[f32]) -> Vec<u8> {
-    const SUPER_BLOCK_SIZE: usize = 256;
-    const SUPER_BLOCK_BYTES: usize = 176;
+    let mut result = Vec::with_capacity(data.len().div_ceil(256) * 176);
+    quantize_q5_k_into(data, &mut result);
+    result
+}
 
-    if data.is_empty() {
-        return vec![];
-    }
+/// [`quantize_q5_k`], appending to `result`.
+fn quantize_q5_k_into(data: &[f32], result: &mut Vec<u8>) {
+    const SUPER_BLOCK_SIZE: usize = 256;
 
     let num_blocks = data.len().div_ceil(SUPER_BLOCK_SIZE);
-    let mut result = Vec::with_capacity(num_blocks * SUPER_BLOCK_BYTES);
-
     for block_idx in 0..num_blocks {
         let block_start = block_idx * SUPER_BLOCK_SIZE;
         let block_end = (block_start + SUPER_BLOCK_SIZE).min(data.len());
@@ -217,16 +270,15 @@ pub fn quantize_q5_k(data: &[f32]) -> Vec<u8> {
 
         let (sub_scales, sub_mins) = compute_sub_block_stats(&padded, 31.0);
         let (d, dmin, scales_6bit, mins_6bit) = compute_global_scales(&sub_scales, &sub_mins);
-        write_kquant_header(&mut result, d, dmin, &scales_6bit, &mins_6bit);
+        write_kquant_header(result, d, dmin, &scales_6bit, &mins_6bit);
 
         // Quantize all 256 values to 5-bit
         let mut q5_vals = [0u8; 256];
         for j in 0..8 {
             let scale = d * f32::from(scales_6bit[j]);
             let min_val = dmin * f32::from(mins_6bit[j]);
-            for k in 0..32 {
-                q5_vals[j * 32 + k] = quantize_one(padded[j * 32 + k], min_val, scale, 31.0);
-            }
+            let levels = quantize_sub_block(&padded.as_chunks().0[j], min_val, scale, 31.0);
+            q5_vals[j * 32..j * 32 + 32].copy_from_slice(&levels);
         }
 
         // Pack high bits (qh)
@@ -235,8 +287,6 @@ pub fn quantize_q5_k(data: &[f32]) -> Vec<u8> {
         // Pack low 4 bits (qs)
         result.extend_from_slice(&pack_q5k_low_nibbles(&q5_vals));
     }
-
-    result
 }
 
 /// Pack `Q5_K` high bits: extract bit 4 from each value into 32 bytes.
@@ -270,33 +320,10 @@ fn pack_q5k_low_nibbles(q5_vals: &[u8; 256]) -> [u8; 128] {
 /// Quantize F32 matrix to `Q5_K` format with proper row layout
 #[must_use]
 pub fn quantize_q5_k_matrix(data: &[f32], shape: &[usize]) -> Vec<u8> {
-    const SUPER_BLOCK_SIZE: usize = 256;
-    const SUPER_BLOCK_BYTES: usize = 176;
-
-    if shape.len() != 2 {
-        return quantize_q5_k(data);
+    match *shape {
+        [rows, cols] => quantize_rows(data, rows, cols, 176, quantize_q5_k_into),
+        _ => quantize_q5_k(data),
     }
-
-    let rows = shape[0];
-    let cols = shape[1];
-    let super_blocks_per_row = cols.div_ceil(SUPER_BLOCK_SIZE);
-    let padded_cols = super_blocks_per_row * SUPER_BLOCK_SIZE;
-
-    let mut result = Vec::with_capacity(rows * super_blocks_per_row * SUPER_BLOCK_BYTES);
-
-    for row_idx in 0..rows {
-        let mut padded_row = vec![0.0f32; padded_cols];
-        let row_start = row_idx * cols;
-        let row_end = row_start + cols;
-        if row_end <= data.len() {
-            padded_row[..cols].copy_from_slice(&data[row_start..row_end]);
-        }
-
-        let row_q5k = quantize_q5_k(&padded_row);
-        result.extend_from_slice(&row_q5k);
-    }
-
-    result
 }
 
 // ============================================================================
@@ -311,16 +338,16 @@ pub fn quantize_q5_k_matrix(data: &[f32], shape: &[usize]) -> Vec<u8> {
 /// - 16 sub-blocks of 16 elements each, with int8 scale per sub-block
 #[must_use]
 pub fn quantize_q6_k(data: &[f32]) -> Vec<u8> {
-    const SUPER_BLOCK_SIZE: usize = 256;
-    const SUPER_BLOCK_BYTES: usize = 210;
+    let mut result = Vec::with_capacity(data.len().div_ceil(256) * 210);
+    quantize_q6_k_into(data, &mut result);
+    result
+}
 
-    if data.is_empty() {
-        return vec![];
-    }
+/// [`quantize_q6_k`], appending to `result`.
+fn quantize_q6_k_into(data: &[f32], result: &mut Vec<u8>) {
+    const SUPER_BLOCK_SIZE: usize = 256;
 
     let num_blocks = data.len().div_ceil(SUPER_BLOCK_SIZE);
-    let mut result = Vec::with_capacity(num_blocks * SUPER_BLOCK_BYTES);
-
     for block_idx in 0..num_blocks {
         let block_start = block_idx * SUPER_BLOCK_SIZE;
         let block_end = (block_start + SUPER_BLOCK_SIZE).min(data.len());
@@ -341,15 +368,14 @@ pub fn quantize_q6_k(data: &[f32]) -> Vec<u8> {
         }
         result.extend_from_slice(&f32_to_f16(d).to_le_bytes());
     }
-
-    result
 }
 
 /// Compute `Q6_K` global scale and per-sub-block int8 scales.
 fn compute_q6k_scales(padded: &[f32; 256]) -> (f32, [i8; 16]) {
     let mut sub_scales = [0.0f32; 16];
-    for (j, sub_block) in padded.chunks(16).enumerate().take(16) {
-        let max_abs = sub_block.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+    for (j, sub_block) in padded.as_chunks::<16>().0.iter().enumerate() {
+        let (min, max) = min_max(sub_block);
+        let max_abs = (-min).max(max).max(0.0);
         sub_scales[j] = if max_abs > F16_MIN_NORMAL {
             max_abs / 31.0
         } else {
@@ -384,8 +410,7 @@ fn quantize_q6k_values(padded: &[f32; 256], d: f32, scales_i8: &[i8; 16]) -> [u8
         };
         for k in 0..16 {
             let idx = j * 16 + k;
-            let q = (padded[idx] * inv_scale).round().clamp(-32.0, 31.0) as i8;
-            q6_vals[idx] = (q + 32) as u8;
+            q6_vals[idx] = level_byte(round_level(padded[idx] * inv_scale, -32.0, 31.0) + 32.0);
         }
     }
     q6_vals
@@ -423,31 +448,8 @@ fn pack_q6k_bits(q6_vals: &[u8; 256]) -> ([u8; 128], [u8; 64]) {
 /// Quantize F32 matrix to `Q6_K` format with proper row layout
 #[must_use]
 pub fn quantize_q6_k_matrix(data: &[f32], shape: &[usize]) -> Vec<u8> {
-    const SUPER_BLOCK_SIZE: usize = 256;
-    const SUPER_BLOCK_BYTES: usize = 210;
-
-    if shape.len() != 2 {
-        return quantize_q6_k(data);
+    match *shape {
+        [rows, cols] => quantize_rows(data, rows, cols, 210, quantize_q6_k_into),
+        _ => quantize_q6_k(data),
     }
-
-    let rows = shape[0];
-    let cols = shape[1];
-    let super_blocks_per_row = cols.div_ceil(SUPER_BLOCK_SIZE);
-    let padded_cols = super_blocks_per_row * SUPER_BLOCK_SIZE;
-
-    let mut result = Vec::with_capacity(rows * super_blocks_per_row * SUPER_BLOCK_BYTES);
-
-    for row_idx in 0..rows {
-        let mut padded_row = vec![0.0f32; padded_cols];
-        let row_start = row_idx * cols;
-        let row_end = row_start + cols;
-        if row_end <= data.len() {
-            padded_row[..cols].copy_from_slice(&data[row_start..row_end]);
-        }
-
-        let row_q6k = quantize_q6_k(&padded_row);
-        result.extend_from_slice(&row_q6k);
-    }
-
-    result
 }

@@ -764,3 +764,31 @@ mod proptests {
         }
     }
 }
+
+/// The running total gives the average that summing all lengths gives, bit for bit.
+#[test]
+fn test_avg_doc_length_equals_the_sum_over_all_documents() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut retriever = HybridRetriever::new();
+    for step in 0..2000 {
+        let doc_id = format!("doc{}", next(40));
+        match next(4) {
+            0 => retriever.remove_document(&doc_id),
+            1 if step % 97 == 0 => {
+                retriever = HybridRetriever::from_persisted(retriever.to_persisted());
+            }
+            // A document indexed before is indexed again with another text.
+            _ => retriever.index_document(&doc_id, &"tensor kernel ".repeat(next(9))),
+        }
+        let lengths = &retriever.inverted_index.doc_lengths;
+        let total: usize = lengths.values().sum();
+        let expected = if lengths.is_empty() { 0.0 } else { total as f64 / lengths.len() as f64 };
+        assert_eq!(retriever.avg_doc_length.to_bits(), expected.to_bits(), "step {step}");
+    }
+}

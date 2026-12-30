@@ -1003,13 +1003,7 @@ fn health_status_code(body: &HealthResponse) -> StatusCode {
 /// one gateway per host, pinned by binary sha; consumers refuse a mismatch).
 /// `None` when the executable cannot be read: the field is then omitted, never faked.
 fn binary_sha256() -> Option<&'static str> {
-    static SHA: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    SHA.get_or_init(|| {
-        use sha2::{Digest, Sha256};
-        let bytes = std::fs::read(std::env::current_exe().ok()?).ok()?;
-        Some(format!("{:x}", Sha256::digest(&bytes)))
-    })
-    .as_deref()
+    crate::exe_digest::current_exe_sha256()
 }
 
 /// `/health` body: the contract fields plus the R-8 binary pin.

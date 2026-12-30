@@ -18,7 +18,8 @@
 # checks. Only these differ: the job names, `needs` and `if`; the tag (below); the
 # permissions (contents: read, no `secrets` or `vars`, no environment); each "Upload assets to
 # release" step, which becomes a step that checks every archive against its .sha256 and
-# keeps the checksums as a run artifact; the release-reading jobs, replaced by `verify`; and
+# keeps the checksums as a run artifact; the release-reading jobs and the "Smoke the released
+# asset" step, replaced by `verify`; and
 # the credential guard at the start of every job. The rehearsal's first job compares each of
 # its jobs with a fresh generation as canonical JSON (--check), so a binary-release.yml edit
 # that nightly.yml does not follow turns the rehearsal red instead of rehearsing a stale build.
@@ -236,6 +237,10 @@ outputs:
   tag: ${{ steps.tag.outputs.tag }}
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+  - name: Assert HEAD is ${{ github.sha }}
+    env:
+      REF: ${{ github.sha }}
+    run: bash scripts/release/release_lanes.sh assert-head "$REF"
   - name: The night's jobs are binary-release.yml's build, regenerated, and cannot upload
     run: |
       set -euo pipefail
@@ -260,6 +265,10 @@ runs-on: [self-hosted, Linux, X64, clean-room]
 timeout-minutes: 10
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+  - name: Assert HEAD is ${{ github.sha }}
+    env:
+      REF: ${{ github.sha }}
+    run: bash scripts/release/release_lanes.sh assert-head "$REF"
   - name: Fetch the kept checksums
     continue-on-error: true
     uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
@@ -291,7 +300,7 @@ generate() {
 | (.jobs[].steps[] | select(has("run")) | .run) |= sub("\$\{\{ github\.event\.release\.tag_name \|\| inputs\.tag \}\}"; "${{ needs.assets-check.outputs.tag }}")
 | (.jobs[].steps[] | select(.with.ref == "${{ steps.tag.outputs.tag }}") | .with.ref) = "${{ github.sha }}"
 | (.jobs[] | select(.steps | any_c((.name // "") | test("^Upload assets to release")))) |= (
-    .steps = ([.steps[] | select((.name // "") | test("^Upload assets to release") | not)]
+    .steps = ([.steps[] | select((.name // "") | test("^(Upload assets to release|Smoke the released asset)") | not)]
               + [load(strenv(T) + "/keep.yml"), load(strenv(T) + "/art.yml")]))
 | .jobs.verify = load(strenv(T) + "/verify.yml")
 | .jobs[].steps |= [load(strenv(T) + "/guard.yml")] + .

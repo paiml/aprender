@@ -18,3 +18,12 @@ mod generalization;
 mod integration;
 mod model_accuracy;
 mod training_data;
+
+/// Return a process- and invocation-unique temp path under `std::env::temp_dir()`
+/// so parallel unit tests never race on shared `/tmp/trueno_test_*` directories.
+pub(super) fn unique_temp_path(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("trueno_test_{tag}_{}_{}", std::process::id(), seq))
+}

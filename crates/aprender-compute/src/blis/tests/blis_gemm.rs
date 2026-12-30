@@ -165,3 +165,62 @@ fn test_gemm_blis_edge_n_not_divisible_by_nr() {
         assert!(diff < 1e-3, "Mismatch at {}: {} vs {}", i, c_ref[i], c_blis[i]);
     }
 }
+
+/// `f(m, n, k)` with every element that lies in an edge tile compared bit for bit to
+/// the plain sum over `k`, which is what the scalar edge loop used to compute.
+#[cfg(target_arch = "x86_64")]
+fn assert_edge_tiles_are_plain_sums(
+    f: impl Fn(usize, usize, usize, &[f32], &[f32], &mut [f32]),
+    nr_of: impl Fn(usize) -> usize,
+) {
+    let k = 300; // Two kc blocks, and past the k <= 256 small-matrix paths.
+    for (m, n) in [(1, 40), (8, 33), (9, 32), (13, 71), (69, 47), (100, 15), (7, 5), (31, 1)] {
+        let a: Vec<f32> = (0..m * k).map(|i| ((i * 37 % 101) as f32 - 50.0) / 7.0).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| ((i * 53 % 103) as f32 - 51.0) / 11.0).collect();
+        let c0: Vec<f32> = (0..m * n).map(|i| (i % 5) as f32 - 2.0).collect();
+        let mut c = c0.clone();
+        f(m, n, k, &a, &b, &mut c);
+
+        let (full_rows, full_cols) = (m / 8 * 8, n / nr_of(n) * nr_of(n));
+        for i in 0..m {
+            for j in 0..n {
+                if i < full_rows && j < full_cols {
+                    continue;
+                }
+                let mut want = c0[i * n + j];
+                for p in 0..k {
+                    want += a[i * k + p] * b[p * n + j];
+                }
+                let got = c[i * n + j];
+                assert_eq!(got.to_bits(), want.to_bits(), "{m}x{n}x{k} at ({i}, {j})");
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_gemm_blis_avx512_edge_tiles_are_plain_sums() {
+    if !is_x86_feature_detected!("avx512f") || !is_x86_feature_detected!("fma") {
+        return;
+    }
+    assert_edge_tiles_are_plain_sums(
+        |m, n, k, a, b, c| gemm_blis(m, n, k, a, b, c, None).unwrap(),
+        |n| if n >= 32 { 32 } else { 16 },
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_gemm_blis_avx2_edge_tiles_are_plain_sums() {
+    if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
+        return;
+    }
+    assert_edge_tiles_are_plain_sums(
+        // SAFETY: AVX2 and FMA were detected above.
+        |m, n, k, a, b, c| unsafe {
+            super::super::compute::gemm_blis_nr8_rowmajor_c(m, n, k, a, b, c).unwrap();
+        },
+        |_| 8,
+    );
+}

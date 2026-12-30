@@ -114,7 +114,7 @@ impl GgufToAprQ4KConverter {
     /// GH-86 / F-APR-SELF-CONTAINED-001: Embed tokenizer from GGUF into APR metadata.
     ///
     /// Without this, APR serve falls back to character-level tokenizer producing garbage.
-    /// Keys match what `load_embedded_bpe_tokenizer()` expects in `realizar/src/apr/loading.rs`.
+    /// Keys match what `load_embedded_bpe_tokenizer()` expects in `crates/aprender-serve/src/apr/tokenizer_loading.rs`.
     fn embed_tokenizer_metadata(
         metadata: &mut serde_json::Value,
         gguf_metadata: &std::collections::HashMap<String, crate::gguf::GGUFValue>,

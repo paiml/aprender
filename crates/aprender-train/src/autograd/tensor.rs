@@ -82,7 +82,12 @@ impl Tensor {
     pub fn accumulate_grad(&self, grad: Array1<f32>) {
         let mut grad_ref = self.grad.borrow_mut();
         if let Some(existing) = grad_ref.as_mut() {
-            *existing = &*existing + &grad;
+            if existing.len() == grad.len() {
+                *existing += &grad;
+            } else {
+                // Shapes that only broadcast together: keep the allocating sum.
+                *existing = &*existing + &grad;
+            }
         } else {
             *grad_ref = Some(grad);
         }

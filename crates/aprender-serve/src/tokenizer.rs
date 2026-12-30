@@ -364,11 +364,13 @@ impl BPETokenizer {
             let mut best_len = 0;
             let mut best_id = None;
 
-            // Collect character byte offsets for proper slicing
+            // Collect character byte offsets for proper slicing: the ends of the 32 longest
+            // prefixes tried below, not those of the whole remaining text
             let char_indices: Vec<usize> = remaining
                 .char_indices()
                 .map(|(i, _)| i)
                 .chain(std::iter::once(remaining.len()))
+                .take(33)
                 .collect();
 
             // Try all prefixes up to 32 chars
@@ -604,6 +606,8 @@ pub struct SentencePieceTokenizer {
     id_to_token: HashMap<u32, String>,
     /// Token scores (log probabilities)
     scores: HashMap<String, f32>,
+    /// Characters in the longest token: no candidate longer than this can match
+    max_piece_chars: usize,
     /// Unknown token ID
     unk_token_id: u32,
 }

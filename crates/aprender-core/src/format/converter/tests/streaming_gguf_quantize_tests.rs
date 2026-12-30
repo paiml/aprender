@@ -3,7 +3,8 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::format::converter::{
-    quantize_q4_k_matrix, quantize_q4_k_matrix_parallel, streaming_quantize_gguf_to_q4k,
+    quantize_q4_k_matrix, quantize_q4_k_matrix_parallel, quantize_q5_k_matrix_parallel,
+    quantize_q6_k_matrix_parallel, streaming_quantize_gguf_to_q4k,
 };
 use crate::format::v2::AprV2Reader;
 use crate::format::AprV2DequantExt;
@@ -70,6 +71,76 @@ fn quantize_q4_k_matrix_parallel_3d_matches_serial() {
         parallel, serial,
         "3D tensor Q4_K must be byte-identical to serial"
     );
+}
+
+/// The parallel quantizers against the serial ones they replace, over shapes on both sides
+/// of the size threshold, row widths that pad and do not, and shapes that disagree with the
+/// data (serial emits zero rows for missing data and ignores surplus data).
+#[test]
+fn quantize_k_matrix_parallel_matches_serial_on_every_shape() {
+    type Quantize = fn(&[f32], &[usize]) -> Vec<u8>;
+    let pairs: [(&str, Quantize, Quantize); 3] = [
+        ("q4_k", quantize_q4_k_matrix, quantize_q4_k_matrix_parallel),
+        (
+            "q5_k",
+            trueno_quant::quantize_q5_k_matrix,
+            quantize_q5_k_matrix_parallel,
+        ),
+        (
+            "q6_k",
+            trueno_quant::quantize_q6_k_matrix,
+            quantize_q6_k_matrix_parallel,
+        ),
+    ];
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut data: Vec<f32> = (0..90_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.2
+        })
+        .collect();
+    for (at, special) in [
+        (3, f32::NAN),
+        (700, f32::INFINITY),
+        (66_000, f32::NEG_INFINITY),
+        (89_999, -0.0),
+    ] {
+        data[at] = special;
+    }
+    let cases: [(usize, &[usize]); 21] = [
+        (0, &[0, 0]),
+        (0, &[0, 256]),
+        (1, &[1, 1]),
+        (300, &[1, 300]),
+        (65_535, &[1, 65_535]),
+        (65_536, &[256, 256]),
+        (65_536, &[1, 65_536]),
+        (65_536, &[65_536, 1]),
+        (78_000, &[260, 300]),
+        (89_600, &[350, 256]),
+        (89_700, &[3, 29_900]),
+        (89_600, &[1, 89_600]),
+        (87_040, &[2, 43_520]),
+        (90_000, &[90_000]),
+        (71_680, &[4, 256, 70]),
+        (73_728, &[2, 4, 36, 256]),
+        (90_000, &[]),
+        // Shape and data disagree.
+        (76_800, &[310, 256]),
+        (76_800, &[290, 256]),
+        (76_800, &[301, 300]),
+        (70_000, &[70_000, 0]),
+    ];
+    for (len, shape) in cases {
+        for (name, serial, parallel) in pairs {
+            assert!(
+                parallel(&data[..len], shape) == serial(&data[..len], shape),
+                "{name} differs for {len} values, shape {shape:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -186,17 +257,16 @@ fn streaming_quantize_gguf_keeps_all_zero_lm_head_when_no_embed() {
 fn apr_convert_routes_large_gguf_to_streaming_and_skips_already_q4k() {
     use crate::format::converter::{
         apr_convert, qualifies_for_streaming_gguf_q4k, ConvertOptions, QuantizationType,
-        STREAMING_THRESHOLD_TEST_MUTEX, STREAMING_THRESHOLD_TEST_OVERRIDE,
+        STREAMING_THRESHOLD_TEST_OVERRIDE,
     };
     struct ThresholdReset;
     impl Drop for ThresholdReset {
         fn drop(&mut self) {
-            STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+            STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(0));
         }
     }
-    let _guard = STREAMING_THRESHOLD_TEST_MUTEX.lock().expect("lock");
     let _reset = ThresholdReset;
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(1));
     let dir = tempfile::tempdir().expect("tempdir");
     let in_f32 = dir.path().join("f32.gguf");
     let out_apr = dir.path().join("out.apr");
@@ -337,16 +407,14 @@ fn streaming_quantize_gguf_preserves_nonzero_output_weight_with_embed() {
 #[test]
 fn qualifies_for_streaming_gguf_q4k_mixed_kquant_and_threshold_boundaries() {
     use crate::format::converter::{
-        qualifies_for_streaming_gguf_q4k, STREAMING_THRESHOLD_TEST_MUTEX,
-        STREAMING_THRESHOLD_TEST_OVERRIDE,
+        qualifies_for_streaming_gguf_q4k, STREAMING_THRESHOLD_TEST_OVERRIDE,
     };
     struct ThresholdReset;
     impl Drop for ThresholdReset {
         fn drop(&mut self) {
-            STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+            STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(0));
         }
     }
-    let _guard = STREAMING_THRESHOLD_TEST_MUTEX.lock().expect("lock");
     let _reset = ThresholdReset;
     let dir = tempfile::tempdir().expect("tempdir");
 
@@ -359,26 +427,26 @@ fn qualifies_for_streaming_gguf_q4k_mixed_kquant_and_threshold_boundaries() {
         &[("blk.0.attn_q.weight", &[1, 256], &w)],
     );
     let file_len = std::fs::metadata(&f32_gguf).expect("meta").len();
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(0));
     assert!(
         !qualifies_for_streaming_gguf_q4k(&f32_gguf),
         "below 4 GiB default must not stream"
     );
 
     // 2. Exact size boundary: size == threshold -> true; size == threshold - 1 -> false.
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(file_len, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(file_len));
     assert!(
         qualifies_for_streaming_gguf_q4k(&f32_gguf),
         "size == threshold must qualify"
     );
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(file_len + 1, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(file_len + 1));
     assert!(
         !qualifies_for_streaming_gguf_q4k(&f32_gguf),
         "size < threshold must not qualify"
     );
 
     // 3. Mixed 2-tensor GGUF (one F32 + one Q4_K) -> false (kills `.any` -> `.all` mutant).
-    STREAMING_THRESHOLD_TEST_OVERRIDE.store(1, std::sync::atomic::Ordering::Relaxed);
+    STREAMING_THRESHOLD_TEST_OVERRIDE.with(|c| c.set(1));
     let push_str = |buf: &mut Vec<u8>, s: &[u8]| {
         buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
         buf.extend_from_slice(s);

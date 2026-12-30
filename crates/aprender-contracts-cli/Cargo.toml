@@ -7,6 +7,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+exclude = ["/tests/pr_runner_labels.rs"]
 
 [[bin]]
 name = "pv"
@@ -34,7 +35,7 @@ name = "aprender-pr-runner-labels"
 path = "src/bin/aprender-pr-runner-labels.rs"
 
 [dependencies]
-aprender-contracts = { path = "../aprender-contracts", version = "0.83.0" }
+aprender-contracts = { path = "../aprender-contracts", version = "0.83.1" }
 aprender-pv-grade = { workspace = true }
 # #3745 S1: `--model` is declared through the shared role type `ModelPath`, so
 # `apr surface` reads `apr pv verify-structure --model` as a model argument.

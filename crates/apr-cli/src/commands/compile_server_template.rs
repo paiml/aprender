@@ -140,9 +140,43 @@ where
         ))
 }
 
+pub(crate) fn format_listen_addr(host: &str, port: u16) -> String {
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 pub(crate) async fn bind_compiled_listener(
     host: &str,
     port: u16,
 ) -> std::io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind((host, port)).await
+}
+
+pub(crate) async fn serve_compiled_with_shutdown<F, S>(
+    host: &str,
+    port: u16,
+    expected_hash: Option<[u8; 32]>,
+    infer: F,
+    ready: Option<std::sync::mpsc::Sender<std::net::SocketAddr>>,
+    shutdown: S,
+) -> std::io::Result<std::net::SocketAddr>
+where
+    F: Fn(String, usize) -> Result<(String, usize, usize), String> + Send + Sync + 'static,
+    S: std::future::Future<Output = ()> + Send + 'static,
+{
+    let app = build_compiled_server_router(expected_hash, infer);
+    let listener = bind_compiled_listener(host, port).await?;
+    let bound = listener.local_addr()?;
+    let display_addr = format_listen_addr(&bound.ip().to_string(), bound.port());
+    eprintln!("[ok] Listening on http://{display_addr}");
+    if let Some(tx) = ready {
+        let _ = tx.send(bound);
+    }
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
+    Ok(bound)
 }

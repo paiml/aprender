@@ -83,6 +83,12 @@ proof_obligations:
   property: Non-linear separation
   formal: XOR-structured data ⟹ train accuracy >= 0.95 (linear SVM provably cannot)
   applies_to: all
+- id: SR-INV-006
+  type: invariant
+  property: SVC RBF SMO fit refactor invariants
+  formal: symKernel symmetry, decisionRow == decisionCol, 0 ≤ L ≤ H ≤ C, SMO box+equality preservation, and DualProblem::second_index j ≠ i with strict |E_i - E_j| > 0
+  applies_to: dual_objective
+  lean_theorem: ProvableContracts.Theorems.Classification.SvcRbfSmoRefactor.svc_rbf_smo_refactor_sound
 falsification_tests:
 - id: FALSIFY-SVC-RBF-001
   rule: RBF SVC sklearn parity (OBLIG-RBF-SVC-SKLEARN-PARITY)
@@ -125,6 +131,11 @@ falsification_tests:
   test: cargo test -p aprender-core --test svc_multiclass_kernel_edges
   if_fails: a kernel formula drifted or the pairwise vote mislabels classes
   mutation: "flip + coef0 to - coef0 in Kernel::eval Poly; kernel_eval_rbf_and_poly_values turns RED (measured 2026-10-18)"
+- id: FALSIFY-SVC-RBF-009
+  rule: SVC RBF SMO fit refactor parity
+  prediction: split SMO helpers match reference solver across 384 fits
+  test: cargo test -p aprender-core --lib fit_matches_the_repeating_solver
+  if_fails: SMO helper refactor diverges from reference solver
 enforcement:
   sklearn_parity:
     description: RBF SVC predictions must match scikit-learn SVC(kernel='rbf') within tolerance
@@ -180,5 +191,5 @@ qa_gate:
   - non_linear_separation
   - prediction_deterministic
   - label_subset
-  pass_criteria: All 8 falsification tests pass + sklearn grid parity >= 90%
+  pass_criteria: All 9 falsification tests pass + sklearn grid parity >= 90%
   falsification: Use a linear kernel (a.b) instead of exp(-gamma||a-b||^2) — collapses XOR parity

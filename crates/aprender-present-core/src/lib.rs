@@ -97,6 +97,7 @@ mod runtime;
 pub mod scene3d;
 #[cfg(test)]
 mod subscription_store_tests;
+#[cfg(feature = "scene3d")]
 pub use presentar_scene3d;
 pub mod selection;
 pub mod shortcut;

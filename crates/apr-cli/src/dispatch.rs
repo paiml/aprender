@@ -585,6 +585,7 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
         effective_format,
         effective_no_gpu,
         accel_forced,
+        backend.as_deref(),
         *offline,
         *benchmark,
         *verbose || cli.verbose,

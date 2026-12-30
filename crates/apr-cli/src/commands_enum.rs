@@ -70,8 +70,8 @@ pub const THINKING_VALUES: [&str; 2] = ["on", "off"];
 /// on a model whose template has no thinking mode, never silently run as OFF.
 #[derive(clap::Args, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThinkingArg {
-    /// Thinking mode for a thinking-capable model: on or off. Absent: the default (off for
-    /// Qwen3/Qwen3.5). `on` on a model with no thinking template is refused (#3723)
+    /// Thinking mode for a thinking-capable model: on or off. Absent: off, also where the model's
+    /// own template would turn it on. `on` on a model with no thinking template is refused (#3723)
     #[arg(long, value_name = "MODE", value_parser = THINKING_VALUES)]
     pub thinking: Option<String>,
 }

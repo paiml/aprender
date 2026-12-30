@@ -28,6 +28,58 @@ fn infer_q4k_single_tensor(cfg: &mut InferredQ4kConfig, name: &str, shape: &[usi
     }
 }
 
+/// The metadata of an .apr file. Its tensors stay on disk, unless the file cannot be mapped.
+fn apr_file_metadata(path: &Path) -> Option<AprV2Metadata> {
+    let parse = |bytes: &[u8]| {
+        let reader = crate::format::v2::AprV2ReaderRef::from_bytes(bytes).ok()?;
+        Some(reader.metadata().clone())
+    };
+    match crate::bundle::MappedFile::open(path) {
+        Ok(file) => parse(file.as_slice()),
+        Err(_) => parse(&fs::read(path).ok()?),
+    }
+}
+
+const ATTENTION_CONTAINS_PATTERNS: &[&str] = &[
+    "q_proj.weight",
+    "k_proj.weight",
+    "qkv_proj.weight",
+    "query_key_value.weight",
+    "c_attn.weight",
+    "attn_q.weight",
+    "attn_k.weight",
+    "attn_qkv.weight",
+];
+
+const ATTENTION_SUFFIX_PATTERNS: &[&str] = &[
+    ".query.weight",
+    ".attention.self.key.weight",
+    ".self_attn.key.weight",
+    ".attn.key.weight",
+    ".qkv.weight",
+    ".wqkv.weight",
+];
+
+fn has_attention_tensors(tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>) -> bool {
+    tensors.keys().any(|n| {
+        ATTENTION_CONTAINS_PATTERNS.iter().any(|p| n.contains(p))
+            || ATTENTION_SUFFIX_PATTERNS.iter().any(|s| n.ends_with(s))
+    })
+}
+
+fn require_stated_num_heads(
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+    num_heads: Option<usize>,
+) -> Result<()> {
+    if has_attention_tensors(tensors) && matches!(num_heads, None | Some(0)) {
+        return Err(AprenderError::FormatError {
+            message: "APR export requires stated non-zero num_heads in model config: place a config.json with num_attention_heads beside the file"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
+
 fn write_converted_output(
     input_path: &Path,
     output_path: &Path,
@@ -43,16 +95,14 @@ fn write_converted_output(
         Ok(crate::format::rosetta::FormatType::Apr)
     );
     if writes_apr && is_apr_in {
-        if let Some(meta) = fs::read(input_path).ok().and_then(|b| {
-            crate::format::v2::AprV2Reader::from_bytes(&b)
-                .ok()
-                .map(|r| r.metadata().clone())
-        }) {
+        if let Some(meta) = apr_file_metadata(input_path) {
+            let stated_cfg =
+                crate::format::converter::import::load_stated_config_from_json(input_path);
             return write_apr_from_source(
                 tensors,
                 output_path,
                 meta,
-                gguf_config,
+                stated_cfg.as_ref(),
                 options.quantize,
                 gguf_tokenizer,
             );
@@ -60,6 +110,9 @@ fn write_converted_output(
     }
     if options.quantize == Some(QuantizationType::Q4K) {
         return save_model_tensors_q4k(tensors, output_path, gguf_config, gguf_tokenizer);
+    }
+    if writes_apr {
+        require_stated_num_heads(tensors, gguf_config.and_then(|c| c.num_heads))?;
     }
     save_output(
         tensors,
@@ -87,24 +140,21 @@ fn overlay_config_onto_metadata(metadata: &mut AprV2Metadata, cfg: &GgufModelCon
     take_some!(hf_model_type);
     take_some!(hidden_size);
     take_some!(num_layers);
+    let prev_num_heads = metadata.num_heads;
     take_some!(num_heads);
-    take_some!(num_kv_heads);
+    if cfg.num_kv_heads.is_some() {
+        metadata.num_kv_heads = cfg.num_kv_heads;
+    } else if let Some(stated_h) = cfg.num_heads {
+        if prev_num_heads != Some(stated_h) {
+            metadata.num_kv_heads = Some(stated_h);
+        }
+    }
     take_some!(vocab_size);
     take_some!(intermediate_size);
     take_some!(max_position_embeddings);
-    if cfg.rope_theta.is_some()
-        && (metadata.rope_theta.is_none()
-            || cfg.rope_theta.is_some_and(|v| (v - 10_000.0).abs() > 1e-3))
-    {
-        metadata.rope_theta = cfg.rope_theta;
-    }
+    take_some!(rope_theta);
     take_some!(rope_type);
-    if cfg.rms_norm_eps.is_some()
-        && (metadata.rms_norm_eps.is_none()
-            || cfg.rms_norm_eps.is_some_and(|v| (v - 1e-6).abs() > 1e-9))
-    {
-        metadata.rms_norm_eps = cfg.rms_norm_eps;
-    }
+    take_some!(rms_norm_eps);
     take_some!(head_dim);
     take_some!(num_experts);
     take_some!(num_experts_per_tok);
@@ -119,6 +169,7 @@ fn write_apr_from_source(
     quantize: Option<QuantizationType>,
     gguf_tokenizer: Option<&GgufTokenizer>,
 ) -> Result<()> {
+    metadata.canonicalize_hf_aliases();
     if let Some(cfg) = gguf_config {
         overlay_config_onto_metadata(&mut metadata, cfg);
     }
@@ -138,6 +189,7 @@ fn write_apr_from_source(
         });
         return write_q4k_tensors_with_metadata(tensors, output, metadata);
     }
+    require_stated_num_heads(tensors, metadata.num_heads)?;
     metadata.quantization = None;
     let mut writer = AprV2Writer::new(metadata);
     for (name, (data, shape)) in tensors {
@@ -146,24 +198,62 @@ fn write_apr_from_source(
     write_q4k_apr_file(writer, output)
 }
 
+fn is_embed_table_name(name: &str) -> bool {
+    name.contains("embed_tokens.weight")
+        || name == "token_embd.weight"
+        || name == "wte.weight"
+        || name.ends_with(".wte.weight")
+        || name.contains("tok_embeddings.weight")
+}
+
+fn should_quantize_embedding_q8(name: &str, shape: &[usize], data_len: usize) -> bool {
+    shape.len() == 2 && data_len > 0 && is_embed_table_name(name)
+}
+
+fn is_tied_lm_head(
+    name: &str,
+    data: &[f32],
+    shape: &[usize],
+    embed: Option<&(Vec<f32>, Vec<usize>)>,
+) -> bool {
+    (name == "lm_head.weight" || name == "output.weight")
+        && embed.is_some_and(|(e_data, e_shape)| {
+            shape == e_shape && (data.is_empty() || data == e_data)
+        })
+}
+
 fn write_q4k_tensors_with_metadata(
     tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
     output: &Path,
-    metadata: AprV2Metadata,
+    mut metadata: AprV2Metadata,
 ) -> Result<()> {
-    let has_attn = tensors
-        .keys()
-        .any(|n| n.contains("q_proj.weight") || n.contains("k_proj.weight"));
-    if has_attn && metadata.num_heads.is_none() {
-        return Err(AprenderError::FormatError {
-            message: "Q4K export requires stated num_heads in model config: place a config.json with num_attention_heads beside the file"
-                .to_string(),
-        });
+    require_stated_num_heads(tensors, metadata.num_heads)?;
+    let embed = tensors
+        .iter()
+        .find(|(k, _)| is_embed_table_name(k))
+        .map(|(_, v)| v);
+    if tensors
+        .iter()
+        .any(|(name, (data, shape))| is_tied_lm_head(name, data, shape, embed))
+    {
+        metadata
+            .custom
+            .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
     }
     let mut writer = AprV2Writer::new(metadata);
     for (name, (data, shape)) in tensors {
         if should_quantize_tensor(name, shape, data.len()) {
-            writer.add_q4k_raw_tensor(name, shape.clone(), quantize_q4_k_matrix(data, shape));
+            let q4k_bytes = quantize_q4_k_matrix_parallel(data, shape);
+            writer.add_q4k_raw_tensor(name, shape.clone(), q4k_bytes);
+        } else if is_tied_lm_head(name, data, shape, embed) {
+            writer.add_tensor(
+                name,
+                crate::format::v2::TensorDType::F32,
+                shape.clone(),
+                Vec::new(),
+            );
+        } else if should_quantize_embedding_q8(name, shape, data.len()) {
+            writer.add_q8_tensor(name, shape.clone(), data);
         } else {
             writer.add_f32_tensor(name, shape.clone(), data);
         }

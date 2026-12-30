@@ -45,7 +45,8 @@ impl ReduceLROnPlateau {
 
     /// Update scheduler with current metric value.
     pub fn step_with_metric<O: Optimizer>(&mut self, optimizer: &mut O, metric: f32) {
-        if self.last_epoch == 0 && self.current_lr == 0.0 {
+        // No rate yet. A plain `step` may have come first, so `last_epoch` does not tell.
+        if self.current_lr == 0.0 {
             self.current_lr = optimizer.lr();
         }
 

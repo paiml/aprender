@@ -64,6 +64,9 @@ mod quantize;
 mod transpose;
 
 #[cfg(test)]
+mod encoder_reference_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

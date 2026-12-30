@@ -73,7 +73,7 @@ fn build_tied_output_weight(
              K={} not divisible by 256; emitting F32 instead of Q4K",
             shape, shape[1]
         );
-        let f32_bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let f32_bytes = apr_format::f32s_to_le_bytes(data);
         let gguf_shape = vec![shape[1] as u64, shape[0] as u64];
         return Some(GgufTensor {
             name: "output.weight".to_string(),
@@ -85,7 +85,7 @@ fn build_tied_output_weight(
 
     eprintln!("[BUG-4-FIX] Creating Q4K output.weight from embedding for tied embeddings");
 
-    let q4k_bytes = super::quantize_q4_k_matrix(data, shape);
+    let q4k_bytes = super::quantize_q4_k_matrix_parallel(data, shape);
     let gguf_shape = vec![shape[1] as u64, shape[0] as u64];
 
     Some(GgufTensor {

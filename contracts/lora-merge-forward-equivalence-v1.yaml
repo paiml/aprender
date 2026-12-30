@@ -146,6 +146,11 @@ falsification_tests:
     Bit-exactness vs bitsandbytes is NOT provable — the NF4 LUT is an irrational
     approximation of the normal quantile function. This gate stays a numerical
     falsification test (tolerance-banded), never promoted to a Lean obligation.
+- id: FALSIFY-LORA-FWD-005
+  rule: Merge distributivity in MergeEngine
+  prediction: Merged weights give the output of the base weights plus the factors, computed apart
+  test: cargo test -p aprender-train-lora --lib beat_lora_merge_forward_equivalence
+  if_fails: MergeEngine::merge transposes a factor or drops the scale
 kani_harnesses:
 - id: KANI-LORA-FWD-001
   obligation: Merge distributivity

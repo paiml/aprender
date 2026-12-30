@@ -36,7 +36,7 @@ fn run_gguf_moe_benchmark(
     use_cuda: bool,
     prompt_tokens: &[u32],
     _tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(BenchResult, ExecutedBackend)> {
     use realizar::gguf::qwen3_moe_load::load_qwen3_moe_layer;
     use realizar::gguf::{MappedGGUFModel, OwnedQuantizedModel};
 
@@ -93,7 +93,7 @@ fn run_gguf_moe_benchmark(
 
     #[cfg(feature = "cuda")]
     if use_cuda {
-        return run_cuda_moe_benchmark(
+        let res = run_cuda_moe_benchmark(
             model,
             moe_layers,
             num_experts,
@@ -102,12 +102,11 @@ fn run_gguf_moe_benchmark(
             prompt_tokens,
             config,
             mapped.data().to_vec(),
-        );
+        )?;
+        return Ok((res, ExecutedBackend::cuda()));
     }
-    #[cfg(not(feature = "cuda"))]
-    let _ = use_cuda;
 
-    run_cpu_moe_benchmark(
+    let res = run_cpu_moe_benchmark(
         model,
         moe_layers,
         num_experts,
@@ -116,7 +115,8 @@ fn run_gguf_moe_benchmark(
         prompt_tokens,
         config,
         mapped.data().to_vec(),
-    )
+    )?;
+    Ok((res, cpu_backend_for(use_cuda)))
 }
 
 /// CUDA MoE benchmark path. Runs `forward_qwen3_moe_cuda` autoregressively.

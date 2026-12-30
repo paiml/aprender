@@ -18,7 +18,9 @@ pub struct OptimizationStage {
     pub(crate) enable_gpu: bool,
     pub(crate) enable_simd: bool,
     pub(crate) gpu_threshold: usize,
-    pub(crate) backend_selector: crate::backend::BackendSelector,
+    /// Read by the `aprender-orchestrate` binary, which links this library instead of recompiling it.
+    #[doc(hidden)]
+    pub backend_selector: crate::backend::BackendSelector,
 }
 
 impl OptimizationStage {

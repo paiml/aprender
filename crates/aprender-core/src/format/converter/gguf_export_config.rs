@@ -480,7 +480,7 @@ fn encode_gguf_data(
         // wrong total length. llama-cpp expects bytes laid out as
         // `out` super-block-rows of `in/256` blocks each → exactly what
         // we get when passing shape directly (no swap).
-        let q4k_bytes = super::quantize_q4_k_matrix(data, shape);
+        let q4k_bytes = super::quantize_q4_k_matrix_parallel(data, shape);
         (GgmlType::Q4K, q4k_bytes)
     } else {
         if use_q4k && shape.len() == 2 && data.len() >= 256 && !is_embedding && !is_lm_head {
@@ -494,7 +494,7 @@ fn encode_gguf_data(
                 gguf_name, shape[0], shape[1], shape[1]
             );
         }
-        let f32_bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let f32_bytes = apr_format::f32s_to_le_bytes(data);
         (GgmlType::F32, f32_bytes)
     }
 }
@@ -506,7 +506,6 @@ fn export_to_gguf(
     quantize: Option<&QuantizationType>,
 ) -> Result<()> {
     use crate::format::gguf::{export_tensors_to_gguf, GgufTensor};
-    use crate::format::v2::AprV2Reader;
     use std::fs::File;
     use std::io::BufWriter;
 
@@ -516,14 +515,7 @@ fn export_to_gguf(
 
     let tokenizer = super::import::load_tokenizer_from_json(input);
 
-    let apr_metadata = if input.extension().and_then(|e| e.to_str()) == Some("apr") {
-        fs::read(input)
-            .ok()
-            .and_then(|d| AprV2Reader::from_bytes(&d).ok())
-            .map(|r| r.metadata().clone())
-    } else {
-        None
-    };
+    let apr_metadata = read_apr_metadata(input);
     let inferred = super::import::infer_model_config_from_tensors(tensors);
     let cfg = resolve_gguf_config(apr_metadata.as_ref(), inferred.as_ref());
 
@@ -596,16 +588,8 @@ fn export_qwen35_to_gguf(
     quantize: Option<&QuantizationType>,
 ) -> Result<()> {
     use super::qwen35_gguf as q35;
-    use crate::format::v2::AprV2Reader;
 
-    let apr_metadata = if input.extension().and_then(|e| e.to_str()) == Some("apr") {
-        fs::read(input)
-            .ok()
-            .and_then(|d| AprV2Reader::from_bytes(&d).ok())
-            .map(|r| r.metadata().clone())
-    } else {
-        None
-    };
+    let apr_metadata = read_apr_metadata(input);
     let json_cfg = super::import::load_model_config_from_json(input);
     let base = qwen35_base(apr_metadata.as_ref(), json_cfg.as_ref());
     let hparams = apr_metadata

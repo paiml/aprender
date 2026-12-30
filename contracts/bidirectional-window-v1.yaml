@@ -1,0 +1,103 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-26'
+  author: PAIML Engineering
+  description: |
+    SlidingWindowAttention::forward_with_mask lets query i see the keys at most h = window_size / 2
+    positions away. Queries and keys may differ in number.
+
+    The code before this contract took the start i - h without a cut. With more than h queries past the
+    last key the start lay past the end, and the length underflowed: a panic in a debug build.
+  references:
+  - 'crates/aprender-serve/src/layers/sliding_window.rs (forward_with_mask with causal = false)'
+  - 'Beltagy, Peters & Cohan (2020) Longformer: The Long-Document Transformer'
+
+name: bidirectional-window
+version: 1.0.0
+
+equations:
+  window:
+    formula: 'end = min(i + h + 1, n); start = min(max(i - h, 0), end); query i sees the keys start <= j < end'
+    domain: i, h, n >= 0; n keys; h is half the window
+    codomain: 0 <= start <= end <= n
+    invariants:
+    - 'start <= end'
+    - 'end <= n'
+    lean_theorem: ProvableContracts.Serving.BidirectionalWindow.window_is_the_near_keys
+
+proof_obligations:
+- id: BDW-INV-001
+  type: invariant
+  property: 'a query sees exactly the keys near it: start <= j < end <=> j < n and |i - j| <= h'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.BidirectionalWindow.window_is_the_near_keys
+  lean:
+    theorem: Serving.BidirectionalWindow.window_is_the_near_keys
+    module: ProvableContracts.Theorems.Serving.BidirectionalWindow
+    status: proved
+    notes: >-
+      For any number of queries and keys. About the bounds only, not the attention scores.
+- id: BDW-BND-002
+  type: bound
+  property: 'the bounds are in order: start <= end <= n'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.BidirectionalWindow.window_bounds_ordered
+  lean:
+    theorem: Serving.BidirectionalWindow.window_bounds_ordered
+    module: ProvableContracts.Theorems.Serving.BidirectionalWindow
+    status: proved
+    notes: >-
+      So the length is not negative and no key past the last is read.
+- id: BDW-INV-003
+  type: invariant
+  property: 'the window is empty only past the last key: end - start = 0 <=> n = 0 or n + h <= i'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.BidirectionalWindow.window_empty_iff
+  lean:
+    theorem: Serving.BidirectionalWindow.window_empty_iff
+    module: ProvableContracts.Theorems.Serving.BidirectionalWindow
+    status: proved
+    notes: >-
+      In this case the output of the code is zero.
+- id: BDW-INV-004
+  type: invariant
+  property: 'the cut of the start changes nothing where the old code worked: start != i - h <=> n + h < i, and there the old subtraction failed'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.BidirectionalWindow.old_start_differs_only_past_the_keys
+  lean:
+    theorem: Serving.BidirectionalWindow.old_start_differs_only_past_the_keys
+    module: ProvableContracts.Theorems.Serving.BidirectionalWindow
+    status: proved
+    notes: >-
+      The example is query 5 with two keys and h = 1.
+
+falsification_tests:
+- id: FALSIFY-BDW-001
+  rule: a query sees exactly the keys near it
+  prediction: 'with the values 1, 2, 4, ... and equal scores, the output of query i is the mean over |i - j| <= h, for 0 to 6 keys more or less than queries'
+  test: cargo test -p aprender-serve --lib falsify_bdw_001_window_is_the_near_keys
+  if_fails: 'a bound of the window is off by one or not cut.'
+- id: FALSIFY-BDW-002
+  rule: the bounds are in order
+  prediction: 'more queries than keys do not panic'
+  test: cargo test -p aprender-serve --lib test_sliding_window_bidirectional_more_queries_than_keys
+  if_fails: 'the start is not cut to the end.'
+- id: FALSIFY-BDW-003
+  rule: the window is empty only past the last key
+  prediction: 'queries at least h past the last key give zero'
+  test: cargo test -p aprender-serve --lib test_sliding_window_bidirectional_more_queries_than_keys
+  if_fails: 'an empty window divides by a sum of zero.'
+- id: FALSIFY-BDW-004
+  rule: the cut changes nothing where the old code worked
+  prediction: 'with as many keys as queries the means of FALSIFY-BDW-001 hold'
+  test: cargo test -p aprender-serve --lib falsify_bdw_001_window_is_the_near_keys
+  if_fails: 'the cut removes keys inside the window.'
+
+qa_gate:
+  id: F-BDW-001
+  name: bidirectional-window-v1 Contract
+  description: the bidirectional window holds exactly the keys at most h away.
+  checks:
+  - validation
+  - falsification

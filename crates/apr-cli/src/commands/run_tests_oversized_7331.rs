@@ -240,6 +240,7 @@ fn apr_run_refuses_before_download_or_allocation() {
         "text",
         false,
         false,
+        None,
         false, // offline = false: the network is NOT blocked, the refusal alone stops it
         false,
         false,

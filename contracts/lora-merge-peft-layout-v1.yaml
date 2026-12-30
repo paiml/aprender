@@ -18,14 +18,14 @@ metadata:
     The correct merge is ΔW = B @ A (shape [d_out, d_in]) with
       result[row*d_in+col] += scale · sum_k lora_b[row*r+k] · lora_a[k*d_in+col]
     the SAME indexing the in-repo correct twin `QLoRALayer::merge_to_f32`
-    (crates/aprender-train/src/lora/qlora.rs:240-245, doc at line 232
+    (crates/aprender-train/src/lora/qlora.rs:245-250, doc at line 237
     "A:[rank,d_in], B:[d_out,rank]") already uses. The two merge paths now agree.
 
     Reference: PEFT `tuners/lora/layer.py` get_delta_weight/merge — lora_A:[r,in],
     lora_B:[out,r], ΔW = scaling·(B@A). Unsloth merge_and_unload is identical.
   references:
   - 'crates/aprender-train-lora/src/merge.rs (MergeEngine::merge + merge_uses_peft_layout + beat_lora_merge_forward_equivalence)'
-  - 'crates/aprender-train/src/lora/qlora.rs:223-250 (QLoRALayer::merge_to_f32 — the correct in-repo twin)'
+  - 'crates/aprender-train/src/lora/qlora.rs:228-255 (QLoRALayer::merge_to_f32 — the correct in-repo twin)'
   - 'crates/apr-cli/src/commands/finetune.rs:842,845 (producer: writes lora_a [rank,d_in], lora_b [d_out,rank])'
   - 'PEFT tuners/lora/layer.py get_delta_weight (ΔW = scaling·(B@A), lora_A:[r,in], lora_B:[out,r])'
   - 'Unsloth merge_and_unload (identical PEFT layout)'
@@ -134,7 +134,7 @@ falsification_tests:
     Make MergeEngine::merge use lora_b[row*r+k]*lora_a[k*d_in+col] (the twin's indexing).
   evidence: |
     GREEN: both paths use result[row*d_in+col] += scale*sum_k B[row,k]*A[k,col]
-           (merge.rs main loop == qlora.rs:240-245).
+           (merge.rs main loop == qlora.rs:245-250).
 
 kani_harnesses:
 - id: KANI-MERGE-001

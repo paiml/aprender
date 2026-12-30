@@ -33,10 +33,43 @@ const IM_END: u32 = 151_645;
 /// The exact prompt from `golden_test_cases()` case 2 (golden_output.rs:86).
 const GOLDEN_PROMPT: &str = "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n";
 
-fn model_path() -> Option<PathBuf> {
-    let p = PathBuf::from(std::env::var("HOME").ok()?)
-        .join("models/qwen2.5-coder-1.5b-instruct-q4k.apr");
-    p.exists().then_some(p)
+fn resolve_model_path(override_var: &str, default_path: Option<PathBuf>) -> PathBuf {
+    if let Ok(val) = std::env::var(override_var) {
+        let p = PathBuf::from(&val);
+        assert!(
+            p.exists(),
+            "{override_var}={val:?} does not exist (refusing silent skip)"
+        );
+        return p;
+    }
+    let Some(p) = default_path else {
+        panic!(
+            "required 1.5B APR model path unavailable (set {override_var}; refusing silent skip)"
+        );
+    };
+    assert!(
+        p.exists(),
+        "required 1.5B APR model not found at {} (or set {override_var}; refusing silent skip)",
+        p.display()
+    );
+    p
+}
+
+fn default_model_path() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join("models/qwen2.5-coder-1.5b-instruct-q4k.apr"))
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn resolve_model_path_refuses_silent_skip_when_absent() {
+    let _ = resolve_model_path(
+        "APR_GOLDEN_MODEL_NONEXISTENT_TEST_VAR",
+        Some(PathBuf::from(
+            "/nonexistent/qwen2.5-coder-1.5b-instruct-q4k.apr",
+        )),
+    );
 }
 
 #[test]
@@ -44,10 +77,7 @@ fn model_path() -> Option<PathBuf> {
 fn embedded_tokenizer_encodes_chatml_controls_as_single_ids() {
     use realizar::apr::AprV2Model;
 
-    let Some(path) = model_path() else {
-        eprintln!("SKIP: model not present");
-        return;
-    };
+    let path = resolve_model_path("APR_GOLDEN_MODEL", default_model_path());
 
     let model = AprV2Model::load(&path).expect("load APR");
     let tokenizer = model
@@ -106,10 +136,7 @@ fn compare_input_tokens_entry_vs_prompt_entry() {
     use realizar::apr::AprV2Model;
     use realizar::{run_inference, InferenceConfig};
 
-    let Some(path) = model_path() else {
-        eprintln!("SKIP: model not present");
-        return;
-    };
+    let path = resolve_model_path("APR_GOLDEN_MODEL", default_model_path());
 
     let model = AprV2Model::load(&path).expect("load APR");
     let tokenizer = model
@@ -164,10 +191,7 @@ fn golden_cases_run_in_sequence_like_the_gate_does() {
     use realizar::apr::AprV2Model;
     use realizar::{run_inference, InferenceConfig};
 
-    let Some(path) = model_path() else {
-        eprintln!("SKIP: model not present");
-        return;
-    };
+    let path = resolve_model_path("APR_GOLDEN_MODEL", default_model_path());
     let model = AprV2Model::load(&path).expect("load APR");
     let tok = model.load_embedded_bpe_tokenizer().expect("tokenizer");
 

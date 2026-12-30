@@ -222,12 +222,11 @@ fn json_usize_with_aliases(json: &serde_json::Value, keys: &[&str]) -> Option<us
 
 /// Look up an `f64` JSON field by trying multiple key aliases in order.
 ///
-/// Returns the first matching key's value as `f64`, or the provided default.
-fn json_f64_with_aliases(json: &serde_json::Value, keys: &[&str], default: f64) -> f64 {
+/// Returns the first matching key's value as `f64`, or `None`.
+fn json_f64_opt_with_aliases(json: &serde_json::Value, keys: &[&str]) -> Option<f64> {
     keys.iter()
         .find_map(|&k| json.get(k))
         .and_then(serde_json::Value::as_f64)
-        .unwrap_or(default)
 }
 
 /// HuggingFace config.json field alias table.
@@ -286,6 +285,23 @@ fn find_config_json(model_path: &Path) -> Option<PathBuf> {
 /// This is the preferred way to get model config for SafeTensors models.
 /// Falls back to shape inference if config.json is not found.
 pub(crate) fn load_model_config_from_json(model_path: &Path) -> Option<GgufModelConfig> {
+    load_model_config_from_json_inner(model_path, true)
+}
+
+/// Load only fields explicitly stated in a sibling `config.json`, leaving
+/// omitted fields as `None` instead of filling loader defaults.
+///
+/// Used when overlaying a sibling `config.json` onto an existing `.apr` header
+/// so stated values (including `rope_theta = 10000.0` or `rms_norm_eps = 1e-6`)
+/// override the header while omitted keys preserve the header's values.
+pub(crate) fn load_stated_config_from_json(model_path: &Path) -> Option<GgufModelConfig> {
+    load_model_config_from_json_inner(model_path, false)
+}
+
+fn load_model_config_from_json_inner(
+    model_path: &Path,
+    fill_defaults: bool,
+) -> Option<GgufModelConfig> {
     let config_path = find_config_json(model_path)?;
 
     let content = fs::read_to_string(&config_path).ok()?;
@@ -298,23 +314,41 @@ pub(crate) fn load_model_config_from_json(model_path: &Path) -> Option<GgufModel
     let num_layers = json_usize_with_aliases(&json, CONFIG_ALIASES_NUM_LAYERS);
     let num_heads = json_usize_with_aliases(&json, CONFIG_ALIASES_NUM_HEADS);
 
-    let num_kv_heads = json_usize_with_aliases(&json, &["num_key_value_heads"]).or(num_heads); // Default to num_heads if not specified (no GQA)
+    let stated_kv_heads = json_usize_with_aliases(&json, &["num_key_value_heads"]);
+    let num_kv_heads = if fill_defaults {
+        stated_kv_heads.or(num_heads) // Default to num_heads if not specified (no GQA)
+    } else {
+        stated_kv_heads
+    };
 
     let vocab_size = json_usize_with_aliases(&json, &["vocab_size"]);
 
-    let intermediate_size = json_usize_with_aliases(&json, CONFIG_ALIASES_INTERMEDIATE)
-        .or_else(|| hidden_size.map(|h| 4 * h)); // BLOOM/GPT-Neo default: 4 * hidden_size
+    let stated_intermediate = json_usize_with_aliases(&json, CONFIG_ALIASES_INTERMEDIATE);
+    let intermediate_size = if fill_defaults {
+        stated_intermediate.or_else(|| hidden_size.map(|h| 4 * h)) // BLOOM/GPT-Neo default
+    } else {
+        stated_intermediate
+    };
 
     let max_position_embeddings = json_usize_with_aliases(&json, CONFIG_ALIASES_MAX_POS);
 
     // Qwen3.5 moved rope_theta under `rope_parameters` (#4418).
-    let rope_theta = json
-        .get("rope_parameters")
-        .and_then(|r| r.get("rope_theta"))
-        .and_then(serde_json::Value::as_f64)
-        .filter(|_| json.get("rope_theta").is_none())
-        .unwrap_or_else(|| json_f64_with_aliases(&json, &["rope_theta"], 10000.0));
-    let rms_norm_eps = json_f64_with_aliases(&json, CONFIG_ALIASES_NORM_EPS, 1e-6);
+    let stated_rope_theta = json_f64_opt_with_aliases(&json, &["rope_theta"]).or_else(|| {
+        json.get("rope_parameters")
+            .and_then(|r| r.get("rope_theta"))
+            .and_then(serde_json::Value::as_f64)
+    });
+    let rope_theta = if fill_defaults {
+        Some(stated_rope_theta.unwrap_or(10000.0) as f32)
+    } else {
+        stated_rope_theta.map(|v| v as f32)
+    };
+    let stated_rms_norm_eps = json_f64_opt_with_aliases(&json, CONFIG_ALIASES_NORM_EPS);
+    let rms_norm_eps = if fill_defaults {
+        Some(stated_rms_norm_eps.unwrap_or(1e-6) as f32)
+    } else {
+        stated_rms_norm_eps.map(|v| v as f32)
+    };
 
     // MoE + explicit head_dim — these are present in HF config.json but were previously
     // hardcoded to None below, so a MoE SafeTensors model (Mixtral/Qwen3-MoE/DeepSeek-MoE)
@@ -356,7 +390,8 @@ pub(crate) fn load_model_config_from_json(model_path: &Path) -> Option<GgufModel
         Some("qwen2" | "qwen2.5" | "qwen" | "qwen3" | "qwen3_5" | "qwen3.5") => Some(2),
         Some("phi" | "phi3" | "phi4") => Some(2),
         Some("gpt-neox" | "gpt_neox" | "gptneox" | "pythia") => Some(2),
-        _ => Some(0),
+        Some(_) => Some(0),
+        None => fill_defaults.then_some(0),
     };
 
     Some(GgufModelConfig {
@@ -370,8 +405,8 @@ pub(crate) fn load_model_config_from_json(model_path: &Path) -> Option<GgufModel
         vocab_size,
         intermediate_size,
         max_position_embeddings,
-        rope_theta: Some(rope_theta as f32),
-        rms_norm_eps: Some(rms_norm_eps as f32),
+        rope_theta,
+        rms_norm_eps,
         rope_type,
         head_dim,
         num_experts,

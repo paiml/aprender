@@ -15,6 +15,8 @@
 #   crates/facades/provable-contracts-macros/Cargo.toml  upstream version pin
 #   crates/facades/Cargo.lock                            resolved versions
 #
+# The wasm32 engine fixture under crates/aprender-serve/tests/ has a lock of its own too (#7073).
+#
 # Omitting them does not fail quietly — it fails LOUDLY and in the worst place:
 # the bump commit reds its own CI, because check_facade_compat.sh rows R3 and R5
 # compare those exact files against the workspace version. A reminder in prose is
@@ -469,6 +471,15 @@ if ! ( cd "$REPO_ROOT/crates/facades" && cargo metadata --format-version 1 ) >/d
 fi
 printf 'regenerated crates/facades/Cargo.lock\n'
 
+# The wasm32 engine test builds its fixture with --locked (#7073). The fixture is a workspace of
+# its own, so the refreshes above do not reach its lock.
+FIXTURE=crates/aprender-serve/tests/fixtures/wasm32-engine
+if ! ( cd "$REPO_ROOT/$FIXTURE" && cargo update --workspace --offline ); then
+    printf 'FAIL  could not renew %s/Cargo.lock\n' "$FIXTURE" >&2
+    exit 1
+fi
+printf 'renewed %s/Cargo.lock\n' "$FIXTURE"
+
 # THE INDEPENDENCE ASSERTION. `cargo set-version --workspace` run from inside
 # crates/facades would move this, and so would a plausible "fix" to the rewrite
 # above. #2546 says it must not move.
@@ -489,7 +500,7 @@ regen_roadmap "$REPO_ROOT" || {
 printf 'regenerated docs/roadmaps/roadmap.yaml from entries/\n'
 
 printf -- '\n--- files that MUST ride in the bump commit ---\n'
-( cd "$REPO_ROOT" && git status --porcelain -- crates/facades docs/roadmaps/roadmap.yaml ) | sed 's/^/  /'
+( cd "$REPO_ROOT" && git status --porcelain -- crates/facades docs/roadmaps/roadmap.yaml "$FIXTURE/Cargo.lock" ) | sed 's/^/  /'
 
 printf -- '\n--- verifying ---\n'
 exec bash "$REPO_ROOT/scripts/bump-version.sh" --check

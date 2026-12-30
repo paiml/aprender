@@ -129,6 +129,7 @@ pub struct Regression {
 /// Benchmark executor.
 pub struct Benchmark {
     config: BenchmarkConfig,
+    vary_prompts: bool,
     child: Option<tokio::process::Child>,
 }
 
@@ -146,8 +147,18 @@ impl Benchmark {
     pub fn new(config: BenchmarkConfig) -> Self {
         Self {
             config,
+            vary_prompts: false,
             child: None,
         }
+    }
+
+    /// Give every request its own prompt
+    /// ([`LlmClient::with_varied_prompts`]): two servers are compared on equal
+    /// work only when neither can answer from its prompt cache.
+    #[must_use]
+    pub const fn varied_prompts(mut self, on: bool) -> Self {
+        self.vary_prompts = on;
+        self
     }
 
     /// Run the full benchmark lifecycle.
@@ -182,7 +193,10 @@ impl Benchmark {
     }
 
     async fn measure(&mut self) -> Result<BenchmarkReport, LlmClientError> {
-        let client = LlmClient::new(&self.config.url, &self.config.model);
+        let mut client = LlmClient::new(&self.config.url, &self.config.model);
+        if self.vary_prompts {
+            client = client.with_varied_prompts();
+        }
 
         // Phase 1: Start server (if configured). A server that ALREADY answers
         // before we spawn ours would make the readiness poll return at once and
@@ -532,6 +546,7 @@ mod tests {
             latency_stddev_ms: latency * 0.3,
             error_rate: 0.0,
             prompt_tokens_total: 1000,
+            cached_prompt_tokens_total: None,
             completion_tokens_total: 2000,
             truncated_pct: 0.0,
             sse_batch_ratio: 0.0,

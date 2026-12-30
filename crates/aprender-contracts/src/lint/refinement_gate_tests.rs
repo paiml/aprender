@@ -482,6 +482,33 @@ fn a_test_that_does_not_run_is_033() {
 }
 
 #[test]
+fn a_test_behind_a_default_feature_counts_unless_every_command_switches_it_off() {
+    let base = without_gelu();
+    let head = |contract: &str| {
+        let d = proof(&witnessed(Some(TEST)), GOOD_SRC, contract);
+        let manifest = "[package]\nname = \"k\"\n[features]\ndefault = [\"x\"]\nx = []\n";
+        put(&d, "crates/k/Cargo.toml", manifest);
+        put(
+            &d,
+            "crates/k/src/lib.rs",
+            "#[cfg(feature = \"x\")]\nmod t;\n",
+        );
+        d
+    };
+    let bare = CONTRACT.replace("-p k", "-p k --no-default-features");
+    let both = format!("{bare}  - id: F-2\n    test: cargo test -p k --lib falsify_gelu\n");
+    for contract in [CONTRACT, both.as_str()] {
+        let (v, f, c) = ran(gate(&head(contract), &base));
+        let got = (v, f.len(), c.l3_models);
+        assert_eq!(got, (Verdict::Pass, 0, 1), "{contract}: {:?}", rules(&f));
+    }
+    red(&head(&bare), &base, "with --no-default-features");
+    // A test that needs no feature runs with the flag too.
+    let free = proof(&witnessed(Some(TEST)), GOOD_SRC, &bare);
+    assert_eq!(ran(gate(&free, &base)).0, Verdict::Pass);
+}
+
+#[test]
 fn a_model_of_that_does_not_resolve_earns_no_level() {
     let ghost = witnessed(Some(TEST)).replace("c::m::real", "c::m::ghost");
     let head = proof(&ghost, GOOD_SRC, CONTRACT);

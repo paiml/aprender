@@ -14,9 +14,11 @@
 
 use crate::error::CliError;
 use crate::output;
+use aprender::bundle::FileBytes;
+use aprender::format::gguf::GgufReader;
 #[cfg(test)]
 use aprender::format::v2::TensorDType;
-use aprender::format::v2::{AprV2Reader, TensorIndexEntry};
+use aprender::format::v2::{AprV2ReaderRef, TensorIndexEntry};
 // issue #2231: `get_tensor_as_f32` is the re-attached `AprV2DequantExt` method.
 use aprender::format::AprV2DequantExt;
 use colored::Colorize;
@@ -129,7 +131,7 @@ pub(crate) fn detected_model_format(path: &Path) -> &'static str {
     }
 }
 
-/// [`detected_model_format`] for bytes already in memory (#3691). `run` reads
+/// [`detected_model_format`] for bytes already in memory (#3691). `run` maps
 /// the whole file before it dispatches, so the SafeTensors header reader names
 /// the format from the bytes it holds instead of assuming it.
 pub(crate) fn detected_format_of(bytes: &[u8]) -> &'static str {
@@ -150,7 +152,7 @@ pub(crate) fn run(opts: &HexOptions) -> Result<(), CliError> {
         return Err(CliError::FileNotFound(opts.file.clone()));
     }
 
-    let bytes = std::fs::read(&opts.file)
+    let bytes = FileBytes::open(&opts.file)
         .map_err(|e| CliError::InvalidFormat(format!("Failed to read file: {e}")))?;
 
     let format = detect_format(&bytes).ok_or_else(|| {
@@ -182,7 +184,7 @@ pub(crate) fn run(opts: &HexOptions) -> Result<(), CliError> {
 
     // Format-specific modes
     match format {
-        FileFormat::Apr => run_apr(opts),
+        FileFormat::Apr => run_apr(opts, &bytes),
         FileFormat::Gguf => run_gguf(opts, &bytes),
         FileFormat::SafeTensors => run_safetensors(opts, &bytes),
     }
@@ -192,11 +194,8 @@ pub(crate) fn run(opts: &HexOptions) -> Result<(), CliError> {
 // APR mode (v2 only — v1 removed)
 // ============================================================================
 
-fn run_apr(opts: &HexOptions) -> Result<(), CliError> {
-    let data = std::fs::read(&opts.file)
-        .map_err(|e| CliError::InvalidFormat(format!("Failed to read file: {e}")))?;
-
-    let reader = AprV2Reader::from_bytes(&data)
+fn run_apr(opts: &HexOptions, bytes: &[u8]) -> Result<(), CliError> {
+    let reader = AprV2ReaderRef::from_bytes(bytes)
         .map_err(|e| CliError::InvalidFormat(format!("Failed to read APR: {e}")))?;
 
     let tensor_names = reader.tensor_names();
@@ -250,7 +249,7 @@ fn run_apr(opts: &HexOptions) -> Result<(), CliError> {
 ///
 /// GH-654: Decode tensor bytes as f32 values (not just raw hex) when the tensor
 /// can be decoded to f32. Falls back to raw hex for non-decodable dtypes.
-fn print_apr_hex_dump(reader: &AprV2Reader, names: &[&str], limit: usize, show_stats: bool) {
+fn print_apr_hex_dump(reader: &AprV2ReaderRef<'_>, names: &[&str], limit: usize, show_stats: bool) {
     for name in names {
         if let Some(entry) = reader.get_tensor(name) {
             print_tensor_header_v2(entry);
@@ -290,7 +289,10 @@ fn print_empty_filter(json: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-fn print_apr_distributions_v2(reader: &AprV2Reader, filtered: &[&str]) -> Result<(), CliError> {
+fn print_apr_distributions_v2(
+    reader: &AprV2ReaderRef<'_>,
+    filtered: &[&str],
+) -> Result<(), CliError> {
     for name in filtered {
         if let Some(data) = reader.get_tensor_as_f32(name) {
             println!("{}: {}", "Distribution".bold(), name.cyan());
@@ -306,7 +308,7 @@ fn print_apr_distributions_v2(reader: &AprV2Reader, filtered: &[&str]) -> Result
 // GGUF mode
 // ============================================================================
 
-/// GGUF tensor info (extracted from raw bytes, no GgufReader dependency)
+/// GGUF header fields the hex views print
 struct GgufInfo {
     version: u32,
     tensor_count: u64,
@@ -322,13 +324,15 @@ struct GgufTensorEntry {
     offset: u64,
 }
 
-/// Parse GGUF file using aprender's GgufReader
-fn parse_gguf(path: &Path) -> Result<GgufInfo, CliError> {
-    use aprender::format::gguf::GgufReader;
+/// Parse the GGUF header in `bytes`, the contents of `path`. Tensors are then read out of
+/// the same `bytes` with [`get_gguf_tensor_f32`], so the file is read and parsed once
+/// however many tensors are shown.
+fn parse_gguf(path: &Path, bytes: &[u8]) -> Result<GgufReader, CliError> {
+    GgufReader::from_slice_header(bytes, false)
+        .map_err(|e| CliError::invalid_model_file(path, "Failed to parse GGUF", &e))
+}
 
-    let reader = GgufReader::from_file(path)
-        .map_err(|e| CliError::invalid_model_file(path, "Failed to parse GGUF", &e))?;
-
+fn gguf_info(reader: &GgufReader) -> GgufInfo {
     let tensors = reader
         .tensors
         .iter()
@@ -340,28 +344,29 @@ fn parse_gguf(path: &Path) -> Result<GgufInfo, CliError> {
         })
         .collect();
 
-    Ok(GgufInfo {
+    GgufInfo {
         version: reader.version,
         tensor_count: reader.tensor_count,
         metadata_kv_count: reader.metadata.len() as u64,
         tensors,
         data_offset: reader.data_offset,
-    })
+    }
 }
 
-/// Get dequantized f32 tensor data from GGUF
-fn get_gguf_tensor_f32(path: &Path, name: &str) -> Result<(Vec<f32>, Vec<usize>), CliError> {
-    use aprender::format::gguf::GgufReader;
-
-    let reader = GgufReader::from_file(path)
-        .map_err(|e| CliError::invalid_model_file(path, "Failed to parse GGUF", &e))?;
+/// Get dequantized f32 tensor data from `bytes`, the GGUF file `reader` was parsed from
+fn get_gguf_tensor_f32(
+    reader: &GgufReader,
+    bytes: &[u8],
+    name: &str,
+) -> Result<(Vec<f32>, Vec<usize>), CliError> {
     reader
-        .get_tensor_f32(name)
+        .get_tensor_f32_from_slice(name, bytes)
         .map_err(|e| CliError::InvalidFormat(format!("Failed to read tensor '{name}': {e}")))
 }
 
 fn run_gguf(opts: &HexOptions, bytes: &[u8]) -> Result<(), CliError> {
-    let info = parse_gguf(&opts.file)?;
+    let reader = parse_gguf(&opts.file, bytes)?;
+    let info = gguf_info(&reader);
 
     let filtered: Vec<&GgufTensorEntry> = info
         .tensors
@@ -387,7 +392,7 @@ fn run_gguf(opts: &HexOptions, bytes: &[u8]) -> Result<(), CliError> {
     }
 
     if opts.distribution {
-        return print_gguf_distributions(&opts.file, &filtered);
+        return print_gguf_distributions(&reader, bytes, &filtered);
     }
 
     // Default: show file summary + hex dump
@@ -399,11 +404,11 @@ fn run_gguf(opts: &HexOptions, bytes: &[u8]) -> Result<(), CliError> {
     }
 
     if opts.json {
-        return output_gguf_json(&opts.file, &filtered, opts.limit, opts.stats);
+        return output_gguf_json(&reader, bytes, &filtered, opts.limit, opts.stats);
     }
 
     for tensor in &filtered {
-        print_gguf_tensor_hex(opts, tensor, &info)?;
+        print_gguf_tensor_hex(opts, tensor, &info, &reader, bytes)?;
         println!();
     }
     Ok(())
@@ -425,13 +430,17 @@ fn print_gguf_blocks(
     Ok(())
 }
 
-fn print_gguf_distributions(path: &Path, filtered: &[&GgufTensorEntry]) -> Result<(), CliError> {
+fn print_gguf_distributions(
+    reader: &GgufReader,
+    bytes: &[u8],
+    filtered: &[&GgufTensorEntry],
+) -> Result<(), CliError> {
     if filtered.is_empty() {
         println!("{}", "No tensors match the filter pattern".yellow());
         return Ok(());
     }
     for tensor in filtered {
-        match get_gguf_tensor_f32(path, &tensor.name) {
+        match get_gguf_tensor_f32(reader, bytes, &tensor.name) {
             Ok((data, _shape)) => {
                 println!("{}: {}", "Distribution".bold(), tensor.name.cyan());
                 let analysis = compute_distribution(&data);

@@ -258,7 +258,7 @@ pub fn apply_temperature(logits: &Tensor<f32>, temperature: f32) -> Result<Tenso
     }
 
     let data = logits.data();
-    let scaled: Vec<f32> = data.iter().map(|&x| x / temperature).collect();
+    let scaled = crate::sampling::scaled(data, temperature);
     Tensor::from_vec(logits.shape().to_vec(), scaled)
 }
 

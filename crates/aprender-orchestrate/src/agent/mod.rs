@@ -61,6 +61,7 @@ pub mod session;
 pub mod settings;
 pub mod signing;
 pub mod skill;
+pub mod sovereign;
 pub mod status_line;
 pub mod task_tool;
 pub mod tool;

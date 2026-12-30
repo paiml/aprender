@@ -1,6 +1,7 @@
 //! PV-ONT-033: which files a crate compiles into its lib tests.
 
 use super::*;
+use crate::discharge::features::on_by_default;
 
 const WORKSPACE: &str = "[workspace]\nmembers = [\"crates/k\"]\n";
 const MANIFEST: &str = "[package]\nname = \"k\"\n";
@@ -26,7 +27,8 @@ fn compiles(files: &[(&str, &str)], file: &str) -> Result<(), &'static str> {
         std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
         std::fs::write(target, "").expect("write");
     }
-    Crates::default().compiles(d.path(), "crates/k", file)
+    let manifest = std::fs::read_to_string(d.path().join("crates/k/Cargo.toml")).expect("read");
+    Crates::default().compiles(d.path(), "crates/k", file, &on_by_default(&manifest))
 }
 
 #[test]
@@ -96,6 +98,38 @@ fn a_file_no_line_reaches_or_only_a_cfg_line_reaches_is_refused() {
     }
     let outer = [(LIB, "#[cfg(feature = \"x\")]\nmod a { mod t; }")];
     assert_eq!(compiles(&outer, "crates/k/src/a/t.rs"), Err(CFG));
+}
+
+/// `mod t;` of the crate `k` with this `[features]` table and this `lib.rs`.
+fn with_features(features: &str, lib: &str) -> Result<(), &'static str> {
+    let manifest = format!("{MANIFEST}[features]\n{features}\n");
+    compiles(&[("crates/k/Cargo.toml", manifest.as_str()), (LIB, lib)], T)
+}
+
+#[test]
+fn a_module_behind_a_default_feature_is_compiled() {
+    let x = "#[cfg(feature = \"x\")]\nmod t;";
+    let on = "default = [\"x\"]\nx = []";
+    for (features, lib) in [
+        (on, x),
+        ("default = [\"a\"]\na = [\"x\"]\nx = []", x),
+        (on, "#[cfg(all(test, feature = \"x\"))]\nmod t;"),
+        (on, "#![cfg(feature = \"x\")]\nmod t;"),
+        (on, "#[cfg(feature = \"x\")]\ninclude!(\"t.rs\");"),
+    ] {
+        assert_eq!(with_features(features, lib), Ok(()), "{features} {lib}");
+    }
+    for (features, lib) in [
+        // Not in `default`.
+        ("default = []\nx = []", x),
+        (on, "#[cfg(not(feature = \"x\"))]\nmod t;"),
+        (on, "#[cfg(all(test, feature = \"y\"))]\nmod t;"),
+        // The list cannot be read.
+        ("default = \"x\"\nx = []", x),
+    ] {
+        let got = with_features(features, lib);
+        assert_eq!(got, Err(CFG), "{features} {lib}");
+    }
 }
 
 #[test]

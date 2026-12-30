@@ -459,11 +459,29 @@ fn execute_with_realizar(
     use realizar::infer::run_inference_report;
 
     if super::qwen4_run::is_qwen4_gguf_path(model_path) {
-        return execute_qwen4_with_runner(
-            model_path,
-            options,
-            super::qwen4_run::run_qwen4_gguf_streaming,
-        );
+        // #8079: the prompt, `-i`, `--chat` and `--thinking` mean what they mean on any GGUF.
+        // An option is obeyed or refused by name, and refused before the model loads.
+        super::qwen4_run::refuse_unbuilt_options(options)?;
+        let sampling = super::qwen4_run::Qwen4Sampling {
+            temperature: options.temperature,
+            top_k: options.top_k,
+            top_p: options.top_p,
+            seed: options.seed,
+        };
+        let config = realizar_config(model_path, input_path, options)?;
+        let (chat, thinking) = (config.force_chat_template, config.thinking);
+        let prompt = config.prompt.unwrap_or_default();
+        let mut ended = None;
+        let mut output =
+            execute_qwen4_with_runner(model_path, options, |path, _, max, stream, gpu| {
+                let (run, why) = super::qwen4_run::run_qwen4_gguf_chat(
+                    path, &prompt, max, stream, gpu, chat, thinking, sampling,
+                )?;
+                ended = Some(why);
+                Ok(run)
+            })?;
+        output.usage.finish_reason = ended;
+        return Ok(output);
     }
 
     let config = realizar_config(model_path, input_path, options)?;

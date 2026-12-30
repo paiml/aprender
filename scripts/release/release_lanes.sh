@@ -245,17 +245,27 @@ log_proves() {
 # infra_curl PATH -> the body of API PATH, read with INFRA_TOKEN (measure's read)
 infra_curl() { api "$API/$1" "$INFRA_TOKEN"; }
 
-# infra_gh PATH -> the body of API PATH, read with gh as INFRA_TOKEN and sent with the ETag cached in INFRA_CACHE
-# (measured-cpu's read). 200 refreshes the cache; 304 reuses it, and a 304 with nothing cached is a failed read, as
-# is any other status. gh's own exit is not read: on a 304 it is non-zero, so the status line decides.
+# infra_gh PATH -> the body of API PATH, read as INFRA_TOKEN and cached in INFRA_CACHE (measured-cpu's read).
+# Completed job logs (*/logs) are read with infra_curl (never gh api -i, which in gh >= 2.108 refuses ANSI escape
+# sequences after printing HTTP 200 headers) and cached once non-empty. JSON endpoints use gh api -i with ETag:
+# 200 with exit 0 refreshes the cache (a non-zero gh exit on 200 is a failed read); 304 reuses it, and a 304 with
+# nothing cached is a failed read, as is any other status.
 infra_gh() {
-    local k st hdr=()
+    local k st rc=0 hdr=()
     k="$INFRA_CACHE/$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+    case "$1" in
+        */logs)
+            if [ -s "$k.body" ]; then cat -- "$k.body"; return 0; fi
+            infra_curl "$1" > "$k.body.tmp" 2> "$k.err" || { printf "infra_gh: GET %s -> curl failed (%s)\n" "$1" "$(head -c 160 -- "$k.err" | tr "\n" " ")" >&2; rm -f -- "$k.body.tmp"; return 1; }  # MUTANT-ANCHOR: m62
+            mv -f -- "$k.body.tmp" "$k.body" || return 1
+            cat -- "$k.body"; return 0 ;;
+    esac
     [ -s "$k.etag" ] && [ -f "$k.body" ] && hdr=(-H "If-None-Match: $(cat -- "$k.etag")")  # MUTANT-ANCHOR: m46
-    GH_TOKEN="$INFRA_TOKEN" gh api -i "${hdr[@]}" "$1" > "$k.http" 2> "$k.err"  # MUTANT-ANCHOR: m43
+    GH_TOKEN="$INFRA_TOKEN" gh api -i "${hdr[@]}" "$1" > "$k.http" 2> "$k.err" || rc=$?  # MUTANT-ANCHOR: m43
     st="$(awk 'NR == 1 { print $2; exit }' "$k.http")"
     case "$st" in
         200) awk 'f { print } /^\r?$/ { f = 1 }' "$k.http" > "$k.body" || return 1  # MUTANT-ANCHOR: m44
+             [ "$rc" -eq 0 ] || { rm -f -- "$k.body"; printf "infra_gh: GET %s -> HTTP 200 failed (exit %s: %s)\n" "$1" "$rc" "$(head -c 160 -- "$k.err" | tr "\n" " ")" >&2; return 1; }  # MUTANT-ANCHOR: m61
              awk 'tolower($1) == "etag:" { sub(/\r$/, ""); sub(/^[^:]*: */, ""); print; exit }' "$k.http" > "$k.etag" ;;
         304) [ -f "$k.body" ] || { echo "infra_gh: GET $1 -> HTTP 304 and nothing cached" >&2; return 1; } ;;  # MUTANT-ANCHOR: m28
         *) printf "infra_gh: GET %s -> HTTP %s (%s)\n" "$1" "${st:-none}" "$(head -c 160 -- "$k.err" | tr "\n" " ")" >&2; return 1 ;;  # MUTANT-ANCHOR: m53
@@ -292,14 +302,16 @@ infra_rows() {
             logs=$((logs + 1))
             log="$("$get" "repos/$INFRA_REPO/actions/jobs/$jid/logs")" || return 1  # MUTANT-ANCHOR: m27
             bytes="$(printf '%s' "$log" | wc -c)"
+            if [ "$bytes" -eq 0 ]; then  # MUTANT-ANCHOR: m60
+                printf 'infra_rows: run %s job %s (%s) asserted its commit (%s) but log read returned 0B (failed read)\n' "$id" "$jid" "$INFRA_JOB" "$jassert" >&2
+                return 1
+            fi
             sha="$(printf '%s\n' "$log" | tested_sha)"
             if [ -n "$sha" ]; then
                 why="assert=$jassert log=${bytes}B"
             else
                 sha="?"
-                if [ "$bytes" -eq 0 ]; then
-                    why="assert=$jassert log=0B"
-                elif [[ $log == *'tested-sha: '* ]]; then
+                if [[ $log == *'tested-sha: '* ]]; then
                     why="assert=$jassert log=${bytes}B invalid tested-sha"
                 else
                     why="assert=$jassert log=${bytes}B no tested-sha line"
@@ -396,6 +408,18 @@ measure() {
         *) caller_error "unknown lane '$lane' (cleanroom-gpu | cleanroom-cpu | publish-dryrun | assets)" ;;
     esac
     emit "$lane" <<< "$line"
+}
+
+# night_asserts WORKFLOW -> 0 when every job a night lane of the train is read from says which commit it checked out:
+# the train counts a job of nightly.yml by that step only, never by its run's head, so a job without it is never measured.
+night_asserts() {
+    local wf=$1 j b bad=""
+    for j in deep-doctests deep-nodefault examples build deep-bins-smoke models readiness milestone cleanroom-cpu cleanroom-gpu assets-check assets-verify preflight publish-dryrun; do
+        b="$(job_block "$wf" "$j")"
+        { grep -qE '^      - name: Assert HEAD is \$\{\{ .+ \}\}$' <<< "$b" && grep -qF 'release_lanes.sh assert-head "$REF"' <<< "$b"; } || bad="$bad $j"
+    done
+    [ -z "$bad" ] || { printf 'no step that says what it checked out:%s' "$bad"; return 1; }
+    printf 'every night lane job says what it checked out'
 }
 
 # wiring WORKFLOW -> 0 when every wired lane has its two jobs: a measure job that runs this script for the lane,
@@ -526,13 +550,46 @@ while [ $# -gt 0 ]; do
 done
 k=$(printf '%s' "$path" | tr -c 'A-Za-z0-9._-' '_')
 printf '%s %s\n' "$k" "${inm:--}" >> "$FGH/calls"
+case "$path" in
+    */logs)
+        printf 'HTTP/2.0 200 OK\r\nContent-Type: text/plain\r\n\r\n'
+        printf 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n' >&2
+        exit 1 ;;
+esac
 st=$(cat -- "$FGH/$k.status" 2>/dev/null) || st=404
 if [ -f "$FGH/all304" ] || { [ "$st" = 200 ] && [ "$inm" = "\"$k\"" ]; }; then printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; exit 1; fi
 printf 'HTTP/2.0 %s X\r\nEtag: "%s"\r\nContent-Type: application/json\r\n\r\n' "$st" "$k"
 [ "$st" = 200 ] || exit 1
+if [ -f "$FGH/$k.rc" ]; then
+    [ ! -f "$FGH/$k.err" ] || cat -- "$FGH/$k.err" >&2
+    exit "$(cat -- "$FGH/$k.rc")"
+fi
 cat -- "$FGH/$k.body"
 FAKE
     chmod +x "$tmp/ghbin/gh"
+    cat > "$tmp/ghbin/curl" <<'FAKECURL'
+#!/usr/bin/env bash
+# the self-test's curl for infra_curl (*/logs). Checks Authorization header comes via -H @<file> (not argv) and matches fixture-infra-token.
+auth="" url=""
+while [ $# -gt 0 ]; do
+    case $1 in
+        -H) case $2 in
+                @*) auth="$(cat -- "${2#@}" 2>/dev/null || true)" ;;
+                Authorization:*) exit 5 ;;
+            esac; shift 2 ;;
+        --max-time) shift 2 ;;
+        -*) shift ;;
+        *) url=$1; shift ;;
+    esac
+done
+[ "$auth" = "Authorization: Bearer fixture-infra-token" ] || exit 4
+path="${url#https://api.github.com/}"
+k=$(printf '%s' "$path" | tr -c 'A-Za-z0-9._-' '_')
+st=$(cat -- "$FGH/$k.status" 2>/dev/null) || st=404
+[ "$st" = 200 ] || { printf 'curl: (22) The requested URL returned error: %s\n' "$st" >&2; exit 22; }
+cat -- "$FGH/$k.body"
+FAKECURL
+    chmod +x "$tmp/ghbin/curl"
     # fixture a: four runs, newest first. 40 still running (no log), 30 tested d and failed, 25 tested e and was cancelled,
     # 20 tested c and passed at attempt 1. The measured commits are d (red) and c (green); e and the running one are not.
     e=1111111111111111111111111111111111111111
@@ -651,21 +708,42 @@ FAKE
         *"run 601 attempt 1 completed/success tested ? (assert=completed/success log cap reached $INFRA_MAX_LOGS/$INFRA_MAX_LOGS)"*) ok measured_cpu_diag_b_log_cap_reached "run 601 cap $INFRA_MAX_LOGS/$INFRA_MAX_LOGS" ;;
         *) broke measured_cpu_diag_b_log_cap_reached "stderr: ${o:0:200}" ;;
     esac
-    # fixture f (c): log fetched, but empty (0B) or non-empty without a tested-sha line
-    printf '5000 4000\n' > "$tmp/ff/rate"
-    runs "$tmp/ff" 200 '{"workflow_runs":[{"id":71,"run_attempt":1},{"id":72,"run_attempt":1}]}'
-    infra "$tmp/ff" 71 710 completed success; infra "$tmp/ff" 72 720 completed success
-    logs "$tmp/ff" 710 200
-    fgh "$tmp/ff" "repos/$INFRA_REPO/actions/jobs/720/logs" 200 "<html><body>redirected body</body></html>"
-    exact measured_cpu_diag_c_empty_or_nosh_is_empty_stdout 0 "" -- cpu "$tmp/ff" "$tmp/cq"
-    o="$(cpu "$tmp/ff" "$tmp/cq" 2>&1 >/dev/null)"
+    # fixture f1: an asserted job whose log read returns 0B is a FAILED READ (never "tested nothing")
+    mkdir -p "$tmp/ff1" "$tmp/ff2" "$tmp/ff3"
+    printf '5000 4000\n' > "$tmp/ff1/rate"
+    runs "$tmp/ff1" 200 '{"workflow_runs":[{"id":71,"run_attempt":1}]}'
+    infra "$tmp/ff1" 71 710 completed success
+    logs "$tmp/ff1" 710 200
+    exact measured_cpu_diag_c_empty_log_fails_read 2 "" -- cpu "$tmp/ff1" "$tmp/cq1"
+    o="$(cpu "$tmp/ff1" "$tmp/cq1" 2>&1 >/dev/null)"
     case "$o" in
-        *"run 71 attempt 1 completed/success tested ? (assert=completed/success log=0B)"*) ok measured_cpu_diag_c_empty_log "run 71 log=0B" ;;
-        *) broke measured_cpu_diag_c_empty_log "stderr: ${o:0:200}" ;;
+        *"run 71 job 710"*"returned 0B (failed read)"*) ok measured_cpu_diag_c_empty_log_names_failure "run 71 0B failed read" ;;
+        *) broke measured_cpu_diag_c_empty_log_names_failure "stderr: ${o:0:200}" ;;
     esac
+    if FGH_DIR="$tmp/ff1" infra_rows "$c" fx_get >/dev/null 2>&1; then broke infra_rows_empty_log_fails_read "read as tested nothing"
+    else ok infra_rows_empty_log_fails_read "rc 1"; fi
+    # fixture f2: non-empty log without a tested-sha line is not a failed read, reports log=<N>B no tested-sha line
+    printf '5000 4000\n' > "$tmp/ff2/rate"
+    runs "$tmp/ff2" 200 '{"workflow_runs":[{"id":72,"run_attempt":1}]}'
+    infra "$tmp/ff2" 72 720 completed success
+    fgh "$tmp/ff2" "repos/$INFRA_REPO/actions/jobs/720/logs" 200 "<html><body>redirected body</body></html>"
+    exact measured_cpu_diag_c_nosh_is_empty_stdout 0 "" -- cpu "$tmp/ff2" "$tmp/cq2"
+    o="$(cpu "$tmp/ff2" "$tmp/cq2" 2>&1 >/dev/null)"
     case "$o" in
         *"run 72 attempt 1 completed/success tested ? (assert=completed/success log=41B no tested-sha line)"*) ok measured_cpu_diag_c_no_tested_sha_line "run 72 log=41B no tested-sha line" ;;
         *) broke measured_cpu_diag_c_no_tested_sha_line "stderr: ${o:0:200}" ;;
+    esac
+    # fixture f3: HTTP 200 from gh api -i with non-zero gh exit (e.g. gh >= 2.108 escape refusal) is a FAILED READ
+    printf '5000 4000\n' > "$tmp/ff3/rate"
+    runs "$tmp/ff3" 200 '{"workflow_runs":[{"id":73,"run_attempt":1}]}'
+    local k73; k73="$tmp/ff3/$(printf '%s' "repos/$INFRA_REPO/actions/workflows/$INFRA_WORKFLOW/runs?per_page=$INFRA_RUNS" | tr -c 'A-Za-z0-9._-' '_')"
+    printf '1\n' > "$k73.rc"
+    printf 'the response contains terminal escape sequences\n' > "$k73.err"
+    exact measured_cpu_gh_200_nonzero_exit_fails_read 2 "" -- cpu "$tmp/ff3" "$tmp/cq3"
+    o="$(cpu "$tmp/ff3" "$tmp/cq3" 2>&1 >/dev/null)"
+    case "$o" in
+        *"HTTP 200 failed (exit 1: the response contains terminal escape sequences"*) ok measured_cpu_gh_200_nonzero_exit_names_cause "HTTP 200 failed (exit 1)" ;;
+        *) broke measured_cpu_gh_200_nonzero_exit_names_cause "stderr: ${o:0:200}" ;;
     esac
     # fixture g (#7374): workflow_dispatch burst (>3 logs, >6 runs) must not hide run #5/#6 or older schedule runs
     mkdir -p "$tmp/fg"
@@ -876,6 +954,7 @@ FAKE
     says measure_refuses_an_unknown_lane "caller error" -- bash "$SCRIPT_PATH" measure preflight
     # the wiring of the real workflow, and three miswirings it must refuse
     if o="$(wiring "$WORKFLOW")"; then ok workflow_wiring "$o"; else broke workflow_wiring "$o"; fi
+    if o="$(night_asserts "$WORKFLOW")"; then ok workflow_night_lane_jobs_assert_head "$o"; else broke workflow_night_lane_jobs_assert_head "$o"; fi
     refused wiring_refuses_a_renamed_lane_job 's/^    name: cleanroom-cpu$/    name: cleanroom cpu/'
     refused wiring_refuses_a_lane_job_run_on_any_verdict 's/contains(fromJSON(.\["green","red"\].), \(needs\.measure-publish-dryrun\.outputs\.verdict\))/\1 != '"''"'/'
     refused wiring_refuses_a_lane_job_that_passes_red '0,/^      - run: test "\$VERDICT" = green$/s//      - run: true/'
@@ -932,7 +1011,7 @@ m23_two_legacy_records_count s/\(\*\$.\\n.\*)\) return 0 ;;/\1 ;;/
 m24_disagreeing_legacy_record_counts s/\*) case "\$s" in "\$a"\*) ;; \*) return 0 ;; esac ;;/*) ;;/
 m25_token_in_argv s/-H @<(printf .Authorization: Bearer %s\\n. "\$2")/-H "Authorization: Bearer $2"/
 m26_failed_infra_read_is_none s#rows="\$(infra_rows "" infra_gh)" || {#rows="$(infra_rows "" infra_gh)" || true || {#
-m27_failed_log_read_is_no_commit s#/logs")" || return 1#/logs")" || log=""#
+m27_failed_log_read_is_no_commit s#/logs")" || return 1#/logs")" || log="failed"#
 m28_304_with_no_cache_is_empty s#304) \[ -f "\$k.body" \] || {.*return 1; } ;;#304) touch -- "$k.body" ;;#
 m29_rate_floor_ignored s#\[ "\$rem" -ge "\$fl" \] || {#true || {#
 m30_floor_is_never_a_fifth s#fl=\$((lim / 5)); \[ "\$fl" -le "\$RATE_FLOOR" \] || fl=\$RATE_FLOOR#fl=$RATE_FLOOR#
@@ -964,7 +1043,10 @@ m54_rate_limit_refusal_thrown_away s#gh api -i rate_limit 2> "\$rl_err"#gh api -
 m56_measured_cpu_drops_run_reason s# (%s)\\n", \$1, \$2, \$3, \$4, substr(\$5, 1, 12), \$6#\\n", $1, $2, $3, $4, substr($5, 1, 12)#
 m57_schedule_runs_dropped s#^    sruns=.*#    sruns='{"workflow_runs":[]}'#
 m59_gpu_lane_takes_every_job_of_the_call s# / b2-gpu (aprender-gpu, yoga sm_89)##
-m58_log_cap_too_small s#^INFRA_MAX_LOGS=16 #INFRA_MAX_LOGS=3 #'
+m58_log_cap_too_small s#^INFRA_MAX_LOGS=16 #INFRA_MAX_LOGS=3 #
+m60_empty_log_is_tested_nothing s#if \[ "\$bytes" -eq 0 \]; then#if false; then#
+m61_gh_200_nonzero_exit_ignored s#\[ "\$rc" -eq 0 \] || {#true || {#
+m62_logs_use_gh_not_curl s#infra_curl "\$1" > "\$k.body.tmp".*#GH_TOKEN="$INFRA_TOKEN" gh api -i "$1" > "$k.body.tmp" 2> "$k.err" || return 1#'
 
 # Every mutant above is keyed to a stable marker, not to the text around it (N47: a text-matched mutant broke on the
 # commit that carried its fix). The marker is the comment `# MUTANT-ANCHOR: mNN` at the end of the source line the

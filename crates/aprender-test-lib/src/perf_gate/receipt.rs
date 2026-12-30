@@ -768,11 +768,23 @@ impl FromStr for Workload {
 /// # Errors
 /// When `path` cannot be opened or read.
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut buf = vec![0u8; SHA256_CHUNK_BYTES];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Ok(format!("{:x}", hasher.finalize())),
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
+
+/// Bytes hashed per read. `std::io::copy` hands the hasher 8 KiB at a time, and the calls
+/// around such small updates cost more than the hash itself in an unoptimised build.
+const SHA256_CHUNK_BYTES: usize = 1 << 20;
 
 /// Everything needed to render one host × workload receipt.
 #[derive(Debug, Clone, PartialEq)]
@@ -1717,6 +1729,19 @@ mod producer_tests {
         );
         assert_eq!(digest.len(), 64);
         assert!(is_sha256(&digest), "must satisfy the receipt's own check");
+    }
+
+    /// The file is hashed in chunks; the digest is still that of the whole.
+    #[test]
+    fn sha256_file_of_several_chunks_equals_the_digest_of_the_whole() {
+        let bytes: Vec<u8> = (0..2 * SHA256_CHUNK_BYTES + 4099)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("payload.bin");
+        std::fs::write(&path, &bytes).expect("write");
+        let digest = sha256_file(&path).expect("hashes");
+        assert_eq!(digest, format!("{:x}", Sha256::digest(&bytes)));
     }
 
     #[test]

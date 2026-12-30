@@ -206,13 +206,18 @@ echo "$*" >> "$CARGO_LOG"
 echo "${CI-unset}" >> "$CARGO_LOG.ci"
 echo "${RAYON_NUM_THREADS-unset}" >> "$CARGO_LOG.rayon"
 case "$*" in *"${CARGO_FAIL:-@never@}"*) exit 7 ;; esac
+case "$1" in tree) printf '%s\n' "${CARGO_TREE-}" ;; esac
 STUB
 chmod +x "$t/bin/cargo"
+# the memory pr_fast_cargo.sh watches: planted, never this machine's own. With a figure the check runs beside (--jobs 4).
+export PR_FAST_MEMSTAT="$t/memstat"; printf 'anon 1\n' > "$PR_FAST_MEMSTAT"
 cargo_run() { # mode failpattern rows...
   rm -rf -- "${t:?}/p"; mkdir -p "$t/p"; echo "$1" > "$t/p/mode.txt"; local f="$2"; shift 2
   : > "$t/p/crates.txt"; [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$t/p/crates.txt"
   : > "$t/cargo.log"; : > "$t/cargo.log.ci"; : > "$t/cargo.log.rayon"
   printf '%s\n' "${TESTS-leaf plain}" > "$t/p/tests.txt" # the plan's list: non-gated test targets per crate
+  [ -z "${BENCHES+x}" ] || printf '%s\n' "$BENCHES" > "$t/p/benches.txt" # the plan's list: <crate> <bench> [<required-features>]
+  [ -z "${CHANGED+x}" ] || printf '%s\n' "$CHANGED" > "$t/p/changed.txt"
   env -u CI -u RAYON_NUM_THREADS PATH="$t/bin:$PATH" CARGO_LOG="$t/cargo.log" CARGO_FAIL="$f" bash "$here/pr_fast_cargo.sh" "$t/p" > "$t/cargo.out" 2>&1
 }
 has() { if grep -qE -- "$2" "$t/cargo.log"; then ok; else no "$1: no cargo call matching [$2]"; fi; }
@@ -231,7 +236,15 @@ has "ALL lint" "^clippy --workspace $X --lib --bins --locked -- -D warnings"
 has "ALL tests" "^nextest run --profile ci --workspace $X --lib --bins --locked$"
 hasnot "ALL has no separate compute call" "^test -p aprender-compute "
 has "ALL root e2e" "^test -p aprender --tests --locked"
-has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked$"
+hasnot "ALL without changed.txt skips monorepo_invariants" "^test -p aprender-core --test monorepo_invariants "
+has "ALL compile-only every target of the workspace" "^check --workspace $X --all-targets --locked --jobs 4$"
+if CHANGED=$'Cargo.lock\nscripts/x.sh' cargo_run ALL @never@; then ok; else no "ALL run with non-workflow changed.txt"; fi
+hasnot "ALL with non-workflow changes skips monorepo_invariants" "^test -p aprender-core --test monorepo_invariants "
+if CHANGED=$'.github/workflows/ci.yml\nscripts/x.sh' cargo_run ALL @never@; then ok; else no "ALL run with workflow changed.txt"; fi
+has "ALL with workflow change runs monorepo_invariants" "^test -p aprender-core --test monorepo_invariants --locked$"
+if CHANGED='.github/workflows/ci.yml' cargo_run ALL "monorepo_invariants"; then no "ALL must fail when monorepo_invariants fails"; else ok; fi
+if CHANGED='.github/workflows/ci.yml' cargo_run ALL "-p aprender --tests"; then no "ALL must fail when root e2e fails (workflow changed)"; else ok; fi
+hasnot "ALL skips monorepo_invariants after root e2e fails" "^test -p aprender-core --test monorepo_invariants "
 rows=("leaf direct lib,test" "top dep bin" "aprender-compute dep lib,test")
 if cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run"; fi
 has "SOME lint" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked -- -D warnings"
@@ -239,9 +252,56 @@ has "SOME lib+bin tests name the same packages as every compile call (compute in
 hasnot "SOME nextest does not filter out compute" "not package\\(aprender-compute\\)"
 hasnot "SOME has no separate compute call" "^test -p aprender-compute --lib"
 has "SOME compiles all test targets" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked"
-has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
+has "SOME compile-only every target incl. examples and benches" "^check -p leaf -p top -p aprender-compute --all-targets --locked --jobs 4$"
 has "SOME runs the non-gated test targets of changed crates" "^test -p leaf --test plain --locked$"
 hasnot "SOME never uses a --test glob" "--test \*"
+# with the plan's bench list, check covers only what no other phase compiles: examples and the named benches. The lib,
+# bin and integration-test targets are still compiled, by clippy, nextest and `test --tests --no-run` over the same set
+if BENCHES=$'leaf speed\ntop width\nmid speed' cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run with benches"; fi
+has "SOME checks examples and the named benches" "^check -p leaf -p top -p aprender-compute --examples --bench speed --bench width --locked --jobs 4$"
+hasnot "SOME with a bench list never checks --all-targets" "--all-targets"
+hasnot "SOME asks cargo for features only when a bench needs one" "^tree "
+has "SOME with a bench list still lints every lib and bin" "^clippy -p leaf -p top -p aprender-compute --lib --bins --locked"
+has "SOME with a bench list still builds every lib and bin test" "^nextest run --profile ci -p leaf -p top -p aprender-compute --lib --bins --locked"
+has "SOME with a bench list still compiles every test target" "^test -p leaf -p top -p aprender-compute --tests --no-run --locked$"
+if BENCHES='' cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run with no bench"; fi
+has "SOME with an empty bench list checks the examples" "^check -p leaf -p top -p aprender-compute --examples --locked --jobs 4$"
+# clippy does not run for a test-only crate, so nothing else type-checks its other targets: keep --all-targets
+# a bench with required-features: checked when cargo says they are on, left out when they are off, as --all-targets does
+gated=$'leaf speed\ntop heavy a,b'
+top_on='top v0.1.0 (/x/top)|a,b,default'; top_off='top v0.1.0 (/x/top)|a,default'
+if BENCHES="$gated" CARGO_TREE="$top_on" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, bench features on"; fi
+has "cargo is asked for the features of the planned set" "^tree -p leaf -p top -p aprender-compute --locked --depth 0 "
+has "a gated bench with its features on is checked" "^check -p leaf -p top -p aprender-compute --examples --bench speed --bench heavy --locked --jobs 4$"
+if BENCHES="$gated" CARGO_TREE="$top_off" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, bench features off"; fi
+has "a gated bench with a feature off is left out" "^check -p leaf -p top -p aprender-compute --examples --bench speed --locked --jobs 4$"
+all_targets="^check -p leaf -p top -p aprender-compute --all-targets --locked --jobs 4$"
+if BENCHES="$gated" CARGO_TREE="" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, no feature answer"; fi
+has "no feature answer checks --all-targets" "$all_targets"
+if BENCHES="$gated" CARGO_TREE="$top_on" cargo_run SOME "tree " "${rows[@]}"; then ok; else no "SOME run, cargo tree fails"; fi
+has "a failing cargo tree checks --all-targets" "$all_targets"
+if BENCHES=$'top heavy dep/a' CARGO_TREE="$top_on" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, dep feature"; fi
+has "a dep/feature requirement checks --all-targets" "$all_targets"
+if BENCHES=$'leaf heavy\ntop heavy a,b' CARGO_TREE="$top_off" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, name clash"; fi
+has "a bench name on in one crate and off in another checks --all-targets" "$all_targets"
+if BENCHES="leaf speed a extra" cargo_run SOME @never@ "${rows[@]}"; then no "a bench row with an extra field must fail"; else ok; fi
+if BENCHES='gonly speed' TESTS='' cargo_run SOME @never@ "gonly direct test"; then ok; else no "gonly run with benches"; fi
+has "a plan with no lib and no bin keeps --all-targets" "^check -p gonly --all-targets --locked --jobs 4$"
+if BENCHES='leaf --release' cargo_run SOME @never@ "${rows[@]}"; then no "a bench row that is a flag must fail"; else ok; fi
+for f in "--examples" "--bench speed"; do
+  if BENCHES='leaf speed' cargo_run SOME "$f" "${rows[@]}"; then no "SOME swallowed a failing [$f]"; else ok; fi
+done
+# the short list holds when the check runs alone too
+if PR_FAST_MEMSTAT="$t/no-memstat" BENCHES=$'leaf speed' cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run with benches, alone"; fi
+has "SOME checks examples and the named benches, alone" "^check -p leaf -p top -p aprender-compute --examples --bench speed --locked$"
+# the toolchain is installed by one call before cargo is asked for features
+if BENCHES="$gated" CARGO_TREE="$top_on" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run, call order"; fi
+if [ "$(head -n 1 "$t/cargo.log")" = --version ]; then ok; else no "the first cargo call is not --version"; fi
+# with no memory.stat to watch, the same check runs alone: the same line without --jobs
+if PR_FAST_MEMSTAT="$t/no-memstat" cargo_run ALL @never@; then ok; else no "ALL run without memory.stat"; fi
+has "ALL compile-only, alone" "^check --workspace $X --all-targets --locked$"
+if PR_FAST_MEMSTAT="$t/no-memstat" cargo_run SOME @never@ "${rows[@]}"; then ok; else no "SOME run without memory.stat"; fi
+has "SOME compile-only, alone" "^check -p leaf -p top -p aprender-compute --all-targets --locked$"
 # the planner writes no tests.txt row for a bin-only crate (no test kind): an empty list, not a leaf row (that row would be unconsumed)
 if TESTS='' cargo_run SOME @never@ "top direct bin"; then ok; else no "bin-only run"; fi
 has "bin-only lint has no --lib" "^clippy -p top --bins --locked"
@@ -268,6 +328,15 @@ if cargo_run SOME @never@; then no "SOME with no crates must fail"; else ok; fi
 mkdir -p "$R/crates/leafg/tests"; echo x > "$R/crates/leafg/tests/x.rs"; G add -A -f; G commit -qm leafg
 if plan "$BASE" HEAD && grep -qx 'leafg plain' "$t/out/tests.txt"; then ok; else no "plan tests.txt holds the non-gated target: $(cat "$t/out/tests.txt" 2>/dev/null) $(tail -n 2 "$t/plan.log")"; fi
 if plan "$BASE" HEAD && ! grep -q gated "$t/out/tests.txt"; then ok; else no "plan tests.txt must not hold the gated target: $(cat "$t/out/tests.txt" 2>/dev/null)"; fi
+# benches.txt: every bench of every planned crate, dep crates included, with its required-features
+if [ -f "$t/out/benches.txt" ] && [ ! -s "$t/out/benches.txt" ]; then ok; else no "a plan with no bench must write an empty benches.txt"; fi
+cp "$t/meta.json" "$t/meta.keep"
+bench_meta() { # jq list of {name, gated} added to leafg as bench targets
+  jq --argjson b "$1" '.packages |= map(if .name == "leafg" then .targets += ($b | map({name, kind:["bench"]} + (if .gated then {"required-features":["bench-gates"]} else {} end))) else . end)' "$t/meta.keep" > "$t/meta.json"
+}
+bench_meta '[{"name":"speed"},{"name":"gated_b","gated":true},{"name":"area"}]'
+if plan "$BASE" HEAD && [ "$(paste -sd: "$t/out/benches.txt")" = "leafg speed:leafg gated_b bench-gates:leafg area" ]; then ok; else no "plan benches.txt: $(cat "$t/out/benches.txt" 2>&1) $(tail -n 2 "$t/plan.log")"; fi
+cp "$t/meta.keep" "$t/meta.json"
 G reset -q --hard "$BASE"; G clean -qfdx
 
 # --- ci.yml: every run block of the touched jobs parses, and no job reads a needs.X it does not need
@@ -375,6 +444,219 @@ STUB
 else
   no "BP-28 extracted verify step empty"
 fi
+
+# --- phase anonymous memory sampler (BUILD-PERF-002 phase-anon-peak)
+mkdir -p "$t/plan-pmem" "$t/pmem-bin"
+echo SOME > "$t/plan-pmem/mode.txt"
+printf 'leaf direct lib\n' > "$t/plan-pmem/crates.txt"
+: > "$t/plan-pmem/tests.txt"
+cat > "$t/pmem-bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS"
+case "${1:-}" in
+  check)
+    if [ -z "${PMEM_NEXTEST_MARKER:-}" ]; then
+      echo "FAIL: PMEM_NEXTEST_MARKER not set for fake cargo check" >&2
+      exit 92
+    fi
+    waited=0
+    while [ ! -f "$PMEM_NEXTEST_MARKER" ]; do
+      if [ "$waited" -ge 100 ]; then
+        echo "FAIL: fake cargo check timed out after 5s waiting for nextest marker $PMEM_NEXTEST_MARKER" >&2
+        exit 91
+      fi
+      sleep 0.05
+      waited=$((waited + 1))
+    done
+    ;;
+  clippy) printf 'anon 5000000000\nfile 1000000000\n' > "$PR_FAST_MEMSTAT" ;;
+  test)
+    if [[ "$*" == *"--lib"* ]]; then
+      printf 'anon 17179869184\n' > "$PR_FAST_MEMSTAT"
+    else
+      printf 'anon 4000000000\nfile 2000000000\n' > "$PR_FAST_MEMSTAT"
+    fi
+    ;;
+  nextest)
+    printf 'anon 9000000000\nfile 3000000000\n' > "$PR_FAST_MEMSTAT"
+    if [ -n "${PMEM_NEXTEST_MARKER:-}" ]; then
+      : > "$PMEM_NEXTEST_MARKER"
+    fi
+    ;;
+esac
+STUB
+chmod +x "$t/pmem-bin/cargo"
+printf 'anon 1000000\nfile 500000\n' > "$t/pmem-stat"
+: > "$t/pmem-calls.txt"
+rm -f "$t/pmem-nextest-good.marker"
+if PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=0 PR_FAST_MEMSTAT="$t/pmem-stat" CALLS="$t/pmem-calls.txt" PMEM_NEXTEST_MARKER="$t/pmem-nextest-good.marker" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-good.log" 2>&1 \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak begin' "$t/pmem-good.log" \
+  && grep -qE '  clippy: anon_peak=5000000000 file_peak=1000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
+  && grep -qE '  test_build: anon_peak=17179869184 file_peak=1000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
+  && grep -qE '  nextest_run: anon_peak=17179869184 file_peak=3000000000 samples=[1-9][0-9]* beside_max=1' "$t/pmem-good.log" \
+  && grep -qE '  integration_build: anon_peak=9000000000 file_peak=3000000000 samples=[1-9][0-9]* beside_max=0' "$t/pmem-good.log" \
+  && grep -qE '  overall: anon_peak=17179869184 file_peak=3000000000 samples=[1-9]' "$t/pmem-good.log" \
+  && awk '/^  overall: /{for(i=1;i<=NF;i++) if($i~/^samples=/){sub(/^samples=/,"",$i); exit !($i+0 >= 1 && $i+0 <= 20)}}' "$t/pmem-good.log" \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak end' "$t/pmem-good.log" \
+  && awk '/^test -p leaf --lib --locked --no-run$/{b=NR} /^nextest run /{r=NR} END{exit !(b>0 && r>b)}' "$t/pmem-calls.txt"; then
+  ok
+else
+  no "phase-anon-peak dynamic >2GiB/beside/order/clamp: $(tail -n 25 "$t/pmem-good.log")"
+fi
+printf 'anon 2000000\nfile 100000\n' > "$t/pmem-abc"
+rm -f "$t/pmem-nextest-abc.marker"
+if PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=abc PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-abc.txt" PMEM_NEXTEST_MARKER="$t/pmem-nextest-abc.marker" PATH="$t/pmem-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-abc.log" 2>&1 \
+  && grep -qE '  overall: anon_peak=17179869184 file_peak=3000000000 samples=[1-9]' "$t/pmem-abc.log" \
+  && awk '/^  overall: /{for(i=1;i<=NF;i++) if($i~/^samples=/){sub(/^samples=/,"",$i); exit !($i+0 >= 1 && $i+0 <= 20)}}' "$t/pmem-abc.log"; then
+  ok
+else
+  no "phase-anon-peak non-numeric PR_FAST_MEM_SAMPLE_SECS: $(tail -n 20 "$t/pmem-abc.log")"
+fi
+mkdir -p "$t/pmem-eof-bin"
+real_sleep="$(type -P sleep)"
+cat > "$t/pmem-eof-bin/sleep" <<STUB
+#!/usr/bin/env bash
+if [ "\${1:-}" = "30" ]; then printf '%s\n' "\$\$" > "$t/sleep30.pid"; fi
+if [ "\${1:-}" = "1" ] && [ -n "\${BRK_SLEEP1_OVERRIDE:-}" ]; then
+  printf '%s\n' "\$\$" > "$t/brk-sleep1.pid"
+  exec "$real_sleep" "\$BRK_SLEEP1_OVERRIDE"
+fi
+exec "$real_sleep" "\$@"
+STUB
+chmod +x "$t/pmem-eof-bin/sleep"
+rm -f "$t/sleep30.pid" "$t/pmem-nextest-eof.marker"
+cat > "$t/run-eof.sh" <<STUB
+#!/usr/bin/env bash
+PR_FAST_SIDE_LIMIT=22000000000 PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/pmem-abc" CALLS="$t/pmem-calls-eof.txt" PMEM_NEXTEST_MARKER="$t/pmem-nextest-eof.marker" PATH="$t/pmem-eof-bin:$t/pmem-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | cat
+STUB
+chmod +x "$t/run-eof.sh"
+sleep30_pid=""
+if timeout 5 bash "$t/run-eof.sh" > "$t/pmem-eof.log" \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak end' "$t/pmem-eof.log" \
+  && [ -s "$t/sleep30.pid" ] \
+  && IFS= read -r sleep30_pid < "$t/sleep30.pid" \
+  && ! kill -0 "$sleep30_pid" 2>/dev/null; then
+  ok
+else
+  no "phase-anon-peak piped EOF / sleep30 reaping under timeout 5: pid=${sleep30_pid:-none} log=$(tail -n 20 "$t/pmem-eof.log")"
+fi
+printf 'anon notanumber\nfile 123\n' > "$t/pmem-bad"
+if PR_FAST_MEMSTAT="$t/pmem-bad" CALLS="$t/pmem-calls2.txt" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-bad.log" 2>&1 \
+  && grep -qF 'not_measured (anon unavailable in ' "$t/pmem-bad.log"; then
+  ok
+else
+  no "phase-anon-peak malformed anon: $(tail -n 20 "$t/pmem-bad.log")"
+fi
+if PR_FAST_MEMSTAT="$t/no-such-memstat" CALLS="$t/pmem-calls3.txt" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$t/pmem-miss.log" 2>&1 \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak begin' "$t/pmem-miss.log" \
+  && grep -qF 'not_measured (anon unavailable in ' "$t/pmem-miss.log" \
+  && grep -qF 'BUILD-PERF-002 phase-anon-peak end' "$t/pmem-miss.log"; then
+  ok
+else
+  no "phase-anon-peak missing memstat: $(tail -n 20 "$t/pmem-miss.log")"
+fi
+
+# --- test_build / integration_build CARGO_BUILD_JOBS cap + 10 GB brake (#9931)
+mkdir -p "$t/cap-bin" "$t/plan-all"
+echo ALL > "$t/plan-all/mode.txt"; : > "$t/plan-all/crates.txt"
+cat > "$t/cap-bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${CARGO_BUILD_JOBS-unset}" "$*" >> "$CAP_LOG"
+STUB
+chmod +x "$t/cap-bin/cargo"
+cap_run() { # log plan env_args...
+  local log="$1" pl="$2"; shift 2; : > "$log"
+  env -u PR_FAST_TEST_BUILD_JOBS -u PR_FAST_SIDE_LIMIT "$@" PR_FAST_MEMSTAT="$t/no-such-memstat" CAP_LOG="$log" PATH="$t/cap-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$pl" > "$log.out" 2>&1
+}
+if cap_run "$t/cap-all.log" "$t/plan-all" CARGO_BUILD_JOBS=8 \
+  && grep -qxE "8\|clippy --workspace $X --lib --bins --locked -- -D warnings" "$t/cap-all.log" \
+  && grep -qxE "4\|test --workspace $X --lib --bins --locked --no-run" "$t/cap-all.log" \
+  && grep -qxE "8\|nextest run --profile ci --workspace $X --lib --bins --locked" "$t/cap-all.log"; then ok
+else no "ALL test_build_jobs default=4: $(head -n 10 "$t/cap-all.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-def.log" "$t/plan-pmem" CARGO_BUILD_JOBS=8 \
+  && grep -qxE '8\|clippy -p leaf --lib --locked -- -D warnings' "$t/cap-def.log" \
+  && grep -qxE '4\|test -p leaf --lib --locked --no-run' "$t/cap-def.log" \
+  && grep -qxE '8\|nextest run --profile ci -p leaf --lib --locked --no-tests=pass' "$t/cap-def.log" \
+  && grep -qxE '4\|test -p leaf --tests --no-run --locked' "$t/cap-def.log"; then ok
+else no "SOME test_build_jobs default=4: $(head -n 10 "$t/cap-def.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-unset.log" "$t/plan-pmem" -u CARGO_BUILD_JOBS && grep -qxE '4\|test -p leaf --lib --locked --no-run' "$t/cap-unset.log"; then ok
+else no "test_build_jobs unset CARGO_BUILD_JOBS=4: $(head -n 10 "$t/cap-unset.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-c1.log" "$t/plan-pmem" CARGO_BUILD_JOBS=2 && grep -qxE '2\|test -p leaf --lib --locked --no-run' "$t/cap-c1.log"; then ok
+else no "test_build_jobs default clamped <=2: $(head -n 10 "$t/cap-c1.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-c2.log" "$t/plan-pmem" CARGO_BUILD_JOBS=2 PR_FAST_TEST_BUILD_JOBS=6 && grep -qxE '2\|test -p leaf --tests --no-run --locked' "$t/cap-c2.log"; then ok
+else no "test_build_jobs override clamped <=2: $(head -n 10 "$t/cap-c2.log" 2>/dev/null)"; fi
+if cap_run "$t/cap-ovr.log" "$t/plan-pmem" CARGO_BUILD_JOBS=8 PR_FAST_TEST_BUILD_JOBS=3 && grep -qxE '3\|test -p leaf --lib --locked --no-run' "$t/cap-ovr.log"; then ok
+else no "test_build_jobs explicit override=3: $(head -n 10 "$t/cap-ovr.log" 2>/dev/null)"; fi
+for bad_j in abc 0 -1 04 99999999999999999999; do
+  if cap_run "$t/cap-bad.log" "$t/plan-pmem" CARGO_BUILD_JOBS=8 PR_FAST_TEST_BUILD_JOBS="$bad_j" && grep -qxE '4\|test -p leaf --lib --locked --no-run' "$t/cap-bad.log"; then ok
+  else no "test_build_jobs invalid ($bad_j) fallback=4: $(head -n 10 "$t/cap-bad.log" 2>/dev/null)"; fi
+done
+mkdir -p "$t/brk-bin"
+cat > "$t/brk-bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BRK_LOG"
+case "${1:-}" in
+  check)
+    if [[ "$*" == *"--jobs 4"* ]]; then
+      if [ -n "${BRK_WAIT_PID_FILE:-}" ]; then
+        for _ in $(seq 1 40); do [ -s "$BRK_WAIT_PID_FILE" ] && break; sleep 0.05; done
+      else
+        sleep "${BRK_CHK_SLEEP:-5}"
+      fi
+      [ -z "${BRK_CHK_DONE_FILE:-}" ] || : > "$BRK_CHK_DONE_FILE"
+    elif [ "${BRK_FAIL_ALONE:-0}" = 1 ]; then exit 9; fi
+    ;;
+  clippy)
+    if [ -n "${BRK_WAIT_DONE_FILE:-}" ]; then
+      for _ in $(seq 1 40); do [ -f "$BRK_WAIT_DONE_FILE" ] && break; sleep 0.05; done
+      sleep 0.2
+    fi
+    printf 'anon %s\nfile 1000000\n' "${BRK_ANON:-11000000000}" > "$PR_FAST_MEMSTAT"
+    sleep "${BRK_CLIP_SLEEP:-2}"
+    ;;
+  test)
+    [ -z "${BRK_TEST_SLEEP:-}" ] || sleep "$BRK_TEST_SLEEP"
+    ;;
+esac
+STUB
+chmod +x "$t/brk-bin/cargo"
+brk_run() { # out log env_args...
+  local out="$1" log="$2"; shift 2; : > "$log"; printf 'anon 1000000\nfile 1000000\n' > "$t/brk-stat"
+  env -u PR_FAST_TEST_BUILD_JOBS -u PR_FAST_SIDE_LIMIT "$@" PR_FAST_MEMSTAT="$t/brk-stat" BRK_LOG="$log" PATH="$t/brk-bin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" > "$out" 2>&1
+}
+if brk_run "$t/brk-def.out" "$t/brk-def.log" BRK_TEST_SLEEP=1.5 \
+  && grep -qF 'brake: 11000000000 bytes of anonymous memory, the check beside is stopped' "$t/brk-def.out" \
+  && grep -qE '  test_build: .*samples=[1-9][0-9]* beside_max=0' "$t/brk-def.out" \
+  && grep -qxE 'check -p leaf --all-targets --locked --jobs 4' "$t/brk-def.log" \
+  && grep -qxE 'check -p leaf --all-targets --locked' "$t/brk-def.log"; then ok
+else no "unset PR_FAST_SIDE_LIMIT 10GB brake stop+rerun: $(tail -n 15 "$t/brk-def.out")"; fi
+if brk_run "$t/brk-ovr.out" "$t/brk-ovr.log" PR_FAST_SIDE_LIMIT=12000000000 BRK_CHK_SLEEP=2 \
+  && ! grep -qF 'brake:' "$t/brk-ovr.out" \
+  && ! grep -qxE 'check -p leaf --all-targets --locked' "$t/brk-ovr.log"; then ok
+else no "valid PR_FAST_SIDE_LIMIT=12GB must not fire at 11GB: $(tail -n 15 "$t/brk-ovr.out")"; fi
+if ! brk_run "$t/brk-ovf.out" "$t/brk-ovf.log" PR_FAST_SIDE_LIMIT=99999999999999999999 BRK_FAIL_ALONE=1 \
+  && grep -qF 'brake: 11000000000 bytes of anonymous memory, the check beside is stopped' "$t/brk-ovf.out" \
+  && grep -qF 'cargo check failed (exit 9)' "$t/brk-ovf.out"; then ok
+else no "overflow PR_FAST_SIDE_LIMIT fallback + check_alone exit 9: $(tail -n 15 "$t/brk-ovf.out")"; fi
+rm -f "$t/brk-zmb.done"
+if brk_run "$t/brk-zmb.out" "$t/brk-zmb.log" BRK_CHK_SLEEP=0 BRK_CHK_DONE_FILE="$t/brk-zmb.done" BRK_WAIT_DONE_FILE="$t/brk-zmb.done" BRK_CLIP_SLEEP=2 BRK_TEST_SLEEP=1.5 \
+  && ! grep -qF 'brake:' "$t/brk-zmb.out" \
+  && grep -qE '  test_build: .*samples=[1-9][0-9]* beside_max=0' "$t/brk-zmb.out"; then ok
+else no "zombie side_pid must not false-fire brake: $(tail -n 15 "$t/brk-zmb.out")"; fi
+rm -f "$t/brk-sleep1.pid"
+cat > "$t/run-brk-reap.sh" <<STUB
+#!/usr/bin/env bash
+set -o pipefail
+printf 'anon 1000000\nfile 1000000\n' > "$t/brk-reap-stat"
+env -u PR_FAST_TEST_BUILD_JOBS -u PR_FAST_SIDE_LIMIT PR_FAST_MEM_SAMPLE_SECS=30 PR_FAST_MEMSTAT="$t/brk-reap-stat" BRK_SLEEP1_OVERRIDE=30 BRK_WAIT_PID_FILE="$t/brk-sleep1.pid" BRK_CLIP_SLEEP=0.1 BRK_ANON=1000000 BRK_LOG="$t/brk-reap.log" PATH="$t/pmem-eof-bin:$t/brk-bin:\$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-pmem" 2>&1 | head -n 200
+STUB
+chmod +x "$t/run-brk-reap.sh"
+brk_sleep_pid=""
+if timeout 5 bash "$t/run-brk-reap.sh" > "$t/brk-reap.out" \
+  && [ -s "$t/brk-sleep1.pid" ] \
+  && IFS= read -r brk_sleep_pid < "$t/brk-sleep1.pid" \
+  && ! kill -0 "$brk_sleep_pid" 2>/dev/null; then ok
+else no "brake TERM sleep1 reaping: pid=${brk_sleep_pid:-none} log=$(tail -n 15 "$t/brk-reap.out")"; fi
 
 echo "pr_fast_plan_test: $pass ok, $fail failed"
 [ "$fail" -eq 0 ]

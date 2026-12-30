@@ -25,10 +25,11 @@ proof_obligations:
   property: Output shape correctness
   formal: L_out = floor((L + 2*pad - K) / stride) + 1
   applies_to: all
+  # Not proved: the theorem covers stride 1 without padding only.
   lean:
     theorem: Conv1D.conv1d_valid_length_eq_outLen
     module: ProvableContracts.Conv1D
-    status: proved
+    status: wip
     depends_on:
     - Conv1D.conv1d_valid_length
     - Conv1D.outLen_valid
@@ -71,10 +72,11 @@ proof_obligations:
   property: Output bounded by input and kernel
   formal: '|y[n]| <= C_in * K * max(|w|) * max(|x|) + |bias|'
   applies_to: all
+  # Not proved: the theorem covers one input channel without bias only.
   lean:
     theorem: Conv1D.conv_abs_le
     module: ProvableContracts.Conv1D
-    status: proved
+    status: wip
     depends_on:
     - Finset.abs_sum_le_sum_abs
     - Finset.sum_le_sum
@@ -97,8 +99,8 @@ verification_summary:
   total_obligations: 5
   l2_property_tested: 5
   l3_kani_proved: 7
-  l4_lean_proved: 3
-  l4_sorry_count: 0
+  l4_lean_proved: 1
+  l4_sorry_count: 2
   l4_not_applicable: 2
   mathlib_imports: true
   lean_proved_obligations:

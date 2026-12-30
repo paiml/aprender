@@ -27,8 +27,11 @@ fn run_server_async(app: super::auth::Gated, bind_addr: &str, label: &str) -> Re
         println!();
         println!("{}", "Endpoints:".cyan());
         println!("  GET  /health              - Health check");
-        println!("  GET  /metrics             - Prometheus metrics");
-        println!("  POST /generate            - Text generation");
+        // #8079: the Qwen4 server has neither of these two routes.
+        if !label.starts_with("Qwen4") {
+            println!("  GET  /metrics             - Prometheus metrics");
+            println!("  POST /generate            - Text generation");
+        }
         println!("  POST /v1/completions      - OpenAI-compatible");
         println!("  POST /v1/chat/completions - Chat completions");
         println!();

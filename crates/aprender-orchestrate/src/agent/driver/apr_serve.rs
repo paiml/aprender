@@ -266,16 +266,19 @@ impl AprServeDriver {
 
     /// Poll health endpoint until server is ready.
     ///
-    /// Default budget is 30 seconds — fine for small models that mmap and
-    /// validate in <5s. Large MoE GGUFs (e.g., Qwen3-Coder-30B at 18.5 GB)
-    /// can exceed 30s on cold-cache loads, so the budget is overridable
-    /// via `APR_SERVE_READY_TIMEOUT_S` (an integer count of seconds).
+    /// Default budget is 90 seconds (raised from 30s after measured 14.8s fp16
+    /// prefill weight prewarm of 6807 MiB plus GGUF load and CUDA init took
+    /// ~32s on NVIDIA GB10 for a 2.8 GB model, leaving ~3x headroom). Large
+    /// MoE GGUFs (e.g., Qwen3-Coder-30B at 18.5 GB) scale above the baseline,
+    /// and the budget is overridable via `APR_SERVE_READY_TIMEOUT_S` (an
+    /// integer count of seconds).
     /// The default also auto-scales by model file size when the model
     /// is known: +1 second per 500 MB above 2 GB (e.g., an 18 GB model
-    /// gets ~62s budget; a 1 GB model gets the 30s baseline).
+    /// gets ~122s budget; a 1 GB model gets the 90s baseline).
     ///
-    /// PMAT-171: Detects subprocess death during startup. On timeout or crash,
-    /// reads stderr from the child process for actionable debug output.
+    /// PMAT-171: Detects subprocess death during startup immediately (never
+    /// waits blindly for the full timeout). On crash or timeout, drains the
+    /// last lines of child stderr for actionable debug output.
     ///
     /// PR #1781: Configurable timeout + size-aware default.
     fn wait_for_ready(&mut self) -> Result<(), AgentError> {
@@ -285,11 +288,63 @@ impl AprServeDriver {
 
         let timeout_secs = self.resolve_ready_timeout_secs();
         let start = std::time::Instant::now();
+        self.wait_for_ready_with(
+            timeout_secs,
+            &addr,
+            || start.elapsed(),
+            || {
+                std::net::TcpStream::connect_timeout(
+                    &sock_addr,
+                    std::time::Duration::from_millis(200),
+                )
+                .is_ok()
+            },
+            || std::thread::sleep(std::time::Duration::from_millis(200)),
+        )
+    }
+
+    /// Testable readiness-poll loop backing [`Self::wait_for_ready`].
+    ///
+    /// Checks child exit FIRST on every iteration so a dying server fails
+    /// immediately with its last stderr lines rather than waiting out the
+    /// full startup budget.
+    fn wait_for_ready_with<FElapsed, FProbe, FSleep>(
+        &mut self,
+        timeout_secs: u64,
+        addr: &str,
+        mut elapsed: FElapsed,
+        mut probe_ready: FProbe,
+        mut sleep_poll: FSleep,
+    ) -> Result<(), AgentError>
+    where
+        FElapsed: FnMut() -> std::time::Duration,
+        FProbe: FnMut() -> bool,
+        FSleep: FnMut(),
+    {
         let timeout = std::time::Duration::from_secs(timeout_secs);
 
         loop {
-            if start.elapsed() > timeout {
-                let stderr = self.drain_stderr();
+            // Check if subprocess died first so crashes never wait out the timeout.
+            if let Ok(Some(status)) = self._child.try_wait() {
+                let stderr = self.drain_stderr_eof();
+                let mut msg = format!("apr serve exited with {status} during startup");
+                if !stderr.is_empty() {
+                    msg.push_str(&format!("\nsubprocess stderr:\n{stderr}"));
+                }
+                return Err(AgentError::Driver(DriverError::InferenceFailed(msg)));
+            }
+
+            if probe_ready() {
+                eprintln!("apr serve ready ({:.1}s)", elapsed().as_secs_f64());
+                return Ok(());
+            }
+
+            if elapsed() > timeout {
+                // Terminate the timed-out child before draining stderr so reading
+                // to EOF cannot block on a still-running process.
+                let _ = self._child.kill();
+                let _ = self._child.wait();
+                let stderr = self.drain_stderr_eof();
                 let mut msg = format!(
                     "apr serve did not become ready within {timeout_secs}s (override via APR_SERVE_READY_TIMEOUT_S)"
                 );
@@ -303,27 +358,7 @@ impl AprServeDriver {
                 return Err(AgentError::Driver(DriverError::InferenceFailed(msg)));
             }
 
-            // Check if subprocess died
-            if let Ok(Some(status)) = self._child.try_wait() {
-                let stderr = self.drain_stderr();
-                let mut msg = format!("apr serve exited with {status} during startup");
-                if !stderr.is_empty() {
-                    msg.push_str(&format!("\nsubprocess stderr:\n{stderr}"));
-                }
-                return Err(AgentError::Driver(DriverError::InferenceFailed(msg)));
-            }
-
-            if std::net::TcpStream::connect_timeout(
-                &sock_addr,
-                std::time::Duration::from_millis(200),
-            )
-            .is_ok()
-            {
-                eprintln!("apr serve ready ({:.1}s)", start.elapsed().as_secs_f64());
-                return Ok(());
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            sleep_poll();
         }
     }
 
@@ -337,22 +372,34 @@ impl AprServeDriver {
         compute_ready_timeout_secs(self.model_size_bytes, env_override.as_deref())
     }
 
-    /// Read available stderr from the child process (non-blocking, last 2KB).
-    fn drain_stderr(&mut self) -> String {
+    /// Drain child stderr to EOF (after the child has exited) and return its
+    /// last 10 lines, retaining an 8 KiB rolling tail up to a 256 KiB read cap.
+    fn drain_stderr_eof(&mut self) -> String {
         use std::io::Read;
+        const MAX_READ_BYTES: usize = 256 * 1024;
+        const TAIL_KEEP_BYTES: usize = 8 * 1024;
+
         let Some(stderr) = self._child.stderr.as_mut() else {
             return String::new();
         };
-        let mut buf = vec![0u8; 2048];
-        let n = stderr.read(&mut buf).unwrap_or(0);
-        let text = String::from_utf8_lossy(&buf[..n]).to_string();
-        // Return last few lines for concise output
-        let lines: Vec<&str> = text.lines().collect();
-        if lines.len() > 10 {
-            lines[lines.len() - 10..].join("\n")
-        } else {
-            text
+        let mut tail = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut total_read = 0usize;
+        while total_read < MAX_READ_BYTES {
+            match stderr.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    total_read += n;
+                    tail.extend_from_slice(&chunk[..n]);
+                    if tail.len() > TAIL_KEEP_BYTES {
+                        let excess = tail.len() - TAIL_KEEP_BYTES;
+                        tail.drain(..excess);
+                    }
+                }
+            }
         }
+        let text = String::from_utf8_lossy(&tail);
+        tail_stderr_lines(&text, 10)
     }
 
     /// Build OpenAI-compatible request body.
@@ -466,16 +513,28 @@ impl AprServeDriver {
     }
 }
 
+/// Return at most the last `max_lines` lines of `text`.
+fn tail_stderr_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() > max_lines {
+        lines[lines.len() - max_lines..].join("\n")
+    } else {
+        text.to_string()
+    }
+}
+
 /// Compute the startup-ready timeout in seconds for `apr serve`.
 ///
 /// Resolution order:
 /// 1. If `env_override` parses as a `u64`, use it verbatim (operator
 ///    override; minimum 1s clamp via `.max(1)`).
-/// 2. Otherwise compute a size-aware default: 30s baseline + 1s per
-///    500 MB above 2 GB. A 1 GB model gets 30s; a 4 GB model gets ~34s;
-///    an 18 GB model gets ~62s; a 30 GB model gets ~86s.
+/// 2. Otherwise compute a size-aware default: 90s baseline (sized for
+///    measured 14.8s fp16 prefill prewarm of 6807 MiB plus GGUF/CUDA load,
+///    ~32s total on NVIDIA GB10) + 1s per 500 MB above 2 GB. A 1 GB model
+///    gets 90s; a 4 GB model gets ~94s; an 18 GB model gets ~122s; a 30 GB
+///    model gets ~147s.
 /// 3. If model size is unknown (stat failed at launch), fall back to
-///    30s baseline.
+///    90s baseline.
 ///
 /// Always returns at least `MIN_TIMEOUT_S = 1` to avoid the pathological
 /// 0-second budget case.
@@ -489,7 +548,7 @@ pub fn compute_ready_timeout_secs(
     env_override: Option<&str>,
 ) -> u64 {
     const MIN_TIMEOUT_S: u64 = 1;
-    const BASELINE_S: u64 = 30;
+    const BASELINE_S: u64 = 90;
     const SIZE_FREE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GB
     const BYTES_PER_EXTRA_SECOND: u64 = 500 * 1024 * 1024; // 500 MB
 

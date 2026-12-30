@@ -223,7 +223,7 @@ where
         );
     }
 
-    let encode = |text: &str| -> Option<Vec<u32>> { mapped.model.encode(text) };
+    let encode = |text: &str| -> Option<Vec<u32>> { mapped.encode(text) };
     let decode = |tokens: &[u32]| -> String { mapped.model.decode(tokens) };
 
     run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode)
@@ -289,12 +289,17 @@ where
         );
     }
 
-    let model_path = config.model_path.clone();
+    // Kept once loaded: building a tokenizer parses the file's whole vocabulary, and doing it
+    // per prompt paid for that twice a line. A load that fails is tried again by the next prompt.
+    let encoder = std::cell::OnceCell::new();
     let encode = |text: &str| -> Option<Vec<u32>> {
-        crate::apr::AprV2Model::encode_text(&model_path, text)
+        let load = || crate::apr::AprV2Model::load_text_encoder(&config.model_path);
+        keep_loaded(&encoder, load).map(|e| e.encode(text))
     };
-    let model_path2 = config.model_path.clone();
-    let decode = |tokens: &[u32]| -> String { decode_apr_tokens(&model_path2, tokens) };
+    let decoder = AprDecoder::default();
+    let decode = |tokens: &[u32]| -> String {
+        decode_apr_tokens_with(decoder.tokenizer(&config.model_path), tokens)
+    };
 
     run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode)
 }
@@ -361,12 +366,15 @@ fn batch_wgpu_or_cpu(model: crate::gguf::OwnedQuantizedModel, config: &BatchInfe
 /// Extracted from `init_batch_model` (pre-commit complexity cap, #3568); behaviour unchanged.
 #[cfg(feature = "cuda")]
 fn batch_cuda_first(
-    model: crate::gguf::OwnedQuantizedModel,
+    mut model: crate::gguf::OwnedQuantizedModel,
     stop_tokens: &[u32],
     config: &BatchInferenceConfig,
 ) -> BatchModel {
+    use crate::gguf::OwnedQuantizedModelCuda;
+    if !config.no_gpu && OwnedQuantizedModelCuda::is_available() {
+        model.materialize_aprq8_lm_head_for_gpu();
+    }
     if !config.no_gpu && !model_has_legacy_quant(&model) {
-        use crate::gguf::OwnedQuantizedModelCuda;
         return match OwnedQuantizedModelCuda::with_max_seq_len(model, 0, 2048) {
             Ok(cuda_model) => batch_from_cuda(cuda_model, stop_tokens, config),
             Err(e) => {
@@ -392,7 +400,8 @@ fn dense_cpu(model: crate::gguf::OwnedQuantizedModel) -> crate::gguf::dense_sess
 }
 
 fn init_batch_model(
-    model: crate::gguf::OwnedQuantizedModel,
+    #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+    mut model: crate::gguf::OwnedQuantizedModel,
     stop_tokens: &[u32],
     config: &BatchInferenceConfig,
 ) -> Result<BatchModel> {
@@ -400,16 +409,20 @@ fn init_batch_model(
     // Try wgpu before CUDA to avoid CUDA JIT overhead + parity gate on sm_121.
     // Disable with WGPU_BATCH=0 to skip wgpu and go straight to CUDA.
     #[cfg(feature = "gpu")]
-    if !config.no_gpu && !model_has_legacy_quant(&model)
+    if !config.no_gpu
         && std::env::var("WGPU_BATCH").map(|v| v != "0").unwrap_or(true)
+        && trueno::backends::gpu::GpuDevice::is_available()
     {
-        if let Some(wgpu_state) = try_init_wgpu_batch(&model, config) {
-            return Ok(BatchModel {
-                #[cfg(feature = "cuda")]
-                gpu: None,
-                wgpu: Some(wgpu_state),
-                cpu: None,
-            });
+        model.materialize_aprq8_lm_head_for_gpu();
+        if !model_has_legacy_quant(&model) {
+            if let Some(wgpu_state) = try_init_wgpu_batch(&model, config) {
+                return Ok(BatchModel {
+                    #[cfg(feature = "cuda")]
+                    gpu: None,
+                    wgpu: Some(wgpu_state),
+                    cpu: None,
+                });
+            }
         }
     }
 

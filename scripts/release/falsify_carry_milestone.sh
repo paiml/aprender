@@ -56,5 +56,9 @@ FAKE_MS='[{"number":15,"title":"0.73.0"}]' row released-milestone-not-open-noop 
 FAKE_ITEMS=down row PLANTED-unreadable-items-refuses 1 'not_measured' 'moved=' -- 0.72.3 --execute
 row bad-version-usage 2 'X.Y.Z' '' -- 0.72 --execute
 row unknown-flag-usage 2 'unknown argument' '' -- 0.72.3 --bogus
+FAKE_MS='[{"number":31,"title":"v0.83.0 — Final Cut"},{"number":15,"title":"v0.83.1 — Arm Rescue"},{"number":11,"title":"backlog"}]' \
+    row v3-named-milestone-carries 0 '0.83.0 -> v0.83.1 — Arm Rescue: moved=2 failed=0' 'FAILED' -- 0.83.0 --execute
+FAKE_MS='[{"number":31,"title":"v0.83.0 — Final Cut"},{"number":12,"title":"v0.83.1 — One"},{"number":13,"title":"v0.83.1 — One Two Three"},{"number":14,"title":"v0.83.1 — misc work"}]' \
+    row PLANTED-invalid-v3-targets-refuse 1 'no open milestone newer' 'moved=' -- 0.83.0 --execute
 printf 'falsify_carry_milestone: pass=%s fail=%s\n' "$pass" "$fail"
 [ "$fail" = 0 ]

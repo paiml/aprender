@@ -1,4 +1,3 @@
-
 /// SafeTensors format benchmark
 /// GH-192: Now supports CUDA GPU acceleration
 #[cfg(feature = "inference")]
@@ -7,15 +6,19 @@ fn run_safetensors_benchmark(
     config: &BenchConfig,
     use_cuda: bool,
     tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(BenchResult, ExecutedBackend)> {
     use realizar::safetensors_infer::SafetensorsToAprConverter;
 
     #[cfg(feature = "cuda")]
     if use_cuda {
-        return run_safetensors_cuda_benchmark(path, config, tracer);
+        let res = run_safetensors_cuda_benchmark(path, config, tracer)?;
+        return Ok((res, ExecutedBackend::cuda()));
     }
 
-    bench_log(config, &"Loading SafeTensors model (CPU)...".yellow().to_string());
+    bench_log(
+        config,
+        &"Loading SafeTensors model (CPU)...".yellow().to_string(),
+    );
     let start = Instant::now();
 
     let transformer = SafetensorsToAprConverter::convert(path)
@@ -26,24 +29,24 @@ fn run_safetensors_benchmark(
 
     run_forward_warmup(config, &transformer, &prompt_tokens);
 
-    bench_log(config, &"Running benchmark (forward pass)...".yellow().to_string());
-    let mut iteration_times = Vec::with_capacity(config.iterations);
-    let total_tokens = config.iterations * prompt_tokens.len();
-    let budget_us = config.max_tokens as u64 * 100_000;
-
-    for i in 0..config.iterations {
-        let traced = tracer.trace("bench_safetensors_cpu_iter", budget_us, || {
-            transformer.forward(&prompt_tokens)
-        });
-        let _ = traced.result;
-        let iter_time = Duration::from_micros(traced.duration_us);
-        iteration_times.push(iter_time);
-        bench_log_iter(config, i, iter_time, None);
-    }
-    let first_token_time = iteration_times.first().copied().unwrap_or(Duration::ZERO);
+    bench_log(
+        config,
+        &"Running benchmark (forward pass)...".yellow().to_string(),
+    );
+    let (iteration_times, total_tokens, first_token_time) = measure_forward_loop(
+        "SafeTensors CPU",
+        prompt_tokens.len(),
+        config,
+        tracer,
+        "bench_safetensors_cpu_iter",
+        || transformer.forward(&prompt_tokens),
+        |i, iter_time| bench_log_iter(config, i, iter_time, None),
+    )?;
     bench_log_done(config);
 
-    calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)
+    let result =
+        calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)?;
+    Ok((result, cpu_backend_for(use_cuda)))
 }
 
 /// Resolve prompt tokens from sibling tokenizer.json or fallback.
@@ -87,7 +90,11 @@ fn bench_log(config: &BenchConfig, msg: &str) {
 #[cfg(feature = "inference")]
 fn bench_log_ready(config: &BenchConfig, elapsed: Duration, suffix: &str) {
     if !config.quiet {
-        eprintln!("{} in {:.2}s{suffix}", "Model ready".green(), elapsed.as_secs_f32());
+        eprintln!(
+            "{} in {:.2}s{suffix}",
+            "Model ready".green(),
+            elapsed.as_secs_f32()
+        );
         eprintln!();
     }
 }
@@ -99,9 +106,20 @@ fn bench_log_iter(config: &BenchConfig, i: usize, time: Duration, tokens: Option
         return;
     }
     if let Some(tok) = tokens {
-        eprint!("  Iteration {}/{}: {} tokens in {:.2}s\r", i + 1, config.iterations, tok, time.as_secs_f32());
+        eprint!(
+            "  Iteration {}/{}: {} tokens in {:.2}s\r",
+            i + 1,
+            config.iterations,
+            tok,
+            time.as_secs_f32()
+        );
     } else if time > Duration::ZERO {
-        eprint!("  Iteration {}/{}: {:.2}s\r", i + 1, config.iterations, time.as_secs_f32());
+        eprint!(
+            "  Iteration {}/{}: {:.2}s\r",
+            i + 1,
+            config.iterations,
+            time.as_secs_f32()
+        );
     } else {
         eprint!("  Warmup {}/{}\r", i + 1, config.warmup);
     }
@@ -120,8 +138,8 @@ fn bench_log_done(config: &BenchConfig) {
 /// SafeTensors CUDA benchmark using fused Q4K kernels (GH-88)
 ///
 /// F-KERNEL-DISPATCH-001: Converts SafeTensors → temp APR Q4K, then uses
-/// OwnedQuantizedModelCuda (fused Q4K/Q6K GEMV, 200+ tok/s) instead of
-/// SafeTensorsCudaModel (generic F32 GPU, 16 tok/s).
+/// OwnedQuantizedModelCuda (fused Q4K/Q6K GEMV) instead of
+/// SafeTensorsCudaModel (generic F32 GPU).
 ///
 /// Loading path: SafeTensors → apr_import(Q4K) → MappedAprModel →
 /// OwnedQuantizedModel::from_apr() → OwnedQuantizedModelCuda.
@@ -136,7 +154,12 @@ fn run_safetensors_cuda_benchmark(
     use realizar::apr::MappedAprModel;
     use realizar::gguf::{OwnedQuantizedModel, OwnedQuantizedModelCuda, QuantizedGenerateConfig};
 
-    bench_log(config, &"Converting SafeTensors → Q4K (one-time)...".yellow().to_string());
+    bench_log(
+        config,
+        &"Converting SafeTensors → Q4K (one-time)..."
+            .yellow()
+            .to_string(),
+    );
     let start = Instant::now();
 
     let tmp_apr = std::env::temp_dir().join("bench-safetensors-q4k.apr");
@@ -144,18 +167,25 @@ fn run_safetensors_cuda_benchmark(
         quantize: Some(QuantizationType::Q4K),
         ..ImportOptions::default()
     };
-    aprender::format::apr_import(&path.display().to_string(), &tmp_apr, import_opts)
-        .map_err(|e| CliError::ValidationFailed(format!("SafeTensors→APR Q4K conversion failed: {e}")))?;
+    aprender::format::apr_import(&path.display().to_string(), &tmp_apr, import_opts).map_err(
+        |e| CliError::ValidationFailed(format!("SafeTensors→APR Q4K conversion failed: {e}")),
+    )?;
 
-    bench_log(config, &"Loading Q4K model (GPU, fused kernels)...".yellow().to_string());
+    bench_log(
+        config,
+        &"Loading Q4K model (GPU, fused kernels)..."
+            .yellow()
+            .to_string(),
+    );
 
     let mapped = MappedAprModel::from_path(&tmp_apr)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to map temp APR: {e}")))?;
 
     let prompt_tokens = resolve_safetensors_tokens(path, &config.prompt);
 
-    let model = OwnedQuantizedModel::from_apr(&mapped)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to create quantized model: {e}")))?;
+    let model = OwnedQuantizedModel::from_apr(&mapped).map_err(|e| {
+        CliError::ValidationFailed(format!("Failed to create quantized model: {e}"))
+    })?;
 
     let mut cuda_model = OwnedQuantizedModelCuda::new(model, 0)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to init CUDA: {e}")))?;
@@ -233,8 +263,7 @@ fn run_cuda_measurement(
 
     for i in 0..config.iterations {
         let traced = tracer.trace("bench_gpu_iter", budget_us, || {
-            cuda_model
-                .generate_gpu_resident(prompt_tokens, gen_config)
+            cuda_model.generate_gpu_resident(prompt_tokens, gen_config)
         });
         let output = traced.result.map_err(|e| {
             eprintln!("\n  Generation error: {e}");
@@ -274,7 +303,6 @@ fn run_cuda_measurement(
 #[cfg(all(feature = "inference", feature = "cuda"))]
 fn run_cuda_benchmark(
     _gguf: &realizar::gguf::GGUFModel,
-    _model_bytes: &[u8],
     prompt_tokens: &[u32],
     gen_config: &realizar::gguf::QuantizedGenerateConfig,
     config: &BenchConfig,
@@ -337,7 +365,7 @@ fn run_cpu_benchmark(
     run_cpu_warmup(&model, prompt_tokens, gen_config, config);
 
     let (iteration_times, total_tokens, first_token_time) =
-        run_cpu_measurement(&model, prompt_tokens, gen_config, config, tracer);
+        run_cpu_measurement(&model, prompt_tokens, gen_config, config, tracer)?;
 
     calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)
 }
@@ -366,33 +394,22 @@ fn run_cpu_measurement(
     gen_config: &realizar::gguf::QuantizedGenerateConfig,
     config: &BenchConfig,
     tracer: &TracerImpl,
-) -> (Vec<Duration>, usize, Duration) {
+) -> Result<(Vec<Duration>, usize, Duration)> {
     bench_log(config, &"Running benchmark (CPU)...".yellow().to_string());
-    let mut iteration_times = Vec::with_capacity(config.iterations);
-    let mut total_tokens = 0usize;
-    let mut first_token_time = Duration::ZERO;
-    let budget_us = config.max_tokens as u64 * 100_000;
-
-    for i in 0..config.iterations {
-        let traced = tracer.trace("bench_cpu_iter", budget_us, || {
-            model
-                .generate_with_cache(prompt_tokens, gen_config)
-                .unwrap_or_default()
-        });
-        let output = traced.result;
-        let tokens_generated = output.len().saturating_sub(prompt_tokens.len());
-        let iter_time = Duration::from_micros(traced.duration_us);
-        iteration_times.push(iter_time);
-        total_tokens += tokens_generated;
-        if i == 0 {
-            first_token_time =
-                Duration::from_secs_f64(iter_time.as_secs_f64() / tokens_generated.max(1) as f64);
-        }
-        bench_log_iter(config, i, iter_time, Some(tokens_generated));
-    }
+    let res = measure_generate_loop(
+        "GGUF CPU",
+        prompt_tokens.len(),
+        config,
+        tracer,
+        "bench_cpu_iter",
+        || model.generate_with_cache(prompt_tokens, gen_config),
+        |i, tokens_generated, iter_time| {
+            bench_log_iter(config, i, iter_time, Some(tokens_generated));
+        },
+    )?;
     bench_log_done(config);
 
-    (iteration_times, total_tokens, first_token_time)
+    Ok(res)
 }
 
 /// Calculate benchmark statistics from iteration timings

@@ -117,6 +117,27 @@ mod tests {
         assert_eq!(gpt2_unicode_to_byte('\u{0121}'), Some(0x7F)); // DEL (offset 33)
     }
 
+    /// The glyphs as GPT-2's `bytes_to_unicode` makes them: printable bytes stand for
+    /// themselves, the others take U+0100 and up in turn.
+    #[test]
+    fn falsify_bpe_decode_003_every_byte_comes_back_from_its_glyph() {
+        let mut others = 0x100..;
+        let glyphs: Vec<char> = (0u8..=255)
+            .map(|byte| match byte {
+                b'!'..=b'~' | 0xA1..=0xAC | 0xAE..=0xFF => char::from(byte),
+                _ => others.next().and_then(char::from_u32).expect("a glyph"),
+            })
+            .collect();
+        for (byte, glyph) in glyphs.iter().enumerate() {
+            assert_eq!(gpt2_unicode_to_byte(*glyph).map(usize::from), Some(byte));
+        }
+        let text: String = glyphs.iter().collect();
+        assert_eq!(
+            decode_gpt2_token_to_bytes(&text),
+            (0u8..=255).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn test_decode_gpt2_token() {
         let token = "Hello";

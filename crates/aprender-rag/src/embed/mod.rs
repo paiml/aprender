@@ -264,9 +264,11 @@ impl TfIdfEmbedder {
             }
         }
 
-        // Build vocabulary (top N terms by document frequency)
+        // Build vocabulary (top N terms by document frequency). Terms of equal
+        // frequency go by name, so a corpus always gives the same embedding.
         let mut terms: Vec<_> = all_terms.into_iter().collect();
-        terms.sort_by_key(|t| std::cmp::Reverse(doc_freq.get(t).copied().unwrap_or(0)));
+        let frequency = |t: &String| doc_freq.get(t).copied().unwrap_or(0);
+        terms.sort_unstable_by(|a, b| frequency(b).cmp(&frequency(a)).then_with(|| a.cmp(b)));
         terms.truncate(self.dimension);
 
         self.vocabulary = terms.iter().enumerate().map(|(i, t)| (t.clone(), i)).collect();

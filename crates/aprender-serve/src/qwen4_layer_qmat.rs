@@ -32,6 +32,19 @@ pub struct MoeQWeights<'a> {
     pub shared_gate: QMat<'a>,
 }
 
+/// The MoE weights a step always reads, with only the shapes of the merged experts.
+#[derive(Clone, Copy)]
+pub(crate) struct MoeDenseQWeights<'a> {
+    /// As [`MoeQWeights::router`].
+    pub router: QMat<'a>,
+    /// `[experts, rows, cols]` of `ffn_{gate,up,down}_exps`.
+    pub expert_shapes: [[usize; 3]; 3],
+    /// As [`MoeQWeights::shared`].
+    pub shared: [QMat<'a>; 3],
+    /// As [`MoeQWeights::shared_gate`].
+    pub shared_gate: QMat<'a>,
+}
+
 fn mul(a: usize, b: usize) -> OpResult<usize> {
     a.checked_mul(b).ok_or_else(|| "shape overflow".into())
 }
@@ -94,7 +107,8 @@ pub fn qmat_hc_mix(w: &HcQWeights<'_>, s: &HcShape, x: &[f32]) -> OpResult<HcOut
     )
 }
 
-fn swiglu(w: [QMat<'_>; 3], x: &[f32], s: f32, out: &mut [f32]) -> OpResult<()> {
+/// `out += s * down(silu(gate(x)) * up(x))`, with `w` = `[gate, up, down]`.
+pub(crate) fn swiglu(w: [QMat<'_>; 3], x: &[f32], s: f32, out: &mut [f32]) -> OpResult<()> {
     let (mut g, u) = (w[0].matvec(x)?, w[1].matvec(x)?);
     for (a, b) in g.iter_mut().zip(u) {
         *a = silu(*a) * b;
@@ -131,6 +145,23 @@ pub fn qmat_gdn_step(
     rec: &mut [f32],
     x: &[f32],
 ) -> OpResult<Vec<f32>> {
+    let (mut next_conv, mut next_rec) = (Vec::new(), Vec::new());
+    let y_out = qmat_gdn_next(cfg, w, conv, rec, (&mut next_conv, &mut next_rec), x)?;
+    conv.copy_from_slice(&next_conv);
+    rec.copy_from_slice(&next_rec);
+    Ok(y_out)
+}
+
+/// [`qmat_gdn_step`] that leaves the state as it is and writes the new conv and recurrent state
+/// into the `next` buffers, whatever they held before. After an error `next` holds nothing usable.
+pub(crate) fn qmat_gdn_next(
+    cfg: &LayerConfig,
+    w: &GdnQWeights<'_>,
+    conv: &[f32],
+    rec: &[f32],
+    (next_conv, next_rec): (&mut Vec<f32>, &mut Vec<f32>),
+    x: &[f32],
+) -> OpResult<Vec<f32>> {
     let (d, h, eps) = (&cfg.gdn, cfg.attn.indexer.hidden, cfg.attn.indexer.eps);
     let (nk, nv, dk, dv) = (d.num_k_heads, d.num_v_heads, d.head_k_dim, d.head_v_dim);
     let (n, vr, ck) = (mul(nk, dk)?, mul(nv, dv)?, d.conv_kernel);
@@ -149,8 +180,11 @@ pub fn qmat_gdn_step(
     let qkvz = mv("attn_qkv_gate", w.qkv_gate, qkvz_rows, h, x)?;
     let ba = mv("ssm_beta_alpha", w.beta_alpha, mul(nv, 2)?, h, x)?;
     let ((qkv, z), mut y) = (qkvz.split_at(rows), vec![0.0; rows]);
-    let (mut next_conv, mut next_rec) = (conv.to_vec(), rec.to_vec());
-    causal_conv1d(qkv, &mut next_conv, w.conv, ck, rows, &mut y);
+    for (next, old) in [(&mut *next_conv, conv), (&mut *next_rec, rec)] {
+        next.clear();
+        next.extend_from_slice(old);
+    }
+    causal_conv1d(qkv, next_conv, w.conv, ck, rows, &mut y);
     for v in &mut y {
         *v = silu(*v);
     }
@@ -161,33 +195,49 @@ pub fn qmat_gdn_step(
     for i in 0..nv {
         dec[i] = softplus(ba[nv + i] + dt[i]) * a[i];
     }
-    delta_rule_recurrence_gqa(q, k, v, &beta, &dec, &mut next_rec, &mut o, nk, dk, nv, dv);
+    delta_rule_recurrence_gqa(q, k, v, &beta, &dec, next_rec, &mut o, nk, dk, nv, dv);
     let out = gated_rms_norm(&o, z, w.norm, eps, GateAct::Sigmoid);
     let y_out = w.out.matvec(&out)?;
-    ensure_finite("ssm_out", &y_out)?;
-    conv.copy_from_slice(&next_conv);
-    rec.copy_from_slice(&next_rec);
-    Ok(y_out)
+    ensure_finite("ssm_out", &y_out).map(|()| y_out)
 }
 
 /// Quantized top-k MoE plus sigmoid-gated shared expert over [`QMat`] / [`QExperts`].
 pub fn qmat_moe(cfg: &LayerConfig, w: &MoeQWeights<'_>, x: &[f32]) -> OpResult<Vec<f32>> {
+    let ex = &w.experts;
+    let dense = MoeDenseQWeights {
+        router: w.router,
+        expert_shapes: [ex[0].shape(), ex[1].shape(), ex[2].shape()],
+        shared: w.shared,
+        shared_gate: w.shared_gate,
+    };
+    qmat_moe_with(cfg, &dense, x, |id, wt, out| {
+        let e = [ex[0].expert(id)?, ex[1].expert(id)?, ex[2].expert(id)?];
+        swiglu(e, x, wt, out)
+    })
+}
+
+/// [`qmat_moe`] with the experts behind `add_expert(id, weight, out)`, called once per routed
+/// expert in routing order, so a caller can fetch only the experts a token uses.
+pub(crate) fn qmat_moe_with(
+    cfg: &LayerConfig,
+    w: &MoeDenseQWeights<'_>,
+    x: &[f32],
+    mut add_expert: impl FnMut(usize, f32, &mut [f32]) -> OpResult<()>,
+) -> OpResult<Vec<f32>> {
     let (h, f, n) = (cfg.attn.indexer.hidden, cfg.expert_ffn, cfg.num_experts);
     ok("moe dims", h > 0 && f > 0)?;
     ok("top_k", (1..=n).contains(&cfg.top_k))?;
     sl("x", x, h)?;
     for (i, (r, c)) in [(f, h), (f, h), (h, f)].into_iter().enumerate() {
-        let (ex, e0, s0) = (w.experts[i], w.experts[i].expert(0)?, w.shared[i]);
-        let e_ok = ex.experts() == n && (e0.rows(), e0.cols()) == (r, c);
-        ok("ffn_exps", e_ok)?;
+        let s0 = w.shared[i];
+        ok("ffn_exps", w.expert_shapes[i] == [n, r, c])?;
         ok("ffn_shexp", (s0.rows(), s0.cols()) == (r, c))?;
     }
     let logits = mv("ffn_gate_inp", w.router, n, h, x)?;
     let r = route_top_k(&logits, cfg.top_k, true, TieBreakOrder::LowestIndex);
-    let (mut out, ex) = (vec![0.0; h], &w.experts);
+    let mut out = vec![0.0; h];
     for (id, wt) in r.map_err(|e| format!("moe router: {e}"))? {
-        let e = [ex[0].expert(id)?, ex[1].expert(id)?, ex[2].expert(id)?];
-        swiglu(e, x, wt, &mut out)?;
+        add_expert(id, wt, &mut out)?;
     }
     let sg = mv("ffn_gate_inp_shexp", w.shared_gate, 1, h, x)?;
     swiglu(w.shared, x, sigmoid(sg[0]), &mut out)?;

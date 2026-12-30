@@ -325,4 +325,45 @@ mod tests {
         let cloned = embedding.clone();
         assert_eq!(cloned.vocab_size(), 100);
     }
+
+    /// A model whose rows differ with the token, so that a wrong row is seen.
+    fn patterned_model() -> Model {
+        let fill = |weights: &mut [f32], seed: usize| {
+            for (i, w) in weights.iter_mut().enumerate() {
+                *w = ((i * 31 + seed * 7) % 23) as f32 * 0.04 - 0.4;
+            }
+        };
+        let mut model = Model::new(ModelConfig {
+            vocab_size: 13,
+            hidden_dim: 8,
+            num_heads: 2,
+            num_layers: 2,
+            intermediate_dim: 16,
+            eps: 1e-5,
+        })
+        .expect("model");
+        fill(model.embedding_mut().weights_mut(), 1);
+        for (i, block) in model.blocks_mut().iter_mut().enumerate() {
+            fill(block.ffn_mut().fc1_mut().weight_mut(), 2 + i);
+            fill(block.ffn_mut().fc2_mut().weight_mut(), 5 + i);
+        }
+        fill(model.lm_head_mut().weight_mut(), 9);
+        fill(model.lm_head_mut().bias_mut(), 11);
+        model
+    }
+
+    /// `generate` samples from `last_logits`; it used to slice the last row of `forward`.
+    #[test]
+    fn test_last_logits_are_the_last_row_of_forward() {
+        let model = patterned_model();
+        let bits = |row: &[f32]| row.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+        for tokens in [vec![3usize], vec![1, 12, 5, 5, 0]] {
+            let all = model.forward(&tokens).expect("forward");
+            let last = model.last_logits(&tokens).expect("last_logits");
+            assert_eq!(last.shape(), &[13]);
+            let got = bits(last.data());
+            assert_eq!(got, bits(&all.data()[(tokens.len() - 1) * 13..]));
+            assert!(got.iter().any(|&b| b != got[0]), "the row must not be flat");
+        }
+    }
 }

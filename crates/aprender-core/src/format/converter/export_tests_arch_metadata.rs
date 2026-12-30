@@ -227,6 +227,26 @@ fn test_export_apr_to_gguf_raw_round_trip() {
     // Verify architecture metadata is present
     let arch = gguf.metadata.get("general.architecture");
     assert!(arch.is_some(), "general.architecture should be present");
+
+    // The input is mapped, not copied: exporting over the input file itself must still
+    // give the same bytes, on this path and on the ones that go through f32.
+    let raw = std::fs::read(&gguf_path).expect("read GGUF");
+    export_apr_to_gguf_raw(&apr_path, &apr_path).expect("export in place");
+    assert_eq!(std::fs::read(&apr_path).expect("read"), raw);
+    for format in [ExportFormat::Gguf, ExportFormat::SafeTensors] {
+        let options = || ExportOptions {
+            format,
+            skip_completeness_check: true,
+            ..Default::default()
+        };
+        std::fs::write(&apr_path, &apr_bytes).expect("write APR file");
+        apr_export(&apr_path, &gguf_path, options()).expect("export");
+        apr_export(&apr_path, &apr_path, options()).expect("export in place");
+        assert!(
+            std::fs::read(&apr_path).expect("read") == std::fs::read(&gguf_path).expect("read"),
+            "{format:?}"
+        );
+    }
 }
 
 #[test]

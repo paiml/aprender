@@ -146,6 +146,45 @@ pub(crate) fn measure_probe_timing() -> Result<TimingSamples, CliError> {
 pub(crate) fn run_to(a: &LearnArgs, json: bool, out: &mut impl Write) -> Result<(), CliError> {
     run_to_with_hooks(a, json, out, None, None)
 }
+fn run_learn_parity_probe(
+    verify_parity: bool,
+    cand_override: Option<&[f32]>,
+) -> Result<Option<f32>, CliError> {
+    if !verify_parity {
+        return Ok(None);
+    }
+    let owned;
+    let cand_slice = match cand_override {
+        Some(c) => c,
+        None => {
+            owned = run_probe_matmul()?;
+            &owned
+        }
+    };
+    Ok(Some(verify_probe_against_oracle(cand_slice)?))
+}
+
+fn run_learn_timing_probe(
+    pol: &mut MacroKernelPolicy,
+    ctx: &KernelContext,
+    arm: usize,
+    timing: Option<TimingSamples>,
+) -> Result<(bool, &'static str), CliError> {
+    let v = score_timing(&timing.map_or_else(measure_probe_timing, Ok)?);
+    let observed = if let Some(r) = v.bandit_reward() {
+        pol.observe(ctx, arm, r as f32).map_err(fail)?;
+        true
+    } else {
+        false
+    };
+    let tag = match v {
+        TimingVerdict::Verified { .. } => "verified",
+        TimingVerdict::NoSpeedup => "no_speedup",
+        TimingVerdict::Inconclusive(_) => "inconclusive",
+    };
+    Ok((observed, tag))
+}
+
 pub(crate) fn run_to_with_hooks(
     a: &LearnArgs,
     json: bool,
@@ -175,31 +214,12 @@ pub(crate) fn run_to_with_hooks(
         act.tile_size = t;
     }
     check_safety(act).map_err(|e| fail(format!("unsafe kernel action: {e:?}")))?;
-    let parity_sum = if a.verify_parity {
-        let owned;
-        let cand_slice = match cand_override {
-            Some(c) => c,
-            None => {
-                owned = run_probe_matmul()?;
-                &owned
-            }
-        };
-        Some(verify_probe_against_oracle(cand_slice)?)
-    } else {
-        None
-    };
+    let parity_sum = run_learn_parity_probe(a.verify_parity, cand_override)?;
     let (mut observed, mut timing_tag) = (a.reward.is_some(), None);
     if a.verify_timing {
-        let v = score_timing(&timing.map_or_else(measure_probe_timing, Ok)?);
-        if let Some(r) = v.bandit_reward() {
-            pol.observe(&ctx, arm, r as f32).map_err(fail)?;
-            observed = true;
-        }
-        timing_tag = Some(match v {
-            TimingVerdict::Verified { .. } => "verified",
-            TimingVerdict::NoSpeedup => "no_speedup",
-            TimingVerdict::Inconclusive(_) => "inconclusive",
-        });
+        let (did_obs, tag) = run_learn_timing_probe(&mut pol, &ctx, arm, timing)?;
+        observed |= did_obs;
+        timing_tag = Some(tag);
     }
     let bytes = match loaded_raw {
         Some(raw) if !observed => raw,

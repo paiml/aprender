@@ -156,4 +156,67 @@ mod tests {
             assert!((v - 2.0).abs() < 0.001);
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Row helpers: one call per block of rows, the same bits as one call per row
+    // -------------------------------------------------------------------------
+
+    fn mixed_rows(n: usize, seed: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| ((i * 37 + seed * 11) % 29) as f32 * 0.07 - 1.0)
+            .collect()
+    }
+
+    fn row_bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    fn test_simd_dot_rows_equals_simd_dot_f32_per_row() {
+        for n in [3, 8, 13, 32] {
+            let stride = n + 3;
+            let x = mixed_rows(n, 1);
+            let rows = mixed_rows(4 * stride + n, 2);
+            let mut got = vec![0.0f32; 5];
+            simd_dot_rows(&x, &rows, stride, &mut got);
+            let want: Vec<f32> = (0..5)
+                .map(|r| simd_dot_f32(&x, &rows[r * stride..r * stride + n]))
+                .collect();
+            assert_eq!(row_bits(&got), row_bits(&want), "n={n}");
+        }
+    }
+
+    #[test]
+    fn test_simd_add_weighted_rows_equals_simd_add_weighted_per_row() {
+        for n in [3, 8, 13, 32] {
+            let stride = n + 3;
+            let weights = mixed_rows(5, 3);
+            let rows = mixed_rows(4 * stride + n, 4);
+            let mut got = mixed_rows(n, 5);
+            let mut want = got.clone();
+            simd_add_weighted_rows(&mut got, &weights, &rows, stride);
+            for (r, &w) in weights.iter().enumerate() {
+                simd_add_weighted(&mut want, &rows[r * stride..r * stride + n], w);
+            }
+            assert_eq!(row_bits(&got), row_bits(&want), "n={n}");
+        }
+    }
+
+    #[test]
+    fn test_f32_matmul_equals_simd_dot_f32_per_output() {
+        // One output count below the parallel threshold, one above it with a short last chunk
+        for out_dim in [7, F32_PARALLEL_THRESHOLD + 9] {
+            let in_dim = 21;
+            let input = mixed_rows(2 * in_dim, 6);
+            let weight = mixed_rows(in_dim * out_dim, 7);
+            let got = f32_matmul(&input, &weight, in_dim, out_dim);
+            let mut want = Vec::new();
+            for x in input.chunks_exact(in_dim) {
+                for row in weight.chunks_exact(in_dim) {
+                    want.push(simd_dot_f32(x, row));
+                }
+            }
+            assert_eq!(row_bits(&got), row_bits(&want), "out_dim={out_dim}");
+        }
+    }
 }

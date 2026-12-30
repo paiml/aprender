@@ -362,10 +362,10 @@ pub fn argmax(logits: &[f32]) -> usize {
         .map_or(0, |(idx, _)| idx)
 }
 
-/// Optimized LM head + argmax using transposed weights with vectorized dot products
+/// Optimized LM head + argmax using transposed weights with contiguous dot products
 ///
 /// Uses transposed weights [vocab_size, hidden_dim] for row-major access pattern.
-/// Inner loop is vectorized by the compiler via slice operations.
+/// The dot product adds its terms in order, so the compiler keeps it scalar.
 #[allow(clippy::many_single_char_names, clippy::items_after_statements)]
 pub fn optimized_lm_head_argmax_transposed(
     hidden: &[f32],
@@ -392,8 +392,7 @@ pub fn optimized_lm_head_argmax_transposed(
                 // Row-major access: weight_t[j, :] is contiguous in memory
                 let row = &weight_t[j * hidden_dim..(j + 1) * hidden_dim];
 
-                // Vectorized dot product - compiler can auto-vectorize this
-                let dot: f32 = row.iter().zip(hidden.iter()).map(|(&w, &h)| w * h).sum();
+                let dot = trueno::scalar_kernels::dot_ordered(row, hidden);
 
                 let logit = dot + bias[j];
 

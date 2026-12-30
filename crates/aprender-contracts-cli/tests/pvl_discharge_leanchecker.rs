@@ -49,7 +49,7 @@ impl Fx {
         std::fs::write(p, text).expect("write");
     }
 
-    /// `bin/lake` on the test's PATH: `printenv` names a sysroot (with `bin/leanchecker` when `has_checker`),
+    /// `bin/lake` on the test's PATH: `build --no-build` finds the build current, `printenv` names a sysroot (with `bin/leanchecker` when `has_checker`),
     /// `lean` passes, `leanchecker` prints a line and exits `rc`.
     fn stub_lake(&self, has_checker: bool, rc: i32) {
         let root = self.path("sysroot");
@@ -60,7 +60,7 @@ impl Fx {
         self.write(
             "bin/lake",
             &format!(
-                "#!/bin/sh\ncase \"$2\" in\n  printenv) echo '{}' ;;\n  lean) exit 0 ;;\n  leanchecker) echo 'stub leanchecker says {rc}'; exit {rc} ;;\n  *) exit 99 ;;\nesac\n",
+                "#!/bin/sh\ncase \"$2\" in\n  --no-build) exit 0 ;;\n  printenv) echo '{}' ;;\n  lean) exit 0 ;;\n  leanchecker) echo 'stub leanchecker says {rc}'; exit {rc} ;;\n  *) exit 99 ;;\nesac\n",
                 root.display()
             ),
         );

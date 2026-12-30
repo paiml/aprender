@@ -47,6 +47,7 @@ use crate::safetensors::find_sibling_file;
 use crate::tokenizer::SentencePieceTokenizer;
 
 // PMAT-802: Extracted modules
+mod bpe_merge_sweep;
 #[cfg(feature = "cuda")]
 mod cuda;
 #[cfg(all(test, feature = "cuda"))]
@@ -74,6 +75,7 @@ pub use cuda::AprV2ModelCuda;
 use helpers::transpose_matrix;
 use helpers::{apply_rope_norm, matmul, rms_norm, simple_attention};
 pub use helpers::{detect_format, is_apr_file, simd_dot};
+#[cfg(test)]
 use tokenizer::bpe_encode;
 pub use tokenizer::{byte_to_bpe_char, BpeTokenizer, SimpleTokenizer};
 

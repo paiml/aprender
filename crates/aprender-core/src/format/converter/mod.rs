@@ -18,11 +18,15 @@ pub use trueno_quant::F16_MIN_NORMAL;
 // Internal imports - use trueno_quant as the canonical implementation
 // Re-exported as pub(crate) so tests can access them
 // Note: Only import functions actually used in this module
-pub(crate) use trueno_quant::{dequantize_q4_k_to_f32, quantize_q4_k, quantize_q4_k_matrix};
+#[cfg(test)]
+pub(crate) use trueno_quant::dequantize_q4_k_to_f32;
+pub(crate) use trueno_quant::{quantize_q4_k, quantize_q4_k_matrix};
+
+use crate::format::gguf::dequant::dequantize_q4_k_matrix;
 
 use crate::format::gguf::{
-    load_gguf_raw, load_gguf_with_tokenizer, GgufModelConfig, GgufRawTensor, GgufReader,
-    GgufTokenizer,
+    load_gguf_raw, load_gguf_tokenizer_and_config, GgufModelConfig, GgufReader, GgufTokenizer,
+    MappedGguf,
 };
 use crate::format::v2::{AprV2Metadata, AprV2Writer, QuantizationMetadata};
 use crate::format::Compression;
@@ -181,6 +185,17 @@ fn try_gguf_q4k_passthrough(
     output_path: &Path,
     options: &ConvertOptions,
 ) -> Result<Option<ConvertReport>> {
+    // The header says whether there is anything to pass through. Ask it first, so that a
+    // source without K-quant tensors is not read and copied in full only to be dropped.
+    let may_pass_through = MappedGguf::open(input_path).is_ok_and(|file| {
+        file.reader()
+            .tensors
+            .iter()
+            .any(|t| matches!(t.dtype, 12..=14))
+    });
+    if !may_pass_through {
+        return Ok(None);
+    }
     let raw_result = match load_gguf_raw(input_path) {
         Ok(r) => r,
         Err(_) => return Ok(None),
@@ -199,14 +214,7 @@ fn try_gguf_q4k_passthrough(
     eprintln!("[GH-181] Detected Q4K source, using raw byte pass-through");
 
     // Map tensor names to APR canonical format (GH-190 fix: bare names)
-    let mapped_tensors: BTreeMap<String, GgufRawTensor> = raw_result
-        .tensors
-        .into_iter()
-        .map(|(name, tensor)| {
-            let mapped_name = Architecture::Qwen2.map_name(&name);
-            (mapped_name, tensor)
-        })
-        .collect();
+    let mapped_tensors = map_tensor_names(raw_result.tensors, Architecture::Qwen2);
 
     let original_size: usize = mapped_tensors.values().map(|t| t.data.len()).sum();
     let original_count = mapped_tensors.len();
@@ -238,16 +246,17 @@ fn try_gguf_q4k_passthrough(
 /// F-REGR-231 / PMAT-113: Extract GGUF model config and tokenizer.
 ///
 /// For GGUF inputs, loads the full config to preserve rope_type (Qwen2.5 requires
-/// rope_type=2 NEOX style) and extracts the tokenizer for APR embedding.
+/// rope_type=2 NEOX style) and extracts the tokenizer for APR embedding. Both are in the
+/// header, so no tensor is read here: the caller loads those itself.
 /// Returns `(None, None)` if loading fails so callers can fall back to inference.
 fn extract_gguf_config(input_path: &Path) -> (Option<GgufModelConfig>, Option<GgufTokenizer>) {
-    match load_gguf_with_tokenizer(input_path) {
-        Ok(result) => {
+    match load_gguf_tokenizer_and_config(input_path) {
+        Ok((tokenizer, model_config)) => {
             eprintln!(
                 "[PMAT-113] Extracted tokenizer with {} vocabulary tokens",
-                result.tokenizer.vocabulary.len()
+                tokenizer.vocabulary.len()
             );
-            (Some(result.model_config), Some(result.tokenizer))
+            (Some(model_config), Some(tokenizer))
         }
         Err(_) => (None, None),
     }
@@ -264,7 +273,7 @@ fn apply_gguf_name_mapping(
         "[PMAT-205] Mapping {} GGUF tensor names to APR canonical format...",
         tensors.len()
     );
-    let mapped = map_tensor_names(&tensors, Architecture::Qwen2);
+    let mapped = map_tensor_names(tensors, Architecture::Qwen2);
     for (i, name) in mapped.keys().take(5).enumerate() {
         eprintln!("[PMAT-205]   {}: {}", i, name);
     }
@@ -381,7 +390,9 @@ pub fn apr_convert<P: AsRef<Path>>(
         && options.quantize == Some(QuantizationType::Q4K)
         && qualifies_for_streaming_q4k(input_path)
     {
-        let tensor_count = streaming_quantize_apr_to_q4k(input_path, output_path)?;
+        let stated_cfg = import::load_stated_config_from_json(input_path);
+        let tensor_count =
+            streaming_quantize_apr_to_q4k(input_path, output_path, stated_cfg.as_ref())?;
         let original_size = fs::metadata(input_path)
             .map(|m| m.len() as usize)
             .unwrap_or(0);
@@ -419,16 +430,13 @@ pub fn apr_convert<P: AsRef<Path>>(
     // emit a non-self-describing `.apr` that relies entirely on a loader
     // heuristic (and the Q4K save path emitted an artifact with NO output
     // projection at all). `apr import`/`write_apr_file` already synthesize the
-    // tie via `resolve_f32_tied_embeddings`; this brings `apr convert` (the
+    // tie by the same rule (`tied_embedding_source`); this brings `apr convert` (the
     // distinct user-facing CLI entry point) to parity so EVERY quant path
     // (f32/int8/int4/fp16/Q4K) produces a runnable model. The synthesized
     // `lm_head.weight` is bit-for-bit identical to the embedding (row-major,
     // [vocab, hidden] — LAYOUT-001). Contract: OBLIG-CONVERT-TIED-EMBEDDING-LMHEAD.
     // `convert` dequantizes every source tensor to f32 first, so no raw F16/BF16 map applies.
-    let tensors = match resolve_f32_tied_embeddings(&tensors) {
-        (std::borrow::Cow::Owned(synthesized), true) => synthesized,
-        _ => tensors,
-    };
+    let (tensors, _) = resolve_f32_tied_embeddings(tensors);
 
     // Steps 2-3: Write converted output (APR whole-header preserve, Q4K, or dispatched schemes)
     write_converted_output(

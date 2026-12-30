@@ -1,5 +1,6 @@
 //! AdamW optimizer (Adam with decoupled Weight decay)
 
+use super::small_tensor::SmallAdamStep;
 use super::Optimizer;
 use crate::Tensor;
 use ndarray::Array1;
@@ -43,6 +44,61 @@ impl AdamW {
             self.m = params.iter().map(|_| None).collect();
             self.v = params.iter().map(|_| None).collect();
         }
+    }
+
+    /// Learning rate times the bias correction of both moments at step `t`.
+    fn bias_corrected_lr(&self) -> f32 {
+        self.lr
+            * ((1.0 - self.beta2.powi(self.t as i32)).sqrt()
+                / (1.0 - self.beta1.powi(self.t as i32)))
+    }
+
+    /// Update parameter `i` in place. Without a gradient it stays as it is.
+    fn update_param(&mut self, i: usize, param: &mut Tensor, lr_t: f32) {
+        let grad_cell = param.grad_cell();
+        let grad = grad_cell.borrow();
+        let Some(grad) = grad.as_ref() else { return };
+
+        // SIMD pays off from 16 elements up when buffers are contiguous
+        if grad.len() >= 16 {
+            if self.m[i].is_none() {
+                self.m[i] = Some(Array1::zeros(grad.len()));
+                self.v[i] = Some(Array1::zeros(grad.len()));
+            }
+            let m = self.m[i].as_mut().expect("momentum buffer initialized above");
+            let v = self.v[i].as_mut().expect("velocity buffer initialized above");
+            if let (Some(g), Some(m_s), Some(v_s), Some(p)) = (
+                grad.as_slice(),
+                m.as_slice_mut(),
+                v.as_slice_mut(),
+                param.data_mut().as_slice_mut(),
+            ) {
+                super::simd::simd_adamw_update(
+                    g,
+                    m_s,
+                    v_s,
+                    p,
+                    self.beta1,
+                    self.beta2,
+                    self.lr,
+                    lr_t,
+                    self.weight_decay,
+                    self.epsilon,
+                );
+                return;
+            }
+        }
+
+        // Decoupled weight decay:
+        // θ_t = (1 - lr * λ) * θ_{t-1} - lr_t * m_t / (√v_t + ε)
+        let step = SmallAdamStep {
+            beta1: self.beta1,
+            beta2: self.beta2,
+            lr_t,
+            epsilon: self.epsilon,
+            param_factor: 1.0 - self.lr * self.weight_decay,
+        };
+        step.apply(grad, &mut self.m[i], &mut self.v[i], param.data_mut());
     }
 
     // ── Checkpoint state accessors (F-CKPT-004) ────────────────────────
@@ -111,73 +167,10 @@ impl Optimizer for AdamW {
         self.ensure_moments(params);
         self.t += 1;
 
-        // Bias adjust factors
-        let lr_t = self.lr
-            * ((1.0 - self.beta2.powi(self.t as i32)).sqrt()
-                / (1.0 - self.beta1.powi(self.t as i32)));
+        let lr_t = self.bias_corrected_lr();
 
         for (i, param) in params.iter_mut().enumerate() {
-            if let Some(grad) = param.grad() {
-                // Use SIMD for large tensors (>= 16 elements for meaningful speedup)
-                if grad.len() >= 16 {
-                    // Initialize moments if needed
-                    if self.m[i].is_none() {
-                        self.m[i] = Some(Array1::zeros(grad.len()));
-                        self.v[i] = Some(Array1::zeros(grad.len()));
-                    }
-
-                    let m = self.m[i].as_mut().expect("momentum buffer initialized above");
-                    let v = self.v[i].as_mut().expect("velocity buffer initialized above");
-
-                    // Get mutable slices (arrays are always contiguous)
-                    let grad_slice = grad.as_slice().expect("grad array is contiguous");
-                    let m_slice = m.as_slice_mut().expect("momentum array is contiguous");
-                    let v_slice = v.as_slice_mut().expect("velocity array is contiguous");
-                    let param_slice =
-                        param.data_mut().as_slice_mut().expect("param array is contiguous");
-
-                    // Use SIMD-accelerated update
-                    super::simd::simd_adamw_update(
-                        grad_slice,
-                        m_slice,
-                        v_slice,
-                        param_slice,
-                        self.beta1,
-                        self.beta2,
-                        self.lr,
-                        lr_t,
-                        self.weight_decay,
-                        self.epsilon,
-                    );
-                } else {
-                    // Fallback to scalar implementation for small tensors
-                    // m_t = β1 * m_{t-1} + (1 - β1) * g
-                    let m_t = if let Some(m) = &self.m[i] {
-                        m * self.beta1 + &grad * (1.0 - self.beta1)
-                    } else {
-                        &grad * (1.0 - self.beta1)
-                    };
-
-                    // v_t = β2 * v_{t-1} + (1 - β2) * g²
-                    let grad_sq = &grad * &grad;
-                    let v_t = if let Some(v) = &self.v[i] {
-                        v * self.beta2 + &grad_sq * (1.0 - self.beta2)
-                    } else {
-                        &grad_sq * (1.0 - self.beta2)
-                    };
-
-                    // AdamW update with decoupled weight decay:
-                    // θ_t = (1 - lr * λ) * θ_{t-1} - lr_t * m_t / (√v_t + ε)
-                    let adaptive_update = &m_t / &(v_t.mapv(f32::sqrt) + self.epsilon) * lr_t;
-
-                    // Apply weight decay directly to parameters (decoupled)
-                    let weight_decay_factor = 1.0 - self.lr * self.weight_decay;
-                    *param.data_mut() = param.data() * weight_decay_factor - &adaptive_update;
-
-                    self.m[i] = Some(m_t);
-                    self.v[i] = Some(v_t);
-                }
-            }
+            self.update_param(i, param, lr_t);
         }
     }
 
@@ -190,67 +183,10 @@ impl Optimizer for AdamW {
         }
         self.t += 1;
 
-        // Bias adjust factors
-        let lr_t = self.lr
-            * ((1.0 - self.beta2.powi(self.t as i32)).sqrt()
-                / (1.0 - self.beta1.powi(self.t as i32)));
+        let lr_t = self.bias_corrected_lr();
 
         for (i, param) in params.iter_mut().enumerate() {
-            if let Some(grad) = param.grad() {
-                // Use SIMD for large tensors (>= 16 elements for meaningful speedup)
-                if grad.len() >= 16 {
-                    // Initialize moments if needed
-                    if self.m[i].is_none() {
-                        self.m[i] = Some(Array1::zeros(grad.len()));
-                        self.v[i] = Some(Array1::zeros(grad.len()));
-                    }
-
-                    let m = self.m[i].as_mut().expect("momentum buffer initialized above");
-                    let v = self.v[i].as_mut().expect("velocity buffer initialized above");
-
-                    // Get mutable slices (arrays are always contiguous)
-                    let grad_slice = grad.as_slice().expect("grad array is contiguous");
-                    let m_slice = m.as_slice_mut().expect("momentum array is contiguous");
-                    let v_slice = v.as_slice_mut().expect("velocity array is contiguous");
-                    let param_slice =
-                        param.data_mut().as_slice_mut().expect("param array is contiguous");
-
-                    // Use SIMD-accelerated update
-                    super::simd::simd_adamw_update(
-                        grad_slice,
-                        m_slice,
-                        v_slice,
-                        param_slice,
-                        self.beta1,
-                        self.beta2,
-                        self.lr,
-                        lr_t,
-                        self.weight_decay,
-                        self.epsilon,
-                    );
-                } else {
-                    // Fallback to scalar implementation for small tensors
-                    let m_t = if let Some(m) = &self.m[i] {
-                        m * self.beta1 + &grad * (1.0 - self.beta1)
-                    } else {
-                        &grad * (1.0 - self.beta1)
-                    };
-
-                    let grad_sq = &grad * &grad;
-                    let v_t = if let Some(v) = &self.v[i] {
-                        v * self.beta2 + &grad_sq * (1.0 - self.beta2)
-                    } else {
-                        &grad_sq * (1.0 - self.beta2)
-                    };
-
-                    let adaptive_update = &m_t / &(v_t.mapv(f32::sqrt) + self.epsilon) * lr_t;
-                    let weight_decay_factor = 1.0 - self.lr * self.weight_decay;
-                    *param.data_mut() = param.data() * weight_decay_factor - &adaptive_update;
-
-                    self.m[i] = Some(m_t);
-                    self.v[i] = Some(v_t);
-                }
-            }
+            self.update_param(i, param, lr_t);
         }
     }
 
@@ -666,6 +602,129 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+}
+
+/// FND-20261224-gradient-clones-in-clip-adamw-accumulate: the steps read the gradient in
+/// place instead of copying it. They must leave every parameter and moment with the bits
+/// of the copying version, kept here verbatim.
+#[cfg(test)]
+mod tests_grad_in_place {
+    use super::*;
+
+    fn old_step_refs(opt: &mut AdamW, params: &mut [&mut Tensor]) {
+        if opt.m.len() < params.len() {
+            opt.m.resize(params.len(), None);
+            opt.v.resize(params.len(), None);
+        }
+        opt.t += 1;
+        let lr_t = opt.lr
+            * ((1.0 - opt.beta2.powi(opt.t as i32)).sqrt() / (1.0 - opt.beta1.powi(opt.t as i32)));
+        for (i, param) in params.iter_mut().enumerate() {
+            if let Some(grad) = param.grad() {
+                if grad.len() >= 16 {
+                    if opt.m[i].is_none() {
+                        opt.m[i] = Some(Array1::zeros(grad.len()));
+                        opt.v[i] = Some(Array1::zeros(grad.len()));
+                    }
+                    let m = opt.m[i].as_mut().expect("m");
+                    let v = opt.v[i].as_mut().expect("v");
+                    super::super::simd::simd_adamw_update(
+                        grad.as_slice().expect("contiguous"),
+                        m.as_slice_mut().expect("contiguous"),
+                        v.as_slice_mut().expect("contiguous"),
+                        param.data_mut().as_slice_mut().expect("contiguous"),
+                        opt.beta1,
+                        opt.beta2,
+                        opt.lr,
+                        lr_t,
+                        opt.weight_decay,
+                        opt.epsilon,
+                    );
+                } else {
+                    let m_t = if let Some(m) = &opt.m[i] {
+                        m * opt.beta1 + &grad * (1.0 - opt.beta1)
+                    } else {
+                        &grad * (1.0 - opt.beta1)
+                    };
+                    let grad_sq = &grad * &grad;
+                    let v_t = if let Some(v) = &opt.v[i] {
+                        v * opt.beta2 + &grad_sq * (1.0 - opt.beta2)
+                    } else {
+                        &grad_sq * (1.0 - opt.beta2)
+                    };
+                    let adaptive_update = &m_t / &(v_t.mapv(f32::sqrt) + opt.epsilon) * lr_t;
+                    let weight_decay_factor = 1.0 - opt.lr * opt.weight_decay;
+                    *param.data_mut() = param.data() * weight_decay_factor - &adaptive_update;
+                    opt.m[i] = Some(m_t);
+                    opt.v[i] = Some(v_t);
+                }
+            }
+        }
+    }
+
+    fn params(seed: f32) -> Vec<Tensor> {
+        [3usize, 16, 40, 1, 15]
+            .iter()
+            .enumerate()
+            .map(|(p, &n)| {
+                let data: Vec<f32> =
+                    (0..n).map(|i| ((i as f32 + seed) * 0.37 + p as f32).sin()).collect();
+                Tensor::from_vec(data, true)
+            })
+            .collect()
+    }
+
+    fn bits(a: &Array1<f32>) -> Vec<u32> {
+        a.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    fn steps_match_the_copying_version_bit_for_bit() {
+        let mut new_params = params(0.5);
+        let mut old_params = params(0.5);
+        // The second parameter has no gradient in step 2, to cover the skip.
+        let mut new_opt = AdamW::new(0.01, 0.9, 0.999, 1e-8, 0.1);
+        let mut old_opt = AdamW::new(0.01, 0.9, 0.999, 1e-8, 0.1);
+        for step in 0..4 {
+            for (k, (a, b)) in new_params.iter().zip(&old_params).enumerate() {
+                if step == 2 && k == 1 {
+                    a.zero_grad();
+                    b.zero_grad();
+                    continue;
+                }
+                let g: Vec<f32> =
+                    a.data().iter().map(|x| x * 1.5 - 0.2 * step as f32 + k as f32).collect();
+                a.set_grad(Array1::from(g.clone()));
+                b.set_grad(Array1::from(g));
+            }
+            let mut a_refs: Vec<&mut Tensor> = new_params.iter_mut().collect();
+            new_opt.step_refs(&mut a_refs);
+            let mut b_refs: Vec<&mut Tensor> = old_params.iter_mut().collect();
+            old_step_refs(&mut old_opt, &mut b_refs);
+            for (a, b) in new_params.iter().zip(&old_params) {
+                assert_eq!(bits(a.data()), bits(b.data()), "step {step}");
+            }
+            for (a, b) in new_opt.m.iter().zip(&old_opt.m).chain(new_opt.v.iter().zip(&old_opt.v)) {
+                assert_eq!(a.as_ref().map(bits), b.as_ref().map(bits), "step {step}");
+            }
+        }
+        // `step` takes the same in-place route; it must agree with `step_refs`.
+        let mut by_step = params(0.5);
+        let mut by_refs = params(0.5);
+        let mut opt_a = AdamW::new(0.01, 0.9, 0.999, 1e-8, 0.1);
+        let mut opt_b = AdamW::new(0.01, 0.9, 0.999, 1e-8, 0.1);
+        for (a, b) in by_step.iter().zip(&by_refs) {
+            let g: Vec<f32> = a.data().iter().map(|x| 0.3 - x).collect();
+            a.set_grad(Array1::from(g.clone()));
+            b.set_grad(Array1::from(g));
+        }
+        opt_a.step(&mut by_step);
+        let mut refs: Vec<&mut Tensor> = by_refs.iter_mut().collect();
+        old_step_refs(&mut opt_b, &mut refs);
+        for (a, b) in by_step.iter().zip(&by_refs) {
+            assert_eq!(bits(a.data()), bits(b.data()));
         }
     }
 }

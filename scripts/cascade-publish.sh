@@ -32,7 +32,7 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 # Tier definitions per SPEC-HF-PUBLISH-001 § crates.io release cascade.
 declare -A TIERS
-TIERS[1]="aprender-legacy-codec aprender-update apr-format aprender-scene-ir aprender-build-sha aprender-contracts-macros aprender-quant aprender-gemm-codegen aprender-sparse aprender-solve aprender-rand aprender-fft aprender-image aprender-tensor aprender-cupti aprender-bio aprender-simbake aprender-present-scene3d aprender-present-mvu"
+TIERS[1]="aprender-legacy-codec aprender-update apr-format aprender-scene-ir aprender-build-sha aprender-contracts-macros aprender-quant aprender-gemm-codegen aprender-sparse aprender-solve aprender-rand aprender-fft aprender-image aprender-tensor aprender-cupti aprender-bio aprender-simbake aprender-present-scene3d aprender-present-mvu aprender-physics"
 TIERS[2]="aprender-contracts aprender-core aprender-profile-core aprender-graph aprender-contrastive-data"
 TIERS[3]="aprender-profile aprender-pv-grade aprender-train-protocol"
 TIERS[4]="aprender-gpu"
@@ -644,6 +644,11 @@ case "$MODE" in
     fi
     if ! bash "$REPO_ROOT/scripts/check_publish_preflight.sh"; then
       echo "⛔ check_publish_preflight.sh refused; nothing was published." >&2
+      exit 1
+    fi
+    # Neither is the full test run: ask for a green FULL run of ci.yml on exactly the tag's commit.
+    if ! bash "$REPO_ROOT/scripts/release/sha_checks.sh" --full "$(git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/tags/v$TARGET_VERSION^{commit}")"; then
+      echo "⛔ the v$TARGET_VERSION commit was not shown to have a green full CI run (the line above says why); nothing was published." >&2
       exit 1
     fi
     ;;

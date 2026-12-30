@@ -132,13 +132,41 @@ pub enum Commands {
         #[command(flatten)]
         release: Box<ReleaseArgs>,
     },
-    /// Judge an N-Triples data graph by shapes in the contract YAML dialect (aprender#7561). Exit 0 conforms, 1 violations, 2 unreadable input, 3 nothing judged
+    /// Judge an RDF data graph (`.ttl`/`.nt`) by SHACL shapes (`.ttl`, `.nt`, or `.yaml`). Exit 0 conforms, 1 violations, 2 malformed input, 3 refused
     ShapeValidate {
-        /// The data graph, N-Triples without blank nodes
+        /// The data graph (`.ttl` or `.nt`)
         data: PathBuf,
-        /// YAML with a `shapes:` list (or one `shape:` block)
+        /// SHACL shapes file (`.ttl`, `.nt`, or `.yaml`)
         #[arg(long)]
         shapes: PathBuf,
+        /// Output format: text (default), nt, ttl, or json
+        #[arg(long, value_enum, default_value_t = ShapeFormat::Text)]
+        format: ShapeFormat,
+    },
+    /// DX-1: Print deterministic SHACL target summary and SPARQL BGP join plan
+    #[command(name = "shape-explain")]
+    ShapeExplain {
+        /// SHACL shapes file (`.ttl` or `.nt`)
+        #[arg(long)]
+        shapes: PathBuf,
+        /// Optional RDF data graph (`.ttl` or `.nt`) for target counts and index selectivity
+        data: Option<PathBuf>,
+    },
+    /// DX-3: Static closed-subset and W3C SHACL Appendix A safety check
+    #[command(name = "shape-check")]
+    ShapeCheck {
+        /// SHACL shapes file (`.ttl`, `.nt`, or `.yaml`)
+        #[arg(long)]
+        shapes: PathBuf,
+    },
+    /// DX-5: Run SHACL validation and emit deterministic JSON telemetry
+    #[command(name = "shape-stats")]
+    ShapeStats {
+        /// SHACL shapes file (`.ttl` or `.nt`)
+        #[arg(long)]
+        shapes: PathBuf,
+        /// RDF data graph (`.ttl` or `.nt`)
+        data: PathBuf,
     },
     /// Σ as OWL and its advisory TBox (ONT-001 §3.8, ONT-2c)
     Ontology {
@@ -585,6 +613,16 @@ pub enum Commands {
         /// Path to the `hw-matrix-parity-v1` JSON receipt (must have sibling `.sha256`)
         receipt: PathBuf,
     },
+    /// Read RDF files: `rdf nq` turns Turtle into N-Quads (PVSHACL-001, aprender#8039)
+    Rdf {
+        #[command(subcommand)]
+        command: RdfCommand,
+    },
+    /// SHACL over RDF files (aprender#8039)
+    Shacl {
+        #[command(subcommand)]
+        command: ShaclCommand,
+    },
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).
@@ -643,13 +681,17 @@ pub enum DischargeAction {
         /// Run `--leanchecker` WITHOUT the systemd scope (a host with no user systemd). The thread cap still applies
         #[arg(long, requires = "leanchecker")]
         leanchecker_unscoped: bool,
-        /// Also run the comparator: `lake env lean --run scripts/Comparator.lean Challenge/*.lean` on the BUILT
-        /// tree. Each EV-7a challenge must be closed by a sorry-free solution of the SAME statement (sha256 of
-        /// the canonical type). No Challenge file, or zero rows, declines (PVL-001 EV-7b, #4201)
+        /// Also run the comparator: `lake env lean --run scripts/Comparator.lean` on the BUILT tree, four `Challenge/*.lean`
+        /// files per start. Each EV-7a challenge must be closed by a sorry-free solution of the SAME statement (sha256). No
+        /// Challenge file, or zero rows from one start, declines; with several starts, one with no row rejects (#4201)
         #[arg(long, conflicts_with = "no_lake")]
         comparator: bool,
-        /// Wall-clock limit on each `lake env lean` call (Axioms.lean, the comparator), seconds. A call that
-        /// exceeds it is killed with its process group and rejects: a hang is RED, not a wait (#4239)
+        /// Run the Lean steps even when `<lean-dir>/.lake/pv-discharge-cache` holds a clean accept of the same inputs,
+        /// and store nothing. `--leanchecker` implies it
+        #[arg(long)]
+        no_cache: bool,
+        /// Wall-clock limit on Axioms.lean, and one on all comparator starts together, seconds. What exceeds it is
+        /// killed with its process group and rejects: a hang is RED, not a wait (#4239)
         #[arg(long, default_value_t = crate::commands::discharge::LAKE_TIMEOUT_S)]
         lake_timeout: u64,
     },
@@ -680,9 +722,23 @@ pub enum DischargeAction {
         /// Run the leanchecker arm WITHOUT the systemd scope (a host with no user systemd). The thread cap still applies
         #[arg(long)]
         leanchecker_unscoped: bool,
-        /// Wall-clock limit on each `lake env` call outside the leanchecker arm, seconds; a timeout rejects (#4239)
+        /// Wall-clock limit on each `lake env` call outside the leanchecker arm (the comparator's starts share one), seconds; a timeout rejects (#4239)
         #[arg(long, default_value_t = crate::commands::discharge::LAKE_TIMEOUT_S)]
         lake_timeout: u64,
+    },
+    /// Judge the contracts of the three areas (inference, compute, training) against the merge base with `--base`:
+    /// a changed contract has no open proof obligation, no area has more open ones than contracts/proof-areas.json
+    /// records, nothing disappears unrecorded. Without a common commit the ref itself is the base. Starts no Lean. Exit
+    /// 0 accept, 1 reject, 2 no such ref, 3 error
+    Gate {
+        #[arg(default_value = "contracts")]
+        contracts: PathBuf,
+        /// The branch this change goes to
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+        /// Write the measured numbers into proof-areas.json where they are lower; compares with no base
+        #[arg(long, conflicts_with = "base")]
+        lower: bool,
     },
     /// `make label-ratchet`: rewrite <lean-dir>/unresolved-labels.json DOWNWARD (it never gains a label; a missing
     /// file is seeded). `check` never writes it.
@@ -718,6 +774,20 @@ pub enum CensusFormat {
     /// Human-readable table.
     Table,
     /// The bytes `contracts/census.json` carries.
+    Json,
+}
+
+/// Output format for `pv shape-validate` (PVSHACL-001 C8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum ShapeFormat {
+    /// Human-readable summary lines.
+    #[default]
+    Text,
+    /// Canonical sorted N-Triples (`sh:ValidationReport`).
+    Nt,
+    /// Prefixed Turtle (`sh:ValidationReport`).
+    Ttl,
+    /// Deterministic JSON report.
     Json,
 }
 
@@ -841,5 +911,30 @@ pub enum OntologyCommand {
         /// Workspace root: its README.md, and every README.md and Cargo.toml under crates/
         #[arg(default_value = ".")]
         root: PathBuf,
+    },
+}
+
+/// `pv rdf …` (PVSHACL-001, aprender#8039).
+#[derive(Subcommand, Clone, Debug)]
+pub enum RdfCommand {
+    /// Turtle in, N-Quads out, one graph `<file://FILE>` per file. Exit 0, 1 a file does not parse, 2 output not written
+    Nq {
+        /// The Turtle files
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+}
+
+/// `pv shacl …` (aprender#8039).
+#[derive(Subcommand, Clone, Debug)]
+pub enum ShaclCommand {
+    /// Judge RDF data by SHACL shapes, both Turtle or N-Triples. Exit 0 conforms, 1 does not, 2 unreadable input, 3 nothing judged
+    Validate {
+        /// The shapes graph, `.ttl` or `.nt`
+        #[arg(long, required = true)]
+        shapes: PathBuf,
+        /// The data graph, `.ttl` or `.nt`
+        #[arg(long, required = true)]
+        data: PathBuf,
     },
 }

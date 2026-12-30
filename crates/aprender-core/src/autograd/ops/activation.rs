@@ -263,6 +263,30 @@ impl Tensor {
 // Linear Algebra
 // ============================================================================
 
+/// `[m, k] @ [k, n]` for `m > 1`, as `trueno::Matrix::matmul` computes it.
+///
+/// Where `Matrix::matmul` would run the BLIS GEMM on its own copies of both operands,
+/// this runs the same call on the borrowed slices and writes into the one output
+/// buffer. Shapes on which `Matrix::matmul` may choose another kernel (its naive loop
+/// below 64 in every dimension, its GPU path from 500 in every dimension) still go
+/// through `Matrix::matmul`, so every shape keeps the kernel, and the bits, it had.
+fn matmul_rows(m: usize, k: usize, n: usize, a: &[f32], b: &[f32]) -> Vec<f32> {
+    const SIMD_THRESHOLD: usize = 64;
+    const GPU_THRESHOLD: usize = 500;
+    let blis = m >= SIMD_THRESHOLD || k >= SIMD_THRESHOLD || n >= SIMD_THRESHOLD;
+    let gpu_eligible = m >= GPU_THRESHOLD && k >= GPU_THRESHOLD && n >= GPU_THRESHOLD;
+    if cfg!(not(target_arch = "wasm32")) && blis && !gpu_eligible {
+        // Zeros are required: the GEMM accumulates into C.
+        let mut c = vec![0.0f32; m * n];
+        trueno::blis::gemm_blis_parallel(m, n, k, a, b, &mut c).expect("matmul should succeed");
+        return c;
+    }
+    let a_matrix = trueno::Matrix::from_vec(m, k, a.to_vec()).expect("valid matrix dimensions");
+    let b_matrix = trueno::Matrix::from_vec(k, n, b.to_vec()).expect("valid matrix dimensions");
+    let result_matrix = a_matrix.matmul(&b_matrix).expect("matmul should succeed");
+    result_matrix.as_slice().to_vec()
+}
+
 impl Tensor {
     /// Matrix multiplication: z = self @ other
     ///
@@ -287,13 +311,7 @@ impl Tensor {
             trueno::blis::gemv::gemv(k1, n, self.data(), other.data(), &mut c);
             c
         } else {
-            // General matmul via trueno Matrix (copies data for Matrix ownership)
-            let a_matrix = trueno::Matrix::from_vec(m, k1, self.data().to_vec())
-                .expect("valid matrix dimensions");
-            let b_matrix = trueno::Matrix::from_vec(k2, n, other.data().to_vec())
-                .expect("valid matrix dimensions");
-            let result_matrix = a_matrix.matmul(&b_matrix).expect("matmul should succeed");
-            result_matrix.as_slice().to_vec()
+            matmul_rows(m, k1, n, self.data(), other.data())
         };
 
         let mut result = Tensor::from_vec(data, &[m, n]);

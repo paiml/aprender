@@ -548,6 +548,20 @@ impl OwnedQuantizedModel {
         position: usize,
         scratch: &mut InferenceScratchBuffer,
     ) -> Result<()> {
+        self.forward_hidden_with_scratch(token_id, cache, position, scratch)?;
+        self.scratch_lm_head(scratch)
+    }
+
+    /// Steps 1-3 of [`Self::forward_single_with_scratch`]: advances `cache` by one token and
+    /// leaves the final-norm hidden state, the `lm_head` input, in `scratch.normed`.
+    /// `scratch.logits` is untouched.
+    pub(crate) fn forward_hidden_with_scratch(
+        &self,
+        token_id: u32,
+        cache: &mut OwnedQuantizedKVCache,
+        position: usize,
+        scratch: &mut InferenceScratchBuffer,
+    ) -> Result<()> {
         let hidden_dim = self.config.hidden_dim;
         let intermediate_dim = self.config.intermediate_dim;
 
@@ -649,7 +663,13 @@ impl OwnedQuantizedModel {
             );
         }
 
-        // 4. LM head -> scratch.logits (Q8K integer path for Q4K weights)
+        Ok(())
+    }
+
+    /// Step 4 of [`Self::forward_single_with_scratch`]: `scratch.normed` -> `scratch.logits`
+    /// (Q8K integer path for Q4K weights).
+    pub(crate) fn scratch_lm_head(&self, scratch: &mut InferenceScratchBuffer) -> Result<()> {
+        let hidden_dim = self.config.hidden_dim;
         let use_q8k_lm = hidden_dim.is_multiple_of(256)
             && self.lm_head_weight.qtype == GGUF_TYPE_Q4_K;
         if use_q8k_lm {

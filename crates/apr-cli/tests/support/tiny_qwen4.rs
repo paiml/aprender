@@ -354,3 +354,53 @@ impl TinyQwen4<'_> {
         b
     }
 }
+
+/// How an answer of a byte-level model file can end.
+pub enum Ends {
+    /// The published template's short prompt is answered "Z" and then `<|endoftext|>`, an end
+    /// mark that is not the file's declared end token (`<|im_end|>`): three strings no prompt
+    /// uses are traded.
+    AtZ,
+    /// The file has no end mark and declares none, so only the budget ends an answer.
+    Never,
+}
+
+/// Write a byte-level model file, `q4.gguf`, in `dir`.
+pub fn write_model(
+    dir: &std::path::Path,
+    chat_template: Option<&str>,
+    ends: Ends,
+) -> std::path::PathBuf {
+    let mut vocab = byte_vocab();
+    match ends {
+        Ends::AtZ => {
+            vocab.swap(0, 95);
+            vocab.swap(95, 11);
+        }
+        Ends::Never => {
+            vocab[0] = "<pad0>".to_string();
+            vocab[2] = "<pad2>".to_string();
+        }
+    }
+    let vocab: Vec<&str> = vocab.iter().map(String::as_str).collect();
+    let file = TinyQwen4 {
+        vocab: &vocab,
+        eos_id: matches!(ends, Ends::AtZ).then_some(2),
+        byte_bpe: true,
+        chat_template,
+    };
+    let path = dir.join("q4.gguf");
+    std::fs::write(&path, file.bytes()).expect("write the model");
+    path
+}
+
+/// One token per mark and one per other byte: what such a file makes of a golden rendering.
+pub fn tokens_of(golden: &str) -> usize {
+    let mut rest = golden.to_string();
+    let mut marks = 0;
+    for mark in ["<|im_start|>", "<|im_end|>", "<think>", "</think>"] {
+        marks += rest.matches(mark).count();
+        rest = rest.replace(mark, "");
+    }
+    marks + rest.len()
+}

@@ -1,0 +1,185 @@
+issue	verdict	ref	evidence_or_reason	owner_lane	next_step
+3152	REAL	#6730	active work (no full-delivery merged PR in window)	lane:crux	Continue delivery in 0.84.0
+3165	REAL	#6730	active work (no full-delivery merged PR in window)	lane:crux	Continue delivery in 0.84.0
+5510	EPIC	sub:3open/9tot	epic grouping (3 open / 9 total children)	lane:build	Track open children under lane-build — Build System
+6532	EPIC	sub:3open/64tot	epic grouping (3 open / 64 total children)	lane:train	Track open children under lane-standing — Standing Epics
+6570	EPIC	#8978	held(branch fix/6570-stop-completions;branch fix/6570-stop-engines branch fix/6570-stop-raw)	lane:serve	Track open children under 0.84.0
+6730	EPIC	sub:11open/26tot	epic grouping (11 open / 26 total children)	lane:crux	Track open children under lane-standing — Standing Epics
+6914	REAL	#7017	held(branch PMAT-6914-a-roadmap;branch PMAT-6914-b-crate branch PMAT-6914-c-driver;branch PMAT-6914-d-table branch PMAT-6914-)	lane:release	Continue delivery in lane-standing — Standing Epics
+7001	REAL	#7073	held(branch ci/heavy-tier-per-train-7001)	lane:ci	Continue delivery in lane-build — Build System
+7017	EPIC	sub:5open/31tot	epic grouping (5 open / 31 total children)	lane:release	Track open children under lane-standing — Standing Epics
+7073	EPIC	#5510	epic grouping (7 open / 67 total children)	lane:ci	Track open children under lane-build — Build System
+7149	EPIC	#6532	held(branch cop/7149-cov04-accel-tests;branch cop/7149-cov04-accel-tests-2)	lane:lab	Track open children under lane-standing — Standing Epics
+7429	EPIC	#6730	epic grouping (0 open / 0 total children)	lane:crux	Track open children under lane-standing — Standing Epics
+7442	REAL	#7073	active work (no full-delivery merged PR in window)	lane:ci	Continue delivery in lane-build — Build System
+7496	LAB	#7017	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+7513	REAL	#6730	active work (no full-delivery merged PR in window)	lane:maps	Continue delivery in lane-maps — Wasm Maps
+7514	REAL	#6730	held(branch PMAT-7514-map6-copylink;branch PMAT-7514-map6-drag branch PMAT-7514-map6-overlays;branch PMAT-7514-map-lab-c2)	lane:maps	Continue delivery in lane-maps — Wasm Maps
+7515	REAL	#6730	active work (no full-delivery merged PR in window)	lane:maps	Continue delivery in lane-maps — Wasm Maps
+7516	REAL	#6730	held(branch PMAT-7516-map8-pack)	lane:maps	Continue delivery in lane-maps — Wasm Maps
+7559	REAL	#7149	active work (no full-delivery merged PR in window)	lane:lab	Continue delivery in lane-standing — Standing Epics
+7789	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+7806	EPIC	#6730	held(branch feat/bio-bed-write-7806;branch feat/notebook-report-slice3-7806 branch feat/7806-bai;branch feat/7806-bam branch )	lane:bio	Track open children under lane-bio — Bio Shacl
+7887	REAL	#6532	active work (no full-delivery merged PR in window)	lane:train	Continue delivery in lane-standing — Standing Epics
+7911	EPIC	#6730	epic grouping (1 open / 1 total children)	lane:crux	Track open children under lane-standing — Standing Epics
+7939	REAL	#7073	active work (no full-delivery merged PR in window)	lane:ci	Continue delivery in lane-build — Build System
+7983	REAL	#7073	active work (no full-delivery merged PR in window)	lane:ci	Continue delivery in lane-build — Build System
+8010	REAL	#7073	held(PR #10023 feat(contracts-cli): SHACL and Turtle in pv, part 2 of 5: pv rdf nq and the one reader of RDF files;PR #10022 )	lane:release	Continue delivery in lane-standing — Standing Epics
+8016	EPIC	#8978	epic grouping (0 open / 7 total children)	lane:train	Track open children under 0.84.0
+8025	EPIC	#8978	epic grouping (0 open / 0 total children)	lane:serve	Track open children under 0.84.0
+8032	REAL	#7017	held(PR #10033 fix(ci): the check of the speed measurements reads the right workflow;branch fix/agyn-ap-8032-crux-cert-carry)	lane:lab	Continue delivery in lane-standing — Standing Epics
+8039	EPIC	#6730	held(PR #10031 feat(contracts): SHACL and Turtle in pv, without Java;PR #10027 feat(contracts-cli): SHACL and Turtle in pv, p)	lane:bio	Track open children under lane-bio — Bio Shacl
+8052	LAB	#7017	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8057	REAL	#7017	active work (no full-delivery merged PR in window)	lane:release	Continue delivery in lane-standing — Standing Epics
+8068	REAL	#6730	held(branch cop/8068-s1-demos-engines)	lane:demos	Continue delivery in lane-demos — Devex Demos
+8072	REAL	#6532	active work (no full-delivery merged PR in window)	lane:release	Continue delivery in lane-standing — Standing Epics
+8079	EPIC	#8978	held(PR #9715 perf(aarch64): parallelize NEON matvec4 across midi-tiles and wire Q4_K NEON path (P6);PR #9708 perf(gpu): add )	lane:serve	Track open children under 0.84.0
+8083	REAL	#8039	active work (no full-delivery merged PR in window)	lane:bio	Continue delivery in lane-bio — Bio Shacl
+8150	EPIC	#8978	epic grouping (0 open / 0 total children)	lane:crux	Track open children under 0.84.0
+8155	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8219	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8220	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8222	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8223	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8224	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8225	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8227	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+8244	REAL	#7806	held(branch feat/8244-bio-grammars)	lane:bio	Continue delivery in lane-bio — Bio Shacl
+8348	REAL	#5510	active work (no full-delivery merged PR in window)	lane:build	Continue delivery in lane-build — Build System
+8431	EPIC	sub:7open/12tot	epic grouping (7 open / 12 total children)	lane:simbake	Track open children under lane-simbake — Future Work
+8439	REAL	#8431	held(branch cop/8439-s1-sim-skeleton)	lane:simbake	Continue delivery in lane-simbake — Future Work
+8442	REAL	#8431	active work (no full-delivery merged PR in window)	lane:simbake	Continue delivery in lane-simbake — Future Work
+8445	REAL	#8431	active work (no full-delivery merged PR in window)	lane:simbake	Continue delivery in lane-simbake — Future Work
+8467	EPIC	#8978	held(branch cop/8467-kzn-input-filter;branch cop/8467-kzn-msrv-pin branch cop/8467-kzn-msrv-workspace;branch cop/8467-serve-m)	lane:release	Track open children under lane-build — Build System
+8490	REAL	#6895	active work (no full-delivery merged PR in window)	lane:build	Continue delivery in lane-build — Build System
+8494	REAL	#6895	active work (no full-delivery merged PR in window)	lane:build	Continue delivery in lane-build — Build System
+8495	REAL	#6895	active work (no full-delivery merged PR in window)	lane:build	Continue delivery in lane-build — Build System
+8631	EPIC	#8978	epic grouping (1 open / 8 total children)	lane:train	Track open children under 0.85.0
+8637	REAL	#8631	held(branch cop/8637-f2-receipt-fields)	lane:train	Continue delivery in 0.85.0
+8662	EPIC	#8978	epic grouping (0 open / 0 total children)	lane:train	Track open children under lane-standing — Standing Epics
+8828	EPIC	#6570	epic grouping (0 open / 1 total children)	lane:serve	Track open children under lane-standing — Standing Epics
+8853	EPIC	#5510	epic grouping (1 open / 1 total children)	lane:build	Track open children under lane-build — Build System
+8957	REAL	#8039	active work (no full-delivery merged PR in window)	lane:bio	Continue delivery in lane-bio — Bio Shacl
+8969	REAL	#8978	held(branch agy/p0-8969-issue-close-gate)	lane:release	Continue delivery in 0.84.0
+8970	EPIC	#8978	held(PR #9688 feat(apr-cli): add Tier-1 reconciled telemetry_v1 block to apr profile --json;PR #9673 feat(present-core): pure)	lane:viz	Track open children under 0.86.0
+8971	EPIC	#8978	held(PR #9735 feat(contracts): add syn-based pv ptx-ratchet single-file kernel contract analyzer (PR 4b-1))	lane:contracts	Track open children under lane-standing — Standing Epics
+8976	EPIC	#8978	epic grouping (0 open / 0 total children)	lane:serve	Track open children under 0.85.0
+8978	EPIC	sub:12open/12tot	epic grouping (12 open / 12 total children)	lane:release	Track open children under lane-standing — Standing Epics
+8989	EPIC	sub:9open/11tot	epic grouping (9 open / 11 total children)	lane:ci	Track open children under lane-build — Build System
+8990	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:quant	Track open children under 0.85.0
+8991	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:agent	Track open children under 0.85.0
+8992	EPIC	sub:8open/8tot	epic grouping (8 open / 8 total children)	lane:serve	Track open children under 0.84.0
+8993	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:serve	Track open children under 0.85.0
+9093	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:release	Track open children under 0.86.0
+9108	REAL	#8853	active work (no full-delivery merged PR in window)	lane:build	Continue delivery in lane-build — Build System
+9251	LAB	#9392	held(PR #9752 fix(release-notes): read the models nightly checklist on #9392)	lane:lab	Monitor nightly lane; keep single ticket per check
+9252	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9253	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9254	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9255	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9256	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9257	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9258	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9259	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9260	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9261	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9262	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9263	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9264	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9265	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9266	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9267	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9268	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9269	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9270	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9271	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9272	LAB	#9392	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9273	LAB	#9392	held(PR #9752 fix(release-notes): read the models nightly checklist on #9392)	lane:lab	Monitor nightly lane; keep single ticket per check
+9384	REAL	#8971	active work (no full-delivery merged PR in window)	lane:contracts	Continue delivery in lane-standing — Standing Epics
+9388	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Continue delivery in 0.84.0
+9389	REAL	#8992	held(PR #9442 feat(quantize): add fail-closed quantize_with_absmax consumer for FP8 block128 (#9389))	lane:serve	Continue delivery in 0.84.0
+9390	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Continue delivery in 0.84.0
+9391	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Continue delivery in 0.84.0
+9392	REAL	#8992	held(PR #9752 fix(release-notes): read the models nightly checklist on #9392)	lane:lab	Continue delivery in 0.84.0
+9393	REAL	#8079	active work (no full-delivery merged PR in window)	lane:serve	Continue delivery in 0.84.0
+9394	EPIC	sub:5open/6tot	held(PR #9600 fix(apr-cli): fail closed on invalid --learning-rate in apr finetune (SRL-01k))	lane:train	Track SRL-00..09 children under v0.86.0
+9415	REAL	#8989	active work (no full-delivery merged PR in window)	lane:build	Continue delivery in lane-standing — Standing Epics
+9488	LAB	#7149	nightly non-blocking check ticket	lane:lab	Monitor nightly lane; keep single ticket per check
+9566	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:train	Track open children under 0.85.0
+9636	REAL	#9394	held(PR #9663 feat(hf_pipeline): add FiveArtifactDataset for ruchy-five-artifact-v1 JSONL schema (APR-AUDIT-03);branch feat/f)	lane:train	Continue delivery in 0.86.0
+9637	REAL	#9394	active work (no full-delivery merged PR in window)	lane:train	Continue delivery in 0.86.0
+9638	REAL	#9394	held(PR #9660 feat(rlvr): add FormalProofOutcome & FormalProofReward implementing VerifiableReward (APR-AUDIT-02);branch feat)	lane:train	Continue delivery in 0.86.0
+9640	REAL	#9394	active work (no full-delivery merged PR in window)	lane:train	Continue delivery in 0.86.0
+9641	REAL	#9394	active work (no full-delivery merged PR in window)	lane:train	Continue delivery in 0.86.0
+9694	REAL	#8467	active work (no full-delivery merged PR in window)	lane:release	Continue delivery in lane-build — Build System
+9720	REAL	#7073	active work (no full-delivery merged PR in window)	lane:ci	Continue delivery in 0.84.0
+9738	REAL	#8989	held(PR #10034 ledger: 0.83.0 release train receipts)	lane:release	Continue delivery in 0.83.0
+9744	REAL	#8989	held(PR #9757 fix(deploy): generate Dockerfiles that install aprender and serve the model;PR #9754 fix: use current crate and)	lane:release	Continue delivery in 0.84.0
+9745	REAL	#8989	active work (no full-delivery merged PR in window)	lane:build	Continue delivery in 0.84.0
+9747	REAL	#8970	active work (no full-delivery merged PR in window)	lane:viz	Continue delivery in 0.86.0
+9753	REAL	#8989	held(PR #9757 fix(deploy): generate Dockerfiles that install aprender and serve the model;PR #9754 fix: use current crate and)	lane:release	Continue delivery in 0.84.0
+9755	REAL	#8989	held(PR #9754 fix: use current crate and program names in messages and tools)	lane:release	Continue delivery in 0.84.0
+9758	REAL	#8989	held(PR #9754 fix: use current crate and program names in messages and tools)	lane:other	Continue delivery in 0.84.0
+9759	REAL	#8989	active work (no full-delivery merged PR in window)	lane:release	Continue delivery in 0.84.0
+9761	REAL	#8989	active work (no full-delivery merged PR in window)	lane:release	Continue delivery in 0.84.0
+9769	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Continue delivery in 0.84.0
+9770	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Continue delivery in 0.84.0
+9774	REAL	#8992	active work (no full-delivery merged PR in window)	lane:viz	Move P0 to v0.83.1 and wire live telemetry_v1 stream into apr profile --web
+9784	REAL	#8431	active work (no full-delivery merged PR in window)	lane:simbake	Continue delivery in 0.83.2
+9785	REAL	#8431	active work (no full-delivery merged PR in window)	lane:simbake	Continue delivery in 0.83.2
+9786	REAL	#8431	active work (no full-delivery merged PR in window)	lane:simbake	Continue delivery in 0.83.2
+9787	REAL	#8431	active work (no full-delivery merged PR in window)	lane:simbake	Continue delivery in 0.83.2
+9793	REAL	#7073	active work (no full-delivery merged PR in window)	lane:ci	Continue delivery in 0.83.2
+9818	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Run W0 falsification probes for F1/L1/T2/S1/T1
+9819	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Implement real CUPTI timeline and 3-view profiler
+9820	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Deliver F1 2x first-token speedup on GB10
+9821	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Deliver L1 2x long-diff prefill on GB10
+9822	REAL	#8992	active work (no full-delivery merged PR in window)	lane:train	Deliver T2 2x multi-pass top-4 LoRA on GB10
+9830	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:serve	Track EDGE-TINY-001 W0 and COOKBOOK-EV-001 Lane A fixes
+9882	REAL	#8989	active work (no full-delivery merged PR in window)	lane:contracts	Fix remaining shell/quote/redirect cases 1-15 in discharge/tested.rs
+9885	REAL	#7911	held(PR #9980 proof(lean): discharge CRUX-F-09 and CRUX-E-07 obligations (586/586);branch feat/lean-9885-bundle1 branch feat/)	lane:contracts	Merge PR #9980 and discharge remaining owed Lean 4 proofs
+9887	REAL	#9093	active work (no full-delivery merged PR in window)	lane:present	Implement browser control coverage check in apr test web
+9890	REAL	#8989	active work (no full-delivery merged PR in window)	lane:other	Thread deterministic seed into HNSWIndex::new
+9891	REAL	#9093	held(PR #9895 refactor(present): MvuApp and its controller in a crate without dependencies)	lane:present	Unblock and merge PR #9895 for aprender-present-mvu
+9892	REAL	#8993	active work (no full-delivery merged PR in window)	lane:release	Implement APR v2 signing and provenance verification for Kipu
+9931	REAL	#7187	active work (no full-delivery merged PR in window)	lane:build	Verify 2 ALL pr-fast runs <=16 GiB then tighten --memory 16g
+9932	REAL	#7187	active work (no full-delivery merged PR in window)	lane:build	Remove redundant PR job, enable sccache, schedule andon check
+9933	REAL	#7187	active work (no full-delivery merged PR in window)	lane:build	Consolidate book examples into single job without release build
+9934	REAL	#7187	active work (no full-delivery merged PR in window)	lane:build	Scope book/script/Lean files in CI planner with reader guard
+9935	REAL	#7187	active work (no full-delivery merged PR in window)	lane:build	Move heavy main test jobs to 3h schedule + release tags
+9972	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Add tick label hide/format API to present-widgets Chart
+9973	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Add stacked bars support to present-widgets Chart
+9974	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Add horizontal range strip widget to present-widgets
+9975	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Add reference lines and annotations to present-widgets Chart
+9976	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Add ring marker and per-point color to present-widgets Chart
+9977	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Add hover/focus/a11y overlay to present browser canvas
+9978	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Add formatted value and theme setters to StatTile
+9981	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Implement verified KV page capacity ledger and stream retirement gate
+9982	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Implement individuals control chart and sigma level
+9983	REAL	#6570	active work (no full-delivery merged PR in window)	lane:serve	Honour seed parameter on POST /v1/completions
+9985	REAL	#8993	active work (no full-delivery merged PR in window)	lane:train	Wire Evolutionary Model Merging and Minitron prune-then-distill
+9986	REAL	#9394	active work (no full-delivery merged PR in window)	lane:train	Implement SimPO/ORPO/KTO/IPO in aprender-core::online (overlaps #10019 preference scope)
+9987	REAL	#9394	active work (no full-delivery merged PR in window)	lane:serve	Implement s1 budget forcing and oscillation early stopping
+9988	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:serve	Track 0.87.0 SERVING-SCALE roadmap slices
+9989	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:train	Track 0.87.0 ON-POLICY-KD roadmap slices
+9990	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:serve	Track 0.87.0 COMPRESSION-NEXT roadmap slices
+9991	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:train	Track 0.87.0 ENTERPRISE-PRIVACY-SAFETY roadmap slices
+9992	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:train	Track 0.88.0 PRETRAIN-SCALE roadmap slices
+9993	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:serve	Track 0.88.0 ARCH-ATTENTION roadmap slices
+9994	EPIC	sub:0open/0tot	epic grouping (0 open / 0 total children)	lane:contracts	Track 0.88.0 WHITEBOX-INTERP roadmap slices
+9995	REAL	#8970	active work (no full-delivery merged PR in window)	lane:present	Add 8-bit image plane SIMD/WASM kernels to aprender-compute
+9999	REAL	#6730	active work (no full-delivery merged PR in window)	lane:build	Surface apr stderr tail and timeout classification in CRUX summary
+10000	REAL	#10006	active work (no full-delivery merged PR in window)	lane:contracts	Implement pv verify-kernels exporter and two-tier proof gate
+10001	REAL	#10006	active work (no full-delivery merged PR in window)	lane:contracts	Implement CUDA PTX IR -> Lean 4 exporter and 3 pilots
+10002	REAL	#10006	active work (no full-delivery merged PR in window)	lane:contracts	Implement CPU SIMD & Quantized -> Lean 4 exporter and 3 pilots
+10003	REAL	#10006	active work (no full-delivery merged PR in window)	lane:contracts	Implement proof-carrying bounds-check erasure across backends
+10004	REAL	#10006	active work (no full-delivery merged PR in window)	lane:contracts	Add WGSL/Metal Lean 4 frontends and Blackwell verification
+10005	REAL	#10006	active work (no full-delivery merged PR in window)	lane:build	Arm mandatory KERNEL-VERIFY-001 CI gate
+10006	EPIC	sub:1open/1tot	epic grouping (1 open / 1 total children)	lane:contracts	Track KERNEL-VERIFY-001 children #10000-#10005, #10028
+10018	REAL	#8431	active work (no full-delivery merged PR in window)	lane:sim	Add .glb/.stl/.3mf/.step/.zip CAD/3D bundle support to sim bake
+10019	REAL	#9394	active work (no full-delivery merged PR in window)	lane:train	Implement RLVR losses (DAPO/Dr.GRPO/CISPO/GSPO/RLOO) and align with #9986
+10020	REAL	#8992	active work (no full-delivery merged PR in window)	lane:serve	Implement model-free SuffixDecoding speculative drafter
+10024	REAL	#6532	active work (no full-delivery merged PR in window)	lane:train	Add LoRA+, NEFTune, and LoftQ SVD init
+10028	REAL	#10006	active work (no full-delivery merged PR in window)	lane:contracts	Consolidate softmax/attention/norm/rounding Lean proofs home
+10029	REAL	#7911	active work (no full-delivery merged PR in window)	lane:contracts	Align softmax contract bounds with f32 saturation behavior
+10030	REAL	#9392	active work (no full-delivery merged PR in window)	lane:serve	Fix Qwen3.5 batched CUDA graph logit rounding and stale Q3_K census test

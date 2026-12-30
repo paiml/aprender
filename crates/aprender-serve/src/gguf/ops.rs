@@ -324,7 +324,11 @@ pub fn add_bias(output: &mut [f32], bias: &[f32]) {
     }
 }
 
-/// Find index of maximum value (greedy decoding)
+/// Find index of maximum value (greedy decoding): the first one, and never a NaN.
+/// 0 when there is no value above negative infinity.
+///
+/// The greatest value of a block needs no index, so the compiler can compare many values
+/// at once. Only from the block that holds the greatest value on is its place looked up.
 ///
 /// # Arguments
 /// * `logits` - Logit values [vocab_size]
@@ -333,16 +337,40 @@ pub fn add_bias(output: &mut [f32], bias: &[f32]) {
 /// Index of the maximum value
 #[inline]
 pub fn argmax(logits: &[f32]) -> u32 {
-    let mut max_idx = 0u32;
-    let mut max_val = f32::NEG_INFINITY;
-    for (i, &val) in logits.iter().enumerate() {
-        if val > max_val {
-            max_val = val;
-            max_idx = i as u32;
+    const BLOCK: usize = 256;
+    let (mut max_val, mut start) = (f32::NEG_INFINITY, 0);
+    for (i, block) in logits.chunks(BLOCK).enumerate() {
+        let block_max = max_of_block(block);
+        if block_max > max_val {
+            max_val = block_max;
+            start = i * BLOCK;
         }
     }
-    max_idx
+    if max_val == f32::NEG_INFINITY {
+        return 0;
+    }
+    let place = logits[start..].iter().position(|&v| v == max_val);
+    (start + place.unwrap_or(0)) as u32
 }
+
+/// The greatest value that is not a NaN, or negative infinity.
+#[inline]
+fn max_of_block(block: &[f32]) -> f32 {
+    let larger = |max: f32, v: f32| if v > max { v } else { max };
+    let (rows, rest) = block.as_chunks::<32>();
+    let mut lanes = [f32::NEG_INFINITY; 32];
+    for row in rows {
+        for (lane, &v) in lanes.iter_mut().zip(row) {
+            *lane = larger(*lane, v);
+        }
+    }
+    let rest = rest.iter().copied().fold(f32::NEG_INFINITY, larger);
+    lanes.into_iter().fold(rest, larger)
+}
+
+#[cfg(test)]
+#[path = "ops_argmax_tests.rs"]
+mod argmax_tests;
 
 /// Numerically stable softmax
 ///

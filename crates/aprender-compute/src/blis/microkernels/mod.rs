@@ -24,6 +24,8 @@ mod avx2;
 mod avx512;
 #[cfg(target_arch = "x86_64")]
 pub mod codegen;
+#[cfg(target_arch = "x86_64")]
+mod edge;
 mod neon;
 
 // Re-export all public microkernel functions
@@ -34,6 +36,8 @@ pub use avx2::{
 };
 #[cfg(target_arch = "x86_64")]
 pub use avx512::{microkernel_16x8_avx512, microkernel_32x6_avx512};
+#[cfg(target_arch = "x86_64")]
+pub(crate) use edge::EdgeTile;
 #[cfg(target_arch = "aarch64")]
 pub use neon::microkernel_8x8_neon;
 

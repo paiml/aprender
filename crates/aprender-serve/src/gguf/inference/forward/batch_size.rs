@@ -59,9 +59,7 @@ impl OwnedQuantizedModel {
 
         // Prefill phase: process each prompt (can be batched in future)
         for (req_idx, prompt) in prompts.iter().enumerate() {
-            for (pos, &token_id) in prompt.iter().enumerate() {
-                let _ = self.forward_single_with_cache(token_id, &mut caches[req_idx], pos)?;
-            }
+            let _ = self.forward_tokens_with_cache(prompt, &mut caches[req_idx], 0)?;
         }
 
         // Generation phase: process all active requests together
@@ -131,7 +129,7 @@ impl OwnedQuantizedModel {
 
     /// Get the batch throughput improvement factor (PARITY-006)
     ///
-    /// Per IMP-600: GPU GEMM is 57x faster than MATVEC.
+    /// Per IMP-600: a GPU is far faster at GEMM than at MATVEC.
     /// Batch inference converts MATVEC to GEMM when batch_size > 1.
     ///
     /// # Arguments
@@ -293,12 +291,7 @@ impl OwnedQuantizedModel {
 
         // Process each position to populate KV cache
         // (True batch prefill would compute all positions at once with causal attention)
-        let mut last_logits = Vec::new();
-        for (pos, &token_id) in prompt.iter().enumerate() {
-            last_logits = self.forward_single_with_cache(token_id, cache, pos)?;
-        }
-
-        Ok(last_logits)
+        self.forward_tokens_with_cache(prompt, cache, 0)
     }
 
     /// Forward pass for a batch of tokens with GPU acceleration (IMP-107)

@@ -2,20 +2,19 @@
 /// Map tensor names to APR canonical format.
 ///
 /// Postcondition: output tensor count equals input count (name mapping is bijective).
-#[provable_contracts_macros::ensures(ret.len() == tensors.len())]
-pub(crate) fn map_tensor_names(
-    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+/// The payloads are moved, not copied.
+pub(crate) fn map_tensor_names<T>(
+    tensors: BTreeMap<String, T>,
     architecture: Architecture,
-) -> BTreeMap<String, (Vec<f32>, Vec<usize>)> {
+) -> BTreeMap<String, T> {
     contract_pre_name_bijection!();
-    let result: BTreeMap<String, (Vec<f32>, Vec<usize>)> = tensors
-        .iter()
-        .map(|(name, data)| {
-            let mapped_name = architecture.map_name(name);
-            (mapped_name, data.clone())
-        })
+    let count = tensors.len();
+    let mapped: BTreeMap<String, T> = tensors
+        .into_iter()
+        .map(|(name, tensor)| (architecture.map_name(&name), tensor))
         .collect();
-    result
+    debug_assert_eq!(mapped.len(), count, "two tensors mapped to one name");
+    mapped
 }
 
 /// Check tensor expectations and return error message if failed.

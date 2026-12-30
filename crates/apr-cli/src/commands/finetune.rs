@@ -1563,6 +1563,25 @@ pub(crate) fn cli_lora_dropout_or(default: f32, cli: Option<f32>) -> Result<f32>
     }
 }
 
+/// Validate an explicit `--learning-rate` before any model is loaded or dispatched.
+///
+/// Training backends narrow `learning_rate as f32`, so values that overflow or underflow `f32`
+/// (e.g. `1e40` -> `inf`, `1e-50` -> `0.0`) are rejected alongside `NaN`, `±inf`, and `<= 0.0`.
+fn validate_learning_rate(cli: Option<f64>) -> Result<Option<f64>> {
+    match cli {
+        None => Ok(None),
+        Some(lr) => {
+            let lr32 = lr as f32;
+            if !lr32.is_finite() || lr32 <= 0.0 {
+                return Err(CliError::ValidationFailed(format!(
+                    "Invalid --learning-rate: {lr} (must be finite and representable as a positive f32)"
+                )));
+            }
+            Ok(Some(lr))
+        }
+    }
+}
+
 pub(crate) fn check_lora_dropout_compat(
     merge: bool,
     task: Option<&str>,
@@ -1727,6 +1746,7 @@ pub(crate) fn run(
     contract_pre_alpha_rank_ratio!();
     contract_pre_checkpoint_metadata_roundtrip!();
     let lora_dropout = cli_lora_dropout_or(0.0, lora_dropout)?;
+    let learning_rate = validate_learning_rate(learning_rate)?;
     let checkpoint_format =
         super::finetune_ckpt_format::resolve_for_run(checkpoint_format, task, merge_mode)?;
     let lora_targets = cli_target_modules_or(target_modules)?;

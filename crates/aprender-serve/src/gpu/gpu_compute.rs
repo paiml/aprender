@@ -246,7 +246,7 @@ impl GpuCompute {
 pub(crate) fn cpu_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
     // For m=1 (vector-matrix multiply), use optimized path
     if m == 1 {
-        return cpu_vector_matmul(a, b, k, n);
+        return crate::cpu_matvec::cpu_vector_matmul(a, b, k, n);
     }
 
     let mut c = vec![0.0; m * n];
@@ -259,63 +259,6 @@ pub(crate) fn cpu_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> 
             c[i * n + j] = sum;
         }
     }
-    c
-}
-
-/// IMP-098: Parallelized vector-matrix multiply: a[1,k] @ b[k,n] -> c[1,n]
-///
-/// Uses parallel output chunks for multi-core utilization.
-/// Each thread accumulates its chunk of outputs independently.
-#[allow(clippy::many_single_char_names)]
-fn cpu_vector_matmul(a: &[f32], b: &[f32], k: usize, n: usize) -> Vec<f32> {
-    use rayon::prelude::*;
-
-    // For small n, use sequential (avoids rayon overhead)
-    if n < 2048 {
-        return cpu_vector_matmul_seq(a, b, k, n);
-    }
-
-    // Parallel over output chunks
-    const CHUNK_SIZE: usize = 1024;
-    let num_chunks = n.div_ceil(CHUNK_SIZE);
-
-    let chunks: Vec<Vec<f32>> = (0..num_chunks)
-        .into_par_iter()
-        .map(|chunk_idx| {
-            let start = chunk_idx * CHUNK_SIZE;
-            let end = (start + CHUNK_SIZE).min(n);
-            let chunk_len = end - start;
-            let mut chunk_c = vec![0.0f32; chunk_len];
-
-            // Accumulate this chunk of outputs
-            for (p, &a_val) in a.iter().enumerate() {
-                let row_start = p * n + start;
-                let row = &b[row_start..row_start + chunk_len];
-                for (j, &b_val) in row.iter().enumerate() {
-                    chunk_c[j] += a_val * b_val;
-                }
-            }
-            chunk_c
-        })
-        .collect();
-
-    // Flatten chunks into result
-    chunks.into_iter().flatten().collect()
-}
-
-/// Sequential fallback for small outputs
-#[allow(clippy::many_single_char_names)]
-fn cpu_vector_matmul_seq(a: &[f32], b: &[f32], _k: usize, n: usize) -> Vec<f32> {
-    let mut c = vec![0.0f32; n];
-
-    // Row-major accumulation: for each row of B, scale by corresponding a[p]
-    for (p, &a_val) in a.iter().enumerate() {
-        let row = &b[p * n..(p + 1) * n];
-        for (j, &b_val) in row.iter().enumerate() {
-            c[j] += a_val * b_val;
-        }
-    }
-
     c
 }
 
@@ -356,7 +299,8 @@ pub(crate) fn transpose(data: &[f32], rows: usize, cols: usize) -> Vec<f32> {
 /// Each output c[j] = dot(a, weight_t[j,:]) + bias[j]
 ///
 /// Uses transposed weights for row-major access pattern (contiguous dot products).
-/// Parallelized with rayon. Compiler auto-vectorizes the inner dot product.
+/// Parallelized with rayon. The inner dot product adds its terms in order, so the
+/// compiler keeps it scalar.
 #[allow(clippy::many_single_char_names)]
 pub(crate) fn cpu_matmul_transposed_simd(
     a: &[f32],        // Input vector: [k]
@@ -380,9 +324,7 @@ pub(crate) fn cpu_matmul_transposed_simd(
                     // Row-major access: weight_t[j, :] is contiguous in memory
                     let row = &weight_t[j * k..(j + 1) * k];
 
-                    // Compiler auto-vectorizes this dot product pattern
-                    let dot: f32 = row.iter().zip(a.iter()).map(|(&w, &h)| w * h).sum();
-                    dot + bias[j]
+                    trueno::scalar_kernels::dot_ordered(row, a) + bias[j]
                 })
                 .collect::<Vec<_>>()
         })

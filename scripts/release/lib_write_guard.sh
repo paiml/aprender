@@ -180,23 +180,63 @@ wg_cargo() {
     esac
 }
 
-# wg_curl [ARG...] -> "READ" | "WRITE <why>": a body, an upload or a non-GET method writes
+# wg_curl_loopback URL -> rc 0 when URL targets loopback (127.0.0.1, [::1], localhost) only
+wg_curl_loopback() { [[ $1 =~ ^https?://(127\.0\.0\.1|\[::1\]|localhost)(:[0-9]+)?(/|$) ]]; }
+
+# wg_curl [ARG...] -> "READ" | "WRITE <why>": allowlist-only (unknown option is a write, matching
+# wg_git/wg_gh). Only exact known-safe read options pass; body/POST probes are READ strictly when
+# every URL is literal loopback and no unsafe option (-L/--location*, non-POST, etc.) is present.
 wg_curl() {
-    local a skip=0
+    local a skip=0 why="" unsafe=0 urls=0 ext=0 eoo=0 ch i rest
     for a in "$@"; do
-        if [ "$skip" = 1 ]; then
-            skip=0
-            case $(printf '%s' "$a" | tr '[:lower:]' '[:upper:]') in GET|HEAD) ;; *) echo "WRITE curl -X $a"; return ;; esac
-            continue
-        fi
+        if [ "$eoo" = 1 ]; then urls=$((urls + 1)); wg_curl_loopback "$a" || ext=1; continue; fi
+        case $skip in
+            m) skip=0; rest=$(printf '%s' "$a" | tr '[:lower:]' '[:upper:]')
+               case $rest in GET|HEAD) ;; POST) [ -n "$why" ] || why="WRITE curl -X $a" ;; *) [ -n "$why" ] || why="WRITE curl -X $a"; unsafe=1 ;; esac; continue ;;
+            v) skip=0; continue ;;
+            u) skip=0; urls=$((urls + 1)); wg_curl_loopback "$a" || ext=1; continue ;;
+        esac
         case $a in
-            -X|--request) skip=1 ;;
-            -X*) case $(printf '%s' "${a#-X}" | tr '[:lower:]' '[:upper:]') in GET|HEAD) ;; *) echo "WRITE curl $a"; return ;; esac ;;
-            --request=*) case $(printf '%s' "${a#--request=}" | tr '[:lower:]' '[:upper:]') in GET|HEAD) ;; *) echo "WRITE curl $a"; return ;; esac ;;
-            -d|-d?*|--data*|--json*|-F|-F?*|--form*|-T|-T?*|--upload-file*) echo "WRITE curl ${a%%=*} (a body or an upload)"; return ;;
+            --) eoo=1 ;;
+            --location|--location-trusted) unsafe=1 ;;
+            --silent|--show-error|--fail|--fail-with-body|--head|--include|--insecure|--compressed|--http1.1|--http2|--ipv4|--ipv6|--verbose|--globoff|--remote-name|--no-progress-meter|--retry-all-errors|--tlsv1.2|--tlsv1.3) ;;
+            -o|--output|-w|--write-out|-H|--header|-m|--max-time|--connect-timeout|-A|--user-agent|-e|--referer|-u|--user|--cacert|--cert|--key|-D|--dump-header|-c|--cookie-jar|-b|--cookie|--retry|--retry-delay|--retry-max-time|--max-redirs|--proto) skip=v ;;
+            --output=*|--write-out=*|--header=*|--max-time=*|--connect-timeout=*|--user-agent=*|--referer=*|--user=*|--cacert=*|--cert=*|--key=*|--dump-header=*|--cookie-jar=*|--cookie=*|--retry=*|--retry-delay=*|--retry-max-time=*|--max-redirs=*|--proto=*) ;;
+            --url) skip=u ;;
+            --url=*) urls=$((urls + 1)); wg_curl_loopback "${a#--url=}" || ext=1 ;;
+            -X|--request) skip=m ;;
+            -X*) rest=$(printf '%s' "${a#-X}" | tr '[:lower:]' '[:upper:]')
+                 case $rest in GET|HEAD) ;; POST) [ -n "$why" ] || why="WRITE curl $a" ;; *) [ -n "$why" ] || why="WRITE curl $a"; unsafe=1 ;; esac ;;
+            --request=*) rest=$(printf '%s' "${a#--request=}" | tr '[:lower:]' '[:upper:]')
+                         case $rest in GET|HEAD) ;; POST) [ -n "$why" ] || why="WRITE curl $a" ;; *) [ -n "$why" ] || why="WRITE curl $a"; unsafe=1 ;; esac ;;
+            -d|-d?*|--data|--data-ascii|--data-binary|--data-raw|--data-urlencode|--data=*|--data-ascii=*|--data-binary=*|--data-raw=*|--data-urlencode=*|--json|--json=*)
+                [ -n "$why" ] || why="WRITE curl ${a%%=*} (a body or an upload)"
+                case $a in -d|--data|--data-ascii|--data-binary|--data-raw|--data-urlencode|--json) skip=v ;; esac ;;
+            -F|-F?*|--form|--form-string|--form=*|--form-string=*|-T|-T?*|--upload-file|--upload-file=*|-K|-K*|--config|--config=*)
+                unsafe=1; [ -n "$why" ] || why="WRITE curl ${a%%=*} (form/upload/config)"
+                case $a in -F|--form|--form-string|-T|--upload-file|-K|--config) skip=v ;; esac ;;
+            --*) unsafe=1; [ -n "$why" ] || why="WRITE curl $a (unknown option)" ;;
+            -?*)
+                for ((i = 1; i < ${#a}; i++)); do
+                    ch=${a:i:1}; rest=${a:i+1}
+                    case $ch in
+                        s|S|f|I|i|k|v|4|6|G|O) ;;
+                        L) unsafe=1 ;;
+                        X) if [ -z "$rest" ]; then skip=m
+                           else rest=$(printf '%s' "$rest" | tr '[:lower:]' '[:upper:]')
+                                case $rest in GET|HEAD) ;; POST) [ -n "$why" ] || why="WRITE curl -X$rest" ;; *) [ -n "$why" ] || why="WRITE curl -X$rest"; unsafe=1 ;; esac
+                           fi; break ;;
+                        d) [ -n "$why" ] || why="WRITE curl -d (a body or an upload)"; [ -n "$rest" ] || skip=v; break ;;
+                        o|w|H|m|A|e|u|D|c|b) [ -n "$rest" ] || skip=v; break ;;
+                        *) unsafe=1; [ -n "$why" ] || why="WRITE curl -$ch (unknown option)"; break ;;
+                    esac
+                done ;;
+            *) urls=$((urls + 1)); wg_curl_loopback "$a" || ext=1 ;;
         esac
     done
-    echo READ
+    if [ -z "$why" ]; then echo READ
+    elif [ "$unsafe" = 0 ] && [ "$urls" -gt 0 ] && [ "$ext" = 0 ]; then echo READ
+    else echo "$why"; fi
 }
 
 # wg_classify TOOL STATE CWD [ARG...] -> prints "READ" or "WRITE <why>"; rc 0 READ, 1 WRITE

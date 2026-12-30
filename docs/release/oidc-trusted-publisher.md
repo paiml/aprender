@@ -49,6 +49,7 @@ for **every** crate below with these exact values:
 | 1 | `aprender-simbake` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `aprender-present-scene3d` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 1 | `aprender-present-mvu` | `paiml` | `aprender` | `release.yml` | `infra-read` |
+| 1 | `aprender-physics` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 2 | `aprender-contracts` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 2 | `aprender-core` | `paiml` | `aprender` | `release.yml` | `infra-read` |
 | 2 | `aprender-profile-core` | `paiml` | `aprender` | `release.yml` | `infra-read` |

@@ -503,7 +503,9 @@ fn estimate_elements(byte_size: usize, dtype: u8) -> usize {
         30 => byte_size / 2,         // BF16: 2 bytes per element
         8 => byte_size / 5 * 4,      // APR Q4: 5 bytes per 4 elements
         9 => byte_size / 5 * 4,      // APR Q8: 5 bytes per 4 elements
-        _ => byte_size / 4,          // F32: 4 bytes per element
+        // APR Q8 native: 4-byte scale + 1 byte per element
+        129 => byte_size.saturating_sub(4),
+        _ => byte_size / 4, // F32: 4 bytes per element
     }
 }
 

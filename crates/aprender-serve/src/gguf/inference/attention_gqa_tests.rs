@@ -631,3 +631,109 @@ fn test_pmat880_valid_mha_passes_no_false_positive() {
 }
 
 include!("attention_gqa_tests_forward_cached.rs");
+
+// =============================================================================
+// Query heads in parallel: same bits as the serial kernel
+// =============================================================================
+
+/// The kernel as it was: every KV head group in turn on the calling thread.
+fn serial_attention_with_cache_gqa(
+    model: &OwnedQuantizedModel,
+    q: &[f32],
+    k_cache: &[f32],
+    v_cache: &[f32],
+    current_k: &[f32],
+    current_v: &[f32],
+) -> Vec<f32> {
+    let config = &model.config;
+    let (head_dim, kv_dim) = (config.head_dim(), config.kv_dim());
+    let q_per_kv = config.num_heads / config.num_kv_heads;
+    let cache_len = k_cache.len() / kv_dim;
+    let mut output = vec![0.0f32; config.q_dim()];
+    for kv_head in 0..config.num_kv_heads {
+        let at = kv_head * head_dim;
+        for q_head in kv_head * q_per_kv..(kv_head + 1) * q_per_kv {
+            let q_data = &q[q_head * head_dim..(q_head + 1) * head_dim];
+            let dot =
+                |key: &[f32]| OwnedQuantizedModel::simd_dot_f32(q_data, key) * config.attn_scale();
+            let mut scores: Vec<f32> = (0..cache_len)
+                .map(|pos| dot(&k_cache[pos * kv_dim + at..pos * kv_dim + at + head_dim]))
+                .collect();
+            scores.push(dot(&current_k[at..at + head_dim]));
+            if let Some(cap) = config.attn_logit_softcap() {
+                crate::gguf::ops::softcap(&mut scores, cap);
+            }
+            crate::quantize::softmax_simd(&mut scores);
+            let out = &mut output[q_head * head_dim..(q_head + 1) * head_dim];
+            for pos in 0..cache_len {
+                let value = &v_cache[pos * kv_dim + at..pos * kv_dim + at + head_dim];
+                OwnedQuantizedModel::simd_axpy_f32(out, scores[pos], value);
+            }
+            let value = &current_v[at..at + head_dim];
+            OwnedQuantizedModel::simd_axpy_f32(out, scores[cache_len], value);
+        }
+    }
+    output
+}
+
+/// GQA, MQA and MHA shapes, below and above the length from which the heads run in
+/// parallel, a softcapped architecture, a head count the KV heads do not divide (its last
+/// heads are served by nobody and stay 0), and pools of 1 to 7 threads.
+#[test]
+fn parallel_heads_equal_the_serial_kernel() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut values = |n: usize| -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % 4001) as f32 / 1000.0 - 2.0
+            })
+            .collect()
+    };
+    let shapes = [
+        (128, 8, 2),
+        (192, 12, 2),
+        (128, 8, 8),
+        (128, 8, 1),
+        (136, 4, 2),
+        (128, 8, 3),
+        (128, 2, 4),
+    ];
+    for (hidden_dim, heads, kv_heads) in shapes {
+        for arch in ["llama", "gemma2"] {
+            let mut model = create_gqa_model(hidden_dim, heads, kv_heads);
+            model.config.architecture = arch.to_string();
+            model.config.constraints = crate::gguf::ArchConstraints::from_architecture(arch);
+            let kv_dim = model.config.kv_dim();
+            let q_dim = model.config.q_dim();
+            let parallel_from = super::attention::GQA_PARALLEL_MIN_ELEMS.div_ceil(q_dim);
+            for cache_len in [0, 1, 7, parallel_from - 1, parallel_from] {
+                let q = values(q_dim);
+                let (k_cache, v_cache) = (values(cache_len * kv_dim), values(cache_len * kv_dim));
+                let (k, v) = (values(kv_dim), values(kv_dim));
+                let want = serial_attention_with_cache_gqa(&model, &q, &k_cache, &v_cache, &k, &v);
+                for threads in [1, 2, 4, 7] {
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .expect("pool");
+                    // The buffer arrives dirty: the kernel overwrites it.
+                    let mut got = vec![9.0f32; q_dim];
+                    pool.install(|| {
+                        model.attention_with_cache_gqa_into(
+                            &q, &k_cache, &v_cache, &k, &v, &mut got,
+                        );
+                    });
+                    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(
+                        bits(&got),
+                        bits(&want),
+                        "{arch} {heads}/{kv_heads} heads, {cache_len} cached, {threads} threads"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -2,13 +2,10 @@
 //!
 //! Unit tests for the Pacha model registry CLI functionality.
 
+use super::cmd_pacha;
 use super::commands::PachaCommand;
-use super::helpers::{
-    create_progress_bar, format_size, get_cached_models, is_cached, resolve_model_ref, truncate_str,
-};
-use super::run::{
-    generate_simulated_response, parse_simple_modelfile, truncate_context, ChatMessage,
-};
+use super::helpers::{create_progress_bar, format_size, resolve_model_ref, truncate_str};
+use super::run::{parse_simple_modelfile, truncate_context, ChatMessage};
 
 // ============================================================================
 // Command Parsing Tests
@@ -87,20 +84,36 @@ fn test_progress_bar_full() {
 }
 
 // ============================================================================
-// Helper Tests
+// Honest Unimplemented Command Tests (#9760)
 // ============================================================================
 
 #[test]
-fn test_get_cached_models() {
-    let models = get_cached_models();
-    assert!(!models.is_empty());
-    assert!(models.iter().any(|(n, _, _)| n.contains("llama")));
-}
-
-#[test]
-fn test_is_cached() {
-    // Currently always returns false
-    assert!(!is_cached("llama3"));
+fn test_pacha_unimplemented_commands_return_err() {
+    let cmds = vec![
+        PachaCommand::Pull { model: "nosuchmodel:zzz".to_string(), force: false, quant: None },
+        PachaCommand::List { verbose: false, format: "table".to_string() },
+        PachaCommand::Rm { model: "nosuchmodel".to_string(), all: false, yes: true },
+        PachaCommand::Show { model: "llama3".to_string(), full: false },
+        PachaCommand::Search { query: "llama".to_string(), limit: 10 },
+        PachaCommand::Alias { name: "foo".to_string(), target: "hf://org/model".to_string() },
+        PachaCommand::Stats,
+        PachaCommand::Prune { days: 30, dry_run: false },
+        PachaCommand::Pin { model: "llama3".to_string() },
+        PachaCommand::Unpin { model: "llama3".to_string() },
+        PachaCommand::Run {
+            model: "llama3".to_string(),
+            system: None,
+            modelfile: None,
+            temperature: 0.7,
+            max_tokens: None,
+            context: 4096,
+            verbose: false,
+        },
+    ];
+    for cmd in cmds {
+        let err = cmd_pacha(cmd).expect_err("unimplemented pacha command must return Err");
+        assert!(err.to_string().contains("not implemented"), "unexpected error message: {err}");
+    }
 }
 
 // ============================================================================
@@ -191,24 +204,6 @@ fn test_parse_simple_modelfile_comments() {
     let content = "# comment\nFROM llama3\n# another comment";
     let mf = parse_simple_modelfile(content).unwrap();
     assert!(mf.system.is_none());
-}
-
-#[test]
-fn test_generate_simulated_response_hello() {
-    let response = generate_simulated_response("hello", &[]);
-    assert!(response.contains("Hello"));
-}
-
-#[test]
-fn test_generate_simulated_response_code() {
-    let response = generate_simulated_response("show me some code", &[]);
-    assert!(response.contains("```"));
-}
-
-#[test]
-fn test_generate_simulated_response_default() {
-    let response = generate_simulated_response("random query", &[]);
-    assert!(response.contains("simulated"));
 }
 
 #[test]

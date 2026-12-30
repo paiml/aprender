@@ -202,6 +202,8 @@ pub mod constrain;
 /// All weights are dequantized to F32 for WASM compatibility.
 pub mod contract_gate;
 pub mod convert;
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+mod cpu_matvec;
 /// CUDA PTX generation for NVIDIA GPUs
 ///
 /// Provides native CUDA kernel generation and execution via trueno-gpu.
@@ -223,6 +225,7 @@ pub mod cuda;
 /// user output, and off the decode hot path.
 pub mod dev_trace;
 pub mod error;
+pub(crate) mod exe_digest;
 /// Model explainability (SHAP, Attention)
 ///
 /// Per spec §13: Model explainability for APR classical ML models.
@@ -458,6 +461,8 @@ pub mod session;
 /// - Rejection sampling: Maintains exact target distribution
 /// - Speedup: Up to 3x with well-matched draft/target pairs
 pub mod speculative;
+/// Model-free SuffixDecoding speculative drafter and deterministic verifier.
+pub mod speculative_suffix;
 pub mod stats;
 pub mod tensor;
 /// GH-311: Contract-driven tensor name resolution (tensor-names-v1.yaml codegen)
@@ -508,6 +513,9 @@ pub use gguf::ops::{rms_norm, rms_norm_into};
 
 /// Library version
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod lean_cases;
 
 #[cfg(test)]
 mod tests {

@@ -481,6 +481,12 @@ COV_REFUSE_GLOBAL_MOLD = @if [ -f "$${CARGO_HOME:-$$HOME/.cargo}/config.toml" ] 
 	echo "   Run with CARGO_HOME pointing at a copy without mold, or remove mold from that file."; \
 	exit 1; fi
 
+# A test process that was stopped from outside (memory watchdog, kill) leaves no profile, and
+# --ignore-run-fail turns it into exit 0. Asked after EVERY part, so the run ends there and names it
+# instead of going on for an hour without a chance of a verdict. The `exit 1` is needed: this recipe
+# is one shell without -e, where a failing line alone stops nothing (0.83.0 printed 87% that way).
+COV_STOP_IF_KILLED = scripts/check_coverage_log_complete.sh target/coverage/test.log || exit 1
+
 # Exclusion patterns for coverage reports
 # ONLY excludes truly external/feature-gated code - all apr subcommands INCLUDED
 #   External crates:
@@ -682,7 +688,8 @@ coverage: ## Coverage summary + threshold check (warm: ~3min)
 		echo "❌ coverage DID NOT MEASURE: cargo llvm-cov exited $$rc on the workspace run (build failure;"; \
 		echo "   with --ignore-run-fail a failing test alone does not stop it). No coverage verdict."; \
 		exit 1; \
-	fi
+	fi; \
+	$(COV_STOP_IF_KILLED)
 	@echo "🧪 aprender-serve lib tests, one process per module group (instrumented, --no-report)..."
 	@rm -rf target/coverage/serve-shards
 	@$(COV_CARGO_ENV) cargo llvm-cov test --no-report -p aprender-serve --lib -- --list \
@@ -702,6 +709,7 @@ coverage: ## Coverage summary + threshold check (warm: ~3min)
 			2>&1 | tee -a target/coverage/test.log; \
 		rc=$${PIPESTATUS[0]}; \
 		[ "$$rc" -eq 0 ] || echo "solo $$t rc=$$rc" >> target/coverage/failed-runs.txt; \
+		$(COV_STOP_IF_KILLED); \
 	done
 	@# The `gpu` module builds up memory in one process on yoga (25.9 GB at 22 threads, 26.5 GB at 4;
 	@# runs 35881004821, 35885731831), so the partitioner chunks it into <= 200-test processes, which
@@ -716,6 +724,7 @@ coverage: ## Coverage summary + threshold check (warm: ~3min)
 		rc=$${PIPESTATUS[0]}; \
 		echo "   coverage-shard-rc $$rc $$shard"; \
 		[ "$$rc" -eq 0 ] || echo "shard $$shard rc=$$rc" >> target/coverage/failed-runs.txt; \
+		$(COV_STOP_IF_KILLED); \
 	done
 	@if [ -s target/coverage/failed-runs.txt ]; then \
 		echo "❌ coverage DID NOT MEASURE: these aprender-serve runs failed (every one was still run):"; \
@@ -747,7 +756,7 @@ coverage: ## Coverage summary + threshold check (warm: ~3min)
 	@# A test BINARY killed by a signal (earlyoom SIGTERMed aprender-serve at 25.7 GB on yoga, run
 	@# 35868368976) is swallowed by --ignore-run-fail, and its crate's profile is missing from the
 	@# lcov: that run printed "76% ... REGRESSION" with the largest crate absent. No verdict then.
-	@scripts/check_coverage_log_complete.sh target/coverage/test.log
+	@$(COV_STOP_IF_KILLED)
 	@echo "📊 Parsing LCOV for the threshold check..."
 	@# Parse LCOV for line coverage (LH=lines hit, LF=lines found)
 	@if [ ! -s target/coverage/lcov.info ]; then echo "❌ coverage DID NOT MEASURE: no lcov.info was written. No coverage verdict."; exit 1; fi; \
@@ -825,13 +834,28 @@ coverage-open: ## Open HTML coverage report in browser
 		echo "❌ Run 'make coverage' first"; \
 	fi
 
+# The packages whose benchmarks `bench`, `run-bench` and `profile` run. A bare `cargo bench` benches the root
+# package alone, and that facade has no benchmark.
+BENCH_PACKAGES ?= aprender-core aprender-compute
+export BENCH_PACKAGES
+
 # Profiling (requires aprender-profile)
 profile:
-	aprender-profile --function-time --source -- cargo bench
+	aprender-profile --function-time --source -- cargo bench $(BENCH_PACKAGES:%=-p %)
 
-# Benchmarks
+# Does a hot path do more work than its complexity class allows? Counts instructions at two sizes, so a busy
+# machine does not change the answer. Cases: crates/apr-cli/tests/perf_growth.rs. Wants valgrind; without it, it
+# says so and compares times with wider limits.
+.PHONY: perf perf-ab
+perf: ## Fail if a hot path grows faster than declared (one case: CASE=pagerank)
+	@APR_PERF_CASE="$(CASE)" cargo test -p apr-cli --test perf_growth -- --ignored --exact work_grows_no_faster_than_declared --nocapture
+
+perf-ab: ## Time the hot paths against another commit: BASE=main [CASE=gemm]
+	@bash scripts/perf_ab.sh "$(BASE)" "$(CASE)"
+
+# Benchmarks, of other packages with BENCH_PACKAGES="aprender-rag aprender-graph"
 bench:
-	cargo bench
+	cargo bench $(BENCH_PACKAGES:%=-p %)
 
 # APR-071 V1 (#4954): reference TTFT ÷ apr TTFT with its 95% lower bound, on
 # THIS host. Starts the pinned llama.cpp and `apr serve run` on the same GGUF and
@@ -1075,6 +1099,7 @@ falsification-tests: ## Run all 137 falsification tests (F001-F105, M001-M020, O
 	@for m in falsification_brick_tests falsification_budget_tests falsification_correctness_tests falsification_cuda_tests falsification_measurement_tests falsification_performance_tests falsification_2x_ollama_tests falsification_real_profiling; do \
 		PROPTEST_CASES=100 QUICKCHECK_TESTS=100 cargo test -p aprender-core --release --test it -- "$$m::" --test-threads=2 || exit 1; \
 	done
+	@cargo test -p apr-cli --release --test cli_commands -- cbtop_measurement:: --test-threads=2
 	@echo "✅ All falsification tests passed (137 tests)"
 
 falsification-quick: ## Run falsification tests in debug mode (faster compile)
@@ -1082,6 +1107,7 @@ falsification-quick: ## Run falsification tests in debug mode (faster compile)
 	@for m in falsification_brick_tests falsification_budget_tests falsification_correctness_tests falsification_cuda_tests falsification_measurement_tests falsification_performance_tests falsification_2x_ollama_tests falsification_real_profiling; do \
 		PROPTEST_CASES=25 QUICKCHECK_TESTS=25 cargo test -p aprender-core --test it -- "$$m::" --test-threads=2 || exit 1; \
 	done
+	@cargo test -p apr-cli --test cli_commands -- cbtop_measurement:: --test-threads=2
 	@echo "✅ Falsification tests passed (137 tests)"
 
 showcase-pmat: ## Run PMAT quality gates for showcase (spec section 7.0.2)
@@ -1385,7 +1411,12 @@ dev-setup: ## Set up the dev environment with sibling repo overrides
 	@echo ""
 	@$(MAKE) --no-print-directory check-siblings
 
+# An upload (not PUBLISH_DRY_RUN) asks first: the tree is its commit, and ci.yml ran in FULL, green, on that commit.
 publish: ## Publish crate(s) to crates.io — strips [patch], publishes, then verifies cargo install
+	@if [ -z "$$PUBLISH_DRY_RUN" ]; then \
+		st=$$(git status --porcelain --untracked-files=normal) && [ -z "$$st" ] || { echo "FAIL: the tree is not clean, so it is not the tested commit; nothing published"; exit 1; }; \
+		bash scripts/release/sha_checks.sh --full "$$(git rev-parse HEAD)" || { echo "FAIL: no green full CI run on HEAD; nothing published"; exit 1; }; \
+	fi
 	@echo "Publishing to crates.io (removing [patch.crates-io] temporarily)..."
 	@if [ -f .cargo/config.toml ]; then \
 		cp .cargo/config.toml .cargo/config.toml.publish-backup || exit 1; \

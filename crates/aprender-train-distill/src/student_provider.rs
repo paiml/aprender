@@ -169,6 +169,34 @@ impl FixtureStudent {
     pub fn current_logits(&self) -> &[f32] {
         &self.logits
     }
+
+    /// Check the gradient rows and take one step on their mean.
+    fn step_on_rows(&mut self, rows: &[&[f32]]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        // Validate gradient shape — each row must equal vocab_size.
+        for (i, row) in rows.iter().enumerate() {
+            if row.len() != self.vocab_size {
+                return Err(entrenar_common::EntrenarError::Internal {
+                    message: format!(
+                        "FixtureStudent.apply_kd_gradient: gradient row {} has \
+                         length {} but vocab_size is {}",
+                        i,
+                        row.len(),
+                        self.vocab_size
+                    ),
+                });
+            }
+        }
+        // Average gradient across batch (the canonical SGD batch averaging).
+        let batch_size = rows.len() as f32;
+        for j in 0..self.vocab_size {
+            let mean_grad: f32 = rows.iter().map(|row| row[j]).sum::<f32>() / batch_size;
+            self.logits[j] -= self.learning_rate * mean_grad;
+        }
+        Ok(())
+    }
 }
 
 impl StudentLogitsProvider for FixtureStudent {
@@ -192,30 +220,15 @@ impl StudentLogitsProvider for FixtureStudent {
     }
 
     fn apply_kd_gradient(&mut self, gradient: &[Vec<f32>]) -> Result<()> {
-        if gradient.is_empty() {
-            return Ok(());
-        }
-        // Validate gradient shape — each row must equal vocab_size.
-        for (i, row) in gradient.iter().enumerate() {
-            if row.len() != self.vocab_size {
-                return Err(entrenar_common::EntrenarError::Internal {
-                    message: format!(
-                        "FixtureStudent.apply_kd_gradient: gradient row {} has \
-                         length {} but vocab_size is {}",
-                        i,
-                        row.len(),
-                        self.vocab_size
-                    ),
-                });
-            }
-        }
-        // Average gradient across batch (the canonical SGD batch averaging).
-        let batch_size = gradient.len() as f32;
-        for j in 0..self.vocab_size {
-            let mean_grad: f32 = gradient.iter().map(|row| row[j]).sum::<f32>() / batch_size;
-            self.logits[j] -= self.learning_rate * mean_grad;
-        }
-        Ok(())
+        let rows: Vec<&[f32]> = gradient.iter().map(Vec::as_slice).collect();
+        self.step_on_rows(&rows)
+    }
+
+    /// Same step as the default, without copying `batch * position` vocabulary
+    /// rows to flatten them.
+    fn apply_kd_gradient_per_position(&mut self, gradient: &[Vec<Vec<f32>>]) -> Result<()> {
+        let rows: Vec<&[f32]> = gradient.iter().flatten().map(Vec::as_slice).collect();
+        self.step_on_rows(&rows)
     }
 }
 
@@ -453,6 +466,79 @@ mod tests {
                 "batch-averaged zero gradient → no logit change"
             );
         }
+    }
+
+    /// A student that keeps the trait's default per-position step.
+    struct DefaultStep(FixtureStudent);
+
+    impl StudentLogitsProvider for DefaultStep {
+        fn vocab_size(&self) -> usize {
+            self.0.vocab_size()
+        }
+
+        fn logits_for_batch(&mut self, input_ids: &[Vec<u32>]) -> Result<Vec<Vec<f32>>> {
+            self.0.logits_for_batch(input_ids)
+        }
+
+        fn apply_kd_gradient(&mut self, gradient: &[Vec<f32>]) -> Result<()> {
+            self.0.apply_kd_gradient(gradient)
+        }
+    }
+
+    /// The step on borrowed rows must equal the default, which copies the rows,
+    /// and name the same row when a length is wrong.
+    #[test]
+    fn fixture_student_per_position_step_equals_default_step() {
+        let value = |i: usize| (i as f32 * 0.7).sin() * 3.0;
+        // Ragged on purpose: 3, 0 and 2 positions.
+        let mut gradient: Vec<Vec<Vec<f32>>> = vec![
+            (0..3)
+                .map(|p| (0..5).map(|j| value(p * 5 + j)).collect())
+                .collect(),
+            Vec::new(),
+            (3..5)
+                .map(|p| (0..5).map(|j| value(p * 5 + j)).collect())
+                .collect(),
+        ];
+        let mut borrowed = FixtureStudent::new(5, 0.25, 0.1);
+        let mut copied = DefaultStep(FixtureStudent::new(5, 0.25, 0.1));
+        for _ in 0..3 {
+            for student in [&mut borrowed as &mut dyn StudentLogitsProvider, &mut copied] {
+                student
+                    .apply_kd_gradient_per_position(&gradient)
+                    .expect("shapes match");
+            }
+        }
+        // The same three steps written out: copy the rows, average, descend.
+        let flat: Vec<Vec<f32>> = gradient.iter().flatten().cloned().collect();
+        let mut expected = [0.25_f32; 5];
+        for _ in 0..3 {
+            for (j, logit) in expected.iter_mut().enumerate() {
+                let mean = flat.iter().map(|row| row[j]).sum::<f32>() / flat.len() as f32;
+                *logit -= 0.1 * mean;
+            }
+        }
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let after = borrowed.current_logits().to_vec();
+        assert_eq!(bits(&after), bits(copied.0.current_logits()));
+        assert_eq!(bits(&after), bits(&expected));
+        assert_ne!(after, [0.25_f32; 5], "the step must move the logits");
+
+        gradient[2][0].pop();
+        for student in [&mut borrowed as &mut dyn StudentLogitsProvider, &mut copied] {
+            student
+                .apply_kd_gradient_per_position(&[Vec::new()])
+                .expect("no rows is a no-op");
+            let err = student
+                .apply_kd_gradient_per_position(&gradient)
+                .expect_err("a short row must error");
+            assert!(
+                err.to_string().contains("gradient row 3 has length 4"),
+                "{err}"
+            );
+        }
+        assert_eq!(borrowed.current_logits(), after);
+        assert_eq!(copied.0.current_logits(), after);
     }
 
     /// F-DISTILL-STUDENT-001: starting from uniform logits, one KD step

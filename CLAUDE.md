@@ -4,6 +4,8 @@ tools: [pmat, pv, cargo, gh, bashrs]
 
 # CLAUDE.md
 
+**GitHub triage & milestone discipline:** follow `docs/rules/triage-discipline.md` for all issue/PR labels, caps (`100` issues / `30` PRs), and `vX.Y.Z — <Two Words>` milestone naming.
+
 ## Project Overview
 
 Aprender is a next-generation ML framework in pure Rust — a monorepo where the

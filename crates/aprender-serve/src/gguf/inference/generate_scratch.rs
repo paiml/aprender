@@ -61,8 +61,10 @@ impl OwnedQuantizedModel {
         // Process prompt tokens (prefill) - uses scratch buffers
         let prefill_start = std::time::Instant::now();
         for (pos, &token_id) in prompt.iter().enumerate() {
-            self.forward_single_with_scratch(token_id, &mut cache, pos, &mut scratch)?;
+            self.forward_hidden_with_scratch(token_id, &mut cache, pos, &mut scratch)?;
         }
+        // Only the last position's logits are sampled.
+        self.scratch_lm_head(&mut scratch)?;
         if config.trace {
             eprintln!(
                 "[TRACE-CACHE] Prefill complete: {} tokens in {:?}",

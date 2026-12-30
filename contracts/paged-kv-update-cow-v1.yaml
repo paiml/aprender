@@ -1,0 +1,104 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  created: '2026-12-26'
+  author: PAIML Engineering
+  description: |
+    PagedKvCache::update_tokens sets the token count of one sequence. After fork_sequence two
+    sequences hold the same pages, so a page must be copied before its count changes.
+
+    The code before this contract wrote the count into the shared page. A fork that grew from 10 to 12
+    tokens gave its parent 12 tokens too. It also stopped at the page with the last token, so a cut from
+    12 to 5 tokens left a count of 9.
+  references:
+  - 'crates/aprender-serve/src/paged_kv/mod_paged.rs (update_tokens, get_page_mut)'
+  - 'Kwon et al. (2023) Efficient Memory Management for LLM Serving with PagedAttention, section 4.4 (copy-on-write)'
+
+name: paged-kv-update-cow
+version: 1.0.0
+
+equations:
+  page_counts:
+    formula: 'count(i) = min(max(num - i * B, 0), B) for page i of the sequence, B tokens to a page'
+    domain: num >= 0, B >= 1, 0 <= i < pages
+    codomain: 0 <= count(i) <= B
+    invariants:
+    - 'the counts of a sequence add up to min(num, pages * B)'
+    - 'a page with ref_count above 1 is copied before its count changes'
+    lean_theorem: ProvableContracts.Serving.SharedPageUpdate.count_read_is_count_set
+
+proof_obligations:
+- id: PKU-FRM-001
+  type: frame
+  property: 'an update changes no other sequence: for all t != s: tokens and data of every page of t are unchanged, and ref_count is again the number of holders'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.SharedPageUpdate.no_other_sequence_changes
+  lean:
+    theorem: Serving.SharedPageUpdate.no_other_sequence_changes
+    module: ProvableContracts.Theorems.Serving.SharedPageUpdate
+    status: proved
+    notes: >-
+      Assumes: the cache is valid before, so ref_count counts the holders, a free page is in no sequence, and no sequence holds a page twice. That the other methods keep this is not proved.
+- id: PKU-POST-002
+  type: postcondition
+  property: 'the count read back is the count set: get_sequence_tokens(s) = min(num, pages * B), and the data of s is unchanged'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.SharedPageUpdate.count_read_is_count_set
+  lean:
+    theorem: Serving.SharedPageUpdate.count_read_is_count_set
+    module: ProvableContracts.Theorems.Serving.SharedPageUpdate
+    status: proved
+    notes: >-
+      Assumes: a valid cache, as in PKU-FRM-001. For every count, also a lower one than before.
+- id: PKU-POST-003
+  type: postcondition
+  property: 'an update fails only for want of free pages, and then changes nothing: error <=> free pages < shared pages whose count changes'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.SharedPageUpdate.fails_iff_too_few_pages
+  lean:
+    theorem: Serving.SharedPageUpdate.fails_iff_too_few_pages
+    module: ProvableContracts.Theorems.Serving.SharedPageUpdate
+    status: proved
+    notes: >-
+      Assumes: a valid cache and a known sequence. The check comes before the first change.
+- id: PKU-INV-004
+  type: invariant
+  property: 'the loop before this contract broke both promises: a fork from 10 to 12 tokens gave its parent 12, and a cut from 12 to 5 left 9'
+  applies_to: all
+  lean_theorem: ProvableContracts.Serving.SharedPageUpdate.old_loop_changes_the_parent
+  lean:
+    theorem: Serving.SharedPageUpdate.old_loop_changes_the_parent
+    module: ProvableContracts.Theorems.Serving.SharedPageUpdate
+    status: proved
+    notes: >-
+      Computed by the Lean kernel on a cache of four pages.
+
+falsification_tests:
+- id: FALSIFY-PKU-001
+  rule: an update changes no other sequence
+  prediction: 'a fork that grows to 12 tokens, then is cut to 1, leaves parent and sibling at 10; only the changed page is copied, with its data'
+  test: cargo test -p aprender-serve --lib falsify_pku_001_update_leaves_other_sequences_alone
+  if_fails: 'a count is written into a shared page.'
+- id: FALSIFY-PKU-002
+  rule: the count read back is the count set
+  prediction: 'for the counts 12, 5, 0, 7, 4, 99, 1 in turn on three pages of 4, the count is min(n, 12)'
+  test: cargo test -p aprender-serve --lib falsify_pku_002_update_sets_the_whole_count
+  if_fails: 'later pages keep the count of an earlier, longer sequence.'
+- id: FALSIFY-PKU-003
+  rule: without room nothing changes
+  prediction: 'two shared pages must change and one page is free: OutOfMemory, and both sequences keep 8 tokens'
+  test: cargo test -p aprender-serve --lib falsify_pku_003_update_without_room_changes_nothing
+  if_fails: 'the check for free pages comes after the first change.'
+- id: FALSIFY-PKU-004
+  rule: the old loop is gone
+  prediction: 'the fork of FALSIFY-PKU-001 does not raise the count of its parent'
+  test: cargo test -p aprender-serve --lib falsify_pku_001_update_leaves_other_sequences_alone
+  if_fails: 'update_tokens writes without a copy again.'
+
+qa_gate:
+  id: F-PKU-001
+  name: paged-kv-update-cow-v1 Contract
+  description: update_tokens copies a shared page before it changes the count, and sets every page.
+  checks:
+  - validation
+  - falsification

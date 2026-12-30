@@ -81,21 +81,22 @@ impl Linear {
         let total_size = data.len();
         let num_rows = total_size / self.in_features;
 
-        let mut output = Vec::with_capacity(num_rows * self.out_features);
+        let mut output: Vec<f32> = Vec::with_capacity(num_rows * self.out_features);
 
         // For each input row, compute: output = input * weight + bias
         for row_idx in 0..num_rows {
             let input_start = row_idx * self.in_features;
             let input_row = &data[input_start..input_start + self.in_features];
 
-            // Matrix-vector multiplication: output[j] = sum(input[i] * weight[i][j]) + bias[j]
-            for j in 0..self.out_features {
-                let mut sum = self.bias[j];
-                for (i, &input_val) in input_row.iter().enumerate() {
-                    sum += input_val * self.weight[i * self.out_features + j];
-                }
-                output.push(sum);
-            }
+            // output[j] = bias[j] + sum(input[i] * weight[i][j]), one weight row at a time.
+            // Every output adds its terms in the order of i, as a loop over j outside i would.
+            let out_start = output.len();
+            output.extend_from_slice(&self.bias);
+            trueno::scalar_kernels::vecmat_accumulate(
+                &mut output[out_start..],
+                input_row,
+                &self.weight,
+            );
         }
 
         // Construct output shape

@@ -313,3 +313,79 @@ fn test_bpe_decode_unk_token_skipped() {
     let decoded = tokenizer.decode(&[0, 1, 0]).expect("test");
     assert_eq!(decoded, "hello"); // Only "hello", no <unk>
 }
+
+// =============================================================================
+// Viterbi search window
+// =============================================================================
+
+/// The definition: every substring ending at `end` is a candidate, however long.
+fn reference_viterbi_encode(tok: &SentencePieceTokenizer, text: &str) -> Vec<u32> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut best_score = vec![f32::NEG_INFINITY; n + 1];
+    let mut best_token: Vec<Option<String>> = vec![None; n + 1];
+    best_score[0] = 0.0;
+    for end in 1..=n {
+        for start in 0..end {
+            let substr: String = chars[start..end].iter().collect();
+            if let Some(&score) = tok.scores.get(&substr) {
+                let new_score = best_score[start] + score;
+                if new_score > best_score[end] {
+                    best_score[end] = new_score;
+                    best_token[end] = Some(substr);
+                }
+            }
+        }
+        if best_token[end].is_none() && best_score[end - 1] > f32::NEG_INFINITY {
+            best_score[end] = best_score[end - 1] - 100.0;
+            best_token[end] = Some(chars[end - 1].to_string());
+        }
+    }
+    let (bounded_score, bounded_token) = tok.viterbi_forward(text, &chars);
+    let bits = |xs: &[f32]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&bounded_score), bits(&best_score), "{text:?}");
+    assert_eq!(bounded_token, best_token, "{text:?}");
+    SentencePieceTokenizer::viterbi_backtrack(&chars, &best_token)
+        .iter()
+        .map(|t| tok.token_to_id.get(t).copied().unwrap_or(tok.unk_token_id))
+        .collect()
+}
+
+#[test]
+fn viterbi_window_matches_the_search_over_every_substring() {
+    let mut state = 11u64;
+    let mut below = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) as usize) % n
+    };
+    let alphabet = ["a", "b", "\u{2581}", "é", "中", "🙂"];
+    // Few distinct scores, so equal-scoring segmentations are common, plus the odd ones.
+    let scores = [
+        -1.0,
+        -2.0,
+        -3.0,
+        -0.5,
+        0.0,
+        1.5,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NAN,
+    ];
+    for round in 0..600 {
+        let longest = 1 + round % 7;
+        let usual = if round % 5 == 0 { scores.len() } else { 6 };
+        let mut vocab = vec![("<unk>".to_string(), 0.0)];
+        for _ in 0..below(40) {
+            // Length 0 (an empty piece) and duplicates included.
+            let piece: String = (0..below(longest + 1)).map(|_| alphabet[below(6)]).collect();
+            vocab.push((piece, scores[below(usual)]));
+        }
+        let tok = SentencePieceTokenizer::new(vocab, "<unk>").expect("vocab has <unk>");
+        for len in [0, 1, 2, longest, longest + 1, 3 * longest + 2, 40] {
+            let text: String = (0..len).map(|_| alphabet[below(6)]).collect();
+            assert_eq!(tok.encode(&text), reference_viterbi_encode(&tok, &text));
+        }
+    }
+}

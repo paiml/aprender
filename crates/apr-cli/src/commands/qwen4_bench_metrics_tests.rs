@@ -1,6 +1,6 @@
 use super::{
-    greedy_argmax, run_timed_phases, run_timed_phases_streaming, utf8_stream_delta,
-    Qwen4BenchMetrics,
+    greedy_argmax, run_timed_phases, run_timed_phases_streaming, run_timed_phases_streaming_stops,
+    utf8_stream_delta, Qwen4BenchMetrics,
 };
 
 #[test]
@@ -10,6 +10,107 @@ fn greedy_argmax_matches_generate_greedy_tie_and_nan_rules() {
     // NaN values are ignored (not selected over finite values).
     assert_eq!(greedy_argmax(&[f32::NAN, 1.0, 3.0, f32::NAN]), 2);
     assert_eq!(greedy_argmax(&[f32::NEG_INFINITY, -10.0]), 1);
+}
+
+/// `pick` of a made-up model: it depends on every token fed so far, their order and the seed.
+fn made_up_pick(seed: u32, fed: &[u32]) -> u32 {
+    let mix = |h: u32, t: &u32| (h ^ (t + 1)).wrapping_mul(0x9E37_79B1).rotate_left(7);
+    (fed.iter().fold(seed, mix) >> 9) % 5
+}
+
+/// `goOn` of `ProvableContracts/Theorems/Inference/DecodeLoop.lean`, line by line.
+fn lean_decode(seed: u32, stop: Option<u32>, prompt: &[u32], n: usize, gen: Vec<u32>) -> Vec<u32> {
+    if n == 0 {
+        return gen;
+    }
+    let pick = made_up_pick(seed, &[prompt, &gen].concat());
+    if stop == Some(pick) {
+        return gen;
+    }
+    lean_decode(seed, stop, prompt, n - 1, [gen, vec![pick]].concat())
+}
+
+/// The rows of `cases` in the Lean file: seed of the model, stop tokens, prompt, budget and answer.
+fn the_rows_of_the_lean_table_are_decoded() {
+    let Some(lean) = crate::commands::lean_cases::workspace_file_or_skip(
+        "the_rows_of_the_lean_table_are_decoded",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/DecodeLoop.lean",
+    ) else {
+        return;
+    };
+    type Row = (u32, Vec<u32>, Vec<u32>, usize, Vec<u32>);
+    let rows = crate::commands::lean_cases::rows::<Row>(&lean, "cases");
+    for (seed, stops, prompt, budget, answer) in rows {
+        // `madeUp` of the Lean file
+        let mut fed = Vec::new();
+        let forward = |token: u32| -> Result<Vec<f32>, String> {
+            fed.push(token);
+            let pick = fed.iter().fold(seed, |h, t| (h * 7 + t * t + 3) % 101) % 5;
+            Ok((0..5).map(|token| f32::from(token == pick)).collect())
+        };
+        let got = run_timed_phases_streaming_stops(
+            &prompt,
+            budget,
+            &stops,
+            forward,
+            |_, _| {},
+            greedy_argmax,
+        );
+        let (got, _) = got.expect("the made-up model answers");
+        assert_eq!(
+            got, answer,
+            "seed {seed}, stops {stops:?}, {prompt:?}, budget {budget}"
+        );
+    }
+}
+
+/// FALSIFY-QWEN4-END-8079: the decode loop is the one the Lean file speaks about.
+#[test]
+fn falsify_qwen4_end_8079_an_answer_ends_at_a_stop_token_or_the_budget() {
+    the_rows_of_the_lean_table_are_decoded();
+    for seed in 0..8000_u32 {
+        let prompt = &[3, 1, 4][..1 + seed as usize % 3];
+        for (budget, stop) in (0..7).flat_map(|n| [(n, Some(2)), (n, None)]) {
+            let (mut fed, mut streamed) = (Vec::new(), Vec::new());
+            let forward = |token| -> Result<Vec<f32>, String> {
+                fed.push(token);
+                let mut logits = vec![0.0; 5];
+                logits[made_up_pick(seed, &fed) as usize] = 1.0;
+                Ok(logits)
+            };
+            let on_token = |token, _| streamed.push(token);
+            let (answer, _) = run_timed_phases_streaming(prompt, budget, stop, forward, on_token)
+                .expect("the made-up model answers");
+            let lean = lean_decode(seed, stop, prompt, budget, Vec::new());
+            assert_eq!(answer, lean, "seed {seed}, budget {budget}, stop {stop:?}");
+            assert_eq!(streamed, answer, "seed {seed}, budget {budget}");
+            let next = made_up_pick(seed, &[prompt, &answer].concat());
+            assert!(answer.len() == budget || stop == Some(next));
+        }
+    }
+    // Multi-stop list: stopping on stop_tokens[1] inside the decode loop.
+    let mut fed2 = Vec::new();
+    let (ans2, _) = run_timed_phases_streaming_stops(
+        &[3, 1],
+        4,
+        &[99, 2],
+        |token| -> Result<Vec<f32>, String> {
+            fed2.push(token);
+            let next = match fed2.len() {
+                1 | 2 => 0,
+                3 => 1,
+                4 => 2,
+                _ => 3,
+            };
+            let mut logits = vec![0.0; 5];
+            logits[next] = 1.0;
+            Ok(logits)
+        },
+        |_, _| {},
+        greedy_argmax,
+    )
+    .expect("multi-stop decode");
+    assert_eq!(ans2, vec![0, 1]);
 }
 
 #[test]
@@ -391,4 +492,38 @@ fn utf8_stream_delta_reassembles_split_multibyte_bpe_tokens_without_fffd() {
         "end-of-stream flush must make concat(stream) == final_text"
     );
     assert_eq!(bad_concat, "ab\u{FFFD}");
+}
+
+/// FALSIFY-SA-013: the greedy pick is a largest logit and the first of them, as proved for `greedy`
+/// in `ProvableContracts/Theorems/Sampling/SeededDraw.lean`: every list of up to six logits out of
+/// four values.
+#[test]
+fn falsify_sa_013_the_greedy_pick_is_the_first_largest_logit() {
+    let values = [-7.5_f32, -1.0, 0.0, 2.25];
+    for size in 1..=6_u32 {
+        for n in 0..4_usize.pow(size) {
+            let logits: Vec<f32> = (0..size).map(|i| values[n / 4_usize.pow(i) % 4]).collect();
+            let pick = greedy_argmax(&logits) as usize;
+            assert!(logits.iter().all(|&x| x <= logits[pick]), "{logits:?}");
+            assert!(
+                logits[..pick].iter().all(|&x| x < logits[pick]),
+                "{logits:?}"
+            );
+        }
+    }
+}
+
+/// FALSIFY-SA-013: the rows `pick_cases_hold` proves for the model.
+#[test]
+fn falsify_sa_013_greedy_argmax_gives_the_rows_of_the_lean_table() {
+    let Some(lean) = crate::commands::lean_cases::workspace_file_or_skip(
+        "falsify_sa_013_greedy_argmax_gives_the_rows_of_the_lean_table",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Sampling/SeededDraw.lean",
+    ) else {
+        return;
+    };
+    type Row = (Vec<f32>, usize);
+    for (logits, pick) in crate::commands::lean_cases::rows::<Row>(&lean, "greedyCases") {
+        assert_eq!(greedy_argmax(&logits) as usize, pick, "{logits:?}");
+    }
 }

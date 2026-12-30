@@ -49,6 +49,7 @@ pub mod plugin_protocol;
 pub mod plugin_runner;
 pub mod pr_runner_labels;
 pub mod probar_gen;
+pub mod proof_gate;
 pub mod proof_status;
 pub mod query;
 pub mod readme_gen;

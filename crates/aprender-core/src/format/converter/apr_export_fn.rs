@@ -130,8 +130,8 @@ fn enforce_export_completeness(
 
 /// Detect architecture from APR metadata for completeness checking.
 fn detect_apr_architecture_for_completeness(apr_path: &Path) -> Option<&'static str> {
-    let data = fs::read(apr_path).ok()?;
-    let reader = crate::format::v2::AprV2Reader::from_bytes(&data).ok()?;
+    let data = crate::bundle::FileBytes::open(apr_path).ok()?;
+    let reader = crate::format::v2::AprV2ReaderRef::from_bytes(&data).ok()?;
     let metadata = reader.metadata();
     let arch = metadata.architecture.as_deref().or_else(|| {
         let mt = &metadata.model_type;
@@ -248,7 +248,7 @@ fn prepare_tensors_for_export(
 ) -> BTreeMap<String, (Vec<f32>, Vec<usize>)> {
     // GH-200: Map GGUF names to HF canonical format
     let tensors = if input_path.extension().and_then(|e| e.to_str()) == Some("gguf") {
-        map_tensor_names(&tensors, detect_gguf_architecture(input_path))
+        map_tensor_names(tensors, detect_gguf_architecture(input_path))
     } else {
         tensors
     };

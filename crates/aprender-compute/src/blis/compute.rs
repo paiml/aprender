@@ -21,6 +21,8 @@ use super::microkernels::microkernel_16x8_avx512;
 #[cfg(target_arch = "x86_64")]
 use super::microkernels::microkernel_8x6_true_asm;
 use super::microkernels::microkernel_scalar;
+#[cfg(target_arch = "x86_64")]
+use super::microkernels::EdgeTile;
 use super::packing::{pack_a_block, pack_b_block, packed_a_size, packed_b_size};
 #[cfg(target_arch = "x86_64")]
 use super::packing::{pack_a_block_512, pack_b_block_512, packed_a_size_512, packed_b_size_512};
@@ -114,6 +116,8 @@ fn dispatch_microkernel(
             return;
         }
     }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (mr_block, nr_block);
     microkernel_scalar(kc, a_panel, b_panel, c_micro, MR);
 }
 
@@ -311,8 +315,50 @@ unsafe fn gemm_direct_rowmajor(
     Ok(())
 }
 
-/// Small-matrix stride-based GEMM — no packing, no c_micro buffer.
-/// For m,n,k <= 96 where packing overhead > cache benefit.
+/// Column `p` of A in the rows `ir..ir + mr`, with zeros behind the last row.
+///
+/// # Safety
+///
+/// The CPU must support AVX2, and `a` must hold these rows of `k` values with `p < k`, `mr <= 8`.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn gather_a_rows(
+    a: &[f32],
+    k: usize,
+    ir: usize,
+    mr: usize,
+    p: usize,
+) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+    unsafe {
+        if mr == MR {
+            _mm256_set_ps(
+                *a.get_unchecked((ir + 7) * k + p),
+                *a.get_unchecked((ir + 6) * k + p),
+                *a.get_unchecked((ir + 5) * k + p),
+                *a.get_unchecked((ir + 4) * k + p),
+                *a.get_unchecked((ir + 3) * k + p),
+                *a.get_unchecked((ir + 2) * k + p),
+                *a.get_unchecked((ir + 1) * k + p),
+                *a.get_unchecked(ir * k + p),
+            )
+        } else {
+            let mut t = [0.0f32; 8];
+            for i in 0..mr {
+                t[i] = *a.get_unchecked((ir + i) * k + p);
+            }
+            _mm256_loadu_ps(t.as_ptr())
+        }
+    }
+}
+
+/// Small-matrix GEMM for shapes that are not whole 8-row, 8-column tiles, `k <= 256`.
+///
+/// The first column tile of each 8-row group gathers A and keeps what it gathered in `panel`,
+/// scratch space for at least `8 * k` values; the other column tiles read it from there. B is
+/// read in place. No tile reads what another one writes, so the order of the loops does not
+/// change a bit of the result.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn gemm_small_strided_avx2(
@@ -322,13 +368,15 @@ unsafe fn gemm_small_strided_avx2(
     a: &[f32],
     b: &[f32],
     c: &mut [f32],
+    panel: &mut [f32],
 ) -> Result<(), TruenoError> {
     use std::arch::x86_64::*;
+    let panel = &mut panel[..MR * k];
     unsafe {
-        for jr in (0..n).step_by(NR) {
-            let nr = NR.min(n - jr);
-            for ir in (0..m).step_by(MR) {
-                let mr = MR.min(m - ir);
+        for ir in (0..m).step_by(MR) {
+            let mr = MR.min(m - ir);
+            for jr in (0..n).step_by(NR) {
+                let nr = NR.min(n - jr);
                 let mut cv = [_mm256_setzero_ps(); 6];
                 for j in 0..nr {
                     if mr == MR {
@@ -351,23 +399,12 @@ unsafe fn gemm_small_strided_avx2(
                     }
                 }
                 for p in 0..k {
-                    let a_col = if mr == MR {
-                        _mm256_set_ps(
-                            *a.get_unchecked((ir + 7) * k + p),
-                            *a.get_unchecked((ir + 6) * k + p),
-                            *a.get_unchecked((ir + 5) * k + p),
-                            *a.get_unchecked((ir + 4) * k + p),
-                            *a.get_unchecked((ir + 3) * k + p),
-                            *a.get_unchecked((ir + 2) * k + p),
-                            *a.get_unchecked((ir + 1) * k + p),
-                            *a.get_unchecked(ir * k + p),
-                        )
+                    let a_col = if jr > 0 {
+                        _mm256_loadu_ps(panel.as_ptr().add(p * MR))
                     } else {
-                        let mut t = [0.0f32; 8];
-                        for i in 0..mr {
-                            t[i] = *a.get_unchecked((ir + i) * k + p);
-                        }
-                        _mm256_loadu_ps(t.as_ptr())
+                        let col = gather_a_rows(a, k, ir, mr, p);
+                        _mm256_storeu_ps(panel.as_mut_ptr().add(p * MR), col);
+                        col
                     };
                     let bp = b.as_ptr().add(p * n + jr);
                     // Unrolled FMA for NR=6 common case
@@ -857,7 +894,13 @@ pub fn gemm_blis(
             if m >= MR && m % 8 == 0 && n % 8 == 0 {
                 return gemm_small_nopack_8x8(m, n, k, a, b, c);
             }
-            return gemm_small_strided_avx2(m, n, k, a, b, c);
+            return TL_PACKED_A.with(|tl| {
+                let mut panel = tl.borrow_mut();
+                if panel.len() < MR * k {
+                    panel.resize(MR * k, 0.0);
+                }
+                gemm_small_strided_avx2(m, n, k, a, b, c, &mut panel)
+            });
         }
     }
 
@@ -1091,18 +1134,17 @@ unsafe fn gemm_blis_avx512_large(
                                         );
                                     }
                                 } else {
-                                    // Scalar fallback for edge tiles
-                                    for ir_local in 0..mr_block {
-                                        for jr_local in 0..nr_block {
-                                            let mut sum =
-                                                c[(ic + ir + ir_local) * n + (jc + jr + jr_local)];
-                                            for p in 0..kc_block {
-                                                sum += a_panel[p * mr + ir_local]
-                                                    * b_panel[p * nr + jr_local];
-                                            }
-                                            c[(ic + ir + ir_local) * n + (jc + jr + jr_local)] =
-                                                sum;
-                                        }
+                                    let tile = EdgeTile {
+                                        kc: kc_block,
+                                        a: a_panel,
+                                        b: b_panel,
+                                        nr,
+                                        rows: mr_block,
+                                        cols: nr_block,
+                                    };
+                                    // SAFETY: this function requires avx512f.
+                                    unsafe {
+                                        tile.add_to_avx512(&mut c[(ic + ir) * n + (jc + jr)..], n);
                                     }
                                 }
                             }
@@ -1561,7 +1603,7 @@ unsafe fn pack_b_block_nr32_avx512(
 /// Inner loop: broadcast packed A elements, load packed B row, FMA.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn gemm_blis_nr8_rowmajor_c(
+pub(super) unsafe fn gemm_blis_nr8_rowmajor_c(
     m: usize,
     n: usize,
     k: usize,
@@ -1877,15 +1919,17 @@ unsafe fn gemm_blis_nr8_rowmajor_c(
                                         _mm256_storeu_ps(c_base.add(7 * n), c7);
                                     }
                                 } else {
-                                    // Edge tile: scalar fallback
-                                    for p in 0..kc_block {
-                                        for jj in 0..nr_block {
-                                            let b_val = b_panel[p * nr + jj];
-                                            for ii in 0..mr_block {
-                                                c[(ic + ir + ii) * n + (jc + jr + jj)] +=
-                                                    a_panel[p * mr + ii] * b_val;
-                                            }
-                                        }
+                                    let tile = EdgeTile {
+                                        kc: kc_block,
+                                        a: a_panel,
+                                        b: b_panel,
+                                        nr,
+                                        rows: mr_block,
+                                        cols: nr_block,
+                                    };
+                                    // SAFETY: this function requires avx2.
+                                    unsafe {
+                                        tile.add_to_avx2(&mut c[(ic + ir) * n + (jc + jr)..], n);
                                     }
                                 }
                             }
@@ -2137,4 +2181,45 @@ pub fn gemm_blis_with_prepacked_b(
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// FALSIFY-BLIS-009: every cell is `c`, then one fused multiply-add per step `p` in order,
+    /// for full and short tiles. The kernel exists on x86-64 only; elsewhere there is nothing to test.
+    #[test]
+    fn falsify_blis_009_small_strided_matches_one_cell_at_a_time() {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
+                return; // the kernel is only called with both
+            }
+            let value = |i: usize| ((i * 2_654_435_761 % 1_000_003) as f32 - 500_000.0) / 77_777.0;
+            for m in [1, 7, 8, 9, 20, 23] {
+                for n in [1, 5, 6, 7, 16, 18] {
+                    for k in [1, 2, 31, 256] {
+                        let a: Vec<f32> = (0..m * k).map(value).collect();
+                        let b: Vec<f32> = (0..k * n).map(|i| value(i + 5000)).collect();
+                        let c0: Vec<f32> = (0..m * n).map(|i| value(i + 9000)).collect();
+                        let mut c = c0.clone();
+                        let mut panel = vec![f32::NAN; 8 * k];
+                        // SAFETY: AVX2 and FMA were checked above and the sizes fit.
+                        unsafe {
+                            super::gemm_small_strided_avx2(m, n, k, &a, &b, &mut c, &mut panel)
+                                .unwrap();
+                        }
+                        for i in 0..m {
+                            for j in 0..n {
+                                let cell = (0..k).fold(c0[i * n + j], |s, p| {
+                                    a[i * k + p].mul_add(b[p * n + j], s)
+                                });
+                                let got = c[i * n + j];
+                                assert_eq!(got.to_bits(), cell.to_bits(), "{m}x{n}x{k} ({i},{j})");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

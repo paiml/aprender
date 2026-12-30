@@ -68,11 +68,28 @@ pub struct ModelSlot {
     quantized_model: RwLock<Option<Arc<realizar::gguf::OwnedQuantizedModel>>>,
     /// Vocabulary tokens for encoding/decoding.
     #[cfg(feature = "realizar")]
-    vocab: RwLock<Arc<Vec<String>>>,
+    vocab: RwLock<Arc<LoadedVocab>>,
     /// Proper BPE tokenizer from aprender (behind ml feature).
     /// Uses merge rules for correct tokenization instead of greedy longest-match.
     #[cfg(feature = "aprender")]
     bpe_tokenizer: RwLock<Option<aprender::text::bpe::BpeTokenizer>>,
+}
+
+/// The vocabulary of one loaded model.
+#[cfg(feature = "realizar")]
+#[derive(Default)]
+struct LoadedVocab {
+    tokens: Arc<Vec<String>>,
+    /// The tokens' ids, for a model without a BPE tokenizer. Built on first use and kept with
+    /// the tokens they belong to, so another model never sees them.
+    ids: std::sync::OnceLock<std::collections::HashMap<String, u32>>,
+}
+
+#[cfg(feature = "realizar")]
+impl LoadedVocab {
+    fn new(tokens: Vec<String>) -> Arc<Self> {
+        Arc::new(Self { tokens: Arc::new(tokens), ids: std::sync::OnceLock::new() })
+    }
 }
 
 impl ModelSlot {
@@ -126,7 +143,7 @@ impl ModelSlot {
                 *m = meta.model.clone();
             }
             if let Ok(mut v) = self.vocab.write() {
-                *v = Arc::new(meta.vocab.clone());
+                *v = LoadedVocab::new(meta.vocab.clone());
             }
         }
 
@@ -201,7 +218,7 @@ impl ModelSlot {
     #[cfg(feature = "realizar")]
     #[must_use]
     pub fn vocabulary(&self) -> Arc<Vec<String>> {
-        self.vocab.read().map(|v| Arc::clone(&v)).unwrap_or_default()
+        self.vocab.read().map(|v| Arc::clone(&v.tokens)).unwrap_or_default()
     }
 
     /// Check if inference-capable model is loaded (not just metadata).
@@ -230,8 +247,9 @@ impl ModelSlot {
         }
 
         // Fall back to greedy longest-match (approximate)
-        let vocab = self.vocabulary();
-        super::inference::encode_prompt(&vocab, text)
+        let vocab = self.vocab.read().map(|v| Arc::clone(&v)).unwrap_or_default();
+        let ids = vocab.ids.get_or_init(|| super::inference::token_ids(&vocab.tokens));
+        super::inference::encode_with(ids, text)
     }
 
     /// Check if a proper BPE tokenizer is loaded (not just greedy fallback).
@@ -439,4 +457,29 @@ fn load_bpe_tokenizer(model_path: &Path) -> Option<aprender::text::bpe::BpeToken
         model_path.display()
     );
     None
+}
+
+#[cfg(all(test, feature = "realizar"))]
+mod vocab_tests {
+    use super::*;
+
+    /// The ids are kept between requests, but only for the model they were built from.
+    #[test]
+    fn falsify_ptc_002_a_new_model_never_sees_the_last_ones_ids() {
+        let words = |list: &[&str]| list.iter().map(|w| (*w).to_string()).collect::<Vec<_>>();
+        let first = words(&["<unk>", "ab", "a", "b", "ab"]);
+        let second = words(&["<unk>", "b", "a"]);
+        let slot = ModelSlot::empty();
+        for vocab in [&first, &second, &first] {
+            *slot.vocab.write().expect("lock") = LoadedVocab::new(vocab.clone());
+            for text in ["abba", "xab", "b", "", "aabb"] {
+                let want = super::super::inference::encode_prompt(vocab, text);
+                assert_eq!(slot.encode_text(text), want);
+                assert_eq!(slot.encode_text(text), want, "the second time too");
+            }
+        }
+        assert_eq!(slot.encode_text("ab"), [4], "the last of two equal tokens");
+        assert!(slot.unload().is_err(), "only the vocabulary was set");
+        assert_eq!(slot.encode_text("ab"), [0, 0]);
+    }
 }

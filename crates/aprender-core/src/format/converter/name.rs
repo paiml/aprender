@@ -4,9 +4,9 @@
 /// causing metadata key mismatch (writes "qwen2.embedding_length" but reader
 /// looks for "gpt2.embedding_length") → hidden_dim=0 on reimport.
 fn detect_gguf_architecture(path: &Path) -> Architecture {
-    GgufReader::from_file(path)
+    MappedGguf::open(path)
         .ok()
-        .and_then(|r| r.architecture())
+        .and_then(|file| file.reader().architecture())
         .map(|a| Architecture::from_model_type(&a).unwrap_or(Architecture::Qwen2))
         .unwrap_or(Architecture::Qwen2)
 }

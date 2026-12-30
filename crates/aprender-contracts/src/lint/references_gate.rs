@@ -11,10 +11,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::ontology::run_memo::each_contract;
+
 use super::finding::LintFinding;
 use super::ratchet_gates::{baseline_of, ratchet_finding, repo_root, result_of, RatchetOutcome};
 use super::rules::RuleSeverity;
-use super::{read_contracts, GateExtra};
+use super::GateExtra;
 
 /// Gate name, under `--gate` and in a full run.
 pub const GATE: &str = "references-resolve";
@@ -106,18 +108,22 @@ pub fn run_references_gate(contract_dir: &Path) -> RatchetOutcome {
     files.sort();
     let (mut checked, mut paths) = (0usize, 0usize);
     let mut dead: Vec<String> = Vec::new();
-    for (file, contract) in files.iter().zip(read_contracts(&files)) {
-        let Ok(contract) = contract else {
+    let read = each_contract(&files, |c| {
+        let refs = &c.metadata.references;
+        refs.iter()
+            .filter_map(|r| repo_path_of(r, &root))
+            .collect::<Vec<_>>()
+    });
+    for (file, repo_paths) in files.iter().zip(read) {
+        let Some(repo_paths) = repo_paths else {
             continue;
         };
         checked += 1;
         let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("?");
-        for r in &contract.metadata.references {
-            if let Some(p) = repo_path_of(r, &root) {
-                paths += 1;
-                if !root.join(&p).exists() {
-                    dead.push(format!("{stem}: {p}"));
-                }
+        paths += repo_paths.len();
+        for p in repo_paths {
+            if !root.join(&p).exists() {
+                dead.push(format!("{stem}: {p}"));
             }
         }
     }

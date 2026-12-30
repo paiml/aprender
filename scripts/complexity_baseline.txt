@@ -389,8 +389,6 @@ crates/aprender-serve/examples/trace_hidden_flow.rs::main 22 42
 crates/aprender-serve/src/apr/cuda_streaming_weights.rs::ensure_layer_weights_loaded 20 43
 crates/aprender-serve/src/apr/cuda_streaming_weights.rs::pre_cache_weights_streaming 12 31
 crates/aprender-serve/src/apr/forward.rs::load_tokenizer_from_sibling 9 26
-crates/aprender-serve/src/apr/loading.rs::encode_text 9 30
-crates/aprender-serve/src/apr/loading.rs::load_tokenizer_from_path 13 33
 crates/aprender-serve/src/apr/loading_mmap.rs::validate_config_consistency 15 40
 crates/aprender-serve/src/apr/tokenizer_loading.rs::encode_text 10 36
 crates/aprender-serve/src/apr/tokenizer_loading.rs::load_tokenizer_from_path 13 33
@@ -433,8 +431,6 @@ crates/aprender-serve/src/gguf/inference/forward/batch_size.rs::batch_generate 1
 crates/aprender-serve/src/gguf/inference/forward/batched.rs::forward_batch_with_cache 15 32
 crates/aprender-serve/src/gguf/inference/forward/cache.rs::cached_attention_block 30 32
 crates/aprender-serve/src/gguf/inference/forward/cache.rs::forward_cached 19 33
-crates/aprender-serve/src/gguf/inference/forward/debug.rs::forward_single_with_cache 19 38
-crates/aprender-serve/src/gguf/inference/forward/debug.rs::single_cache_ffn_block 17 50
 crates/aprender-serve/src/gguf/inference/forward/encoder_decoder.rs::encode 23 55
 crates/aprender-serve/src/gguf/inference/forward/encoder_decoder_decode.rs::decode 40 57
 crates/aprender-serve/src/gguf/inference/forward/forward_cached.rs::cached_attention_block 32 34

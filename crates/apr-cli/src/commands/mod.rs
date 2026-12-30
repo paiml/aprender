@@ -174,6 +174,7 @@ pub(crate) mod pretrain;
 pub(crate) mod probar;
 // GH-876 Milestone 2: `apr test llm`, a surface over the in-tree llm module.
 pub(crate) mod profile;
+pub(crate) mod profile_telemetry;
 #[cfg(feature = "inference")]
 pub(crate) mod profile_web;
 pub(crate) mod progress;
@@ -200,6 +201,8 @@ pub(crate) mod test_llm_parity;
 // user does not have to pull CUDA + training to analyze a .ptx file.
 #[cfg(feature = "inference")]
 pub(crate) mod hybrid_spill;
+#[cfg(test)]
+mod lean_cases;
 pub(crate) mod model_header;
 #[cfg(feature = "trueno-explain")]
 pub(crate) mod ptx_explain;

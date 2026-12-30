@@ -403,7 +403,14 @@ fn test_profiler_write_json() {
     profiler.enable();
     profiler.record_elapsed("RmsNorm", Duration::from_micros(100), 50);
 
-    let tmp = std::env::temp_dir().join("trueno_test_profiler.json");
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!(
+        "trueno_test_profiler_{}_{}_write_json.json",
+        std::process::id(),
+        seq
+    ));
     profiler.write_json(&tmp).unwrap();
     let content = std::fs::read_to_string(&tmp).unwrap();
     assert!(content.contains("\"total_tokens\":"));

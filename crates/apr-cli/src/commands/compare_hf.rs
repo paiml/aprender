@@ -56,7 +56,7 @@ fn run_compare(
     threshold: f64,
     json_output: bool,
 ) -> Result<(), CliError> {
-    use aprender::format::rosetta::{FormatType, RosettaStone};
+    use aprender::format::rosetta::{FormatType, RosettaStone, TensorLoader};
     use aprender::serialization::AprReader;
 
     if !apr_path.exists() {
@@ -107,6 +107,7 @@ fn run_compare(
         .map(|t| t.name.clone())
         .collect();
 
+    let mut loader = TensorLoader::new(apr_path);
     let comparisons: Vec<TensorComparison> = hf_model
         .tensor_names()
         .iter()
@@ -124,7 +125,7 @@ fn run_compare(
             } else {
                 // For GGUF/SafeTensors, check if tensor exists in report
                 if local_tensor_names.contains(&local_name) {
-                    rosetta.load_tensor_f32(apr_path, &local_name).ok()
+                    loader.load_f32(&local_name).ok()
                 } else {
                     None
                 }

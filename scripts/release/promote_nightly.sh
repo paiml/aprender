@@ -33,6 +33,7 @@
 #   nodup        no duplicate key in a receipt;  runid  clean-room run_id is a plain positive integer string
 #   facade       root [package] version equals the workspace version (or version.workspace = true)
 #   coverage     scripts/release/tag_coverage_gate.sh --resolve <sha> (the existing coverage path) exits 0
+#   full_run     a green schedule or workflow_dispatch run of ci.yml on exactly <sha> (sha_checks.sh --full)
 #
 # AFTER the push (--execute): scripts/release/carry_milestone.sh moves the released milestone's open items to the next (warns, never undoes the tag).
 # NEVER here: cargo build/test/publish, gh workflow/release, tag delete, force push. The crates.io
@@ -212,6 +213,14 @@ check_workspace_test() {
         || die "D-02: commit $sha has no green CI:workspace-test push run: $(printf '%s' "$o" | tail -n 2 | tr '\n' ' ')"
 }
 check_workspace_test # CHK:workspace_test
+
+# A push run is the quick test tier only: the tag also needs a green FULL run of ci.yml on exactly this commit.
+check_full_run() {
+    local o
+    o=$(bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sha_checks.sh" --full "$sha" 2>&1) \
+        || die "D-02: commit $sha has no green full CI run: $(printf '%s' "$o" | tail -n 1)"
+}
+check_full_run # CHK:full_run
 
 arm="bash scripts/hooks/pre-push-tags.sh --arm-release $tag 120"
 printf '%s: DECISION: PROMOTE %s at %s (%s)\n' "$PROG" "$tag" "$sha" "$([ "$execute" = 1 ] && echo execute || echo dry-run)"

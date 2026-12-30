@@ -21,7 +21,7 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Base_Frequency
+    lean_theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_base_freq_pos_and_decreasing
   ntk_scaled_base:
     formula: theta' = theta * (alpha * L_new / L_orig)^(d / (d - 2))
     domain: alpha = scaling factor, L_new = target length, L_orig = trained length
@@ -32,7 +32,7 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Ntk_Scaled_Base
+    lean_theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_ntk_base_grows_with_len
   linear_interpolation:
     formula: freq'_i = freq_i / scale where scale = L_new / L_orig
     domain: Naive position interpolation (PI)
@@ -42,7 +42,7 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Linear_Interpolation
+    lean_theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_linear_interp_preserves_ratios
   yarn_ramp:
     formula: s(r) = (r - lo) / (hi - lo) clamped to [0, 1]
     domain: r = wavelength ratio, lo/hi = interpolation bounds
@@ -53,7 +53,7 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Yarn_Ramp
+    lean_theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_yarn_ramp_bounded
   yarn_mixed_frequency:
     formula: freq'_i = (1 - s_i) * freq_i / scale + s_i * freq_i
     domain: Per-dimension interpolation mix
@@ -64,7 +64,7 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Yarn_Mixed_Frequency
+    lean_theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_yarn_ramp_bounded
   rotation_matrix:
     formula: R(pos, i) = [[cos(pos*freq_i), -sin(pos*freq_i)], [sin(pos*freq_i), cos(pos*freq_i)]]
     domain: 2x2 rotation block for dimension pair (2i, 2i+1)
@@ -75,69 +75,97 @@ equations:
     preconditions:
     - indices.iter().all(|&i| i < vocab_size)
     - indices.len() > 0
-    lean_theorem: Theorems.Rotation_Matrix
+    lean_theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_rotation_orthogonal
 proof_obligations:
 - id: REXT-INV-001
   type: invariant
   property: Base frequencies positive and decreasing
   formal: '∀i: freq_i > 0 ∧ (i < d/2-1 → freq_i > freq_{i+1})'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_base_freq_pos_and_decreasing
+    status: proved
 - id: REXT-INV-002
   type: invariant
   property: NTK identity at original length
   formal: L_new = L_orig → theta' = theta
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_ntk_identity_at_orig_len
+    status: proved
 - id: REXT-MON-003
   type: monotonicity
   property: NTK base grows with target length
   formal: L_new > L_orig → theta' > theta
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_ntk_base_grows_with_len
+    status: proved
 - id: REXT-INV-004
   type: invariant
   property: Linear interpolation preserves ratios
   formal: freq'_i / freq'_j = freq_i / freq_j
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_linear_interp_preserves_ratios
+    status: proved
 - id: REXT-BND-005
   type: bound
   property: YaRN ramp bounded [0,1]
   formal: '∀r: 0 <= s(r) <= 1'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_yarn_ramp_bounded
+    status: proved
 - id: REXT-MON-006
   type: monotonicity
   property: YaRN ramp non-decreasing
   formal: r1 < r2 → s(r1) <= s(r2)
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_yarn_ramp_monotone
+    status: proved
 - id: REXT-INV-007
   type: invariant
   property: Rotation matrix orthogonality
   formal: '∀pos,i: R(pos,i)^T R(pos,i) = I (tolerance 1e-12)'
   tolerance: 1.0e-12
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_rotation_orthogonal
+    status: proved
 - id: REXT-IDEM-008
   type: idempotency
   property: Rotation at position 0 is identity
   formal: R(0, i) = I for all i
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.RopeExtrapolation.rext_rotation_pos_zero_id
+    status: proved
 falsification_tests:
 - id: FALSIFY-REXT-001
   rule: Base frequency formula
   prediction: freq_0 = 1.0 and strictly decreasing
   test: proptest with random theta and d
+  test_harness: "cargo test -p aprender-serve --lib test_scaled_rope_ntk_scaling"
   if_fails: Exponent sign or base computation error
 - id: FALSIFY-REXT-002
   rule: NTK scaling identity
   prediction: theta unchanged when L_new = L_orig
   test: 'proptest: scale factor = 1.0'
+  test_harness: "cargo test -p aprender-serve --lib test_scaled_rope_dynamic_ntk"
   if_fails: Off-by-one in NTK exponent
 - id: FALSIFY-REXT-003
   rule: Linear interpolation ratio preservation
   prediction: freq'_i / freq'_j = freq_i / freq_j
   test: proptest with random scale > 1
+  test_harness: "cargo test -p aprender-serve --lib test_scaled_rope_linear_scaling"
   if_fails: Per-dimension scaling not uniform
 - id: FALSIFY-REXT-004
   rule: YaRN ramp clamping
   prediction: Output in [0,1] for all inputs
   test: proptest with extreme r values
+  test_harness: "cargo test -p aprender-serve --lib test_scaled_rope_yarn"
   if_fails: Missing clamp in ramp function
 - id: FALSIFY-REXT-005
   rule: Rotation orthogonality

@@ -62,6 +62,12 @@ proof_obligations:
   - id: ALFCC-INV-003
     type: invariant
     property: "OBLIG-APR-Q4K-NO-WRONG-LMHEAD-FALLBACK: refuse untied non-quantized lm_head.weight/output.weight differing from embedding_weight (naming apr convert); allow absent, 0-byte tied placeholder, F16/F32 byte-equal tied copy, and Q4_K/Q6_K heads."
+    lean_theorem: ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.apr_q4k_lmhead_policy_sound
+
+  - id: ALFCC-INV-004
+    type: invariant
+    property: "OBLIG-APR-TIED-ZERO-LOGITS: resolve 0-byte tied lm_head.weight/output.weight from canonical embedding table only when bytesLen=0, shapeProd>0, rank=2, metadata matches, and non-empty matching embed exists; reject empty, NaN/Inf, or all-zero logits in apr check/stage."
+    lean_theorem: ProvableContracts.Theorems.Inference.TiedLmHeadZeroLogits.tied_lmhead_and_zero_logits_sound
 
 falsification_tests:
   - id: FALSIFY-APR-LOAD-VOCAB-001
@@ -88,3 +94,15 @@ falsification_tests:
     test_harness: "cargo test -p aprender-serve --lib apr_q4k_lmhead_tests"
     expected_output: "test result: ok"
     if_fails: "forward_token_apr_q4k silently multiplies embedding_weight instead of an untied F32/F16 lm_head.weight, emitting garbage logits on untied models"
+  - id: FALSIFY-APR-Q4K-UNQUANT-LMHEAD-002
+    name: untied_f32_lm_head_refused_in_apr_q4k
+    prediction: "an untied F32 lm_head.weight differing from embedding_weight is refused by validate_apr_q4k_lm_head naming the tensor and apr convert"
+    test: "cargo test -p aprender-serve --lib untied_f32_lm_head_refused_in_apr_q4k"
+    expected_output: "test result: ok"
+    if_fails: "untied F32 lm_head is accepted and silently routed to embedding_weight"
+  - id: FALSIFY-APR-TIED-ZERO-LOGITS-001
+    name: apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head
+    prediction: "a 0-byte tied lm_head.weight APR resolves from the matching embedding table matching OwnedQuantizedModel, and logits_are_all_zero flags non-empty all-zero slices while returning false on non-zero and empty slices"
+    test: "cargo test -p aprender-serve --lib apr_v2_model_matches_owned_quantized_on_tied_zero_byte_lm_head && cargo test -p apr-cli --lib test_logits_are_all_zero_guard"
+    expected_output: "test result: ok"
+    if_fails: "0-byte tied lm_head fails or returns zero-filled logits"

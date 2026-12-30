@@ -405,11 +405,7 @@ impl<'a> QExperts<'a> {
     /// # Errors
     /// As [`QMat::new`], but for anything other than three dims.
     pub fn new(name: &'a str, qtype: u32, dims: &[u64], bytes: &'a [u8]) -> OpResult<Self> {
-        let [experts, rows, cols] = *dims else {
-            return Err(format!(
-                "{name}: dims {dims:?} are not [experts, rows, cols]"
-            ));
-        };
+        let [experts, rows, cols] = Self::dims3(name, dims)?;
         let total_rows = experts
             .checked_mul(rows)
             .ok_or_else(|| format!("{name}: QExperts row count overflow ({experts} * {rows})"))?;
@@ -418,6 +414,32 @@ impl<'a> QExperts<'a> {
             all,
             experts: to_usize(name, experts)?,
         })
+    }
+
+    fn dims3(name: &str, dims: &[u64]) -> OpResult<[u64; 3]> {
+        dims.try_into()
+            .map_err(|_| format!("{name}: dims {dims:?} are not [experts, rows, cols]"))
+    }
+
+    /// The [`Self::shape`] a tensor of `dims` has, without its bytes: for a caller that reads
+    /// one expert at a time.
+    ///
+    /// # Errors
+    /// Refuses the storage type and the number of dims that [`Self::new`] refuses.
+    pub(crate) fn shape_of(name: &str, qtype: u32, dims: &[u64]) -> OpResult<[usize; 3]> {
+        let [experts, rows, cols] = Self::dims3(name, dims)?;
+        Dtype::from_ggml(name, qtype)?;
+        Ok([
+            to_usize(name, experts)?,
+            to_usize(name, rows)?,
+            to_usize(name, cols)?,
+        ])
+    }
+
+    /// `[experts, rows, cols]`.
+    #[must_use]
+    pub fn shape(&self) -> [usize; 3] {
+        [self.experts, self.all.rows / self.experts, self.all.cols]
     }
 
     /// How many experts the tensor holds.

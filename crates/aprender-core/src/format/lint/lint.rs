@@ -128,9 +128,11 @@ pub fn lint_model_file(path: impl AsRef<Path>) -> Result<LintReport> {
 
 /// Lint a GGUF file for best practices
 fn lint_gguf_file(path: &Path) -> Result<LintReport> {
-    use crate::format::gguf::GgufReader;
+    use crate::format::gguf::MappedGguf;
 
-    let reader = GgufReader::from_file(path)?;
+    // Only the header is looked at, so the tensor payload is mapped and never read.
+    let file = MappedGguf::open(path)?;
+    let reader = file.reader();
     let mut info = ModelLintInfo::default();
 
     // Check GGUF metadata KV pairs for standard fields
@@ -184,8 +186,9 @@ fn lint_safetensors_file(path: &Path) -> Result<LintReport> {
 
     let mut info = ModelLintInfo::default();
 
-    let data = std::fs::read(path)?;
-    extract_safetensors_metadata(&data, &mut info);
+    // Mapped again for the raw header, which `mapped` keeps to itself.
+    let file = crate::bundle::MappedFile::open(path)?;
+    extract_safetensors_metadata(file.as_slice(), &mut info);
     collect_safetensors_tensors(&mapped, &mut info);
 
     Ok(lint_model(&info))
@@ -317,15 +320,16 @@ fn lint_apr_v1_file(path: &Path) -> Result<LintReport> {
 
 /// Lint an APR v2 file (APR\0 or APR2 magic)
 fn lint_apr_v2_file(path: &Path) -> Result<LintReport> {
-    use crate::format::v2::AprV2Reader;
-    use std::fs;
+    use crate::bundle::MappedFile;
+    use crate::format::v2::AprV2ReaderRef;
 
-    // Read file and create reader
-    let data = fs::read(path)?;
-    let reader =
-        AprV2Reader::from_bytes(&data).map_err(|e| crate::error::AprenderError::FormatError {
+    // Only the header, metadata and index are looked at, so the payload is never read
+    let file = MappedFile::open(path)?;
+    let reader = AprV2ReaderRef::from_bytes(file.as_slice()).map_err(|e| {
+        crate::error::AprenderError::FormatError {
             message: format!("Failed to parse APR v2: {e}"),
-        })?;
+        }
+    })?;
 
     // Build lint info from v2 metadata
     let mut info = ModelLintInfo::default();

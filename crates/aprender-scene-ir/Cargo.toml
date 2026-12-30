@@ -10,6 +10,7 @@ authors.workspace = true
 homepage.workspace = true
 keywords = ["scene-ir", "graphics", "no-std", "color-science", "simulation"]
 categories = ["graphics", "no-std", "rendering", "simulation"]
+exclude = ["/tests/event_tape_version.rs"]
 
 [lib]
 name = "aprender_scene_ir"

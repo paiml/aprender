@@ -34,7 +34,7 @@ fn qwen35_raw_tokens(
             "the Qwen3.5 session has no retained GGUF to tokenize with (#3571)",
         ));
     };
-    let input_ids = mapped.model.encode(prompt).unwrap_or_default();
+    let input_ids = mapped.encode(prompt).unwrap_or_default();
     if input_ids.is_empty() {
         return Err(api_err(StatusCode::BAD_REQUEST, "Prompt cannot be empty"));
     }

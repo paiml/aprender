@@ -477,6 +477,40 @@ fn unsupported_expert_matvec(qtype: u32) -> RealizarError {
     }
 }
 
+/// `logits[e] = sum over j of router[e][j] * hidden[j]` for a little-endian `f32` router of
+/// `[num_experts, hidden.len()]`.
+///
+/// Eight experts are summed side by side; each logit has the bits of a loop over that expert alone
+/// (MOER-EQ-001 in `contracts/moe-router-v1.yaml`).
+fn router_logits(router: &[u8], hidden: &[f32], num_experts: usize) -> Vec<f32> {
+    use crate::quantize::row_dot::{add_row_dots, ROW_GROUP};
+    const COLS: usize = 64;
+    let row_bytes = hidden.len() * 4;
+    let mut logits = vec![0.0f32; num_experts];
+    if row_bytes == 0 {
+        return logits;
+    }
+    let mut rows = [[0.0f32; COLS]; ROW_GROUP];
+    for (out, group) in logits
+        .chunks_mut(ROW_GROUP)
+        .zip(router.chunks(ROW_GROUP * row_bytes))
+    {
+        let mut sums = [0.0f32; ROW_GROUP];
+        for (part, x) in hidden.chunks(COLS).enumerate() {
+            for (row, bytes) in rows.iter_mut().zip(group.chunks_exact(row_bytes)) {
+                let from = part * COLS * 4;
+                let bytes = bytes[from..from + x.len() * 4].as_chunks::<4>().0;
+                for (w, b) in row.iter_mut().zip(bytes) {
+                    *w = f32::from_le_bytes(*b);
+                }
+            }
+            add_row_dots(&rows, x, &mut sums);
+        }
+        out.copy_from_slice(&sums[..out.len()]);
+    }
+    logits
+}
+
 /// The router's decision for one token: softmax over every expert's logit,
 /// the `k` most probable (ties keep the lower expert id, as the stable sort
 /// does), renormalized to sum to 1.
@@ -593,22 +627,7 @@ pub fn moe_ffn_forward_layer(
     }
     // Reinterpret router_bytes as &[f32]. Layout: [num_experts, hidden_dim] row-major.
     // logits[e] = Σ_j router[e, j] * hidden[j].
-    let mut logits = vec![0.0f32; num_experts];
-    for e in 0..num_experts {
-        let row_off = e * hidden_dim * 4;
-        let mut sum = 0.0f32;
-        for j in 0..hidden_dim {
-            let b = row_off + j * 4;
-            let w = f32::from_le_bytes([
-                router_bytes[b],
-                router_bytes[b + 1],
-                router_bytes[b + 2],
-                router_bytes[b + 3],
-            ]);
-            sum += w * hidden[j];
-        }
-        logits[e] = sum;
-    }
+    let logits = router_logits(router_bytes, hidden, num_experts);
 
     // ---- Softmax, top-k, renormalize ----
     let topk_renorm = route_top_k(&logits, num_experts_per_tok);
@@ -740,22 +759,7 @@ pub fn moe_ffn_forward_layer_with_router(
             ),
         });
     }
-    let mut logits = vec![0.0f32; num_experts];
-    for e in 0..num_experts {
-        let row_off = e * hidden_dim * 4;
-        let mut sum = 0.0f32;
-        for j in 0..hidden_dim {
-            let b = row_off + j * 4;
-            let w = f32::from_le_bytes([
-                router_bytes[b],
-                router_bytes[b + 1],
-                router_bytes[b + 2],
-                router_bytes[b + 3],
-            ]);
-            sum += w * hidden[j];
-        }
-        logits[e] = sum;
-    }
+    let logits = router_logits(router_bytes, hidden, num_experts);
 
     let topk_renorm = route_top_k(&logits, num_experts_per_tok);
 
@@ -792,6 +796,35 @@ pub fn moe_ffn_forward_layer_with_router(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The experts are summed in groups of eight. The reference is the loop over one expert at a
+    /// time; every number of experts around a group must give the same bits.
+    #[test]
+    fn grouped_router_rows_equal_rows_computed_one_by_one() {
+        let hidden: Vec<f32> = (0..101)
+            .map(|j| ((j * 37 % 101) as f32 - 50.0) / 7.0)
+            .collect();
+        for experts in [1usize, 7, 8, 9, 60, 128] {
+            let weights: Vec<f32> = (0..experts * hidden.len())
+                .map(|i| ((i * 7919 % 10_007) as f32 - 5000.0) / 333.0)
+                .collect();
+            let bytes: Vec<u8> = weights.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let want: Vec<u32> = weights
+                .chunks_exact(hidden.len())
+                .map(|row| {
+                    let mut sum = 0.0f32;
+                    for (w, x) in row.iter().zip(&hidden) {
+                        sum += w * x;
+                    }
+                    sum.to_bits()
+                })
+                .collect();
+            let got = router_logits(&bytes, &hidden, experts);
+            let got: Vec<u32> = got.iter().map(|x| x.to_bits()).collect();
+            assert_eq!(got, want, "{experts} experts");
+        }
+        assert_eq!(router_logits(&[], &[], 3), [0.0; 3]);
+    }
 
     /// Sanity: `Qwen3MoeQuantizedLayer` is a small Clone+Debug
     /// struct. Catches accidental loss of derive macros.

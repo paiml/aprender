@@ -14,9 +14,9 @@ name = "presentar_core"
 
 [dependencies]
 aprender-present-mvu = { workspace = true, features = ["digest"] }
-aprender-present-scene3d = { workspace = true }
+aprender-present-scene3d = { workspace = true, optional = true }
 blake3 = "1"
-web-time = { workspace = true }
+web-time = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # NOTE: trueno (=aprender-compute) removed (APR-MONO self-containment): a terminal-UI
@@ -27,7 +27,7 @@ serde_json = { workspace = true }
 provable-contracts-macros = { workspace = true }
 
 [build-dependencies]
-provable-contracts = { workspace = true }  # #4369: build_helper::env_key, the one CONTRACT_* key builder
+aprender-build-sha = { workspace = true }  # #4369: env_key, the one CONTRACT_* key builder
 serde = { workspace = true }
 serde-saphyr = { workspace = true }
 
@@ -35,7 +35,11 @@ serde-saphyr = { workspace = true }
 # PROBAR-SPEC-009: Brick Architecture is MANDATORY, not optional
 # All widgets MUST implement Brick trait - tests define interface
 # CB-081: Brick types defined natively (no jugar-probar prod dep)
-default = []
+# Default keeps `browser-time` and `scene3d` enabled for 0.83 semver compatibility;
+# pure-WASM consumers opt out via `default-features = false`.
+default = ["browser-time", "scene3d"]
+browser-time = ["dep:web-time"]
+scene3d = ["dep:aprender-present-scene3d"]
 
 [dev-dependencies]
 proptest = { workspace = true }

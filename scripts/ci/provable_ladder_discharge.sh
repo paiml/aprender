@@ -7,6 +7,9 @@
 #                              -> mode pr:   build.sh, then `pv discharge check --strict
 #                                 --comparator`. Lake elaboration and the comparator run;
 #                                 the leanchecker re-check (up to 3,600 s) does NOT.
+#                                 The Lean steps are served from the verdict cache in .lake
+#                                 when no input of theirs changed (pv prints CACHED); the
+#                                 build and every check that needs no Lean still run.
 #   anything else (schedule, workflow_dispatch, unknown)
 #                              -> mode full: `pv discharge run` — build, check --strict,
 #                                 comparator AND leanchecker, and it rewrites the summary.

@@ -1,9 +1,12 @@
 use super::*;
 
 #[cfg(feature = "inference")]
-#[allow(dead_code)] // the byte vocabulary is for the tests that run the binary
 #[path = "../../tests/support/tiny_qwen4.rs"]
 mod tiny_qwen4;
+
+#[cfg(feature = "inference")]
+#[path = "qwen4_serve_tests.rs"]
+mod serve;
 
 #[cfg(feature = "inference")]
 #[test]
@@ -1109,6 +1112,7 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
         &[6, 4],
         |_| Ok::<_, String>(logits_for(4)),
         |t, f| emitted0.push((t, f)),
+        crate::commands::qwen4_bench_metrics::greedy_argmax,
     )
     .expect("step 0 ple eos");
     assert!(gen0.is_empty() && emitted0.is_empty());
@@ -1127,6 +1131,7 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
             Ok::<_, String>(logits_for(w))
         },
         |t, f| emitted.push((t, f)),
+        crate::commands::qwen4_bench_metrics::greedy_argmax,
     )
     .expect("mid-gen ple eos");
     assert_eq!(gen, vec![2, 3]);
@@ -1149,6 +1154,7 @@ fn qwen4_stop_tokens_and_streaming_stops_on_ple_eos() {
             Ok::<_, String>(logits_for(w))
         },
         |t, f| emitted_b2.push((t, f)),
+        crate::commands::qwen4_bench_metrics::greedy_argmax,
     )
     .expect("budget=2 exact");
     assert_eq!(gen_b2, vec![2, 3]);
@@ -1239,7 +1245,8 @@ fn qwen4_router(dir: &Path, api_key: Option<&str>) -> axum::Router {
         vocab: &vocab,
         eos_id: None,
         byte_bpe: false,
-        chat_template: None,
+        // A chat request needs a template in the file.
+        chat_template: Some("{% for m in messages %}{{ m.content }}{% endfor %}"),
     };
     let path = dir.join("tiny-qwen4.gguf");
     std::fs::write(&path, file.bytes()).expect("write tiny qwen4 gguf");
@@ -1256,8 +1263,13 @@ fn qwen4_router(dir: &Path, api_key: Option<&str>) -> axum::Router {
 #[cfg(feature = "inference")]
 async fn qwen4_answers(app: &axum::Router, path: &str, header: Option<(&str, &str)>, want: u16) {
     use tower::ServiceExt as _;
-    let body = r#"{"prompt":"2+2","messages":[{"role":"user","content":"2+2"}],"max_tokens":2}"#;
-    let method = if path == "/health" { "GET" } else { "POST" };
+    let body = if path == "/v1/chat/completions" {
+        r#"{"messages":[{"role":"user","content":"2+2"}],"max_tokens":2}"#
+    } else {
+        r#"{"prompt":"2+2","max_tokens":2}"#
+    };
+    let get = ["/health", "/v1/models"].contains(&path);
+    let method = if get { "GET" } else { "POST" };
     let mut request = axum::http::Request::builder()
         .method(method)
         .uri(path)
@@ -1283,7 +1295,12 @@ async fn qwen4_answers(app: &axum::Router, path: &str, header: Option<(&str, &st
 }
 
 #[cfg(feature = "inference")]
-const QWEN4_ROUTES: [&str; 3] = ["/health", "/v1/completions", "/v1/chat/completions"];
+const QWEN4_ROUTES: [&str; 4] = [
+    "/health",
+    "/v1/models",
+    "/v1/completions",
+    "/v1/chat/completions",
+];
 
 /// `--api-key`: no key and a wrong key get 401 on every route, the right one gets 200.
 #[cfg(feature = "inference")]
@@ -1349,5 +1366,67 @@ fn qwen4_server_asks_for_the_key_of_the_environment() {
             out.status.success() && stdout.contains(RAN),
             "{variable}={value:?}: {stdout}{stderr}"
         );
+    }
+}
+
+/// FALSIFY-RUN-SAMPLING-008: the first option refused, for each row of the Lean model: the name
+/// counts, not only that something is refused.
+#[cfg(feature = "inference")]
+#[test]
+fn falsify_qwen4_options_8079_the_rows_of_the_lean_table() {
+    use crate::commands::run::{ConstraintArgs, RunOptions};
+    let Some(lean) = crate::commands::lean_cases::workspace_file_or_skip(
+        "falsify_qwen4_options_8079_the_rows_of_the_lean_table",
+        "crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Inference/RunOptions.lean",
+    ) else {
+        return;
+    };
+    type Numbers = (f32, Vec<f32>, usize, f32, usize);
+    type Texts = (Vec<String>, Vec<String>, Vec<String>, Vec<String>);
+    type Trace = (bool, String, Vec<Vec<String>>, bool, Vec<String>);
+    type Row = (
+        Numbers,
+        Texts,
+        (bool, bool, bool, String),
+        Trace,
+        Vec<String>,
+    );
+    for row in crate::commands::lean_cases::rows::<Row>(&lean, "cases") {
+        let (numbers, texts, asked, trace, refused) = row.clone();
+        let (split_prompt, revalidate, wgpu, output_format) = asked;
+        let options = RunOptions {
+            temperature: numbers.0 / 10.0,
+            top_p: numbers.1.first().map(|p| p / 10.0),
+            logprobs_top_k: numbers.2,
+            repeat_penalty: numbers.3 / 10.0,
+            repeat_last_n: numbers.4,
+            constraint: ConstraintArgs {
+                json_schema: texts.0.first().cloned(),
+                grammar: texts.1.first().cloned(),
+            },
+            language: texts.2.first().cloned(),
+            task: texts.3.first().cloned(),
+            split_prompt,
+            revalidate,
+            accel_forced: wgpu,
+            backend: wgpu.then(|| "wgpu".to_string()),
+            output_format,
+            trace: trace.0,
+            trace_level: trace.1,
+            trace_steps: trace.2.first().cloned(),
+            trace_verbose: trace.3,
+            trace_output: trace.4.first().map(Into::into),
+            ..RunOptions::default()
+        };
+        let answer = refuse_unbuilt_options(&options).map_err(|e| e.to_string());
+        match (refused.first(), answer) {
+            (None, Ok(())) => {}
+            (Some(flag), Err(said)) => {
+                // The name is the first thing said that begins with two dashes.
+                let named = said.find("--").map(|at| &said[at..]).unwrap_or_default();
+                assert!(named.starts_with(&format!("{flag} ")), "{row:?}: {said}");
+            }
+            (_, answer) => panic!("{row:?}: {answer:?}"),
+        }
     }
 }

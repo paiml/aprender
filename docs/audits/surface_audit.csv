@@ -47,7 +47,7 @@ apr,GET /metrics/dispatch,7,x86_64-linux,llama.cpp,yes,3,http-apr-serve,crates/a
 apr,GET /models,6,x86_64-linux,llama.cpp,yes,3,http-apr-serve,crates/aprender-serve/src/api/router.rs:95,high
 apr,GET /ready,6,x86_64-linux,llama.cpp,yes,3,http-apr-serve,crates/aprender-serve/src/api/router.rs:93,high
 apr,GET /realize/model,4,x86_64-linux,llama.cpp,yes,3,http-apr-serve,crates/aprender-serve/src/api/router.rs:105,high
-apr,GET /tensors,6,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands/serve/safetensors.rs:477,low
+apr,GET /tensors,6,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands/serve/safetensors.rs:477,medium
 apr,GET /v1/audit/:request_id,7,x86_64-linux,llama.cpp,yes,3,http-apr-serve,crates/aprender-serve/src/api/router.rs:194,medium
 apr,GET /v1/effective-config,7,x86_64-linux,llama.cpp,yes,3,http-apr-serve,crates/aprender-serve/src/api/router.rs:204,high
 apr,GET /v1/gpu/status,7,x86_64-linux,vllm,yes,3,http-apr-serve,crates/aprender-serve/src/api/router.rs:197,medium
@@ -267,21 +267,22 @@ apr,apr ptx-map,6,x86_64-linux,NONE,yes,1,apr-lint-diag,crates/apr-cli/src/exten
 apr,apr publish,6,x86_64-linux,llama.cpp,yes,10,apr-core-commands,crates/apr-cli/src/tool_commands.rs:46,high
 apr,apr pull,4,x86_64-linux,llama.cpp,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:630,high
 apr,apr pv audit,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:67,low
-apr,apr pv book,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:405,low
+apr,apr pv book,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:451,low
 apr,apr pv census,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:99,high
 apr,apr pv certify,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:503,low
-apr,apr pv challenge check,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:671,high
-apr,apr pv challenge gen,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:663,high
+apr,apr pv challenge check,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:685,high
+apr,apr pv challenge gen,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:677,high
 apr,apr pv check-parity,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:28,low
 apr,apr pv check-symbolic,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:196,high
 apr,apr pv codegen,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:45,low
 apr,apr pv coq,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:391,low
 apr,apr pv coverage,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:149,low
 apr,apr pv diff,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:81,low
-apr,apr pv discharge check,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:568,high
+apr,apr pv discharge check,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:616,high
+apr,apr pv discharge gate,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:705,high
 apr,apr pv discharge gen-axioms,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:556,high
-apr,apr pv discharge label-ratchet,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:651,high
-apr,apr pv discharge run,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:621,medium
+apr,apr pv discharge label-ratchet,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:665,high
+apr,apr pv discharge run,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:631,medium
 apr,apr pv equations,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:202,low
 apr,apr pv explain,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:9,low
 apr,apr pv extract,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:112,high
@@ -300,9 +301,9 @@ apr,apr pv lint,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-
 apr,apr pv migrate,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:542,low
 apr,apr pv mirai,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:395,low
 apr,apr pv obligations,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:439,high
-apr,apr pv ontology export,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:781,high
-apr,apr pv ontology tbox,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:793,high
-apr,apr pv ontology readme,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:802,high
+apr,apr pv ontology export,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:809,high
+apr,apr pv ontology tbox,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:821,high
+apr,apr pv ontology readme,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:830,high
 apr,apr pv pipeline,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:476,low
 apr,apr pv probar,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:55,low
 apr,apr pv proof-status,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:220,low
@@ -322,18 +323,19 @@ pv,pv axioms,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli
 pv,pv book,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:405,low
 pv,pv census,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:99,high
 pv,pv certify,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:503,low
-pv,pv challenge check,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:671,high
-pv,pv challenge gen,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:663,high
+pv,pv challenge check,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:685,high
+pv,pv challenge gen,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:677,high
 pv,pv check-parity,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:28,low
 pv,pv check-symbolic,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:196,high
 pv,pv codegen,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:45,low
 pv,pv coq,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:391,low
 pv,pv coverage,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:149,low
 pv,pv diff,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:81,low
-pv,pv discharge check,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:568,high
+pv,pv discharge check,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:616,high
+pv,pv discharge gate,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:705,high
 pv,pv discharge gen-axioms,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:556,high
-pv,pv discharge label-ratchet,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:651,high
-pv,pv discharge run,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:621,medium
+pv,pv discharge label-ratchet,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:665,high
+pv,pv discharge run,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:631,medium
 pv,pv equations,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:202,low
 pv,pv explain,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:9,low
 pv,pv extract,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:112,high
@@ -353,9 +355,9 @@ pv,pv lint,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/s
 pv,pv migrate,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:542,low
 pv,pv mirai,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:395,low
 pv,pv obligations,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:439,high
-pv,pv ontology export,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:781,high
-pv,pv ontology tbox,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:793,high
-pv,pv ontology readme,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:802,high
+pv,pv ontology export,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:809,high
+pv,pv ontology tbox,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:821,high
+pv,pv ontology readme,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:830,high
 pv,pv pipeline,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:476,low
 pv,pv probar,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:55,low
 pv,pv proof-status,6,x86_64-linux,NONE,no,6,contracts-pv,crates/aprender-contracts-cli/src/cli.rs:220,low
@@ -408,7 +410,7 @@ apr,apr rosetta fingerprint,2,x86_64-linux,safetensors,no,10,apr-core-commands,c
 apr,apr rosetta inspect,6,x86_64-linux,safetensors,no,10,apr-core-commands,crates/apr-cli/src/commands/rosetta.rs:28,low
 apr,apr rosetta validate-stats,6,x86_64-linux,safetensors,no,10,apr-core-commands,crates/apr-cli/src/commands/rosetta.rs:206,low
 apr,apr rosetta verify,2,x86_64-linux,safetensors,no,10,apr-core-commands,crates/apr-cli/src/commands/rosetta.rs:89,high
-apr,apr run,2,x86_64-linux;nvidia-cuda,llama.cpp,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:173,high
+apr,apr run,2,x86_64-linux;nvidia-cuda,llama.cpp,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:173 (ThinkingArg crates/apr-cli/src/commands_enum.rs:71),high
 apr,apr run --backend cpu,2,x86_64-linux;nvidia-cuda,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:297 (BACKEND_VALUES crates/apr-cli/src/commands_enum.rs:16),high
 apr,apr run --backend cuda,4,x86_64-linux;nvidia-cuda,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:297 (BACKEND_VALUES crates/apr-cli/src/commands_enum.rs:16),medium
 apr,apr run --backend wgpu,2,UNKNOWN,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:297 (BACKEND_VALUES crates/apr-cli/src/commands_enum.rs:16),high
@@ -447,8 +449,8 @@ apr,apr sim verify,6,x86_64-linux,NONE,no,11,simulation,crates/aprender-simulate
 apr,apr sim version,6,x86_64-linux,NONE,no,11,simulation,crates/aprender-simulate/src/cli/args.rs:220,low
 apr,apr stamp,2,x86_64-linux,NONE,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:716,high
 apr,apr tensors,4,x86_64-linux;nvidia-cuda,safetensors,yes,10,apr-core-commands,crates/apr-cli/src/commands_enum.rs:440,high
-apr,apr test llm bench,6,x86_64-linux,vllm,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1745 (dispatch crates/apr-cli/src/commands/test_llm.rs:482),medium
-apr,apr test llm bench --band,6,x86_64-linux,vllm,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1880 (protocol crates/apr-cli/src/commands/test_llm_band.rs:348),medium
+apr,apr test llm bench,6,x86_64-linux,vllm,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1761 (dispatch crates/apr-cli/src/commands/test_llm.rs:483),medium
+apr,apr test llm bench --band,6,x86_64-linux,vllm,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1901 (protocol crates/apr-cli/src/commands/test_llm_band.rs:348),medium
 apr,apr test tensor,4,x86_64-linux,NONE,no,1,apr-lint-diag,crates/apr-cli/src/extended_commands.rs:1697,high
 apr,apr tokenize apply,6,x86_64-linux,huggingface-transformers,no,10,apr-core-commands,crates/apr-cli/src/tokenize_commands.rs:38,low
 apr,apr tokenize encode,6,x86_64-linux,llama.cpp,no,10,apr-core-commands,crates/apr-cli/src/tokenize_commands.rs:125,high
@@ -673,11 +675,11 @@ aprender-orchestrate,aprender-orchestrate content emit,6,UNKNOWN,claude-code,no,
 aprender-orchestrate,aprender-orchestrate content types,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/content.rs:65,high
 aprender-orchestrate,aprender-orchestrate content validate,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/content.rs:51,high
 aprender-orchestrate,aprender-orchestrate data tree,6,UNKNOWN,claude-code,no,4,data-pipeline,crates/aprender-orchestrate/src/cli/data.rs:13,high
-aprender-orchestrate,aprender-orchestrate deploy cloudflare,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:102,high
+aprender-orchestrate,aprender-orchestrate deploy cloudflare,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:109,high
 aprender-orchestrate,aprender-orchestrate deploy docker,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:14,high
-aprender-orchestrate,aprender-orchestrate deploy fly,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:84,high
-aprender-orchestrate,aprender-orchestrate deploy k8s,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:58,high
-aprender-orchestrate,aprender-orchestrate deploy lambda,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:36,high
+aprender-orchestrate,aprender-orchestrate deploy fly,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:91,high
+aprender-orchestrate,aprender-orchestrate deploy k8s,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:65,high
+aprender-orchestrate,aprender-orchestrate deploy lambda,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/deploy.rs:43,high
 aprender-orchestrate,aprender-orchestrate experiment tree,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/experiment.rs:13,high
 aprender-orchestrate,aprender-orchestrate falsify,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:321,high
 aprender-orchestrate,aprender-orchestrate hf catalog,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/hf.rs:15,high
@@ -691,22 +693,22 @@ aprender-orchestrate,aprender-orchestrate init,6,UNKNOWN,claude-code,no,0,entryp
 aprender-orchestrate,aprender-orchestrate mcp,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:233,high
 aprender-orchestrate,aprender-orchestrate optimize,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:110,high
 aprender-orchestrate,aprender-orchestrate oracle,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:215,high
-aprender-orchestrate,aprender-orchestrate pacha alias,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:86,high
+aprender-orchestrate,aprender-orchestrate pacha alias,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:86,high
 aprender-orchestrate,aprender-orchestrate pacha aliases,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:79,high
 aprender-orchestrate,aprender-orchestrate pacha decrypt,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:220,high
 aprender-orchestrate,aprender-orchestrate pacha encrypt,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:205,high
 aprender-orchestrate,aprender-orchestrate pacha keygen,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:156,high
-aprender-orchestrate,aprender-orchestrate pacha list,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:31,high
-aprender-orchestrate,aprender-orchestrate pacha pin,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:111,high
-aprender-orchestrate,aprender-orchestrate pacha prune,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:100,high
-aprender-orchestrate,aprender-orchestrate pacha pull,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:16,high
-aprender-orchestrate,aprender-orchestrate pacha rm,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:42,high
-aprender-orchestrate,aprender-orchestrate pacha run,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:125,high
-aprender-orchestrate,aprender-orchestrate pacha search,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:68,high
-aprender-orchestrate,aprender-orchestrate pacha show,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:57,high
+aprender-orchestrate,aprender-orchestrate pacha list,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:31,high
+aprender-orchestrate,aprender-orchestrate pacha pin,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:111,high
+aprender-orchestrate,aprender-orchestrate pacha prune,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:100,high
+aprender-orchestrate,aprender-orchestrate pacha pull,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:16,high
+aprender-orchestrate,aprender-orchestrate pacha rm,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:42,high
+aprender-orchestrate,aprender-orchestrate pacha run,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:125,high
+aprender-orchestrate,aprender-orchestrate pacha search,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:68,high
+aprender-orchestrate,aprender-orchestrate pacha show,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:57,high
 aprender-orchestrate,aprender-orchestrate pacha sign,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:171,high
-aprender-orchestrate,aprender-orchestrate pacha stats,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:97,high
-aprender-orchestrate,aprender-orchestrate pacha unpin,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:118,high
+aprender-orchestrate,aprender-orchestrate pacha stats,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:97,high
+aprender-orchestrate,aprender-orchestrate pacha unpin,5,x86_64-linux,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:118,high
 aprender-orchestrate,aprender-orchestrate pacha verify,6,UNKNOWN,claude-code,no,13,orchestrate-pacha-secrets,crates/aprender-orchestrate/src/pacha/commands.rs:190,high
 aprender-orchestrate,aprender-orchestrate parf,6,UNKNOWN,claude-code,no,0,entrypoint-and-mcp,crates/aprender-orchestrate/src/main_cli.rs:184,high
 aprender-orchestrate,aprender-orchestrate playbook lock,6,UNKNOWN,claude-code,no,2,orchestrate-agent-stack,crates/aprender-orchestrate/src/cli/playbook.rs:101,high
@@ -935,6 +937,7 @@ aprender-ci-tools,aprender-ci-tools llama-fit-verdict,6,x86_64-linux,NONE,no,12,
 aprender-ci-tools,aprender-ci-tools ladder-cells-produce,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:151,high
 aprender-ci-tools,aprender-ci-tools --version,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:17,high
 aprender-ci-tools,aprender-ci-tools dogfood-baseline,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:173,high
+aprender-ci-tools,aprender-ci-tools speed-ab,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/main.rs:183,high
 aprender-rollup,aprender-rollup plan,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:180,high
 aprender-rollup,aprender-rollup build,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:180,high
 aprender-rollup,aprender-rollup --version,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:171,high
@@ -942,3 +945,4 @@ aprender-rollup,aprender-rollup verify,6,x86_64-linux,NONE,no,12,test-harness,cr
 aprender-rollup,aprender-rollup verify --apply,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:139,high
 aprender-rollup,aprender-rollup fold,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:183,high
 aprender-rollup,aprender-rollup check,6,x86_64-linux,NONE,no,12,test-harness,crates/aprender-ci-tools/src/bin/aprender-rollup.rs:185,high
+aprender-pr-runner-labels,aprender-pr-runner-labels --version,7,x86_64-linux,NONE,no,12,test-harness,crates/aprender-contracts-cli/src/bin/aprender-pr-runner-labels.rs:25,high

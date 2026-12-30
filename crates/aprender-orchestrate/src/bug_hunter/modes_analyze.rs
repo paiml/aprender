@@ -327,7 +327,8 @@ fn prefetch_blame<'a>(
 ) -> super::blame::BlameCache {
     let mut lines_of: std::collections::BTreeMap<&Path, Vec<usize>> = Default::default();
     for finding in findings {
-        lines_of.entry(finding.file.as_path()).or_default().push(finding.line);
+        let file = super::blame::file_in_project(project_path, &finding.file);
+        lines_of.entry(file).or_default().push(finding.line);
     }
     let mut cache = super::blame::BlameCache::new();
     for (file, lines) in lines_of {
@@ -421,9 +422,8 @@ pub(super) fn analyze_common_patterns(
             finding.id = format!("BH-PAT-{:04}", finding_id);
 
             // Fetch git blame info
-            if let Some(blame_info) =
-                blame_cache.get_blame(project_path, &finding.file, finding.line)
-            {
+            let file = super::blame::file_in_project(project_path, &finding.file);
+            if let Some(blame_info) = blame_cache.get_blame(project_path, file, finding.line) {
                 finding.blame_author = Some(blame_info.author);
                 finding.blame_commit = Some(blame_info.commit);
                 finding.blame_date = Some(blame_info.date);

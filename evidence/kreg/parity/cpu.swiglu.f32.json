@@ -1,16 +1,16 @@
 {
-  "build_identity": "a6242f47d7",
-  "host": "mac-server",
+  "build_identity": "bf5bd0fb2840ee0aee0f5429979f4a090005924d",
+  "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
     "device": "x86_64+sse4.2+avx+avx2+fma+avx512f+avx512bw+avx512vnni",
     "driver": "none",
     "oracle": "f64_definition:swiglu:g/(1+exp(-g))*u,|g|<8",
     "row_sha256": "1be4077565f5e7beed1050fd28f233c22c83675fab47a627db262f835a8b12ee",
-    "source_sha256": "5df0d8485e9c3420c808832bfba46f52fc8e82aea8196c003121684f809a9549",
+    "source_sha256": "be187a56ae2f9bc36ff70551292ac9a93dfa6f9f34476cd7b598a10a3bef0b91",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "520ef602ccc247900465fdf3844c68c11445d107a2b27f8469e3a5ed967ba790",
+  "input_set_hash": "ceb1e13b6565acd3785f903ca797a568b3fac57b293d17f0f18980d1632fc304",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -20,6 +20,7 @@
     "avx512bw",
     "avx512vnni"
   ],
+  "isa_forced": "native",
   "kernel_id": "cpu.swiglu.f32",
   "margin": {
     "error_model": "EM-ELEM",
@@ -37,7 +38,7 @@
   },
   "source_fn": "swiglu_gate_into",
   "tolerance_rel": 3e-7,
-  "ts": "2026-09-29T15:50:16Z",
+  "ts": "2026-12-25T04:34:13Z",
   "workload": {
     "n": 896,
     "seed": 1161367296,

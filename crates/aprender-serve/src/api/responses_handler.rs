@@ -233,21 +233,35 @@ mod tests {
 
     /// The vendored key set: `event_names_emitted_for_text_reply` with each run of
     /// `response.output_text.delta` collapsed to one entry, as the stream emits it.
-    fn fixture_text_order() -> Vec<String> {
-        let f: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/schemas/responses-stream-events.json"
-        ))
-        .expect("fixture json");
-        f["event_names_emitted_for_text_reply"]
-            .as_array()
-            .expect("array")
-            .iter()
-            .map(|v| v.as_str().expect("str").to_owned())
-            .collect()
+    fn fixture_text_order(test: &str) -> Option<Vec<String>> {
+        let raw = crate::lean_cases::workspace_file_or_skip(
+            test,
+            "tests/fixtures/schemas/responses-stream-events.json",
+        )?;
+        let f: Value = serde_json::from_str(&raw).expect("fixture json");
+        Some(
+            f["event_names_emitted_for_text_reply"]
+                .as_array()
+                .expect("array")
+                .iter()
+                .map(|v| v.as_str().expect("str").to_owned())
+                .collect(),
+        )
     }
 
     #[tokio::test]
     async fn post_v1_responses_stream_event_order_matches_vendored_fixture() {
+        let Some(raw_fixture) = crate::lean_cases::workspace_file_or_skip(
+            "post_v1_responses_stream_event_order_matches_vendored_fixture",
+            "tests/fixtures/schemas/responses-stream-events.json",
+        ) else {
+            return;
+        };
+        let Some(mut want) =
+            fixture_text_order("post_v1_responses_stream_event_order_matches_vendored_fixture")
+        else {
+            return;
+        };
         let req = r#"{"model":"m","input":"What is 2+2?","stream":true}"#;
         let resp = create_router(demo())
             .oneshot(
@@ -270,10 +284,7 @@ mod tests {
         let frames = sse_frames(std::str::from_utf8(&raw).expect("utf8"));
 
         // Every emitted name is a documented name, and each frame's data `type` matches its event line.
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/schemas/responses-stream-events.json"
-        ))
-        .expect("fixture json");
+        let fixture: Value = serde_json::from_str(&raw_fixture).expect("fixture json");
         let documented: Vec<&str> = fixture["event_names_documented"]
             .as_array()
             .expect("array")
@@ -311,7 +322,6 @@ mod tests {
             }
             got.push(name.clone());
         }
-        let mut want = fixture_text_order();
         if text.is_empty() {
             want.retain(|n| n != "response.output_text.delta");
         }
@@ -355,7 +365,10 @@ mod tests {
             deltas.len()
         );
         assert_eq!(deltas.concat(), reply);
-        let want = expand_deltas(fixture_text_order(), deltas.len());
+        let Some(order) = fixture_text_order("stream_event_order_matches_vendored_fixture") else {
+            return;
+        };
+        let want = expand_deltas(order, deltas.len());
         assert_eq!(got, want);
     }
 

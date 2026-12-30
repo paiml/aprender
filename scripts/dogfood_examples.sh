@@ -25,7 +25,7 @@
 # example in the wrong package, or without its features, fails for a reason that
 # has nothing to do with the example.
 #
-# A FIVE-WAY CLASSIFICATION, AND WHY `pass` IS THE NARROW ONE
+# THE CLASSES, AND WHY `pass` IS THE NARROW ONE
 # ----------------------------------------------------------
 #   pass            rc 0.
 #   fail            rc != 0, and not one of the rows below.
@@ -46,6 +46,10 @@
 #                   example targets) were classified `fail` whose stderr says
 #                   the example needs a FILE the repository does not ship.
 #                   Those are not runnable bare, but are not broken.
+#   library         rc 0 from the build of an example whose crate-type has no
+#                   `bin` (a wasm cdylib). Cargo refuses to run such a target,
+#                   so the build is all there is to check; one that does not
+#                   build is still a `fail`.
 #
 # Exit 1 if any row is `fail` or `timeout`. Exit 2 if the enumeration is EMPTY —
 # a gate that finds nothing to run and exits 0 is the vacuity defect this repo
@@ -126,8 +130,10 @@ cargo_meta() {
     fi
 }
 
-# enumerate_examples META_FILE -- pkg \t example \t src_path \t required-features
+# enumerate_examples META_FILE -- pkg \t example \t src_path \t bin|library \t required-features
 #
+# required-features comes last: it may be empty, and `read` folds an empty cell
+# in the middle of a tab-separated row into the next one.
 # The `{p: .name, t: .targets[]}` product keeps the OWNING PACKAGE attached to
 # every target; `required-features` is joined with commas so the row is one
 # line and the caller can hand it straight to --features.
@@ -135,7 +141,9 @@ enumerate_examples() {
     jq -r '[.packages[] | {p: .name, t: .targets[]}]
            | map(select(.t.kind == ["example"]))
            | .[]
-           | [.p, .t.name, .t.src_path, ((.t["required-features"] // []) | join(","))]
+           | [.p, .t.name, .t.src_path,
+              (if .t.crate_types | index("bin") then "bin" else "library" end),
+              ((.t["required-features"] // []) | join(","))]
            | @tsv' "$1"
 }
 
@@ -183,6 +191,10 @@ run_bounded() {
 # classify RC LOG STAGE -- prints CLASS \t CITE
 classify() {
     local rc="$1" log="$2" stage="$3" line
+    if [ "${rc}" -eq 0 ] && [ "${stage}" = 'library' ]; then
+        printf 'library\tbuilt; cargo runs no example that is a library\n'
+        return 0
+    fi
     if [ "${rc}" -eq 0 ]; then
         printf 'pass\t\n'
         return 0
@@ -218,14 +230,14 @@ classify() {
 # ---------------------------------------------------------------------------
 # one example
 
-# build_then_run PKG NAME FEATS LOG -- rc of the first stage that failed,
-# printing the stage name on stdout.
+# build_then_run PKG NAME KIND FEATS LOG -- rc of the first stage that failed,
+# printing the stage name on stdout. A KIND of `library` stops after the build.
 #
 # The build is NOT wrapped: a build that hangs is cargo's lock or the host, a
 # different defect with a different remedy, and wrapping it would let a slow
 # cold build be reported as an example that hangs. Only the RUN is bounded.
 build_then_run() {
-    local pkg="$1" name="$2" feats="$3" log="$4" rc=0
+    local pkg="$1" name="$2" kind="$3" feats="$4" log="$5" rc=0
     local -a cargs=()
     if [ -n "${feats}" ]; then
         cargs+=(--features "${feats}")
@@ -245,6 +257,10 @@ build_then_run() {
         printf 'build\n'
         return "${rc}"
     fi
+    if [ "${kind}" = 'library' ]; then
+        printf 'library\n'
+        return 0
+    fi
     run_bounded "${TIMEOUT_SECS}" \
         "${CARGO_BIN}" run -q --example "${name}" -p "${pkg}" "${cargs[@]}" \
         < /dev/null > "${log}" 2>&1 || rc=$?
@@ -257,8 +273,8 @@ build_then_run() {
 
 main_run() {
     local meta_file rows count out ver ws_root
-    local td pkg name feats stage rc secs t0 class cite row note
-    local n_pass=0 n_fail=0 n_timeout=0 n_args=0 n_hw=0 n_data=0
+    local td pkg name kind feats stage rc secs t0 class cite row note
+    local n_pass=0 n_fail=0 n_timeout=0 n_args=0 n_hw=0 n_data=0 n_lib=0
 
     require_tools
     td=$(mktemp -d)
@@ -298,11 +314,11 @@ main_run() {
     printf '=== every example builds and runs (dogfood_examples.sh) ===\n'
     printf '%s example target(s), version %s, timeout %ss\n' "${count}" "${ver}" "${TIMEOUT_SECS}"
 
-    while IFS=$'\t' read -r pkg name _src feats; do
+    while IFS=$'\t' read -r pkg name _src kind feats; do
         [ -n "${pkg}" ] || continue
         t0=${SECONDS}
         rc=0
-        stage=$(build_then_run "${pkg}" "${name}" "${feats}" "${td}/example.log") || rc=$?
+        stage=$(build_then_run "${pkg}" "${name}" "${kind}" "${feats}" "${td}/example.log") || rc=$?
         secs=$((SECONDS - t0))
         IFS=$'\t' read -r class cite \
             < <(classify "${rc}" "${td}/example.log" "${stage}") || true
@@ -320,14 +336,15 @@ main_run() {
             needs-args) n_args=$((n_args + 1)) ;;
             needs-hardware) n_hw=$((n_hw + 1)) ;;
             needs-data) n_data=$((n_data + 1)) ;;
+            library) n_lib=$((n_lib + 1)) ;;
         esac
     done < <(printf '%s\n' "${rows}")
 
-    printf '# summary pass=%s fail=%s timeout=%s needs-args=%s needs-hardware=%s needs-data=%s\n' \
-        "${n_pass}" "${n_fail}" "${n_timeout}" "${n_args}" "${n_hw}" "${n_data}" >> "${out}"
+    printf '# summary pass=%s fail=%s timeout=%s needs-args=%s needs-hardware=%s needs-data=%s library=%s\n' \
+        "${n_pass}" "${n_fail}" "${n_timeout}" "${n_args}" "${n_hw}" "${n_data}" "${n_lib}" >> "${out}"
     printf 'wrote %s\n' "${out}"
-    printf 'summary pass=%s fail=%s timeout=%s needs-args=%s needs-hardware=%s needs-data=%s\n' \
-        "${n_pass}" "${n_fail}" "${n_timeout}" "${n_args}" "${n_hw}" "${n_data}"
+    printf 'summary pass=%s fail=%s timeout=%s needs-args=%s needs-hardware=%s needs-data=%s library=%s\n' \
+        "${n_pass}" "${n_fail}" "${n_timeout}" "${n_args}" "${n_hw}" "${n_data}" "${n_lib}"
 
     if [ "${n_fail}" -gt 0 ] || [ "${n_timeout}" -gt 0 ]; then
         printf 'FAIL: %s example(s) failed, %s timed out.\n' "${n_fail}" "${n_timeout}"
@@ -418,6 +435,8 @@ selftest() {
     st_expect 'class: nohw -> needs-hardware' "${out}" "${p}" nohw needs-hardware
     st_expect 'class: nodata -> needs-data' "${out}" "${p}" nodata needs-data
     st_expect 'class: nofeature -> needs-feature' "${out}" "${p}" nofeature needs-feature
+    st_expect 'class: lib_only -> library' "${out}" "${p}" lib_only library
+    st_expect 'class: lib_broken -> fail' "${out}" "${p}" lib_broken fail
 
     # NEEDS_FEATURE_RE, both polarities. A skip class is the dangerous kind of
     # addition -- it can only ever turn a `fail` into a non-failure -- so the
@@ -462,7 +481,7 @@ selftest() {
     fi
 
     # Trailer counts.
-    if grep -qxF '# summary pass=1 fail=1 timeout=1 needs-args=1 needs-hardware=1 needs-data=1' "${out}"; then
+    if grep -qxF '# summary pass=1 fail=2 timeout=1 needs-args=1 needs-hardware=1 needs-data=1 library=1' "${out}"; then
         st_row PASS 'trailer: summary counts'
     else
         st_row FAIL 'trailer: summary counts' "$(oneline "$(grep '^# summary' "${out}" || true)")"
@@ -476,11 +495,11 @@ selftest() {
     fi
 
     # No unclassified row.
-    if awk -F'\t' '/^#/ { next } { if ($3 !~ /^(pass|fail|timeout|needs-args|needs-hardware|needs-data|needs-feature)$/) bad = 1 } END { exit bad }' \
+    if awk -F'\t' '/^#/ { next } { if ($3 !~ /^(pass|fail|timeout|needs-args|needs-hardware|needs-data|needs-feature|library)$/) bad = 1 } END { exit bad }' \
             "${out}"; then
-        st_row PASS 'rows: every row carries one of the seven classes'
+        st_row PASS 'rows: every row carries one of the eight classes'
     else
-        st_row FAIL 'rows: every row carries one of the seven classes'
+        st_row FAIL 'rows: every row carries one of the eight classes'
     fi
 
     st_mutation_row "${td}" "${ws}" "${p}"

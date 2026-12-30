@@ -236,9 +236,6 @@ impl Transformer {
         let dequanted: Vec<(String, Vec<f32>)> = trunk_descs
             .par_iter()
             .map(|desc| {
-                let data = reader.read_tensor_as_f32(&desc.name).map_err(|e| {
-                    Error::ConfigError(format!("Failed to read tensor '{}': {e}", desc.name))
-                })?;
                 let mapped_name = if is_gguf_names {
                     super::weights::mapping::map_weight_name(
                         &desc.name,
@@ -247,6 +244,21 @@ impl Transformer {
                 } else {
                     desc.name.clone()
                 };
+                // #2441: a 0-byte tied lm_head placeholder is resolved by `resolve_tied_lm_head`
+                // below (which drops it only when `model.embed_tokens.weight` is valid, keeping
+                // `lm_head: None` without duplicating the embedding matrix). Gate strictly on
+                // `AprReader::resolve_tied_embed_name` so untied or shape-mismatched 0-byte
+                // `lm_head.weight` tensors still fall through to `read_tensor_as_f32` and fail
+                // closed.
+                if desc.size == 0
+                    && mapped_name == "lm_head.weight"
+                    && reader.resolve_tied_embed_name(&desc.name, &desc.shape).is_some()
+                {
+                    return Ok::<_, Error>((mapped_name, Vec::new()));
+                }
+                let data = reader.read_tensor_as_f32(&desc.name).map_err(|e| {
+                    Error::ConfigError(format!("Failed to read tensor '{}': {e}", desc.name))
+                })?;
                 Ok::<_, Error>((mapped_name, data))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -974,8 +986,11 @@ mod tests {
             Some(fill) => {
                 w.add_tensor_f32("lm_head.weight", vec![vocab, hidden], &vec![fill; vocab * hidden])
             }
-            // The defect fixture: shape-only descriptor, no data.
-            None => w.add_tensor_f32("lm_head.weight", vec![vocab, hidden], &[]),
+            // The defect fixture: tied-embedding shape-only descriptor, no data.
+            None => {
+                w.set_metadata("tied_embeddings", serde_json::json!(true));
+                w.add_tensor_f32("lm_head.weight", vec![vocab, hidden], &[]);
+            }
         }
         for i in 0..config.num_hidden_layers {
             let p = format!("model.layers.{i}");
@@ -1153,6 +1168,78 @@ mod tests {
             format!("{err}").contains("lm_head.weight"),
             "the error must still name lm_head.weight, got: {err}"
         );
+    }
+
+    /// Negative control: a 0-byte `lm_head.weight` with a valid embedding matrix
+    /// MUST be refused when `tied_embeddings` is `false` or absent (untied).
+    #[test]
+    fn falsify_2441_untied_zero_byte_lm_head_is_refused() {
+        use aprender::serialization::apr::AprWriter;
+
+        let config = TransformerConfig::tiny();
+        let vocab = config.vocab_size;
+        let hidden = config.hidden_size;
+        let embed = varied_embed(vocab, hidden);
+
+        let dir =
+            std::env::temp_dir().join(format!("apr_untied_zero_lm_head_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+
+        for (label, tied_meta) in [("false", Some(false)), ("absent", None)] {
+            let mut w = AprWriter::new();
+            if let Some(flag) = tied_meta {
+                w.set_metadata("tied_embeddings", serde_json::json!(flag));
+            }
+            w.add_tensor_f32("model.embed_tokens.weight", vec![vocab, hidden], &embed);
+            w.add_tensor_f32("model.norm.weight", vec![hidden], &vec![1.0; hidden]);
+            w.add_tensor_f32("lm_head.weight", vec![vocab, hidden], &[]);
+            let apr_path = dir.join(format!("untied_zero_{label}.apr"));
+            std::fs::write(&apr_path, w.to_bytes().expect("apr bytes")).expect("write fixture");
+
+            let Err(err) = Transformer::from_apr(&apr_path, &config) else {
+                panic!("0-byte lm_head.weight with tied_embeddings={label} must be refused");
+            };
+            assert!(
+                format!("{err}").contains("lm_head.weight"),
+                "refusal must name lm_head.weight for tied_embeddings={label}, got: {err}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Negative control: a 0-byte `lm_head.weight` whose descriptor shape does not
+    /// match `model.embed_tokens.weight` MUST be refused even when `tied_embeddings = true`.
+    #[test]
+    fn falsify_2441_mismatched_shape_zero_byte_lm_head_is_refused() {
+        use aprender::serialization::apr::AprWriter;
+
+        let config = TransformerConfig::tiny();
+        let vocab = config.vocab_size;
+        let hidden = config.hidden_size;
+        let embed = varied_embed(vocab, hidden);
+
+        let dir =
+            std::env::temp_dir().join(format!("apr_mismatch_zero_lm_head_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+
+        let mut w = AprWriter::new();
+        w.set_metadata("tied_embeddings", serde_json::json!(true));
+        w.add_tensor_f32("model.embed_tokens.weight", vec![vocab, hidden], &embed);
+        w.add_tensor_f32("model.norm.weight", vec![hidden], &vec![1.0; hidden]);
+        w.add_tensor_f32("lm_head.weight", vec![vocab + 1, hidden], &[]);
+        let apr_path = dir.join("mismatch_zero.apr");
+        std::fs::write(&apr_path, w.to_bytes().expect("apr bytes")).expect("write fixture");
+
+        let Err(err) = Transformer::from_apr(&apr_path, &config) else {
+            panic!("shape-mismatched 0-byte lm_head.weight must be refused");
+        };
+        assert!(
+            format!("{err}").contains("lm_head.weight"),
+            "refusal must name lm_head.weight, got: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

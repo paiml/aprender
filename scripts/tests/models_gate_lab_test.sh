@@ -123,7 +123,7 @@ table() {
 }
 
 MUTANTS="w1_models_relays_the_ladder	$WFREL	s/--relay --measure crux --commit/--relay --commit/
-w2_models_needs_the_ladder	$WFREL	s/^    needs: models-evidence\$/    needs: [models-evidence, models-ladder]/
+w2_models_needs_the_ladder	$WFREL	s/^    needs: \\[models-evidence, night-c\\]\$/    needs: [models-evidence, night-c, models-ladder]/
 w3_ladder_on_every_event	$WFREL	s/^    if: github\.event_name == 'schedule' && .*\$/    if: always()/
 w4_models_continue_on_error	$WFREL	/^  models:\$/,/^    timeout-minutes: 15\$/ s/^    timeout-minutes: 15\$/    timeout-minutes: 15\\n    continue-on-error: true/
 w5_ladder_named_models	$WFREL	s/^    name: models-ladder-tickets\$/    name: models/

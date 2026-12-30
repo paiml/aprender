@@ -6,6 +6,7 @@ pub use timestamp::TimestampChunker;
 use crate::{Document, DocumentId, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Stable replacement for `str::ceil_char_boundary` (unstable).
 /// Returns the smallest index >= `i` that is a valid UTF-8 char boundary.
@@ -205,71 +206,80 @@ impl RecursiveChunker {
         self
     }
 
-    fn split_text(&self, text: &str, separator_idx: usize) -> Vec<String> {
+    /// Split `text`, which starts at byte `base` of the document, into byte
+    /// ranges of the document.
+    fn split_text(&self, text: &str, base: usize, separator_idx: usize) -> Vec<Range<usize>> {
         if text.len() <= self.chunk_size {
-            return vec![text.to_string()];
+            let whole = base..base + text.len();
+            return vec![whole];
         }
 
-        if separator_idx >= self.separators.len() {
+        let Some(separator) = self.separators.get(separator_idx) else {
             // Fallback: split by characters
-            return self.split_by_chars(text);
-        }
+            return self.split_by_chars(text, base);
+        };
 
-        let separator = &self.separators[separator_idx];
-        let parts: Vec<&str> = text.split(separator).collect();
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for part in text.split(separator.as_str()) {
+            parts.push(start..start + part.len());
+            start += part.len() + separator.len();
+        }
 
         if parts.len() == 1 {
             // Separator not found, try next
-            return self.split_text(text, separator_idx + 1);
+            return self.split_text(text, base, separator_idx + 1);
         }
 
-        self.merge_splits(&parts, separator, separator_idx)
+        self.merge_splits(text, base, &parts, separator_idx)
     }
 
-    fn merge_splits(&self, parts: &[&str], separator: &str, separator_idx: usize) -> Vec<String> {
+    /// Join neighboring `parts` of `text` as long as a chunk has room for them
+    fn merge_splits(
+        &self,
+        text: &str,
+        base: usize,
+        parts: &[Range<usize>],
+        separator_idx: usize,
+    ) -> Vec<Range<usize>> {
         let mut chunks = Vec::new();
-        let mut current = String::new();
+        let mut current = 0..0;
 
         for part in parts {
-            let potential = if current.is_empty() {
-                (*part).to_string()
-            } else {
-                format!("{current}{separator}{part}")
-            };
+            let potential = if current.is_empty() { part.clone() } else { current.start..part.end };
 
             if potential.len() <= self.chunk_size {
                 current = potential;
             } else if current.is_empty() {
                 // Single part too large, recurse
-                chunks.extend(self.split_text(part, separator_idx + 1));
+                let start = base + part.start;
+                chunks.extend(self.split_text(&text[part.clone()], start, separator_idx + 1));
             } else {
-                chunks.push(current);
-                current = (*part).to_string();
+                chunks.push(base + current.start..base + current.end);
+                current = part.clone();
             }
         }
 
         if !current.is_empty() {
-            if current.len() <= self.chunk_size {
-                chunks.push(current);
-            } else {
-                chunks.extend(self.split_text(&current, separator_idx + 1));
-            }
+            let start = base + current.start;
+            chunks.extend(self.split_text(&text[current], start, separator_idx + 1));
         }
 
         chunks
     }
 
-    fn split_by_chars(&self, text: &str) -> Vec<String> {
-        let chars: Vec<char> = text.chars().collect();
+    fn split_by_chars(&self, text: &str, base: usize) -> Vec<Range<usize>> {
+        let mut bounds: Vec<usize> = text.char_indices().map(|(at, _)| base + at).collect();
+        let n_chars = bounds.len();
+        bounds.push(base + text.len());
         let mut chunks = Vec::new();
         let mut start = 0;
 
-        while start < chars.len() {
-            let end = (start + self.chunk_size).min(chars.len());
-            let chunk: String = chars[start..end].iter().collect();
-            chunks.push(chunk);
+        while start < n_chars {
+            let end = (start + self.chunk_size).min(n_chars);
+            chunks.push(bounds[start]..bounds[end]);
 
-            if end >= chars.len() {
+            if end >= n_chars {
                 break;
             }
 
@@ -280,33 +290,17 @@ impl RecursiveChunker {
         chunks
     }
 
-    fn apply_overlap(&self, chunks: Vec<String>) -> Vec<String> {
-        if self.overlap == 0 || chunks.len() <= 1 {
-            return chunks;
-        }
-
-        let mut result = Vec::with_capacity(chunks.len());
-        for (i, chunk) in chunks.iter().enumerate() {
-            if i == 0 {
-                result.push(chunk.clone());
-            } else {
-                // Add overlap from previous chunk
-                let prev = &chunks[i - 1];
-                let overlap_text = if prev.len() > self.overlap {
-                    let start = prev.len() - self.overlap;
-                    let start = ceil_char_boundary(prev, start);
-                    &prev[start..]
-                } else {
-                    prev.as_str()
-                };
-                result.push(format!("{overlap_text}{chunk}"));
-            }
-        }
-        result
+    /// The end of the `previous` chunk that is repeated at the start of the next
+    fn overlap_of(&self, document: &str, previous: &Range<usize>) -> Range<usize> {
+        let start = previous.end.saturating_sub(self.overlap).max(previous.start);
+        ceil_char_boundary(document, start)..previous.end
     }
 }
 
 impl Chunker for RecursiveChunker {
+    /// A chunk that repeats the end of the previous one spans the document from
+    /// that repeated text to its own end. The separator between the two is part
+    /// of the span but not of the content.
     fn chunk(&self, document: &Document) -> Result<Vec<Chunk>> {
         if document.content.is_empty() {
             return Err(Error::EmptyDocument(
@@ -314,26 +308,23 @@ impl Chunker for RecursiveChunker {
             ));
         }
 
-        let text_chunks = self.split_text(&document.content, 0);
-        let overlapped = self.apply_overlap(text_chunks);
+        let text = document.content.as_str();
+        let spans = self.split_text(text, 0, 0);
+        let mut chunks = Vec::with_capacity(spans.len());
 
-        let mut offset = 0;
-        let mut chunks = Vec::new();
+        for (i, span) in spans.iter().enumerate() {
+            let mut start = span.start;
+            let mut content = String::new();
+            if self.overlap > 0 && i > 0 {
+                let repeated = self.overlap_of(text, &spans[i - 1]);
+                start = start.min(repeated.start);
+                content.push_str(&text[repeated]);
+            }
+            content.push_str(&text[span.clone()]);
 
-        for content in overlapped {
-            // Snap offset to a valid char boundary
-            let safe_offset = ceil_char_boundary(&document.content, offset);
-            // Find actual position in document
-            let start = document.content[safe_offset..]
-                .find(&content)
-                .map_or(safe_offset, |pos| safe_offset + pos);
-            let end = start + content.len();
-
-            let mut chunk = Chunk::new(document.id, content, start, end);
+            let mut chunk = Chunk::new(document.id, content, start, span.end);
             chunk.metadata.title = document.title.clone();
-
             chunks.push(chunk);
-            offset = ceil_char_boundary(&document.content, start + 1);
         }
 
         Ok(chunks)
@@ -840,3 +831,6 @@ impl Chunker for SentenceChunker {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod recursive_reference_tests;

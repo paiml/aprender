@@ -40,8 +40,8 @@ pub(crate) struct SafeTensorsState {
 pub(crate) struct SafeTensorsTokenizerInfo {
     /// BPE tokenizer with vocab and merge rules
     pub tokenizer: std::sync::Arc<realizar::tokenizer::BPETokenizer>,
-    /// Vocab for decode fallback
-    pub vocab: Vec<String>,
+    /// Vocab for decode fallback. Shared: each request clones the state that holds it.
+    pub vocab: std::sync::Arc<[String]>,
     pub bos_token_id: Option<u32>,
     pub eos_token_id: Option<u32>,
 }
@@ -393,6 +393,10 @@ include!("chat.rs");
 include!("simple.rs");
 
 #[cfg(all(test, feature = "inference"))]
+#[path = "tests/tests_9749_unk_token.rs"]
+mod tests_9749_unk_token;
+
+#[cfg(all(test, feature = "inference"))]
 #[path = "tests_safetensors_stop_4334.rs"]
 mod tests_safetensors_stop_4334;
 /// #4269 (workstream M of #4263): the ONE SafeTensors CPU generate both serve
@@ -421,6 +425,10 @@ fn st_cpu_generate(
 #[cfg(all(test, feature = "inference"))]
 #[path = "tests_st_serve_session_4269.rs"]
 mod tests_st_serve_session_4269;
+
+#[cfg(all(test, feature = "inference"))]
+#[path = "tests/tests_9749_empty_decode.rs"]
+mod tests_9749_empty_decode;
 
 /// FX-14: SafeTensors router assembly wrapped in `auth::layer` from `config.api_key` / env.
 /// Shared by both single-file and sharded SafeTensors startups and unit tests.

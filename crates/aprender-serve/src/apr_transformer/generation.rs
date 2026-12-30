@@ -49,16 +49,15 @@ fn process_prompt_tokens(
     cache: &mut AprKVCache,
     trace: bool,
 ) -> Result<Vec<f32>> {
-    if trace {
-        eprintln!("[TRACE] Processing {} prompt tokens...", prompt.len());
+    if !trace {
+        return model.forward_tokens_with_cache(prompt, cache, 0);
     }
+    eprintln!("[TRACE] Processing {} prompt tokens...", prompt.len());
     let mut logits = Vec::new();
     for (pos, &token) in prompt.iter().enumerate() {
-        let start = trace.then(std::time::Instant::now);
+        let start = std::time::Instant::now();
         logits = model.forward_with_cache(token, cache, pos)?;
-        if let Some(start) = start {
-            eprintln!("[TRACE] Prompt token {}: {:?}", pos, start.elapsed());
-        }
+        eprintln!("[TRACE] Prompt token {}: {:?}", pos, start.elapsed());
     }
     Ok(logits)
 }

@@ -1,5 +1,6 @@
 //! Indexing for RAG pipelines (BM25 sparse index and vector store)
 
+use crate::ranking::by_score_desc;
 use crate::{Chunk, ChunkId, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -197,20 +198,25 @@ impl BM25Index {
     }
 
     /// Add the BM25 score of the query term at `position` to every chunk in its
-    /// posting list. `scores` maps a chunk to its score so far and the position
-    /// of the last query term counted for it.
+    /// posting list. `scores` holds each chunk with its score so far and the
+    /// position of the last query term counted for it, and `row_of` its row.
     fn add_term_scores(
         &self,
         position: usize,
         term: &str,
-        scores: &mut HashMap<ChunkId, (f32, Option<usize>)>,
+        scores: &mut Vec<(ChunkId, f32, Option<usize>)>,
+        row_of: &mut HashMap<ChunkId, usize>,
     ) {
         let Some(postings) = self.inverted_index.get(term) else {
             return;
         };
         let idf = self.idf(term);
         for &(chunk_id, freq) in postings {
-            let (score, counted) = scores.entry(chunk_id).or_insert((0.0, None));
+            let row = *row_of.entry(chunk_id).or_insert_with(|| {
+                scores.push((chunk_id, 0.0, None));
+                scores.len() - 1
+            });
+            let (_, score, counted) = &mut scores[row];
             // A chunk id that was added twice has two postings; the first one counts.
             if counted.replace(position) != Some(position) && freq > 0 {
                 *score += idf * self.tf_norm(freq as f32, chunk_id);
@@ -286,18 +292,19 @@ impl SparseIndex for BM25Index {
         }
 
         // Walk each term's posting list once, summing scores in query term order
-        let mut totals = HashMap::new();
+        let (mut totals, mut row_of) = (Vec::new(), HashMap::new());
         for (position, term) in query_terms.iter().enumerate() {
-            self.add_term_scores(position, term, &mut totals);
+            self.add_term_scores(position, term, &mut totals, &mut row_of);
         }
         let mut scores: Vec<(ChunkId, f32)> = totals
             .into_iter()
-            .map(|(chunk_id, (score, _))| (chunk_id, score))
+            .map(|(chunk_id, score, _)| (chunk_id, score))
             .filter(|(_, score)| *score > 0.0)
             .collect();
 
-        // Sort by score descending
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        // Sort by score descending. Equal scores stay in the order of the rows:
+        // by the first query term they hold, then by when they were indexed.
+        scores.sort_by(|a, b| by_score_desc(a.1, b.1));
         scores.truncate(k);
         scores
     }
@@ -383,8 +390,10 @@ pub enum DistanceMetric {
 pub struct VectorStore {
     /// Configuration
     config: VectorStoreConfig,
-    /// Stored vectors: chunk_id -> embedding
-    vectors: HashMap<ChunkId, Vec<f32>>,
+    /// Stored vectors: chunk_id -> (insertion number, embedding)
+    vectors: HashMap<ChunkId, (u64, Vec<f32>)>,
+    /// Insertion number of the next new chunk
+    next_number: u64,
     /// Chunk content cache: chunk_id -> content
     chunks: HashMap<ChunkId, Chunk>,
 }
@@ -393,7 +402,7 @@ impl VectorStore {
     /// Create a new vector store
     #[must_use]
     pub fn new(config: VectorStoreConfig) -> Self {
-        Self { config, vectors: HashMap::new(), chunks: HashMap::new() }
+        Self { config, vectors: HashMap::new(), next_number: 0, chunks: HashMap::new() }
     }
 
     /// Create with default configuration
@@ -422,7 +431,9 @@ impl VectorStore {
             });
         }
 
-        self.vectors.insert(chunk.id, embedding.clone());
+        let next = self.next_number;
+        self.vectors.entry(chunk.id).or_insert((next, Vec::new())).1.clone_from(embedding);
+        self.next_number += 1;
         self.chunks.insert(chunk.id, chunk);
         Ok(())
     }
@@ -444,24 +455,24 @@ impl VectorStore {
             });
         }
 
-        let mut scores: Vec<(ChunkId, f32)> = self
+        let mut scores: Vec<(ChunkId, f32, u64)> = self
             .vectors
             .iter()
-            .map(|(id, vec)| {
+            .map(|(id, (number, vec))| {
                 let score = match self.config.metric {
                     DistanceMetric::Cosine => cosine_similarity(query_vector, vec),
                     DistanceMetric::Euclidean => -euclidean_distance(query_vector, vec),
                     DistanceMetric::DotProduct => dot_product(query_vector, vec),
                 };
-                (*id, score)
+                (*id, score, *number)
             })
             .collect();
 
-        // Sort by score descending (higher is better)
-        scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        // Sort by score descending (higher is better), equal scores by insertion
+        scores.sort_unstable_by(|a, b| by_score_desc(a.1, b.1).then(a.2.cmp(&b.2)));
         scores.truncate(k);
 
-        Ok(scores)
+        Ok(scores.into_iter().map(|(id, score, _)| (id, score)).collect())
     }
 
     /// Get a chunk by ID
@@ -517,6 +528,42 @@ mod tests {
 
     fn create_test_chunk(content: &str) -> Chunk {
         Chunk::new(DocumentId::new(), content.to_string(), 0, content.len())
+    }
+
+    #[test]
+    fn equal_bm25_scores_come_back_in_index_order() {
+        let mut index = BM25Index::new();
+        let chunks: Vec<Chunk> = (0..60).map(|_| create_test_chunk("alpha beta")).collect();
+        index.add_batch(&chunks);
+        index.add(&create_test_chunk("alpha beta alpha"));
+        for k in [7, 100] {
+            let ties: Vec<ChunkId> =
+                index.search("beta", k).iter().take(60).map(|&(id, _)| id).collect();
+            let expected: Vec<ChunkId> = chunks.iter().map(|c| c.id).take(k).collect();
+            assert_eq!(ties, expected);
+        }
+    }
+
+    #[test]
+    fn equal_vector_scores_come_back_in_insertion_order() {
+        let mut store = VectorStore::with_dimension(2);
+        let mut chunks: Vec<Chunk> = (0..60).map(|_| create_test_chunk("same")).collect();
+        for chunk in &mut chunks {
+            chunk.embedding = Some(vec![1.0, 0.0]);
+        }
+        store.insert_batch(chunks.clone()).unwrap();
+        // Storing a chunk again keeps its place, a new one goes last
+        store.insert(chunks[5].clone()).unwrap();
+        store.remove(chunks[9].id);
+        store.insert(chunks[9].clone()).unwrap();
+        let moved = chunks.remove(9);
+        chunks.push(moved);
+        for k in [7, 100] {
+            let ids: Vec<ChunkId> =
+                store.search(&[1.0, 0.0], k).unwrap().iter().map(|&(id, _)| id).collect();
+            let expected: Vec<ChunkId> = chunks.iter().map(|c| c.id).take(k).collect();
+            assert_eq!(ids, expected);
+        }
     }
 
     fn create_test_chunk_with_embedding(content: &str, embedding: Vec<f32>) -> Chunk {

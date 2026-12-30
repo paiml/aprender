@@ -459,37 +459,20 @@ pub fn dequantize_q4_1(data: &[u8]) -> Result<Vec<f32>> {
         });
     }
 
-    let num_blocks = data.len() / BLOCK_BYTES;
-    // Pre-allocate with correct size for candle layout
-    let mut result = vec![0.0f32; num_blocks * BLOCK_SIZE];
+    Ok(dequantize_blocks(data, q4_1_block))
+}
 
-    for block_idx in 0..num_blocks {
-        let block_start = block_idx * BLOCK_BYTES;
-        let out_start = block_idx * BLOCK_SIZE;
-
-        let d_bytes = &data[block_start..block_start + 2];
-        let d = f16_to_f32(u16::from_le_bytes([d_bytes[0], d_bytes[1]]));
-
-        let min_bytes = &data[block_start + 2..block_start + 4];
-        let min = f16_to_f32(u16::from_le_bytes([min_bytes[0], min_bytes[1]]));
-
-        let quants = &data[block_start + 4..block_start + 20];
-
-        // Use candle layout (same as Q4_0):
-        // - Low nibbles (byte & 0xF) at positions 0-15
-        // - High nibbles (byte >> 4) at positions 16-31
-        for (j, &byte) in quants.iter().enumerate() {
-            // Low 4 bits go to position j (0-15)
-            let low = byte & 0x0F;
-            result[out_start + j] = d * f32::from(low) + min;
-
-            // High 4 bits go to position j + 16 (16-31)
-            let high = (byte >> 4) & 0x0F;
-            result[out_start + j + 16] = d * f32::from(high) + min;
-        }
+/// Decode one `Q4_1` block. Candle layout (same as Q4_0): the low nibbles of the 16
+/// quant bytes are values 0-15, the high nibbles values 16-31.
+#[inline]
+pub(crate) fn q4_1_block(block: &[u8; 20], out: &mut [f32; BLOCK_SIZE]) {
+    let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+    let min = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
+    let (low, high) = out.split_at_mut(16);
+    for ((l, h), &byte) in low.iter_mut().zip(high).zip(&block[4..]) {
+        *l = d * f32::from(byte & 0x0F) + min;
+        *h = d * f32::from(byte >> 4) + min;
     }
-
-    Ok(result)
 }
 
 /// Dequantize `Q5_0` format weights
@@ -511,49 +494,42 @@ pub fn dequantize_q5_0(data: &[u8]) -> Result<Vec<f32>> {
         });
     }
 
-    let num_blocks = data.len() / BLOCK_BYTES;
-    // Pre-allocate with correct size for candle layout
-    let mut result = vec![0.0f32; num_blocks * BLOCK_SIZE];
+    Ok(dequantize_blocks(data, q5_0_block))
+}
 
-    for block_idx in 0..num_blocks {
-        let block_start = block_idx * BLOCK_BYTES;
-        let out_start = block_idx * BLOCK_SIZE;
-
-        let d_bytes = &data[block_start..block_start + 2];
-        let d = f16_to_f32(u16::from_le_bytes([d_bytes[0], d_bytes[1]]));
-
-        let qh = u32::from_le_bytes([
-            data[block_start + 2],
-            data[block_start + 3],
-            data[block_start + 4],
-            data[block_start + 5],
-        ]);
-
-        let qs = &data[block_start + 6..block_start + 22];
-
-        // Use candle layout:
-        // - Low nibbles (byte & 0xF) at positions 0-15
-        // - High nibbles (byte >> 4) at positions 16-31
-        for (i, &byte) in qs.iter().enumerate() {
-            // Low 4 bits + 5th bit go to position i (0-15)
-            let low_q = byte & 0x0F;
-            let high_bit_low = ((qh >> i) & 1) as u8;
-            let q_low = low_q | (high_bit_low << 4);
-            #[allow(clippy::cast_possible_wrap)]
-            let value_low = q_low as i8 - 16;
-            result[out_start + i] = d * f32::from(value_low);
-
-            // High 4 bits + 5th bit go to position i + 16 (16-31)
-            let high_q = (byte >> 4) & 0x0F;
-            let high_bit_high = ((qh >> (i + 16)) & 1) as u8;
-            let q_high = high_q | (high_bit_high << 4);
-            #[allow(clippy::cast_possible_wrap)]
-            let value_high = q_high as i8 - 16;
-            result[out_start + i + 16] = d * f32::from(value_high);
-        }
+/// Decode one `Q5_0` block.
+#[inline]
+pub(crate) fn q5_0_block(block: &[u8; 22], out: &mut [f32; BLOCK_SIZE]) {
+    let [d0, d1, h0, h1, h2, h3, nibbles @ ..] = block;
+    let d = f16_to_f32(u16::from_le_bytes([*d0, *d1]));
+    let high = [*h0, *h1, *h2, *h3];
+    #[cfg(target_arch = "x86_64")]
+    if crate::isa::cpu_feature!("avx2") {
+        // SAFETY: AVX2 verified by runtime feature detection.
+        unsafe { q5_0_values_avx2(d, high, nibbles, out) };
+        return;
     }
+    let codes = q5_codes(high, nibbles);
+    for (o, q) in out.iter_mut().zip(codes) {
+        *o = d * f32::from(i16::from(q) - 16);
+    }
+}
 
-    Ok(result)
+/// The 32 five-bit codes of a `Q5_0`/`Q5_1` block: the low four bits are the nibbles in
+/// candle layout (low nibbles first, then high nibbles), the fifth bit comes from `high`,
+/// one bit per value, little-endian.
+#[inline]
+fn q5_codes(high: [u8; 4], nibbles: &[u8; 16]) -> [u8; BLOCK_SIZE] {
+    let mut codes = [0u8; BLOCK_SIZE];
+    for i in 0..16 {
+        codes[i] = nibbles[i] & 0x0F;
+        codes[i + 16] = nibbles[i] >> 4;
+    }
+    for i in 0..BLOCK_SIZE {
+        let bit = 1u8 << (i % 8);
+        codes[i] |= if high[i / 8] & bit == 0 { 0 } else { 0x10 };
+    }
+    codes
 }
 
 /// Dequantize `Q5_1` format weights
@@ -575,48 +551,135 @@ pub fn dequantize_q5_1(data: &[u8]) -> Result<Vec<f32>> {
         });
     }
 
-    let num_blocks = data.len() / BLOCK_BYTES;
-    // Pre-allocate with correct size for candle layout
-    let mut result = vec![0.0f32; num_blocks * BLOCK_SIZE];
+    Ok(dequantize_blocks(data, q5_1_block))
+}
 
-    for block_idx in 0..num_blocks {
-        let block_start = block_idx * BLOCK_BYTES;
-        let out_start = block_idx * BLOCK_SIZE;
-
-        let d_bytes = &data[block_start..block_start + 2];
-        let d = f16_to_f32(u16::from_le_bytes([d_bytes[0], d_bytes[1]]));
-
-        let min_bytes = &data[block_start + 2..block_start + 4];
-        let min = f16_to_f32(u16::from_le_bytes([min_bytes[0], min_bytes[1]]));
-
-        let qh = u32::from_le_bytes([
-            data[block_start + 4],
-            data[block_start + 5],
-            data[block_start + 6],
-            data[block_start + 7],
-        ]);
-
-        let qs = &data[block_start + 8..block_start + 24];
-
-        // Use candle layout:
-        // - Low nibbles (byte & 0xF) at positions 0-15
-        // - High nibbles (byte >> 4) at positions 16-31
-        for (i, &byte) in qs.iter().enumerate() {
-            // Low 4 bits + 5th bit go to position i (0-15)
-            let low_q = byte & 0x0F;
-            let high_bit_low = ((qh >> i) & 1) as u8;
-            let q_low = low_q | (high_bit_low << 4);
-            result[out_start + i] = d * f32::from(q_low) + min;
-
-            // High 4 bits + 5th bit go to position i + 16 (16-31)
-            let high_q = (byte >> 4) & 0x0F;
-            let high_bit_high = ((qh >> (i + 16)) & 1) as u8;
-            let q_high = high_q | (high_bit_high << 4);
-            result[out_start + i + 16] = d * f32::from(q_high) + min;
-        }
+/// Decode one `Q5_1` block.
+#[inline]
+pub(crate) fn q5_1_block(block: &[u8; 24], out: &mut [f32; BLOCK_SIZE]) {
+    let [d0, d1, m0, m1, h0, h1, h2, h3, nibbles @ ..] = block;
+    let d = f16_to_f32(u16::from_le_bytes([*d0, *d1]));
+    let min = f16_to_f32(u16::from_le_bytes([*m0, *m1]));
+    let high = [*h0, *h1, *h2, *h3];
+    #[cfg(target_arch = "x86_64")]
+    if crate::isa::cpu_feature!("avx2") {
+        // SAFETY: AVX2 verified by runtime feature detection.
+        unsafe { q5_1_values_avx2(d, min, high, nibbles, out) };
+        return;
     }
+    let codes = q5_codes(high, nibbles);
+    for (o, q) in out.iter_mut().zip(codes) {
+        *o = d * f32::from(q) + min;
+    }
+}
 
-    Ok(result)
+/// [`q5_codes`] in one vector, one byte per code.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support.
+unsafe fn q5_codes_avx2(high: [u8; 4], nibbles: &[u8; 16]) -> std::arch::x86_64::__m256i {
+    use std::arch::x86_64::*;
+    let pairs = _mm_loadu_si128(nibbles.as_ptr().cast());
+    let four_bits = _mm_set1_epi8(0x0F);
+    let first = _mm_and_si128(pairs, four_bits);
+    let second = _mm_and_si128(_mm_srli_epi16::<4>(pairs), four_bits);
+    // Byte k holds `high[k / 8]`; keep its bit k % 8.
+    let high = _mm256_shuffle_epi8(
+        _mm256_set1_epi32(i32::from_le_bytes(high)),
+        _mm256_setr_epi64x(
+            0,
+            0x0101_0101_0101_0101,
+            0x0202_0202_0202_0202,
+            0x0303_0303_0303_0303,
+        ),
+    );
+    let bit = _mm256_set1_epi64x(i64::from_le_bytes([1, 2, 4, 8, 16, 32, 64, 128]));
+    let set = _mm256_cmpeq_epi8(_mm256_and_si256(high, bit), bit);
+    _mm256_or_si256(
+        _mm256_set_m128i(second, first),
+        _mm256_and_si256(set, _mm256_set1_epi8(0x10)),
+    )
+}
+
+/// The eight signed bytes of `q` from byte `8 * g` on, as f32.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support.
+unsafe fn eight_i8_to_f32_avx2(
+    q: std::arch::x86_64::__m256i,
+    g: usize,
+) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+    let half = if g < 2 {
+        _mm256_castsi256_si128(q)
+    } else {
+        _mm256_extracti128_si256::<1>(q)
+    };
+    let eight = if g % 2 == 0 {
+        half
+    } else {
+        _mm_srli_si128::<8>(half)
+    };
+    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(eight))
+}
+
+/// `d * (code - 16)` for each code: the values of the scalar loop in [`q5_0_block`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support.
+unsafe fn q5_0_values_avx2(d: f32, high: [u8; 4], nibbles: &[u8; 16], out: &mut [f32; BLOCK_SIZE]) {
+    use std::arch::x86_64::*;
+    let q = _mm256_sub_epi8(q5_codes_avx2(high, nibbles), _mm256_set1_epi8(16));
+    let d = _mm256_set1_ps(d);
+    for (g, eight) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let values = _mm256_mul_ps(d, eight_i8_to_f32_avx2(q, g));
+        _mm256_storeu_ps(eight.as_mut_ptr(), values);
+    }
+}
+
+/// `d * code + min` for each code, rounded twice like the scalar loop in [`q5_1_block`].
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(unsafe_op_in_unsafe_fn, clippy::wildcard_imports)]
+// SAFETY: Caller guarantees AVX2 support.
+unsafe fn q5_1_values_avx2(
+    d: f32,
+    min: f32,
+    high: [u8; 4],
+    nibbles: &[u8; 16],
+    out: &mut [f32; BLOCK_SIZE],
+) {
+    use std::arch::x86_64::*;
+    let q = q5_codes_avx2(high, nibbles);
+    let (d, min) = (_mm256_set1_ps(d), _mm256_set1_ps(min));
+    for (g, eight) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let values = _mm256_add_ps(_mm256_mul_ps(d, eight_i8_to_f32_avx2(q, g)), min);
+        _mm256_storeu_ps(eight.as_mut_ptr(), values);
+    }
+}
+
+#[cfg(test)]
+#[path = "dequant_q5_tests.rs"]
+mod q5_tests;
+
+/// Decode every whole `B`-byte block of `data`, `N` values each, in order.
+fn dequantize_blocks<const B: usize, const N: usize>(
+    data: &[u8],
+    decode: impl Fn(&[u8; B], &mut [f32; N]),
+) -> Vec<f32> {
+    let blocks = data.as_chunks::<B>().0;
+    let mut result = vec![0.0f32; blocks.len() * N];
+    for (block, out) in blocks.iter().zip(result.as_chunks_mut::<N>().0) {
+        decode(block, out);
+    }
+    result
 }
 
 include!("dequant_q4k.rs");
