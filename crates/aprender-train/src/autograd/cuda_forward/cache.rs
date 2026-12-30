@@ -315,32 +315,21 @@ impl ForwardKernelCache {
             eprintln!("[CUDA] Skipping PTX pre-warm for 4 GEMM kernels (cuBLAS active — PMAT-700)");
         }
 
-        // PMAT-698k + PMAT-698p: pre-warm batched_rope_fwd at BOTH seq_len=1
-        // (Phase 3 single-token smoke) AND APR_DISTILL_SMOKE_SEQ_LEN
-        // (default 256 — Phase 4 real-corpus seq). Runtime keys
-        // (normalization.rs:339):
-        //   batched_rope_fwd_{num_heads}_{head_dim}_{seq_len}_th{theta_bits:08x}
-        // Stage C/D dispatch on gx10 confirmed runtime emits 2 [FWD-CACHE]
-        // Compiling events post-pre-warm for rope_fwd at seq=256 — avoidable
-        // JIT-cache pressure that PMAT-700-B closed for GEMMs.
+        // Batched RoPE NeoX forward — seq-len-independent PTX (`batch_idx` comes
+        // solely from `CtaIdY`, controlled by `LaunchConfig.grid.1 = seq_len`),
+        // so one module per `(heads, head_dim, theta)` serves every sequence length.
         use trueno_gpu::kernels::BatchedRopeNeoxKernel;
         let qwen_theta = keys::QWEN_ROPE_THETA;
-        let phase4_rope_seq: u32 = std::env::var("APR_DISTILL_SMOKE_SEQ_LEN")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(256);
         let nkv = _nkv;
-        for rope_seq in [1_u32, phase4_rope_seq] {
+        warm!(
+            keys::batched_rope_neox_fwd(nh, hd, qwen_theta),
+            BatchedRopeNeoxKernel::new(nh, hd, s, qwen_theta)
+        );
+        if nkv != nh {
             warm!(
-                keys::batched_rope_neox_fwd(nh, hd, rope_seq, qwen_theta),
-                BatchedRopeNeoxKernel::new(nh, hd, rope_seq, qwen_theta)
+                keys::batched_rope_neox_fwd(nkv, hd, qwen_theta),
+                BatchedRopeNeoxKernel::new(nkv, hd, s, qwen_theta)
             );
-            if nkv != nh {
-                warm!(
-                    keys::batched_rope_neox_fwd(nkv, hd, rope_seq, qwen_theta),
-                    BatchedRopeNeoxKernel::new(nkv, hd, rope_seq, qwen_theta)
-                );
-            }
         }
 
         // 6. Fused SwiGLU
@@ -421,7 +410,6 @@ impl ForwardKernelCache {
                 max_seq_len: s,
             },
             has_cublas,
-            rope_seq_lens: vec![1, phase4_rope_seq],
         };
         let modelled = keys::prewarm_keys(&spec);
         let actual: std::collections::BTreeSet<String> = warmed.into_iter().collect();
@@ -771,15 +759,15 @@ fn pre_warm_backward_kernels_in_forward_cache(
     let nkv = _num_kv_heads as u32;
     let hd = head_dim as u32;
     let s = max_seq_len as u32;
-    let qwen_theta_bits = 1_000_000.0_f32.to_bits();
+    let qwen_theta = keys::QWEN_ROPE_THETA;
     warm!(
-        format!("batched_rope_neox_bwd_{nh}_{hd}_{s}_th{qwen_theta_bits:08x}"),
-        BatchedRopeNeoxBackwardKernel::new(nh, hd, s, 1_000_000.0)
+        keys::batched_rope_neox_bwd(nh, hd, qwen_theta),
+        BatchedRopeNeoxBackwardKernel::new(nh, hd, s, qwen_theta)
     );
     if nkv != nh {
         warm!(
-            format!("batched_rope_neox_bwd_{nkv}_{hd}_{s}_th{qwen_theta_bits:08x}"),
-            BatchedRopeNeoxBackwardKernel::new(nkv, hd, s, 1_000_000.0)
+            keys::batched_rope_neox_bwd(nkv, hd, qwen_theta),
+            BatchedRopeNeoxBackwardKernel::new(nkv, hd, s, qwen_theta)
         );
     }
 
