@@ -353,7 +353,7 @@ Both rivals ship almost daily. Expect any 2× lead to expire.
 
 > [!NOTE]
 > **Remediated 2026-12-30 (`docs/specifications/APR-ARCH-AUDIT-2026-12.md` §6, `#10111`):** Historical lines above are preserved for provenance; the following active overrides apply:
-> - **Worker routing & escalation ladder:** Workers run on `agy` (`Gemini Neon`, sandboxed, in isolated worktrees, up to 4 per seat). The `gemini-4-hydrogen-low` downgrade and `Orchestrator` ban are lifted; `gemini-4-carbon-*`, `hydrogen-high`, `*-xhigh`, and `claude -p` remain banned. Complete fail-closed ladder: (1) on the 1st failed test run, the execution seat (`gemini-4-neon-medium`) diagnoses and retries; (2) on the 2nd failed test run (or any gate/spec decision), the Advisor (`gemini-4-neon-high --mode plan`) rules; (3) on the 3rd failed test run, halt with a `BLOCKER` report.
+> - **Worker routing & escalation ladder:** Workers run on `agy` (`Gemini Neon`, sandboxed, in isolated worktrees, up to 4 per seat; supersedes Appendix A `D-4`; zero artificial `hydrogen-low` downgrade on `2X-10`, `2X-20` to `2X-22`, and `2X-30` to `2X-32`). The `gemini-4-hydrogen-low` downgrade and `Orchestrator` ban are lifted; `gemini-4-carbon-*`, `hydrogen-high`, `*-xhigh`, and `claude -p` remain banned. Complete fail-closed ladder: (1) on the 1st failed test run, the execution seat (`gemini-4-neon-medium`) diagnoses and retries; (2) on the 2nd failed test run (or any gate/spec decision), the Advisor (`gemini-4-neon-high --mode plan`) rules; (3) on the 3rd failed test run, halt with a `BLOCKER` report.
 > - **Zero Claude access:** Zero Claude models author, edit, or read-only audit ML/AI specs, kernels, profiles, or training rows (prior read-only Fable clause revoked).
 > - **Executable quota gate:** Before starting a new worker, probe `agy usage --json` (group `"Gemini Models"`, `remaining_fraction` for `5h` and `weekly`). Work runs at full parallel speed above `1%`; throttle or stop new workers **only** at `<= 1%` remaining quota for clean session handoff (prior `15%` pause cap revoked).
 
@@ -425,10 +425,12 @@ next:    <row id>
 | D-1 | May a ratio above 1.50 count when the receipt carries its time split and passes the physics veto? (G7) | No change | Nothing for W0 to W3. No 2× claim can be published |
 | D-2 | May the llama.cpp pin move? It names a commit from 2026-09-15 and runs to 2027-01-10. I-3 wants 14 days | Race a second build beside the pin | The same |
 | D-3 | Who owns raw QLoRA speed against Unsloth? The July roadmap conceded it. `#8016` now aims for parity *(July concession formally REVOKED 2026-12-30 by `APR-ARCH-AUDIT-2026-12.md` §2, `#10111`)* | `#8016` and `#9822` actively drive to `>= 1.0×` Unsloth parity and beyond (`APR-ARCH-AUDIT-2026-12.md` §3 Rank 3); this spec's `T1`/`T2` rows build directly on that climb | `T1` stays in W4 until parity closes |
-| D-4 | Who writes the kernel and trainer rows first? The 12-24 draft asked for the Advisor's model from the start | The standing loop of §6: worker, then cop, then Advisor *(Superseded 2026-12-30 per §6 Note: `Gemini Neon` workers from start)* | Historical cost note preserved; active routing governed by §6 Note |
-| D-4 | Who writes the kernel and trainer rows first? The 12-24 draft asked for Neon from the start | **Neon workers from the start** (updated 2026-12-30; unauthorized `hydrogen-low` downgrade removed in `#10111`) | Zero artificial downgrade on 2X-10, 2X-20 to 2X-22, and 2X-30 to 2X-32 |
+| D-4 | Who writes the kernel and trainer rows first? The 12-24 draft asked for the Advisor's model from the start | The standing loop of §6: worker, then cop, then Advisor | Slower first passes on 2X-10, 2X-20 to 2X-22 and 2X-30 to 2X-32. The other choice spends Advisor quota on every row |
 
 Proposed for D-1 `[A]`: admit a ratio above 1.50 when its receipt passes I-4 and I-9. It waits for the operator (`needs-operator`).
+
+> [!NOTE]
+> **Remediated 2026-12-30 (`docs/specifications/APR-ARCH-AUDIT-2026-12.md` §6, `#10111`):** Historical row `D-4` above is preserved verbatim for provenance; active routing is governed by the §6 Note (`Gemini Neon` workers from the start, with no `hydrogen-low` downgrade on `2X-10`, `2X-20` to `2X-22`, or `2X-30` to `2X-32`).
 
 ## Appendix B — sources `[X]`
 
