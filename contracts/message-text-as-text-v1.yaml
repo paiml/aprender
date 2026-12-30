@@ -42,19 +42,25 @@ proof_obligations:
   property: The search of the program finds a mark exactly if one stands in the text
   formal: 'spelled_in(t) ≡ (∃ m ∈ M: t ∋ m)'
   applies_to: unread_vocabulary
-  lean_theorem: ProvableContracts.MessageText.reads_program
+  lean:
+    theorem: ProvableContracts.MessageText.reads_program
+    status: proved
 - id: MSGTEXT-INV-002
   type: invariant
   property: Reading only the end of a joined text misses nothing
   formal: 'window ≥ longest mark - 1 ⇒ (passes ≡ no field, joined text or tool text holds a mark)'
   applies_to: listed_marks
-  lean_theorem: ProvableContracts.MessageText.passes_iff
+  lean:
+    theorem: ProvableContracts.MessageText.passes_iff
+    status: proved
 - id: MSGTEXT-INV-003
   type: invariant
   property: A reply that spells no mark is kept as it is
   formal: '(∀ m ∈ M: t ∌ m) ⇒ removed_from(t) = t'
   applies_to: remembered_reply
-  lean_theorem: ProvableContracts.MessageText.plain_reply_stays
+  lean:
+    theorem: ProvableContracts.MessageText.plain_reply_stays
+    status: proved
 falsification_tests:
 - id: FALSIFY-MSGTEXT-001
   description: 'MSGTEXT-INV-001..003: the program and the model agree on the cases of one table'
