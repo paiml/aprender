@@ -72,7 +72,7 @@ fn shapes() -> Vec<(&'static str, ModelKeyShape)> {
 }
 
 fn spec(shape: ModelKeyShape, has_cublas: bool) -> PreWarmSpec {
-    PreWarmSpec { shape, has_cublas, rope_seq_lens: vec![1, shape.max_seq_len] }
+    PreWarmSpec { shape, has_cublas }
 }
 
 /// THE PROPERTY. Every key a forward pass asks for must already be in the cache.
@@ -188,20 +188,51 @@ fn prewarm_defect_pmat_698n_wrong_epsilon_is_caught() {
     );
 }
 
-/// PMAT-698p: RoPE pre-warmed at `seq_len = 1` while the corpus phase ran at
-/// 256. The pre-warm spec must carry BOTH, and dropping the corpus length must
-/// be visible.
+/// RoPE keys are seq-len-independent: warming once per head count covers
+/// `forward_runtime_keys` at ANY sequence length (retiring PMAT-698p and
+/// variable-length SFT JIT recompilation structurally).
 #[test]
-fn prewarm_defect_pmat_698p_rope_seq_len_is_caught() {
-    let shape = qwen2_1_5b();
-    let seq_only_1 = PreWarmSpec { shape, has_cublas: true, rope_seq_lens: vec![1] };
-    let warmed = prewarm_keys(&seq_only_1);
-    let wanted = forward_runtime_keys(shape, 256, QWEN2_RMS_EPS);
-    let missing: Vec<&String> = wanted.difference(&warmed).collect();
-    assert!(
-        missing.iter().any(|k| k.starts_with("batched_rope_neox_fwd_")),
-        "warming RoPE only at seq_len=1 while running at 256 was not detected: {missing:?}"
-    );
+fn rope_key_is_seq_len_independent_across_variable_lengths() {
+    for (name, shape) in shapes() {
+        let warmed = prewarm_keys(&spec(shape, true));
+        let expected_rope_count = if shape.num_kv_heads == shape.num_heads { 1 } else { 2 };
+        let warmed_rope: Vec<&String> =
+            warmed.iter().filter(|k| k.starts_with("batched_rope_neox_fwd_")).collect();
+        assert_eq!(
+            warmed_rope.len(),
+            expected_rope_count,
+            "{name}: expected {expected_rope_count} seq-len-free RoPE key(s), got {warmed_rope:?}"
+        );
+        for seq_len in [1u32, 37, 128, 256, 512, 2048] {
+            let wanted = forward_runtime_keys(shape, seq_len, QWEN2_RMS_EPS);
+            let missing_rope: Vec<&String> = wanted
+                .difference(&warmed)
+                .filter(|k| k.starts_with("batched_rope_neox_fwd_"))
+                .collect();
+            assert!(
+                missing_rope.is_empty(),
+                "{name} at seq_len={seq_len}: RoPE key missed single pre-warm: {missing_rope:?}"
+            );
+        }
+    }
+}
+
+/// Proves `BatchedRopeNeoxKernel` and `BatchedRopeNeoxBackwardKernel` emit
+/// byte-for-byte identical PTX across `seq_len` (`batch_size`) values.
+#[cfg(feature = "cuda")]
+#[test]
+fn batched_rope_neox_ptx_identical_across_seq_lens() {
+    use trueno_gpu::kernels::{BatchedRopeNeoxBackwardKernel, BatchedRopeNeoxKernel, Kernel};
+
+    for &(h, hd, th) in
+        &[(12u32, 128u32, QWEN_ROPE_THETA), (2, 128, QWEN_ROPE_THETA), (32, 64, 1e4)]
+    {
+        let fwd_1 = BatchedRopeNeoxKernel::new(h, hd, 1, th).emit_ptx();
+        assert_eq!(fwd_1, BatchedRopeNeoxKernel::new(h, hd, 256, th).emit_ptx());
+        let bwd_1 = BatchedRopeNeoxBackwardKernel::new(h, hd, 1, th).emit_ptx();
+        assert_eq!(bwd_1, BatchedRopeNeoxBackwardKernel::new(h, hd, 256, th).emit_ptx());
+        assert_ne!(fwd_1, bwd_1);
+    }
 }
 
 /// FALSIFY-CUDA-FUSED-RMSNORM-DEADLOCK-001: the fused kernel had no pre-warm
@@ -254,4 +285,10 @@ fn keys_are_deterministic_and_distinct() {
         "the Q@K^T and attn@V GEMMs collide"
     );
     assert_ne!(nf4_gemm_forward(1536, 8960), nf4_gemm_transpose(1536, 8960));
+    let fwd = batched_rope_neox_fwd(12, 128, QWEN_ROPE_THETA);
+    let bwd = batched_rope_neox_bwd(12, 128, QWEN_ROPE_THETA);
+    assert_eq!(fwd, batched_rope_neox_fwd(12, 128, QWEN_ROPE_THETA));
+    assert_eq!(bwd, batched_rope_neox_bwd(12, 128, QWEN_ROPE_THETA));
+    assert_ne!(fwd, bwd, "forward and backward RoPE keys must not collide");
+    assert_ne!(fwd, batched_rope_neox_fwd(12, 128, 10_000.0), "RoPE keys must distinguish theta");
 }

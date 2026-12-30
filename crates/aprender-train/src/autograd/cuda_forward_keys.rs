@@ -117,11 +117,27 @@ pub fn batched_fused_residual_rmsnorm(hidden: u32, eps: f32) -> String {
     format!("batched_fused_residual_rmsnorm_{hidden}_eps{bits:08x}")
 }
 
-/// `batched_rope_neox_fwd_{heads}_{head_dim}_{seq}_th{bits:08x}` (normalization.rs).
+/// `batched_rope_neox_fwd_{heads}_{head_dim}_th{bits:08x}` (normalization.rs).
+///
+/// `seq_len` is deliberately absent: `BatchedRopeNeoxKernel::build_ptx` is
+/// seq-len-independent (`batch_idx` comes solely from `CtaIdY`, controlled by
+/// `LaunchConfig.grid.1 = seq_len`), so one compiled module serves every
+/// sequence length.
 #[must_use]
-pub fn batched_rope_neox_fwd(heads: u32, head_dim: u32, seq_len: u32, theta: f32) -> String {
+pub fn batched_rope_neox_fwd(heads: u32, head_dim: u32, theta: f32) -> String {
     let bits = theta.to_bits();
-    format!("batched_rope_neox_fwd_{heads}_{head_dim}_{seq_len}_th{bits:08x}")
+    format!("batched_rope_neox_fwd_{heads}_{head_dim}_th{bits:08x}")
+}
+
+/// `batched_rope_neox_bwd_{heads}_{head_dim}_th{bits:08x}` (normalization.rs).
+///
+/// `seq_len` is deliberately absent: `BatchedRopeNeoxBackwardKernel::build_ptx`
+/// is seq-len-independent (`batch_idx` comes solely from `CtaIdY`), so one
+/// compiled module serves every sequence length.
+#[must_use]
+pub fn batched_rope_neox_bwd(heads: u32, head_dim: u32, theta: f32) -> String {
+    let bits = theta.to_bits();
+    format!("batched_rope_neox_bwd_{heads}_{head_dim}_th{bits:08x}")
 }
 
 /// `gemm_forward_{m}_{k}_{n}` (matmul.rs). The PTX GEMM, used when cuBLAS is absent.
@@ -189,19 +205,16 @@ pub mod fixed {
 
 /// What `pre_warm_for_model` compiles, as a function of everything it branches on.
 ///
-/// `has_cublas` and `rope_seq_lens` are parameters rather than reads because
-/// they ARE the branches: PMAT-700 skips the four PTX GEMMs when cuBLAS is
-/// bound, and PMAT-698p pre-warms RoPE at both `1` and `APR_DISTILL_SMOKE_SEQ_LEN`.
-/// A pure function of them is testable at both settings; a function that read
-/// the environment would be testable at neither.
+/// `has_cublas` is a parameter rather than a read because it IS a branch:
+/// PMAT-700 skips the four PTX GEMMs when cuBLAS is bound. A pure function of
+/// it is testable at both settings; a function that read the environment would
+/// not be.
 #[derive(Debug, Clone)]
 pub struct PreWarmSpec {
     /// The model shape.
     pub shape: ModelKeyShape,
     /// Whether a cuBLAS handle is bound (PMAT-700: skips the PTX GEMM pre-warms).
     pub has_cublas: bool,
-    /// The sequence lengths RoPE is warmed at (PMAT-698p).
-    pub rope_seq_lens: Vec<u32>,
 }
 
 /// The NF4 quantised projections, forward and transposed-backward.
@@ -268,14 +281,12 @@ fn attention_gemm_keys(s: ModelKeyShape, seq: u32, out: &mut BTreeSet<String>) {
     out.insert(batched_4d_gemm(1, nh, hd, seq, seq));
 }
 
-/// RoPE, at every warmed sequence length and for the KV head count under GQA.
-fn rope_keys(s: ModelKeyShape, seq_lens: &[u32], out: &mut BTreeSet<String>) {
+/// RoPE (seq-len-independent): once per head count (Q and, under GQA, K/V).
+fn rope_keys(s: ModelKeyShape, out: &mut BTreeSet<String>) {
     let (nh, nkv, hd) = (s.num_heads, s.num_kv_heads, s.head_dim);
-    for &seq in seq_lens {
-        out.insert(batched_rope_neox_fwd(nh, hd, seq, QWEN_ROPE_THETA));
-        if nkv != nh {
-            out.insert(batched_rope_neox_fwd(nkv, hd, seq, QWEN_ROPE_THETA));
-        }
+    out.insert(batched_rope_neox_fwd(nh, hd, QWEN_ROPE_THETA));
+    if nkv != nh {
+        out.insert(batched_rope_neox_fwd(nkv, hd, QWEN_ROPE_THETA));
     }
 }
 
@@ -308,7 +319,7 @@ pub fn prewarm_keys(spec: &PreWarmSpec) -> BTreeSet<String> {
         out.insert(gemm_forward(seq, i, h));
     }
 
-    rope_keys(s, &spec.rope_seq_lens, &mut out);
+    rope_keys(s, &mut out);
     fixed_keys(&mut out);
     attention_gemm_keys(s, seq, &mut out);
     nf4_keys(s, &mut out);
@@ -319,9 +330,9 @@ pub fn prewarm_keys(spec: &PreWarmSpec) -> BTreeSet<String> {
 /// Every cache key an NF4 QLoRA forward+backward pass ASKS FOR on this shape.
 ///
 /// Derived from the dispatch sites, not from the pre-warm — that independence is
-/// the whole point. `seq_len` is a parameter because the runtime's RoPE key
-/// carries the ACTUAL sequence length of the batch in flight, which is exactly
-/// the axis PMAT-698p got wrong: pre-warm at 1, run at 256.
+/// the whole point. `seq_len` is a parameter because the 4D attention GEMM keys
+/// carry the actual sequence length of the batch in flight (RoPE is
+/// seq-len-independent).
 #[must_use]
 pub fn forward_runtime_keys(shape: ModelKeyShape, seq_len: u32, rms_eps: f32) -> BTreeSet<String> {
     let s = shape;
@@ -353,10 +364,10 @@ pub fn forward_runtime_keys(shape: ModelKeyShape, seq_len: u32, rms_eps: f32) ->
         out.insert(fused_nf4_gate_up(h, i));
     }
 
-    // Attention, at the sequence length actually in flight.
-    out.insert(batched_rope_neox_fwd(nh, hd, seq_len, QWEN_ROPE_THETA));
+    // Attention: RoPE is seq-len-independent; 4D GEMMs are keyed on seq_len.
+    out.insert(batched_rope_neox_fwd(nh, hd, QWEN_ROPE_THETA));
     if nkv != nh {
-        out.insert(batched_rope_neox_fwd(nkv, hd, seq_len, QWEN_ROPE_THETA));
+        out.insert(batched_rope_neox_fwd(nkv, hd, QWEN_ROPE_THETA));
     }
     out.insert(fixed::INTERLEAVED_TO_BATCHED.to_string());
     out.insert(fixed::BATCHED_TRANSPOSE.to_string());
