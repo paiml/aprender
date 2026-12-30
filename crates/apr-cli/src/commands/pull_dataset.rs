@@ -53,8 +53,9 @@ pub fn run_dataset(
     }
     println!();
 
-    // 1. List all files in the repo (paginated, follows Link rel=next)
-    let all_files = list_dataset_repo_files(repo, rev)?;
+    // 1. Validate HF_ENDPOINT and list all files in the repo (paginated, follows Link rel=next)
+    let endpoint = super::hf_endpoint::current_endpoint()?;
+    let all_files = list_dataset_repo_files(repo, rev, &endpoint)?;
     println!("{} {} files in repo", "✓".green(), all_files.len());
 
     // 2. Filter by --include globs (or pass-through if empty)
@@ -86,7 +87,7 @@ pub fn run_dataset(
     // 4b. Download each matched file
     std::fs::create_dir_all(&out_dir)?;
     for (i, path) in matched.iter().enumerate() {
-        let url = format!("https://huggingface.co/datasets/{repo}/resolve/{rev}/{path}");
+        let url = super::hf_endpoint::dataset_file_url(&endpoint, repo, rev, path);
         let dest = out_dir.join(path);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
@@ -159,9 +160,8 @@ fn collect_file_paths(page: &serde_json::Value, paths: &mut Vec<String>) {
 /// pagination chain, callers see only the alphabetically-first 1000 entries
 /// and `--include "data/Python/*.parquet"` matches 0 files (Python is past
 /// the cap). The fix: loop until the response has no `Link: rel="next"`.
-fn list_dataset_repo_files(repo: &str, revision: &str) -> Result<Vec<String>> {
-    let initial_url =
-        format!("https://huggingface.co/api/datasets/{repo}/tree/{revision}?recursive=1");
+fn list_dataset_repo_files(repo: &str, revision: &str, endpoint: &str) -> Result<Vec<String>> {
+    let initial_url = super::hf_endpoint::dataset_tree_api_url(endpoint, repo, revision);
     let mut paths = Vec::new();
     let mut next_url: Option<String> = Some(initial_url);
     while let Some(url) = next_url.take() {
