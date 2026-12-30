@@ -1,4 +1,4 @@
-<!-- PCU: lib-publish-sovereign | contract: contracts/apr-page-lib-publish-sovereign-v1.yaml -->
+<!-- PCU: lib-publish-sovereign | contract: contracts/apr-publish-sovereign-v1.yaml -->
 
 # Module: `aprender::publish_sovereign`
 
