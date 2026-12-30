@@ -262,20 +262,155 @@ impl PCA {
             return Err("Input has wrong number of components".into());
         }
 
-        // X_reconstructed = X_pca @ components^T + mean
+        // X_reconstructed = X_pca @ components + mean
         let mut result = vec![0.0; n_samples * n_features];
+        if n_samples == 0 || n_features == 0 {
+            return Matrix::from_vec(n_samples, n_features, result).map_err(Into::into);
+        }
 
-        for i in 0..n_samples {
-            for j in 0..n_features {
-                let mut value = mean[j];
-                for k in 0..n_components {
-                    value += x.get(i, k) * components.get(k, j);
-                }
-                result[i * n_features + j] = value;
-            }
+        let x_slice = x.as_slice();
+        let comp_slice = components.as_slice();
+        if n_samples >= 16 && n_components >= 4 && n_features >= 16 {
+            pca_inverse_blis(
+                x_slice,
+                comp_slice,
+                mean,
+                &mut result,
+                (n_samples, n_components, n_features),
+            )?;
+        } else {
+            pca_inverse_axpy(
+                x_slice,
+                comp_slice,
+                mean,
+                &mut result,
+                (n_components, n_features),
+            );
         }
 
         Matrix::from_vec(n_samples, n_features, result).map_err(Into::into)
+    }
+}
+
+/// Contiguous 8-lane unrolled f32 dot product for small PCA projections.
+#[inline]
+fn pca_dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = [0.0f32; 8];
+    let a_chunks = a.chunks_exact(8);
+    let b_chunks = b.chunks_exact(8);
+    let a_rem = a_chunks.remainder();
+    let b_rem = b_chunks.remainder();
+    for (ac, bc) in a_chunks.zip(b_chunks) {
+        for lane in 0..8 {
+            acc[lane] += ac[lane] * bc[lane];
+        }
+    }
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
+    for (&x, &y) in a_rem.iter().zip(b_rem) {
+        sum += x * y;
+    }
+    sum
+}
+
+/// BLIS GEMM path for `PCA::transform`: `result = (X - mean) @ components^T`.
+fn pca_transform_blis(
+    x_slice: &[f32],
+    comp_slice: &[f32],
+    mean: &[f32],
+    result: &mut [f32],
+    (n_samples, n_components, n_features): (usize, usize, usize),
+) -> Result<()> {
+    let mut x_centered = vec![0.0f32; n_samples * n_features];
+    for (dst_row, src_row) in x_centered
+        .chunks_exact_mut(n_features)
+        .zip(x_slice.chunks_exact(n_features))
+    {
+        for ((dst, &src), &m) in dst_row.iter_mut().zip(src_row).zip(mean) {
+            *dst = src - m;
+        }
+    }
+    let mut comp_t = vec![0.0f32; n_features * n_components];
+    trueno::blis::transpose::transpose(n_components, n_features, comp_slice, &mut comp_t)
+        .map_err(|e| AprenderError::from(format!("PCA transform transpose failed: {e}")))?;
+    trueno::blis::gemm_blis(
+        n_samples,
+        n_components,
+        n_features,
+        &x_centered,
+        &comp_t,
+        result,
+        None,
+    )
+    .map_err(|e| AprenderError::from(format!("PCA transform GEMM failed: {e}")))
+}
+
+/// Row-buffered 8-lane dot path for small `PCA::transform` inputs.
+fn pca_transform_small(
+    x_slice: &[f32],
+    comp_slice: &[f32],
+    mean: &[f32],
+    result: &mut [f32],
+    (n_components, n_features): (usize, usize),
+) {
+    let mut centered_row = vec![0.0f32; n_features];
+    for (out_row, src_row) in result
+        .chunks_exact_mut(n_components)
+        .zip(x_slice.chunks_exact(n_features))
+    {
+        for ((dst, &src), &m) in centered_row.iter_mut().zip(src_row).zip(mean) {
+            *dst = src - m;
+        }
+        for (out_val, comp_row) in out_row.iter_mut().zip(comp_slice.chunks_exact(n_features)) {
+            *out_val = pca_dot_f32(&centered_row, comp_row);
+        }
+    }
+}
+
+/// BLIS GEMM path for `PCA::inverse_transform`: `result = X_pca @ components + mean`.
+fn pca_inverse_blis(
+    x_slice: &[f32],
+    comp_slice: &[f32],
+    mean: &[f32],
+    result: &mut [f32],
+    (n_samples, n_components, n_features): (usize, usize, usize),
+) -> Result<()> {
+    trueno::blis::gemm_blis(
+        n_samples,
+        n_features,
+        n_components,
+        x_slice,
+        comp_slice,
+        result,
+        None,
+    )
+    .map_err(|e| AprenderError::from(format!("PCA inverse_transform GEMM failed: {e}")))?;
+    for row in result.chunks_exact_mut(n_features) {
+        for (dst, &m) in row.iter_mut().zip(mean) {
+            *dst += m;
+        }
+    }
+    Ok(())
+}
+
+/// Cache-friendly i-k-j AXPY path for small `PCA::inverse_transform` inputs.
+fn pca_inverse_axpy(
+    x_slice: &[f32],
+    comp_slice: &[f32],
+    mean: &[f32],
+    result: &mut [f32],
+    (n_components, n_features): (usize, usize),
+) {
+    for (out_row, x_row) in result
+        .chunks_exact_mut(n_features)
+        .zip(x_slice.chunks_exact(n_components))
+    {
+        out_row.copy_from_slice(mean);
+        for (k, &x_ik) in x_row.iter().enumerate() {
+            let comp_row = &comp_slice[k * n_features..(k + 1) * n_features];
+            for (dst, &c_kj) in out_row.iter_mut().zip(comp_row) {
+                *dst += x_ik * c_kj;
+            }
+        }
     }
 }
 
@@ -369,27 +504,37 @@ impl Transformer for PCA {
             return Err("n_components cannot exceed number of features".into());
         }
 
-        // Compute mean.
+        // Compute mean in row-major order (cache-friendly, auto-vectorized).
         // OBLIG-PCA-F64-ACCUM: accumulate the per-feature sum in f64 (numpy/sklearn use a
         // float64 accumulator even for float32 input) so the mean of large-magnitude data
         // does not lose precision. The stored mean stays f32 (public API unchanged).
-        let mut mean = vec![0.0_f32; n_features];
-        #[allow(clippy::needless_range_loop)]
-        for j in 0..n_features {
-            let mut sum = 0.0_f64;
-            for i in 0..n_samples {
-                sum += f64::from(x.get(i, j));
+        let x_slice = x.as_slice();
+        let mut mean_sums = vec![0.0_f64; n_features];
+        if n_features > 0 {
+            for row in x_slice.chunks_exact(n_features) {
+                for (sum, &val) in mean_sums.iter_mut().zip(row) {
+                    *sum += f64::from(val);
+                }
             }
-            mean[j] = (sum / n_samples as f64) as f32;
         }
+        let mean: Vec<f32> = mean_sums
+            .iter()
+            .map(|&sum| (sum / n_samples as f64) as f32)
+            .collect();
 
         // Center the data in f64 against the f64-derived mean so the centered residuals
         // (which can be tiny relative to the raw values) keep full precision before the
         // covariance cross-products are formed.
         let mut centered = vec![0.0_f64; n_samples * n_features];
-        for i in 0..n_samples {
-            for j in 0..n_features {
-                centered[i * n_features + j] = f64::from(x.get(i, j)) - f64::from(mean[j]);
+        if n_features > 0 {
+            let mean_f64: Vec<f64> = mean.iter().map(|&m| f64::from(m)).collect();
+            for (dst_row, src_row) in centered
+                .chunks_exact_mut(n_features)
+                .zip(x_slice.chunks_exact(n_features))
+            {
+                for ((dst, &src), &m) in dst_row.iter_mut().zip(src_row).zip(&mean_f64) {
+                    *dst = f64::from(src) - m;
+                }
             }
         }
 
@@ -459,16 +604,28 @@ impl Transformer for PCA {
 
         // Project onto principal components: X_pca = (X - mean) @ components^T
         let mut result = vec![0.0; n_samples * self.n_components];
+        if n_samples == 0 || self.n_components == 0 || n_features == 0 {
+            return Matrix::from_vec(n_samples, self.n_components, result).map_err(Into::into);
+        }
 
-        for i in 0..n_samples {
-            for j in 0..self.n_components {
-                let mut value = 0.0;
-                #[allow(clippy::needless_range_loop)]
-                for k in 0..n_features {
-                    value += (x.get(i, k) - mean[k]) * components.get(j, k);
-                }
-                result[i * self.n_components + j] = value;
-            }
+        let x_slice = x.as_slice();
+        let comp_slice = components.as_slice();
+        if n_samples >= 16 && self.n_components >= 4 && n_features >= 16 {
+            pca_transform_blis(
+                x_slice,
+                comp_slice,
+                mean,
+                &mut result,
+                (n_samples, self.n_components, n_features),
+            )?;
+        } else {
+            pca_transform_small(
+                x_slice,
+                comp_slice,
+                mean,
+                &mut result,
+                (self.n_components, n_features),
+            );
         }
 
         Matrix::from_vec(n_samples, self.n_components, result).map_err(Into::into)

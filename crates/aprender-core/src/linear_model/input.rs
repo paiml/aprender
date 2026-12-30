@@ -7,8 +7,7 @@ impl Estimator for ElasticNet {
     /// Returns an error if input dimensions don't match.
     fn fit(&mut self, x: &Matrix<f32>, y: &Vector<f32>) -> Result<()> {
         let (n_samples, n_features) = validate_fit_inputs(x, y)?;
-        let (x_centered, y_centered, y_mean) = center_data(x, y, self.fit_intercept);
-        let col_norms_sq = column_norms_sq(&x_centered);
+        let prep = prepare_centered_columns(x, y, self.fit_intercept);
 
         // L1 and L2 penalties.
         //
@@ -26,15 +25,13 @@ impl Estimator for ElasticNet {
 
         let mut beta = vec![0.0; n_features];
         coordinate_descent(
-            &x_centered,
-            &y_centered,
-            &col_norms_sq,
+            &prep,
             &mut beta,
             (l1_penalty, l2_penalty),
             (self.max_iter, self.tol),
         );
 
-        self.intercept = fitted_intercept(x, y_mean, &beta, self.fit_intercept);
+        self.intercept = fitted_intercept(&prep.x_mean, prep.y_mean, &beta, self.fit_intercept);
         self.coefficients = Some(Vector::from_vec(beta));
         Ok(())
     }

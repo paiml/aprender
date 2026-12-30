@@ -181,3 +181,96 @@ fn falsify_pca_005_f64_covariance_accumulation() {
          apr={total_var}, ref={total_ref}, rel={rel} (f32 accum gives ~1e8)"
     );
 }
+
+#[test]
+fn test_pca_simd_transform_and_inverse_match_naive_reference() {
+    use std::time::Instant;
+
+    fn make_data(n: usize, d: usize, seed: u64) -> Matrix<f32> {
+        let mut s = seed | 1;
+        let mut data = Vec::with_capacity(n * d);
+        for _ in 0..(n * d) {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            data.push(((s >> 40) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0);
+        }
+        Matrix::from_vec(n, d, data).expect("valid matrix")
+    }
+
+    // Exercise both small (dot/AXPY) and large (BLIS GEMM) paths.
+    for (n, d, k) in [(10usize, 12usize, 3usize), (256, 64, 16)] {
+        let x = make_data(n, d, (n * 100 + d) as u64);
+        let mut pca = PCA::new(k);
+        pca.fit(&x).expect("fit succeeds");
+
+        let mean = pca.mean.as_ref().expect("fitted mean");
+        let components = pca.components().expect("fitted components");
+
+        // Naive reference transform
+        let t_naive = Instant::now();
+        let mut ref_t = vec![0.0f32; n * k];
+        for i in 0..n {
+            for j in 0..k {
+                let mut val = 0.0f32;
+                for c in 0..d {
+                    val += (x.get(i, c) - mean[c]) * components.get(j, c);
+                }
+                ref_t[i * k + j] = val;
+            }
+        }
+        let naive_t_ms = t_naive.elapsed().as_secs_f64() * 1000.0;
+
+        let t_opt = Instant::now();
+        let opt_t = pca.transform(&x).expect("transform succeeds");
+        let opt_t_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
+
+        let max_t_diff = opt_t
+            .as_slice()
+            .iter()
+            .zip(&ref_t)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_t_diff < 1e-4,
+            "PCA transform ({n}x{d}->{k}) max diff = {max_t_diff}"
+        );
+
+        // Naive reference inverse_transform
+        let t_inv_naive = Instant::now();
+        let mut ref_inv = vec![0.0f32; n * d];
+        for i in 0..n {
+            for j in 0..d {
+                let mut val = mean[j];
+                for c in 0..k {
+                    val += opt_t.get(i, c) * components.get(c, j);
+                }
+                ref_inv[i * d + j] = val;
+            }
+        }
+        let naive_inv_ms = t_inv_naive.elapsed().as_secs_f64() * 1000.0;
+
+        let t_inv_opt = Instant::now();
+        let opt_inv = pca.inverse_transform(&opt_t).expect("inverse_transform succeeds");
+        let opt_inv_ms = t_inv_opt.elapsed().as_secs_f64() * 1000.0;
+
+        let max_inv_diff = opt_inv
+            .as_slice()
+            .iter()
+            .zip(&ref_inv)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_inv_diff < 1e-4,
+            "PCA inverse_transform ({n}x{d}<-{k}) max diff = {max_inv_diff}"
+        );
+
+        if n == 256 {
+            eprintln!(
+                "[PCA 256x64->16] transform: naive={naive_t_ms:.3}ms opt={opt_t_ms:.3}ms ({:.1}x) | inverse: naive={naive_inv_ms:.3}ms opt={opt_inv_ms:.3}ms ({:.1}x)",
+                naive_t_ms / opt_t_ms.max(1e-9),
+                naive_inv_ms / opt_inv_ms.max(1e-9)
+            );
+        }
+    }
+}
