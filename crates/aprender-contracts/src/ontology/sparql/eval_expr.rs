@@ -182,6 +182,7 @@ pub(crate) fn eval_num_op(op: BinOp, lhs: &Term, rhs: &Term) -> Option<Term> {
         Some(Term::Literal {
             value,
             datatype: dt.into(),
+            lang: None,
         })
     };
     if is_integer_local(ll) && is_integer_local(rl) && op != BinOp::Div {

@@ -12,7 +12,8 @@ fn iri(n: &str) -> Term {
 fn lang(v: &str, tag: &str) -> Term {
     Term::Literal {
         value: v.into(),
-        datatype: format!("{RDF_LANG_PREFIX}{tag}"),
+        datatype: RDF_LANG_STRING.into(),
+        lang: Some(tag.to_ascii_lowercase()),
     }
 }
 fn idx(triples: &[(Term, &str, Term)]) -> TripleIndex {
@@ -79,6 +80,7 @@ fn s41_value_type_components() {
     let bad_int = Term::Literal {
         value: "nan".into(),
         datatype: XSD_INTEGER.into(),
+        lang: None,
     };
     fail_p(
         &idx(&[(a.clone(), &p, bad_int)]),
@@ -286,8 +288,8 @@ fn s46_cyclic_shape_recursion_guard_returns_error() {
     assert_eq!(
         err,
         CoreEvalError::RecursionLimit {
-            shape: iri("S1"),
-            focus: iri("a")
+            shape: Box::new(iri("S1")),
+            focus: Box::new(iri("a")),
         }
     );
 }
@@ -414,6 +416,7 @@ fn s45_equals_and_disjoint_use_exact_term_identity() {
     let lit = |v: &str, dt: &str| Term::Literal {
         value: v.into(),
         datatype: dt.into(),
+        lang: None,
     };
     let int_vs_dec = idx(&[
         (a.clone(), &p, lit("1", XSD_INTEGER)),

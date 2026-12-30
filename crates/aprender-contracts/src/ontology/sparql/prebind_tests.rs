@@ -6,6 +6,7 @@ fn any_uri(s: &str) -> Term {
     Term::Literal {
         value: s.into(),
         datatype: XSD_ANY_URI.into(),
+        lang: None,
     }
 }
 

@@ -234,6 +234,7 @@ pub(crate) fn value_term_to_rdf(vt: &ValueTerm) -> Term {
         ValueTerm::Literal(l) => Term::Literal {
             value: l.value.clone(),
             datatype: l.datatype.clone(),
+            lang: l.lang.as_deref().map(str::to_ascii_lowercase),
         },
     }
 }

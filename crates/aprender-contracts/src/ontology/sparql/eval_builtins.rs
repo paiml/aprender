@@ -18,6 +18,7 @@ fn lit(v: impl Into<String>, d: &str) -> Term {
     Term::Literal {
         value: v.into(),
         datatype: d.into(),
+        lang: None,
     }
 }
 pub(crate) fn eval_builtin(e: &mut Env<'_, '_>, f: B, args: &[Expr]) -> Res<Option<Term>> {
@@ -129,7 +130,10 @@ fn encode_uri(s: &str) -> String {
 }
 fn eval_extra(f: B, v: &[Term]) -> Option<Term> {
     match f {
-        B::Lang => v.first()?.as_literal().map(|_| Term::string("")),
+        B::Lang => v
+            .first()?
+            .as_literal()
+            .map(|_| Term::string(v.first().and_then(Term::lang).unwrap_or(""))),
         B::Langmatches => {
             let ((a, da), (b, db)) = (v.first()?.as_literal()?, v.get(1)?.as_literal()?);
             (da == XSD_STRING && db == XSD_STRING).then(|| Term::boolean(lang_matches(a, b)))
@@ -140,7 +144,11 @@ fn eval_extra(f: B, v: &[Term]) -> Option<Term> {
         }
         B::Strlang => {
             let ((s, ds), (l, dl)) = (v.first()?.as_literal()?, v.get(1)?.as_literal()?);
-            (ds == XSD_STRING && dl == XSD_STRING && !l.is_empty()).then(|| lit(s, RDF_LANG_STRING))
+            (ds == XSD_STRING && dl == XSD_STRING && !l.is_empty()).then(|| Term::Literal {
+                value: s.into(),
+                datatype: RDF_LANG_STRING.into(),
+                lang: Some(l.to_ascii_lowercase()),
+            })
         }
         B::EncodeForUri => {
             let (s, d) = v.first()?.as_literal()?;

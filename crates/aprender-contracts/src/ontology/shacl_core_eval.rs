@@ -15,7 +15,6 @@ use crate::ontology::shacl_targets::{resolve_targets, TargetSpec};
 use crate::ontology::sparql::expr::compare_terms;
 
 const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
-const RDF_LANG_PREFIX: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString@";
 /// Default step budget for property path transitive closures (`*` / `+`).
 pub const DEFAULT_PATH_MAX_STEPS: usize = 10_000;
 /// Default maximum logical/shape recursion depth.
@@ -25,7 +24,7 @@ pub const DEFAULT_MAX_DEPTH: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CoreEvalError {
     #[error("shape recursion cycle or depth limit exceeded at {shape} on {focus}")]
-    RecursionLimit { shape: Term, focus: Term },
+    RecursionLimit { shape: Box<Term>, focus: Box<Term> },
     #[error("referenced shape not found: {0}")]
     UnknownShape(Term),
     #[error("invalid sh:pattern regex `{pattern}` (flags `{flags}`): {reason}")]
@@ -176,10 +175,7 @@ fn make_result(
 }
 
 fn lang_tag(term: &Term) -> Option<&str> {
-    term.as_literal()?
-        .1
-        .strip_prefix(RDF_LANG_PREFIX)
-        .filter(|t| !t.is_empty())
+    term.lang().filter(|t| !t.is_empty())
 }
 
 fn lang_matches(tag: &str, range: &str) -> bool {
@@ -562,8 +558,8 @@ impl<'a> Evaluator<'a> {
         let key = (shape.id.clone(), focus.clone());
         if self.depth >= self.limits.0 || !self.active.insert(key.clone()) {
             return Err(CoreEvalError::RecursionLimit {
-                shape: key.0,
-                focus: key.1,
+                shape: Box::new(key.0),
+                focus: Box::new(key.1),
             });
         }
         self.depth += 1;

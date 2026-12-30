@@ -77,10 +77,23 @@ fn ttl_term(term: &Term) -> String {
     match term {
         Term::Blank(id) => format!("_:b{id}"),
         Term::Iri(s) => ttl_iri(s),
-        Term::Literal { value, datatype } if datatype == XSD_STRING => {
+        Term::Literal {
+            value,
+            lang: Some(tag),
+            ..
+        } => format!("\"{}\"@{tag}", escape_literal(value)),
+        Term::Literal {
+            value,
+            datatype,
+            lang: None,
+        } if datatype == XSD_STRING => {
             format!("\"{}\"", escape_literal(value))
         }
-        Term::Literal { value, datatype } => {
+        Term::Literal {
+            value,
+            datatype,
+            lang: None,
+        } => {
             format!("\"{}\"^^{}", escape_literal(value), ttl_iri(datatype))
         }
     }

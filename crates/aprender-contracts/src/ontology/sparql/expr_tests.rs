@@ -11,6 +11,7 @@ fn lit(v: &str, local: &str) -> Term {
     Term::Literal {
         value: v.to_string(),
         datatype: format!("{XSD_NS}{local}"),
+        lang: None,
     }
 }
 
@@ -98,10 +99,12 @@ fn compare_terms_and_rdf_equal_matrix() {
     let u1 = Term::Literal {
         value: "a".into(),
         datatype: "urn:c".into(),
+        lang: None,
     };
     let u2 = Term::Literal {
         value: "b".into(),
         datatype: "urn:c".into(),
+        lang: None,
     };
     let huge = lit("9999999999999999999999999999999999999999", "integer");
     for (l, r, exp) in [

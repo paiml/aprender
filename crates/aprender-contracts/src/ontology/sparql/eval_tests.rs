@@ -146,6 +146,7 @@ fn group_by_having_and_all_seven_aggregates() {
     let avg = Term::Literal {
         value: "15".into(),
         datatype: XSD_DECIMAL.into(),
+        lang: None,
     };
     assert_eq!(r.get("this"), Some(&iri("a")));
     assert_eq!(r.get("cnt"), Some(&Term::integer(2)));
@@ -249,6 +250,7 @@ fn conformance_sort_order_casts_nan_and_empty_in() {
         Some(&Term::Literal {
             value: "150".into(),
             datatype: XSD_DECIMAL.into(),
+            lang: None,
         })
     );
     assert_eq!(r.get("nan_not_lt"), Some(&Term::boolean(true)));
@@ -326,14 +328,16 @@ fn conformance_scoping_unprojected_order_diamond_path_and_builtins() {
         rb.get("tz0"),
         Some(&Term::Literal {
             value: "PT0S".into(),
-            datatype: dur_dt.into()
+            datatype: dur_dt.into(),
+            lang: None,
         })
     );
     assert_eq!(
         rb.get("tz1"),
         Some(&Term::Literal {
             value: "-PT5H30M".into(),
-            datatype: dur_dt.into()
+            datatype: dur_dt.into(),
+            lang: None,
         })
     );
     assert_eq!(rb.get("lm_bad"), None);
@@ -357,6 +361,7 @@ fn cmp_sparql_term_is_a_strict_total_order_on_mixed_temporal_and_numeric_corpus(
     let xsd = |v: &str, t: &str| Term::Literal {
         value: v.into(),
         datatype: format!("http://www.w3.org/2001/XMLSchema#{t}"),
+        lang: None,
     };
     let corpus = [
         Term::Blank(0),

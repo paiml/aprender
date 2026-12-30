@@ -225,6 +225,7 @@ fn refuses_literal_shape_refs_and_non_string_pattern_or_select() {
         Term::Literal {
             value: "bonjour".into(),
             datatype: RDF_LANG_STRING.into(),
+            lang: Some("fr".into()),
         },
     );
     let parsed = parse_rdf_shapes(&TripleIndex::from_graph(&g)).expect("langString message ok");

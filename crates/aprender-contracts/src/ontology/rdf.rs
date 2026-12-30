@@ -159,36 +159,6 @@ impl Term {
             _ => self.canonical_rank().cmp(&other.canonical_rank()),
         }
     }
-    /// Canonical variant rank: `Iri < Blank < Literal`.
-    const fn canonical_rank(&self) -> u8 {
-        match self {
-            Self::Iri(_) => 0,
-            Self::Blank(_) => 1,
-            Self::Literal { .. } => 2,
-        }
-    }
-    /// Deterministic strict weak total order across all [`Term`] variants.
-    ///
-    /// Variant order is `Iri < Blank < Literal`: IRIs compare lexicographically, blank nodes
-    /// compare numerically by id, and literals compare by `(value, datatype)`.
-    #[must_use]
-    pub fn cmp_canonical(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Iri(a), Self::Iri(b)) => a.cmp(b),
-            (Self::Blank(a), Self::Blank(b)) => a.cmp(b),
-            (
-                Self::Literal {
-                    value: va,
-                    datatype: da,
-                },
-                Self::Literal {
-                    value: vb,
-                    datatype: db,
-                },
-            ) => va.cmp(vb).then_with(|| da.cmp(db)),
-            _ => self.canonical_rank().cmp(&other.canonical_rank()),
-        }
-    }
 }
 
 impl fmt::Display for Term {

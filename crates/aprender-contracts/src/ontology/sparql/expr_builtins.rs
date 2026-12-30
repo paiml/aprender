@@ -61,6 +61,7 @@ fn numeric_unary(
         return Some(Term::Literal {
             value,
             datatype: XSD_INTEGER.to_string(),
+            lang: None,
         });
     }
     let x = float_op(parse_xsd_f64(v)?);
@@ -77,6 +78,7 @@ fn numeric_unary(
     Some(Term::Literal {
         value,
         datatype: d.to_string(),
+        lang: None,
     })
 }
 
