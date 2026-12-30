@@ -562,6 +562,9 @@ pub fn execute(
 
     #[cfg(feature = "hf-hub")]
     {
+        // PVHF-001 H6 (#10101): fail-closed pre-upload SHACL gate when model_card.nt is present.
+        super::pvhf_gate::enforce_if_model_card_present(directory)?;
+
         let client = HfHubClient::new().map_err(|e| {
             CliError::ValidationFailed(format!("Failed to create HF Hub client: {e}"))
         })?;
