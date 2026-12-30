@@ -140,7 +140,7 @@ struct ResultMeta<'a> {
     msg_tpl: Option<&'a str>,
 }
 impl ResultMeta<'_> {
-    fn from_row(&self, focus: &Term, row: &BindingRow, pre: &PrebindEnv) -> ValidationResult {
+    fn build_row(&self, focus: &Term, row: &BindingRow, pre: &PrebindEnv) -> ValidationResult {
         let rp = row.get("path").cloned().or_else(|| self.def_path.clone());
         let val = row.get("value").cloned().or_else(|| Some(focus.clone()));
         let message = self.msg_tpl.map(|tpl| {
@@ -280,7 +280,7 @@ impl SparqlEvaluator<'_> {
         for focus in focuses {
             let env = PrebindEnv::for_focus(focus.clone());
             for row in eval_select(self.data, &q, &env.bindings, self.limits.max_steps)? {
-                out.push(meta.from_row(focus, &row, &env));
+                out.push(meta.build_row(focus, &row, &env));
             }
         }
         Ok(())
@@ -366,7 +366,7 @@ impl SparqlEvaluator<'_> {
                     let mut env = PrebindEnv::for_focus(focus.clone());
                     env.bindings.extend(params.clone());
                     for row in eval_select(self.data, &q, &env.bindings, self.limits.max_steps)? {
-                        out.push(meta.from_row(focus, &row, &env));
+                        out.push(meta.build_row(focus, &row, &env));
                     }
                 }
                 Ok(())
