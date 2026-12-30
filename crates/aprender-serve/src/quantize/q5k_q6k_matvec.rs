@@ -1,4 +1,3 @@
-
 /// Parallel fused Q5_K matrix-vector multiply - writes to pre-allocated buffer
 ///
 /// IMP-131: Zero-allocation variant for hot-path inference.
@@ -37,7 +36,13 @@ pub fn fused_q6k_parallel_matvec(
     in_dim: usize,
     out_dim: usize,
 ) -> Result<Vec<f32>> {
-    generic_parallel_matvec::<Q6K>(weight_data, activations, in_dim, out_dim, fused_q6k_dot_simd)
+    generic_parallel_matvec::<Q6K>(
+        weight_data,
+        activations,
+        in_dim,
+        out_dim,
+        fused_q6k_dot_simd,
+    )
 }
 
 /// Parallel fused Q6_K matrix-vector multiply - writes to pre-allocated buffer
@@ -74,6 +79,148 @@ pub fn fused_q6k_parallel_matvec_into(
 /// Uses rayon parallel iterators for multi-core acceleration and TCB tiling
 /// pattern for cache optimization.
 ///
+#[cfg(target_arch = "x86_64")]
+fn q4k_q8k_matvec_avx2_lean(
+    weight_data: &[u8],
+    q8k_scales: &[f32],
+    q8k_quants: &[i8],
+    super_blocks_per_row: usize,
+    bytes_per_row: usize,
+    out_dim: usize,
+    output: &mut [f32],
+) {
+    const MAX_STACK_SB: usize = 64;
+    let mut stack_q8s = [0i16; MAX_STACK_SB * 8];
+    let mut heap_q8s = Vec::new();
+    let q8s_slice: &mut [i16] = if super_blocks_per_row <= MAX_STACK_SB {
+        &mut stack_q8s[..super_blocks_per_row * 8]
+    } else {
+        heap_q8s.resize(super_blocks_per_row * 8, 0);
+        &mut heap_q8s
+    };
+    // SAFETY: Caller verified AVX2+FMA and buffer lengths cover `super_blocks_per_row`.
+    unsafe {
+        super::fused_k::precompute_q8k_subblock_sums_i16_into(
+            q8k_quants,
+            super_blocks_per_row,
+            q8s_slice,
+        );
+    }
+
+    let w_addr = weight_data.as_ptr() as usize;
+    let sc_addr = q8k_scales.as_ptr() as usize;
+    let qq_addr = q8k_quants.as_ptr() as usize;
+    let q8s_addr = q8s_slice.as_ptr() as usize;
+
+    let run_chunk = |row_start: usize, chunk: &mut [f32]| {
+        // SAFETY: Caller verified AVX2+FMA; disjoint output chunk and validated bounds.
+        unsafe {
+            let w = w_addr as *const u8;
+            let sc = sc_addr as *const f32;
+            let qq = qq_addr as *const i8;
+            let q8s = q8s_addr as *const i16;
+            for (i, out) in chunk.iter_mut().enumerate() {
+                let row = row_start + i;
+                *out = super::fused_k::ggml_style_q4k_q8k_dot_1row_q8s_avx2_raw(
+                    w.add(row * bytes_per_row),
+                    sc,
+                    qq,
+                    q8s,
+                    super_blocks_per_row,
+                );
+            }
+        }
+    };
+
+    if out_dim <= 64 {
+        run_chunk(0, &mut output[..out_dim]);
+    } else {
+        use rayon::prelude::*;
+        output[..out_dim]
+            .par_chunks_mut(64)
+            .enumerate()
+            .for_each(|(ci, chunk)| run_chunk(ci * 64, chunk));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+fn q4k_q8k_ffn_up_gate_avx2_paired(
+    up_weight: &[u8],
+    gate_weight: &[u8],
+    q8k_scales: &[f32],
+    q8k_quants: &[i8],
+    super_blocks_per_row: usize,
+    bytes_per_row: usize,
+    out_dim: usize,
+    up_output: &mut [f32],
+    gate_output: &mut [f32],
+) {
+    const MAX_STACK_SB: usize = 64;
+    const MIDI_TILE_M: usize = 64;
+    let mut stack_q8s = [0i16; MAX_STACK_SB * 8];
+    let mut heap_q8s = Vec::new();
+    let q8s_slice: &mut [i16] = if super_blocks_per_row <= MAX_STACK_SB {
+        &mut stack_q8s[..super_blocks_per_row * 8]
+    } else {
+        heap_q8s.resize(super_blocks_per_row * 8, 0);
+        &mut heap_q8s
+    };
+    // SAFETY: Caller verified AVX2+FMA and buffer lengths cover `super_blocks_per_row`.
+    unsafe {
+        super::fused_k::precompute_q8k_subblock_sums_i16_into(
+            q8k_quants,
+            super_blocks_per_row,
+            q8s_slice,
+        );
+    }
+
+    let up_addr = up_weight.as_ptr() as usize;
+    let gate_addr = gate_weight.as_ptr() as usize;
+    let sc_addr = q8k_scales.as_ptr() as usize;
+    let qq_addr = q8k_quants.as_ptr() as usize;
+    let q8s_addr = q8s_slice.as_ptr() as usize;
+
+    let run_pair_chunk = |row_start: usize, up_chunk: &mut [f32], gate_chunk: &mut [f32]| {
+        // SAFETY: Caller verified AVX2+FMA; disjoint chunks and validated weight/output bounds.
+        unsafe {
+            let up_w = up_addr as *const u8;
+            let gate_w = gate_addr as *const u8;
+            let sc = sc_addr as *const f32;
+            let qq = qq_addr as *const i8;
+            let q8s = q8s_addr as *const i16;
+            for (i, (up_out, gate_out)) in
+                up_chunk.iter_mut().zip(gate_chunk.iter_mut()).enumerate()
+            {
+                let offset = (row_start + i) * bytes_per_row;
+                let (u, g) = super::fused_k::ggml_style_q4k_q8k_dot_2rows_avx2_raw(
+                    up_w.add(offset),
+                    gate_w.add(offset),
+                    sc,
+                    qq,
+                    q8s,
+                    super_blocks_per_row,
+                );
+                *up_out = u;
+                *gate_out = g;
+            }
+        }
+    };
+
+    if out_dim <= MIDI_TILE_M {
+        run_pair_chunk(0, &mut up_output[..out_dim], &mut gate_output[..out_dim]);
+    } else {
+        use rayon::prelude::*;
+        up_output[..out_dim]
+            .par_chunks_mut(MIDI_TILE_M)
+            .zip(gate_output[..out_dim].par_chunks_mut(MIDI_TILE_M))
+            .enumerate()
+            .for_each(|(midi_idx, (up_chunk, gate_chunk))| {
+                run_pair_chunk(midi_idx * MIDI_TILE_M, up_chunk, gate_chunk);
+            });
+    }
+}
+
 /// Contract: quantized-dot-product-v1.yaml — precomputes Q8K bsums once per
 /// token for the fallback path (4-row AVX512 VNNI path has internal precomputation).
 pub fn fused_q4k_q8k_parallel_matvec_into(
@@ -112,6 +259,18 @@ pub fn fused_q4k_q8k_parallel_matvec_into(
         });
     }
 
+    if q8k_scales.len() < super_blocks_per_row || q8k_quants.len() < super_blocks_per_row * QK_K {
+        return Err(RealizarError::InvalidShape {
+            reason: format!(
+                "Q8K activation buffers too small: need {} scales and {} quants, have {} and {}",
+                super_blocks_per_row,
+                super_blocks_per_row * QK_K,
+                q8k_scales.len(),
+                q8k_quants.len()
+            ),
+        });
+    }
+
     // PMAT-306: Lean dispatch — raw pointer arithmetic, no per-row overhead.
     // PMAT-304 perf stat: our IPC 1.60 vs llama.cpp 1.01. The 0.59 IPC excess
     // is from bounds checks, slice operations, and closure dispatch between
@@ -124,235 +283,167 @@ pub fn fused_q4k_q8k_parallel_matvec_into(
     if use_lean {
         #[cfg(target_arch = "x86_64")]
         {
-            // SAFETY: SIMD intrinsic call reachable only after the caller verified the required CPU feature; all pointer/slice arguments are in-bounds for the block length being processed.
-            let bsums_i16 = unsafe {
-                super::fused_k::precompute_q8k_bsums_i16(q8k_quants, super_blocks_per_row)
-            };
-
-            // PMAT-306: Raw pointer parallel dispatch — minimal overhead.
-            let bpr = bytes_per_row;
-            let nsb = super_blocks_per_row;
-
-            // PMAT-310: GEMV pool FALSIFIED (deadlock under concurrent requests).
-            // Barrier-based pool + Mutex for work distribution = deadlock when
-            // HTTP handler thread contends with pool threads on barriers.
-            // Rayon's work-stealing, despite overhead, handles concurrency correctly.
-            use rayon::prelude::*;
-            let w_addr = weight_data.as_ptr() as usize;
-            let sc_addr = q8k_scales.as_ptr() as usize;
-            let qq_addr = q8k_quants.as_ptr() as usize;
-            let bs_addr = bsums_i16.as_ptr() as usize;
-
-            output[..out_dim]
-                .par_chunks_mut(64)
-                .enumerate()
-                .for_each(|(ci, chunk)| {
-                    let row_start = ci * 64;
-                    // SAFETY: per-rayon-chunk SIMD dispatch. Buffer base addresses were captured as `usize` to cross the closure boundary; here they are rebuilt into `*const` and each chunk indexes a disjoint output sub-range, so no two threads touch overlapping rows. Pointer arithmetic stays within the validated row/super-block bounds.
-                    unsafe {
-                        let w = w_addr as *const u8;
-                        let sc = sc_addr as *const f32;
-                        let qq = qq_addr as *const i8;
-                        let bs = bs_addr as *const i16;
-                        for (i, out) in chunk.iter_mut().enumerate() {
-                            let row = row_start + i;
-                            *out = super::fused_k::ggml_style_q4k_q8k_dot_avx2_raw(
-                                w.add(row * bpr), sc, qq, bs, nsb,
-                            );
-                        }
-                    }
-                });
-
+            q4k_q8k_matvec_avx2_lean(
+                weight_data,
+                q8k_scales,
+                q8k_quants,
+                super_blocks_per_row,
+                bytes_per_row,
+                out_dim,
+                output,
+            );
             return Ok(());
         }
     }
 
-    let bsums = precompute_q8k_bsums(q8k_quants, super_blocks_per_row).ok();
+    q4k_q8k_matvec_fallback(
+        weight_data,
+        q8k_scales,
+        q8k_quants,
+        super_blocks_per_row,
+        bytes_per_row,
+        out_dim,
+        output,
+    );
+    Ok(())
+}
 
-    // Fallback: original per-block hsum path
+#[inline]
+fn q4k_q8k_dot_row_fallback(
+    row_data: &[u8],
+    q8k_scales: &[f32],
+    q8k_quants: &[i8],
+    bsums: Option<&[[i32; 8]]>,
+) -> f32 {
+    if let Some(bs) = bsums {
+        fused_q4k_q8k_dot_with_bsums_simd(row_data, q8k_scales, q8k_quants, bs).unwrap_or(0.0)
+    } else {
+        fused_q4k_q8k_dot_simd(row_data, q8k_scales, q8k_quants).unwrap_or(0.0)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn q4k_q8k_run_4row_chunk(
+    weight_data: &[u8],
+    q8k_scales: &[f32],
+    q8k_quants: &[i8],
+    bsums: Option<&[[i32; 8]]>,
+    bytes_per_row: usize,
+    midi_start: usize,
+    midi_chunk: &mut [f32],
+) {
+    const MICRO_TILE_M: usize = 4;
+    let full_micro_tiles = midi_chunk.len() / MICRO_TILE_M;
+    let remainder = midi_chunk.len() % MICRO_TILE_M;
+
+    for micro_idx in 0..full_micro_tiles {
+        let row_base = midi_start + micro_idx * MICRO_TILE_M;
+        let row_ptrs: [*const u8; 4] = [
+            weight_data.as_ptr().wrapping_add(row_base * bytes_per_row),
+            weight_data
+                .as_ptr()
+                .wrapping_add((row_base + 1) * bytes_per_row),
+            weight_data
+                .as_ptr()
+                .wrapping_add((row_base + 2) * bytes_per_row),
+            weight_data
+                .as_ptr()
+                .wrapping_add((row_base + 3) * bytes_per_row),
+        ];
+
+        // SAFETY: Caller verified AVX-512 VNNI and weight_data bounds.
+        #[cfg(target_arch = "x86_64")]
+        let outputs = unsafe {
+            fused_q4k_q8k_dot_4rows_avx512vnni(row_ptrs, bytes_per_row, q8k_scales, q8k_quants)
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let outputs = [0.0f32; 4];
+
+        let local_base = micro_idx * MICRO_TILE_M;
+        midi_chunk[local_base..local_base + 4].copy_from_slice(&outputs);
+    }
+
+    for r in 0..remainder {
+        let local_idx = full_micro_tiles * MICRO_TILE_M + r;
+        let row_start = (midi_start + local_idx) * bytes_per_row;
+        let row_data = &weight_data[row_start..row_start + bytes_per_row];
+        midi_chunk[local_idx] = q4k_q8k_dot_row_fallback(row_data, q8k_scales, q8k_quants, bsums);
+    }
+}
+
+fn q4k_q8k_matvec_fallback(
+    weight_data: &[u8],
+    q8k_scales: &[f32],
+    q8k_quants: &[i8],
+    super_blocks_per_row: usize,
+    bytes_per_row: usize,
+    out_dim: usize,
+    output: &mut [f32],
+) {
+    use rayon::prelude::*;
+
     const MIDI_TILE_M: usize = 64;
     const MICRO_TILE_M: usize = 4;
 
+    let bsums = precompute_q8k_bsums(q8k_quants, super_blocks_per_row).ok();
     #[cfg(target_arch = "x86_64")]
     let use_4row_kernel =
         crate::isa::cpu_feature!("avx512f") && crate::isa::cpu_feature!("avx512vnni");
     #[cfg(not(target_arch = "x86_64"))]
     let use_4row_kernel = false;
-
-    // PMAT-298: Use rayon for all matmuls above 1 midi-tile (64 rows).
-    // Below that, sequential is faster (no thread dispatch overhead).
-    // Combined with PMAT-297 thread pool = 16 physical cores.
     let use_parallel = out_dim > MIDI_TILE_M;
 
     if use_4row_kernel && out_dim >= MICRO_TILE_M {
         if use_parallel {
-        // TCB-style tiled execution with 4-row micro-kernel + rayon parallelism
-        output[..out_dim]
-            .par_chunks_mut(MIDI_TILE_M)
-            .enumerate()
-            .for_each(|(midi_idx, midi_chunk)| {
-                let midi_start = midi_idx * MIDI_TILE_M;
-                let midi_rows = midi_chunk.len();
-
-                // Process micro-tiles (4 rows at a time) within this midi-tile
-                let full_micro_tiles = midi_rows / MICRO_TILE_M;
-                let remainder = midi_rows % MICRO_TILE_M;
-
-                for micro_idx in 0..full_micro_tiles {
-                    let row_base = midi_start + micro_idx * MICRO_TILE_M;
-
-                    // Build row pointers for 4-row kernel
-                    let row_ptrs: [*const u8; 4] = [
-                        weight_data.as_ptr().wrapping_add(row_base * bytes_per_row),
-                        weight_data
-                            .as_ptr()
-                            .wrapping_add((row_base + 1) * bytes_per_row),
-                        weight_data
-                            .as_ptr()
-                            .wrapping_add((row_base + 2) * bytes_per_row),
-                        weight_data
-                            .as_ptr()
-                            .wrapping_add((row_base + 3) * bytes_per_row),
-                    ];
-
-                    // SAFETY: AVX-512 VNNI detected, pointers are within weight_data bounds
-                    #[cfg(target_arch = "x86_64")]
-                    let outputs = unsafe {
-                        fused_q4k_q8k_dot_4rows_avx512vnni(
-                            row_ptrs,
-                            bytes_per_row,
-                            q8k_scales,
-                            q8k_quants,
-                        )
-                    };
-
-                    #[cfg(not(target_arch = "x86_64"))]
-                    let outputs = [0.0f32; 4];
-
-                    let local_base = micro_idx * MICRO_TILE_M;
-                    midi_chunk[local_base] = outputs[0];
-                    midi_chunk[local_base + 1] = outputs[1];
-                    midi_chunk[local_base + 2] = outputs[2];
-                    midi_chunk[local_base + 3] = outputs[3];
-                }
-
-                // Handle remainder rows (< 4) with bsum-aware single-row kernel
-                for r in 0..remainder {
-                    let row = midi_start + full_micro_tiles * MICRO_TILE_M + r;
-                    let row_start = row * bytes_per_row;
-                    let row_data = &weight_data[row_start..row_start + bytes_per_row];
-                    let local_idx = full_micro_tiles * MICRO_TILE_M + r;
-                    midi_chunk[local_idx] = if let Some(ref bs) = bsums {
-                        fused_q4k_q8k_dot_with_bsums_simd(
-                            row_data, q8k_scales, q8k_quants, bs,
-                        )
-                        .unwrap_or(0.0)
-                    } else {
-                        fused_q4k_q8k_dot_simd(row_data, q8k_scales, q8k_quants).unwrap_or(0.0)
-                    };
-                }
-            });
+            output[..out_dim]
+                .par_chunks_mut(MIDI_TILE_M)
+                .enumerate()
+                .for_each(|(midi_idx, midi_chunk)| {
+                    q4k_q8k_run_4row_chunk(
+                        weight_data,
+                        q8k_scales,
+                        q8k_quants,
+                        bsums.as_deref(),
+                        bytes_per_row,
+                        midi_idx * MIDI_TILE_M,
+                        midi_chunk,
+                    );
+                });
         } else {
-            // PMAT-298: Sequential path for small matmuls (out_dim < 1024).
-            // Avoids rayon thread dispatch overhead (~10us per task).
-            for midi_idx in 0..(out_dim + MIDI_TILE_M - 1) / MIDI_TILE_M {
-                let midi_start = midi_idx * MIDI_TILE_M;
-                let midi_end = (midi_start + MIDI_TILE_M).min(out_dim);
-                let midi_rows = midi_end - midi_start;
-
-                let full_micro_tiles = midi_rows / MICRO_TILE_M;
-                let remainder = midi_rows % MICRO_TILE_M;
-
-                for micro_idx in 0..full_micro_tiles {
-                    let row_base = midi_start + micro_idx * MICRO_TILE_M;
-
-                    // PMAT-299: Prefetch next micro-tile's weight rows
-                    #[cfg(target_arch = "x86_64")]
-                    if micro_idx + 1 < full_micro_tiles {
-                        let next_base = midi_start + (micro_idx + 1) * MICRO_TILE_M;
-                        for r in 0..4 {
-                            let p = weight_data.as_ptr().wrapping_add((next_base + r) * bytes_per_row);
-                            // SAFETY: `_mm_prefetch` is a pure performance hint on x86_64; the address is computed with `wrapping_add` and prefetching an arbitrary (even out-of-bounds) address has no architectural side effects.
-                            unsafe {
-                                std::arch::x86_64::_mm_prefetch(p.cast::<i8>(), std::arch::x86_64::_MM_HINT_T1);
-                            }
-                        }
-                    }
-
-                    let row_ptrs: [*const u8; 4] = [
-                        weight_data.as_ptr().wrapping_add(row_base * bytes_per_row),
-                        weight_data.as_ptr().wrapping_add((row_base + 1) * bytes_per_row),
-                        weight_data.as_ptr().wrapping_add((row_base + 2) * bytes_per_row),
-                        weight_data.as_ptr().wrapping_add((row_base + 3) * bytes_per_row),
-                    ];
-
-                    #[cfg(target_arch = "x86_64")]
-                    // SAFETY: SIMD intrinsic call reachable only after the caller verified the required CPU feature; all pointer/slice arguments are in-bounds for the block length being processed.
-                    let outputs = unsafe {
-                        fused_q4k_q8k_dot_4rows_avx512vnni(
-                            row_ptrs, bytes_per_row, q8k_scales, q8k_quants,
-                        )
-                    };
-                    #[cfg(not(target_arch = "x86_64"))]
-                    let outputs = [0.0f32; 4];
-
-                    let local_base = midi_start + micro_idx * MICRO_TILE_M;
-                    output[local_base] = outputs[0];
-                    output[local_base + 1] = outputs[1];
-                    output[local_base + 2] = outputs[2];
-                    output[local_base + 3] = outputs[3];
-                }
-
-                for r in 0..remainder {
-                    let row = midi_start + full_micro_tiles * MICRO_TILE_M + r;
-                    let row_start = row * bytes_per_row;
-                    let row_data = &weight_data[row_start..row_start + bytes_per_row];
-                    output[row] = if let Some(ref bs) = bsums {
-                        fused_q4k_q8k_dot_with_bsums_simd(row_data, q8k_scales, q8k_quants, bs)
-                            .unwrap_or(0.0)
-                    } else {
-                        fused_q4k_q8k_dot_simd(row_data, q8k_scales, q8k_quants).unwrap_or(0.0)
-                    };
-                }
-            }
+            q4k_q8k_run_4row_chunk(
+                weight_data,
+                q8k_scales,
+                q8k_quants,
+                bsums.as_deref(),
+                bytes_per_row,
+                0,
+                &mut output[..out_dim],
+            );
         }
     } else if use_parallel {
-        // Fallback: per-row execution with rayon + precomputed bsums
         output[..out_dim]
             .par_chunks_mut(MIDI_TILE_M)
             .enumerate()
             .for_each(|(midi_idx, midi_chunk)| {
                 let midi_start = midi_idx * MIDI_TILE_M;
-
                 for (local_idx, out) in midi_chunk.iter_mut().enumerate() {
-                    let row = midi_start + local_idx;
-                    let row_start = row * bytes_per_row;
+                    let row_start = (midi_start + local_idx) * bytes_per_row;
                     let row_data = &weight_data[row_start..row_start + bytes_per_row];
-                    *out = if let Some(ref bs) = bsums {
-                        fused_q4k_q8k_dot_with_bsums_simd(
-                            row_data, q8k_scales, q8k_quants, bs,
-                        )
-                        .unwrap_or(0.0)
-                    } else {
-                        fused_q4k_q8k_dot_simd(row_data, q8k_scales, q8k_quants).unwrap_or(0.0)
-                    };
+                    *out = q4k_q8k_dot_row_fallback(
+                        row_data,
+                        q8k_scales,
+                        q8k_quants,
+                        bsums.as_deref(),
+                    );
                 }
             });
     } else {
-        // PMAT-298: Sequential fallback for small matmuls without AVX-512
-        for row in 0..out_dim {
+        for (row, out) in output[..out_dim].iter_mut().enumerate() {
             let row_start = row * bytes_per_row;
             let row_data = &weight_data[row_start..row_start + bytes_per_row];
-            output[row] = if let Some(ref bs) = bsums {
-                fused_q4k_q8k_dot_with_bsums_simd(row_data, q8k_scales, q8k_quants, bs)
-                    .unwrap_or(0.0)
-            } else {
-                fused_q4k_q8k_dot_simd(row_data, q8k_scales, q8k_quants).unwrap_or(0.0)
-            };
+            *out = q4k_q8k_dot_row_fallback(row_data, q8k_scales, q8k_quants, bsums.as_deref());
         }
     }
-
-    Ok(())
 }
 
 /// Fused FFN up+gate projection in single parallel region
@@ -409,6 +500,34 @@ pub fn fused_q4k_q8k_ffn_up_gate_into(
         return Err(RealizarError::InvalidShape {
             reason: format!("Output buffers too small: need {}", out_dim),
         });
+    }
+
+    if q8k_scales.len() < super_blocks_per_row || q8k_quants.len() < super_blocks_per_row * QK_K {
+        return Err(RealizarError::InvalidShape {
+            reason: format!(
+                "Q8K activation buffers too small: need {} scales and {} quants",
+                super_blocks_per_row,
+                super_blocks_per_row * QK_K
+            ),
+        });
+    }
+
+    // PMAT-737: AVX2+FMA paired ggml-style up+gate path — computes both up and gate rows
+    // in a single pass over shared Q8_K activations and stack-allocated sub-block sums.
+    #[cfg(target_arch = "x86_64")]
+    if crate::isa::cpu_feature!("avx2") && crate::isa::cpu_feature!("fma") {
+        q4k_q8k_ffn_up_gate_avx2_paired(
+            up_weight,
+            gate_weight,
+            q8k_scales,
+            q8k_quants,
+            super_blocks_per_row,
+            bytes_per_row,
+            out_dim,
+            up_output,
+            gate_output,
+        );
+        return Ok(());
     }
 
     // CONTRACT-DERIVED P1: Precompute Q8K bsums ONCE (shared by up + gate)

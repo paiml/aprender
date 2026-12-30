@@ -1,29 +1,37 @@
 {
-  "build_identity": "0d7b74b840752d69adab64258c60c9327d34b1a9",
+  "build_identity": "bb71d378cce6e29103a3926558c99978685ad22b",
   "fp32_activations": {
-    "max_abs_err": 0.00046068206529525924,
-    "max_rel_err": 1.6505971099429934e-6
+    "max_abs_err": 0.00006229749033082044,
+    "max_rel_err": 1.939624445869695e-7
   },
-  "host": "x86_64-seat",
+  "host": "noah-Lambda-Vector",
   "host_arch": "x86_64",
   "input_set": {
-    "device": "x86_64",
+    "device": "x86_64+sse4.2+avx+avx2+fma+avx512f+avx512bw+avx512vnni",
     "driver": "none",
     "oracle": "in_tree_dequant_f64",
     "row_sha256": "6fa760d08f8a97ac3e6e74e5e836ac340ef117ddd89d3d4edfefc6d224c62171",
-    "source_sha256": "937483525b8bfe2ce6b3693d2825720306cb9cf2559dc93b56eafb2ea574c322",
+    "source_sha256": "fdee6c9453ff2e3d5d71fc78bb763bd00e1c50a6ee13a624aec7240d6bdc1145",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "dbaf464003ddcf3b57cfeb6e4bcdea8b40da21daecd5fc85efe47a1d42d6bffc",
-  "isa_detected": [],
-  "isa_forced": "scalar",
+  "input_set_hash": "961db173a4ff786ccd081df22e8a36b1f9e364324fb5593b354c21263fa280c2",
+  "isa_detected": [
+    "sse4.2",
+    "avx",
+    "avx2",
+    "fma",
+    "avx512f",
+    "avx512bw",
+    "avx512vnni"
+  ],
+  "isa_forced": "native",
   "kernel_id": "cpu.matvec.q6_k",
   "margin": {
     "acc": "f32",
     "error_model": "EM-DOT",
-    "max_margin": 0.0010737663301722742,
-    "nmse": 7.68109485193093e-13,
-    "p999_margin": 0.0010737663301722742,
+    "max_margin": 0.00017830072309870138,
+    "nmse": 2.6684981368350802e-14,
+    "p999_margin": 0.00017830072309870138,
     "verdict": "pass"
   },
   "oracle": "in_tree_dequant_f64",
@@ -32,12 +40,12 @@
   "registry_precision": "f32",
   "schema": "kernel-parity-receipt/v1",
   "served": {
-    "max_abs_err": 0.00046068206529525924,
-    "max_rel_err": 1.6505971099429934e-6
+    "max_abs_err": 0.00006229749033082044,
+    "max_rel_err": 1.939624445869695e-7
   },
   "source_fn": "fused_q6k_parallel_matvec",
-  "tolerance_rel": 4e-6,
-  "ts": "2026-11-17T21:38:08Z",
+  "tolerance_rel": 4e-7,
+  "ts": "2026-12-30T23:20:21Z",
   "workload": {
     "in_dim": 2048,
     "out_dim": 256,
