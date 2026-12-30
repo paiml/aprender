@@ -98,7 +98,7 @@ pub fn cmd_sign(
     if !std::path::Path::new(key_file).exists() {
         println!("{} Signing key not found at {}", "✗".red(), key_file.cyan());
         println!("Run {} first", "batuta pacha keygen".cyan());
-        return Ok(());
+        anyhow::bail!("Signing key not found: {key_file}");
     }
 
     // Load signing key
@@ -118,7 +118,7 @@ pub fn cmd_sign(
 
     if !std::path::Path::new(&model_path).exists() {
         println!("{} Model not found: {}", "✗".red(), model.cyan());
-        return Ok(());
+        anyhow::bail!("Model not found: {model}");
     }
 
     // Load model data
@@ -160,12 +160,55 @@ pub fn cmd_sign(
 // PACHA-CLI-016: Verify Command
 // ============================================================================
 
+/// Trust level of a verified model signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyTrust {
+    /// Verified against a caller-supplied expected public key (`--key`).
+    TrustedKey,
+    /// Verified only against the self-asserted key embedded in the signature file.
+    SelfAsserted,
+}
+
+impl VerifyTrust {
+    /// Human-readable verification status label.
+    #[must_use]
+    pub fn status_label(self) -> &'static str {
+        match self {
+            Self::TrustedKey => "VALID (trusted key)",
+            Self::SelfAsserted => {
+                "VALID (UNTRUSTED / self-asserted key — provide --key to verify signer identity)"
+            }
+        }
+    }
+}
+
+/// Verify model bytes against a loaded signature and classify signer trust.
+pub fn verify_signature_trust(
+    model_data: &[u8],
+    signature: &pacha::signing::ModelSignature,
+    expected_key: Option<&str>,
+) -> anyhow::Result<VerifyTrust> {
+    use pacha::signing::{verify_model, verify_model_with_key, VerifyingKey};
+
+    if let Some(key_hex) = expected_key {
+        let expected =
+            VerifyingKey::from_hex(key_hex).map_err(|e| anyhow::anyhow!("Invalid key: {e}"))?;
+        verify_model_with_key(model_data, signature, &expected)
+            .map_err(|e| anyhow::anyhow!("Signature verification failed: {e}"))?;
+        Ok(VerifyTrust::TrustedKey)
+    } else {
+        verify_model(model_data, signature)
+            .map_err(|e| anyhow::anyhow!("Signature verification failed: {e}"))?;
+        Ok(VerifyTrust::SelfAsserted)
+    }
+}
+
 pub fn cmd_verify(
     model: &str,
     signature_path: Option<&str>,
     expected_key: Option<&str>,
 ) -> anyhow::Result<()> {
-    use pacha::signing::{verify_model, verify_model_with_key, ModelSignature, VerifyingKey};
+    use pacha::signing::ModelSignature;
 
     println!("{}", "🔍 Verify Model Signature".bright_cyan().bold());
     println!("{}", "═".repeat(60).dimmed());
@@ -181,7 +224,7 @@ pub fn cmd_verify(
 
     if !std::path::Path::new(&model_path).exists() {
         println!("{} Model not found: {}", "✗".red(), model.cyan());
-        return Ok(());
+        anyhow::bail!("Model not found: {model}");
     }
 
     // Determine signature path
@@ -189,7 +232,7 @@ pub fn cmd_verify(
 
     if !std::path::Path::new(&sig_path).exists() {
         println!("{} Signature not found: {}", "✗".red(), sig_path.cyan());
-        return Ok(());
+        anyhow::bail!("Signature not found: {sig_path}");
     }
 
     println!("Model:     {}", model_path.cyan());
@@ -222,30 +265,31 @@ pub fn cmd_verify(
 
     // Verify
     println!("Verifying...");
-    let result = if let Some(key_hex) = expected_key {
-        let expected =
-            VerifyingKey::from_hex(key_hex).map_err(|e| anyhow::anyhow!("Invalid key: {e}"))?;
-        verify_model_with_key(&model_data, &signature, &expected)
-    } else {
-        verify_model(&model_data, &signature)
-    };
-
-    match result {
-        Ok(()) => {
+    match verify_signature_trust(&model_data, &signature, expected_key) {
+        Ok(trust) => {
             println!();
-            println!(
-                "{} Signature is {}",
-                "✓".bright_green().bold(),
-                "VALID".bright_green().bold()
-            );
-            if expected_key.is_some() {
-                println!("  Signed by expected key");
+            match trust {
+                VerifyTrust::TrustedKey => {
+                    println!(
+                        "{} Signature is {}",
+                        "✓".bright_green().bold(),
+                        trust.status_label().bright_green().bold()
+                    );
+                    println!("  Signed by expected key");
+                }
+                VerifyTrust::SelfAsserted => {
+                    println!(
+                        "{} Signature is {}",
+                        "⚠".yellow().bold(),
+                        trust.status_label().yellow().bold()
+                    );
+                }
             }
         }
         Err(e) => {
             println!();
             println!("{} Signature is {} - {}", "✗".red().bold(), "INVALID".red().bold(), e);
-            return Err(anyhow::anyhow!("Signature verification failed"));
+            return Err(e);
         }
     }
 
@@ -418,3 +462,7 @@ pub fn cmd_decrypt(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "crypto_tests.rs"]
+mod tests;
