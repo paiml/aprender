@@ -17,7 +17,7 @@ fn clock_elasticity_clamps_out_of_range_and_non_finite_slopes() {
 #[test]
 fn log_slope_recovers_exact_power_law_and_ignores_negative_or_non_finite() {
     // Exact power law y = 10 * c^0.75 across wide clock variance -> slope == 0.75.
-    let clocks = [1000.0, 1500.0, 2000.0, 2500.0];
+    let clocks: [f64; 4] = [1000.0, 1500.0, 2000.0, 2500.0];
     let samples: Vec<f64> = clocks.iter().map(|&c| 10.0 * c.powf(0.75)).collect();
     let slope = log_slope_arms(&[(&samples, &clocks)]);
     assert!((slope - 0.75).abs() <= 1e-12, "got {slope}");
