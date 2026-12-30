@@ -106,6 +106,12 @@ fn instant(value: &str, with_time: bool) -> Option<Instant> {
     Some((seconds, fraction.to_string(), offset.is_some()))
 }
 
+/// Total-order sort key `(has_tz, seconds, fractional_digits)` for `xsd:date` / `xsd:dateTime`.
+pub(crate) fn temporal_sort_key(with_time: bool, value: &str) -> Option<(bool, i64, String)> {
+    let (secs, frac, has_tz) = instant(value, with_time)?;
+    Some((has_tz, secs, frac))
+}
+
 /// [`well_formed`], with dates checked against the calendar when `strict`.
 pub(crate) fn well_formed_as(strict: bool, value: &str, datatype: &str) -> bool {
     match datatype.strip_prefix(XSD_NS) {
