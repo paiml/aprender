@@ -341,3 +341,105 @@ fn distance_in_one_pass_has_the_bits_of_three_passes() {
         );
     }
 }
+
+fn build_seeded_sample_index(seed: f64, count: usize) -> HNSWIndex {
+    let mut index = HNSWIndex::new(8, 50, seed);
+    for i in 0..count {
+        let angle = (i as f64) * 0.37;
+        let vec = Vector::from_slice(&[
+            angle.cos(),
+            angle.sin(),
+            (angle * 0.5).cos(),
+            (angle * 0.5).sin(),
+        ]);
+        index.add(format!("doc{i}"), vec);
+    }
+    index
+}
+
+#[test]
+fn test_seeded_index_deterministic_graph_and_search() {
+    let index_a = build_seeded_sample_index(42.0, 64);
+    let index_b = build_seeded_sample_index(42.0, 64);
+
+    assert_eq!(index_a.entry_point, index_b.entry_point);
+
+    let levels_a: Vec<usize> = index_a.nodes.iter().map(|n| n.connections.len()).collect();
+    let levels_b: Vec<usize> = index_b.nodes.iter().map(|n| n.connections.len()).collect();
+    assert_eq!(levels_a, levels_b);
+
+    let graph_a: Vec<(&str, &Vec<Vec<usize>>)> = index_a
+        .nodes
+        .iter()
+        .map(|n| (n.item_id.as_str(), &n.connections))
+        .collect();
+    let graph_b: Vec<(&str, &Vec<Vec<usize>>)> = index_b
+        .nodes
+        .iter()
+        .map(|n| (n.item_id.as_str(), &n.connections))
+        .collect();
+    assert_eq!(graph_a, graph_b);
+
+    for q_idx in 0..8 {
+        let angle = (q_idx as f64) * 0.71 + 0.13;
+        let query = Vector::from_slice(&[
+            angle.cos(),
+            angle.sin(),
+            (angle * 0.5).cos(),
+            (angle * 0.5).sin(),
+        ]);
+        assert_eq!(index_a.search(&query, 5), index_b.search(&query, 5));
+    }
+}
+
+#[test]
+fn test_different_nonzero_seeds_produce_different_levels() {
+    let index_1 = build_seeded_sample_index(1.0, 64);
+    let index_2 = build_seeded_sample_index(2.0, 64);
+
+    let levels_1: Vec<usize> = index_1.nodes.iter().map(|n| n.connections.len()).collect();
+    let levels_2: Vec<usize> = index_2.nodes.iter().map(|n| n.connections.len()).collect();
+    assert_ne!(levels_1, levels_2);
+
+    // Distinct fractional seeds must also diverge (uses seed.to_bits(), not truncation to integer).
+    let index_a = build_seeded_sample_index(0.25, 64);
+    let index_b = build_seeded_sample_index(0.5, 64);
+    let levels_a: Vec<usize> = index_a.nodes.iter().map(|n| n.connections.len()).collect();
+    let levels_b: Vec<usize> = index_b.nodes.iter().map(|n| n.connections.len()).collect();
+    assert_ne!(levels_a, levels_b);
+}
+
+#[test]
+fn test_zero_seed_uses_thread_rng() {
+    let index_pos_zero = HNSWIndex::new(16, 200, 0.0);
+    let index_neg_zero = HNSWIndex::new(16, 200, -0.0);
+    let index_seeded = HNSWIndex::new(16, 200, 42.0);
+
+    assert!(matches!(index_pos_zero.rng, HnswRng::Thread(_)));
+    assert!(matches!(index_neg_zero.rng, HnswRng::Thread(_)));
+    assert!(matches!(index_seeded.rng, HnswRng::Seeded(_)));
+
+    let mut index = index_pos_zero;
+    index.add("a", Vector::from_slice(&[1.0, 0.0]));
+    index.add("b", Vector::from_slice(&[0.0, 1.0]));
+    let hits = index.search(&Vector::from_slice(&[0.9, 0.1]), 1);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0, "a");
+}
+
+#[test]
+fn test_seeded_index_serde_roundtrip() {
+    let index = build_seeded_sample_index(99.0, 16);
+    let json = serde_json::to_string(&index).expect("serialize HNSWIndex");
+    let restored: HNSWIndex = serde_json::from_str(&json).expect("deserialize HNSWIndex");
+
+    assert!(matches!(restored.rng, HnswRng::Thread(_)));
+    assert_eq!(index.entry_point, restored.entry_point);
+
+    let levels_orig: Vec<usize> = index.nodes.iter().map(|n| n.connections.len()).collect();
+    let levels_restored: Vec<usize> = restored.nodes.iter().map(|n| n.connections.len()).collect();
+    assert_eq!(levels_orig, levels_restored);
+
+    let query = Vector::from_slice(&[1.0, 0.0, 1.0, 0.0]);
+    assert_eq!(index.search(&query, 5), restored.search(&query, 5));
+}
