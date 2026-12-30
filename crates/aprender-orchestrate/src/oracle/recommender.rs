@@ -506,8 +506,9 @@ mod tests {
                 .into(),
             ),
             "depyler" => Some(
-                r"# Run depyler to convert Python to Rust
-batuta transpile --source my_project.py --output rust-output/
+                r"# Configure and run depyler to convert Python to Rust
+batuta init --source my_project.py --output rust-output/
+batuta transpile
 
 # The sklearn code:
 #   from sklearn.ensemble import RandomForestClassifier

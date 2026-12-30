@@ -31,9 +31,9 @@ cargo test --release --all-features --lib --no-run
 ./target/release/deps/trueno_db-<hash> --list | grep "gpu::"
 
 # Step 4: Trace specific test with renacer
-renacer -c -T --exact -- \
+renacer -c -T -- \
   ./target/release/deps/trueno_db-<hash> \
-  gpu::tests::test_gpu_sum_basic
+  --exact gpu::tests::test_gpu_sum_basic
 ```
 
 ###Why This Approach?
@@ -211,9 +211,9 @@ cargo test --release --all-features --lib --no-run
 ./target/release/deps/trueno_db-<hash> --list | grep "gpu::"
 
 # 4. Trace with syscall summary (-c) and time statistics (-T)
-renacer -c -T --exact -- \
+renacer -c -T -- \
   ./target/release/deps/trueno_db-<hash> \
-  gpu::tests::test_gpu_sum_basic | tee gpu_trace.txt
+  --exact gpu::tests::test_gpu_sum_basic | tee gpu_trace.txt
 
 # 5. (Optional) Trace with DWARF source locations
 renacer -c --source -- \
