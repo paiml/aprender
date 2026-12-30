@@ -291,3 +291,116 @@ fn s46_cyclic_shape_recursion_guard_returns_error() {
         }
     );
 }
+
+#[test]
+fn s47_node_property_and_qualified_disjoint() {
+    use CoreConstraint as C;
+    let (a, b, p, q) = (iri("a"), iri("b"), ex("p"), ex("q"));
+    let child = nshape("Child", None, vec![C::Class(iri("C"))]);
+    let ps_q = pshape("PropQ", None, &q, vec![C::MinCount(1)]);
+    let root = nshape(
+        "R",
+        Some(a.clone()),
+        vec![C::Property(iri("PropQ")), C::Node(iri("Child"))],
+    );
+    let ok_d = idx(&[(a.clone(), RDF_TYPE, iri("C")), (a.clone(), &q, b.clone())]);
+    assert_ok(&ok_d, &[child.clone(), ps_q.clone(), root.clone()]);
+    assert_fail(
+        &idx(&[(a.clone(), &q, b.clone())]),
+        &[child.clone(), ps_q.clone(), root.clone()],
+        "Node",
+    );
+    assert_fail(
+        &idx(&[(a.clone(), RDF_TYPE, iri("C"))]),
+        &[child, ps_q, root],
+        "MinCount",
+    );
+
+    // sh:qualifiedValueShape with sh:qualifiedValueShapesDisjoint sibling shapes.
+    let s_a = nshape("SA", None, vec![C::Class(iri("CA"))]);
+    let s_b = nshape("SB", None, vec![C::Class(iri("CB"))]);
+    let qvs = C::QualifiedValueShape {
+        shape: iri("SA"),
+        min_count: Some(1),
+        max_count: Some(1),
+        disjoint: true,
+        siblings: vec![iri("SB")],
+    };
+    let qs = pshape("QS", Some(a.clone()), &p, vec![qvs]);
+    let only_a = idx(&[(a.clone(), &p, b.clone()), (b.clone(), RDF_TYPE, iri("CA"))]);
+    assert_ok(&only_a, &[s_a.clone(), s_b.clone(), qs.clone()]);
+    let both_ab = idx(&[
+        (a.clone(), &p, b.clone()),
+        (b.clone(), RDF_TYPE, iri("CA")),
+        (b.clone(), RDF_TYPE, iri("CB")),
+    ]);
+    assert_fail(
+        &both_ab,
+        &[s_a.clone(), s_b.clone(), qs.clone()],
+        "QualifiedMinCount",
+    );
+    let two_a = idx(&[
+        (a.clone(), &p, b.clone()),
+        (b, RDF_TYPE, iri("CA")),
+        (a, &p, iri("c")),
+        (iri("c"), RDF_TYPE, iri("CA")),
+    ]);
+    assert_fail(&two_a, &[s_a, s_b, qs], "QualifiedMaxCount");
+}
+
+#[test]
+fn s48_closed_has_value_in_and_shape_metadata() {
+    use CoreConstraint as C;
+    let (a, p, extra) = (iri("a"), ex("p"), ex("extra"));
+    let prop_p = pshape(
+        "PP",
+        None,
+        &p,
+        vec![
+            C::HasValue(Term::string("ok")),
+            C::In(vec![Term::string("ok"), Term::string("v2")]),
+        ],
+    );
+    let closed = nshape(
+        "CL",
+        Some(a.clone()),
+        vec![
+            C::Property(iri("PP")),
+            C::Closed {
+                ignored_properties: vec![RDF_TYPE.into()],
+            },
+        ],
+    );
+    let ok_d = idx(&[
+        (a.clone(), RDF_TYPE, iri("T")),
+        (a.clone(), &p, Term::string("ok")),
+    ]);
+    assert_ok(&ok_d, &[prop_p.clone(), closed.clone()]);
+    let bad_extra = idx(&[
+        (a.clone(), &p, Term::string("ok")),
+        (a.clone(), &extra, Term::integer(1)),
+    ]);
+    assert_fail(&bad_extra, &[prop_p.clone(), closed.clone()], "Closed");
+    assert_fail(
+        &idx(&[(a.clone(), &p, Term::string("v2"))]),
+        &[prop_p.clone(), closed.clone()],
+        "HasValue",
+    );
+    assert_fail(
+        &idx(&[(a.clone(), &p, Term::string("bad"))]),
+        &[prop_p, closed],
+        "In",
+    );
+
+    // Deactivated shape skipped; Warning severity + message propagated.
+    let mut deact = pshape("D", Some(a.clone()), &p, vec![C::MinCount(9)]);
+    deact.deactivated = true;
+    assert_ok(&idx(&[]), &[deact]);
+    let mut warn = pshape("W", Some(a), &p, vec![C::MinCount(1)]);
+    warn.severity = Severity::Warning;
+    warn.message = Some("missing p".into());
+    let rep = validate_core(&idx(&[]), &[warn]).expect("eval");
+    assert!(rep.conforms() && rep.results.len() == 1);
+    assert_eq!(rep.results[0].severity, Severity::Warning);
+    assert_eq!(rep.results[0].message.as_deref(), Some("missing p"));
+}
