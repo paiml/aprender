@@ -504,10 +504,23 @@ jobs:
           setsid --wait bash scripts/ci/fetch_p6.sh --self-test
           setsid --wait bash scripts/ci/fetch_p6.sh --check-wiring
           bash scripts/ci/build_perf_stats.sh mark cheap_checks_end
+      # The full run asks this in the_tracked_repo_graph_is_fresh, and a PR skips that run: #10039 linked a new file in
+      # CLAUDE.md, was green, and main went red. No path filter: the extraction reads over 4,000 files in 40 crates. It writes nothing.
+      - name: contracts.nt and shapes.ttl are a fresh extraction (pv extract --check)
+        id: graph
+        if: ${{ !cancelled() && steps.cheap.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/pv-target" PV_BIN_REQUIRE=head # the pv of this tree, never an installed one
+          # cargo runs build scripts of dependencies: they do not inherit the signing key and the tokens of this job. That is hygiene,
+          # not a wall: the same user can still read this shell's /proc entry and the token the checkout stored.
+          env -u FAT_SECRET_PR_REVIEW_SIGNING_KEY_B64 -u GITHUB_TOKEN -u FAT_VARS_JSON \
+            -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u PV_BIN \
+            setsid --wait bash -c '. scripts/pv_bin.sh && "$PV" extract contracts --check'
       # A red quick check or a cancel must stop the background driver here: it must not run the guard tree on a red job,
       # and on a cancel the wait step below is skipped. On SIGTERM it cancels its sections; wait until it is gone.
       - name: A red quick check or a cancel stops the background sections
-        if: ${{ cancelled() || (failure() && (steps.integrity.outcome == 'failure' || steps.cheap.outcome == 'failure')) }}
+        if: ${{ cancelled() || (failure() && (steps.integrity.outcome == 'failure' || steps.cheap.outcome == 'failure' || steps.graph.outcome == 'failure')) }}
         run: |
           pidf="$RUNNER_TEMP/fat/driver.pid"
           [ -f "$pidf" ] || { echo "no section driver was started"; exit 0; }

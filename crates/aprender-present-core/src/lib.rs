@@ -95,6 +95,7 @@ pub mod parity_soak;
 pub mod perf_harness;
 mod runtime;
 pub mod scene3d;
+#[cfg(feature = "scene3d")]
 pub use presentar_scene3d;
 pub mod selection;
 pub mod shortcut;

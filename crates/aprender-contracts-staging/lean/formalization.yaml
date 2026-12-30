@@ -662,3 +662,51 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling
       evidence: FALSIFY-REXT-001 (contracts/rope-extrapolation-v1.yaml), verifies ScaledRoPE NTK/DynamicNTK/Linear/YaRN frequency scaling and rotation invariants
+  - module: ProvableContracts/Theorems/Training/CruxF09GradientNormTelemetry.lean
+    model_of: aprender::metrics::grad_norm::compute_grad_norm_l2
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/grad_norm.rs::l2_norm_of_3_4_is_5
+      evidence: FALSIFY-CRUX-F-09-001 (contracts/crux-F-09-v1.yaml), verifies L2 gradient norm, non-expansive clipping, rolling-median spike detection, and history report invariants
+  - module: ProvableContracts/Theorems/Inference/CruxE07LatencyPercentiles.lean
+    model_of: aprender::metrics::percentile::compute_percentile
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/percentile.rs::ladder_50_95_99_monotone_on_positive
+      evidence: FALSIFY-CRUX-E-07-002..005 (contracts/crux-E-07-v1.yaml), verifies nearest-rank percentile monotonicity, positivity, distinct ill-formed outcomes, p100=max, and percentile ladder invariants
+  - module: ProvableContracts/Theorems/Shacl/TriBool.lean
+    model_of: provable_contracts::ontology::sparql::expr::TriBool
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/sparql/expr_tests.rs::tribool_kleene_truth_tables_and_filter
+      evidence: FALSIFY-SHACL-002 (contracts/shacl-engine-v1.yaml), verifies Kleene K3 three-valued truth tables, De Morgan laws, and SPARQL 1.1 §17.2 filter-error rejection
+  - module: ProvableContracts/Theorems/Shacl/VerdictLattice.lean
+    model_of: provable_contracts::ontology::shacl_verdict::ShaclVerdict::merge
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/shacl_verdict.rs::merge_exit_code_monotone
+      evidence: FALSIFY-SHACL-003 (contracts/shacl-engine-v1.yaml), verifies fail-closed join-semilattice laws (commutativity, associativity, idempotence, Conforms identity, Refused absorption) and monotone exit codes 0/1/2/3
+  - module: ProvableContracts/Theorems/Shacl/PathClosure.lean
+    model_of: provable_contracts::ontology::path::eval_path
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes
+      evidence: FALSIFY-SHACL-005 (contracts/shacl-engine-v1.yaml), verifies cycle-safe finite-graph BFS termination and zeroOrMore/oneOrMore reachability soundness and completeness
+  - module: ProvableContracts/Theorems/AprCode/Sovereign.lean
+    model_of: batuta::agent::sovereign::airgap::allow_egress
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-orchestrate/src/agent/sovereign/airgap_tests.rs::pv001_airgap_blocks_external_and_telemetry
+      evidence: FALSIFY-CODE-001..005 (contracts/apr-code-sovereign-v1.yaml), verifies air-gap egress and telemetry blocking, receipt byte conservation, sandbox write boundaries, and measured-pass gating
+  - module: ProvableContracts/Theorems/Rooflab/MeasurementRigor.lean
+    model_of: cgp::analysis::stats_rigor::evaluate_ab_ba
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-cgp/src/analysis/stats_rigor_tests.rs::missing_aa_returns_exit_2
+      evidence: FALSIFY-MR-001..008 (contracts/measurement-rigor-v1.yaml), verifies A/A noise-floor gate, clock elasticity clamping, thermal/power confound guards, Miller SE, speculative throughput, and folded PB orthogonality
+  - module: ProvableContracts/Theorems/Rooflab/RooflineV2.lean
+    model_of: cgp::analysis::roofline_coupled::p2_dram_ceiling
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
+      evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds

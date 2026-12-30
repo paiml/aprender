@@ -37,6 +37,8 @@
 #   A10 legacy-wrap   a host with no gpu-q: the bare `flock -w 3600` + choom wraps generate and bench,
 #                     parity is handed that rule, and unmeasured[] says it may have jumped the queue.
 #   A11 bad-prio      --gpu-prio 12: rc 2, no receipt.
+#   A12 cpu-cap       inside a cgroup limited to 6 cores: bench and parity refuse and name the limit.
+#   A13 cpu-quota     cpu_quota.sh --self-test: its 9 rows.
 #   A9 gpu-fallback   apr's accelerated path is rejected and it falls back (0.68.2 on intel and mini:
 #                     "GPU (wgpu) path rejected ... cosine vs CPU = 0.955"): the line is kept verbatim,
 #                     used_gpu is apr's own false, and unmeasured names it.
@@ -101,6 +103,7 @@
 #   S1 no-jq-e        neither autopilot.sh nor host_receipt.sh carries `jq -e` (#3554).
 # THE MUTANTS -- one per claim; each must turn its row RED
 #   hr-drop-accel-line   the always-present accel-lane unmeasured line deleted     -> A1
+#   hr-ignores-cap       a CPU limit is read and not acted on                      -> A12
 #   hr-parity-nested     the producer's {"parity": block} stored whole             -> A1
 #   hr-no-gpu-wrap       WRAP never set                                            -> A1
 #   hr-os-literal        the OS read as a literal Linux, not uname                 -> A2
@@ -201,6 +204,8 @@ mutate "$HOST_RECEIPT" "$M/hr-gpuq-not-preferred.sh" \
     '    if command -v gpu-q > /dev/null 2>&1; then' '    if false; then'
 mutate "$HOST_RECEIPT" "$M/hr-os-literal.sh" \
     'os_name=$(uname -s);' 'os_name=Linux;'
+mutate "$HOST_RECEIPT" "$M/hr-ignores-cap.sh" \
+    '  do_bench=0; do_parity=0' '  :'
 mutate "$HOST_RECEIPT" "$M/hr-drop-attempt.sh" \
     'attempt parity "$T_RC" "$W/parity.log"; ' ''
 mutate "$HOST_RECEIPT" "$M/hr-sane-always.sh" \
@@ -425,6 +430,8 @@ FF64=$(printf 'f%.0s' $(seq 64))
 printf '{"name":"aprender","vers":"9.9.9","cksum":"%s"}\n' "$FF64" > "$TMP/index-other"
 mkdir -p "$TMP/home/models" && printf 'fixture gguf\n' > "$TMP/home/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
 
+# No row may depend on the CPU limit of the machine that runs this table (a CI container has one).
+export HOST_RECEIPT_SELF="$TMP/no-cgroup"
 # kit_files DIR HOST_RECEIPT -> the files host_receipt.sh needs beside it: the manifest, the pin and
 # the two block producers (fixtures: bench adds a block, parity writes --out or refuses)
 kit_files() {
@@ -456,7 +463,7 @@ printf '{"parity": {"fixture": true, "lanes": []}}\n' > "$out"
 STUB
     printf '#!/usr/bin/env bash\nreturn 0 2>/dev/null || exit 0\n' > "$k/scripts/llama_bin.sh"
     printf '# fixture\n' > "$k/scripts/lib/parity_block.py"; printf '# fixture\n' > "$k/scripts/lib/perf_receipt.py"
-    cp -- "$VALIDATOR" "$k/scripts/lib/bench_receipt.py" && cp -- "$TWIN" "$k/scripts/lib/yaml_twin.py" \
+    cp -- "$ROOT/scripts/lib/cpu_quota.sh" "$k/scripts/lib/" && cp -- "$VALIDATOR" "$k/scripts/lib/bench_receipt.py" && cp -- "$TWIN" "$k/scripts/lib/yaml_twin.py" \
         && cp -- "$ROOT/scripts/perf-matrix.yaml" "$ROOT/scripts/perf-receipt-fields.yaml" "$k/scripts/" || return 2
 }
 
@@ -623,6 +630,17 @@ a11_bad_prio() {
     hr "$n" "$2" 9.9.9 lambda "FX_ARGS=$fx_args" || return 2
     [ "$(cat "$d/rc")" = 2 ] || { printf -- '--gpu-prio 12 exited %s, not 2\n' "$(cat "$d/rc")"; return 1; }
     [ ! -e "$d/kit/evidence" ] || { printf 'a receipt dir was created for a bad priority\n'; return 1; }
+    return 0
+}
+a12_cpu_cap() { # inside a slice of 6 cores no speed is measured, and the receipt says why
+    local n="a12-$1" d f; d="$TMP/a12-$1"
+    mkdir -p "$d/cg/build/job" && printf '600000 100000\n' > "$d/cg/build/cpu.max" && printf '0::/build/job\n' > "$d/self" || return 2
+    hr "$n" "$2" 9.9.9 intel "HOST_RECEIPT_CGROUP=$d/cg" "HOST_RECEIPT_SELF=$d/self" || return 2
+    f="$d/kit/evidence/dogfood/9.9.9/intel.json"
+    rcheck "$f" '"bench" not in r and "parity" not in r' 'a speed was recorded under a CPU limit' || return 1
+    rcheck "$f" 'all(r[k]["status"] == "refused" and "6.0 cores" in r[k]["reason"] for k in ("bench_attempt", "parity_attempt"))' 'the refusal does not name the limit' || return 1
+    rcheck "$f" 'r["generate"]["output_sane"] is True and [u.split(":")[0] for u in r["unmeasured"] if "CPU limit of 6.0" in u or "not run (" in u] == ["bench", "parity"]' 'the rest of the receipt is gone, or unmeasured[] is silent' || return 1
+    [ ! -s "$d/state/parity-env.log" ] || { printf 'the parity producer ran anyway\n'; return 1; }
     return 0
 }
 
@@ -1081,6 +1099,8 @@ spawn row "A8 nvsmi-fails" a8_nvsmi_fails real "$HOST_RECEIPT"
 spawn row "A9 gpu-fallback" a9_gpu_fallback real "$HOST_RECEIPT"
 spawn row "A10 legacy-wrap" a10_legacy_wrap real "$HOST_RECEIPT"
 spawn row "A11 bad-prio" a11_bad_prio real "$HOST_RECEIPT"
+spawn row "A12 cpu-cap" a12_cpu_cap real "$HOST_RECEIPT"
+spawn row "A13 cpu-quota" bash "$ROOT/scripts/lib/cpu_quota.sh" --self-test
 spawn row "B1 train-green" b1_train_green real "$AUTOPILOT" "$HOST_RECEIPT"
 spawn row "B2 dir-removed" b2_dir_removed real "$AUTOPILOT" "$HOST_RECEIPT"
 spawn row "B3 dir-vanishes" b3_dir_vanishes real "$AUTOPILOT" "$HOST_RECEIPT"
@@ -1156,6 +1176,7 @@ spawn killed hr-gpuq-not-preferred a1_gpu_linux m2b "$M/hr-gpuq-not-preferred.sh
 spawn killed hr-parity-nested a1_gpu_linux m2c "$M/hr-parity-nested.sh"
 spawn killed hr-os-literal a2_darwin m3 "$M/hr-os-literal.sh"
 spawn killed hr-drop-attempt a4_parity_refuses m4 "$M/hr-drop-attempt.sh"
+spawn killed hr-ignores-cap a12_cpu_cap mut "$M/hr-ignores-cap.sh"
 spawn killed hr-sane-always a5_insane m5 "$M/hr-sane-always.sh"
 spawn killed hr-merge-hashes a6_two_hashes m6 "$M/hr-merge-hashes.sh"
 spawn killed hr-no-version-check a7_bad_version m7 "$M/hr-no-version-check.sh"

@@ -9,10 +9,7 @@ fn ex_prefixes() -> BTreeMap<String, String> {
 }
 
 fn any_uri(s: &str) -> Term {
-    Term::Literal {
-        value: s.into(),
-        datatype: XSD_ANY_URI.into(),
-    }
+    Term::typed(s, XSD_ANY_URI)
 }
 
 fn iri_term(s: &str) -> TermOrVar {
@@ -498,4 +495,146 @@ fn refuses_malformed_sh_namespace() {
             "namespace `{ns}`"
         );
     }
+}
+
+#[test]
+fn parses_ask_aggregates_and_extended_builtins() {
+    use AggFunc::{Avg, Count, GroupConcat, Max, Min, Sample, Sum};
+    let p = ex_prefixes();
+    let ask_q = "PREFIX ex: <http://example.org/ns#> ASK WHERE { $this ex:p ?v . FILTER (?v > 0) }";
+    let a = parse_ask(ask_q).expect("ask");
+    assert_eq!((&a.prefixes["ex"], a.body.len()), (&p["ex"], 2));
+    let pa = parse_sparql_with_prefixes("ASK { $this ex:p ?v }", &p).expect("ask");
+    assert!(matches!(pa, ParsedQuery::Ask(q) if q.body.len() == 1));
+    let ps = parse_sparql("SELECT $this WHERE { $this <urn:p> ?v }").expect("sel");
+    assert!(matches!(ps, ParsedQuery::Select(_)));
+    let e1 = parse_ask("SELECT $this WHERE { $this <urn:p> ?v }").expect_err("sel");
+    let e2 = parse_ask("ASK { <urn:a> <urn:p> 1 } ?x").expect_err("trail");
+    assert_eq!((e1.kind, e2.kind), (R::Syntax, R::Syntax));
+
+    let q = parse_query_with_prefixes(
+        r#"SELECT $this (COUNT(*) AS ?c0) (COUNT(DISTINCT *) AS ?c1) (SUM(DISTINCT ?v) AS ?su)
+           (MIN(?v) AS ?mi) (MAX(?v) AS ?ma) (AVG(?v) AS ?av) (SAMPLE(?v) AS ?sa)
+           (GROUP_CONCAT(?v) AS ?g0) (GROUP_CONCAT(DISTINCT ?v; SEPARATOR=",") AS ?g1)
+           WHERE { $this ex:v ?v } GROUP BY $this"#,
+        &p,
+    )
+    .expect("all 7 aggregates");
+    let mut aggs = Vec::new();
+    for item in &q.projection[1..] {
+        if let SelectItem::Expr { expr, .. } = item {
+            if let Expr::Aggregate {
+                func,
+                distinct,
+                arg,
+                separator,
+            } = expr
+            {
+                aggs.push((*func, *distinct, arg.is_some(), separator.as_deref()));
+            }
+        }
+    }
+    assert_eq!(aggs.len(), 9);
+    let mid: Vec<_> = aggs[3..8].iter().map(|x| x.0).collect();
+    assert_eq!(mid, [Min, Max, Avg, Sample, GroupConcat]);
+    assert_eq!(aggs[0], (Count, false, false, None));
+    assert_eq!(aggs[1], (Count, true, false, None));
+    assert_eq!(aggs[2], (Sum, true, true, None));
+    assert_eq!(aggs[8], (GroupConcat, true, true, Some(",")));
+
+    let bi = parse_query_with_prefixes(
+        r#"SELECT $this WHERE { $this ex:v ?v . FILTER (isIRI(?v) && isURI(?v) && isBLANK(?v) &&
+            isNUMERIC(?v) && sameTerm(?v, ?v) && IRI(?v) = URI(?v) && BNODE() != BNODE(?v) &&
+            STRDT(?v, xsd:string) = STRLANG(?v, "en") && SUBSTR(?v, 1) = SUBSTR(?v, 1, 3) &&
+            UCASE(?v) = ENCODE_FOR_URI(?v) && STRSTARTS(?v, "a") && CONTAINS(?v, "b") &&
+            STRBEFORE(?v, "c") = STRAFTER(?v, "d") && LANGMATCHES("en", "*") &&
+            CEIL(?v) = FLOOR(?v) && YEAR(?v) + MONTH(?v) + DAY(?v) + HOURS(?v) + MINUTES(?v) +
+            SECONDS(?v) > 0 && TIMEZONE(?v) = TZ(?v)) }"#,
+        &p,
+    )
+    .expect("all 28 extended builtins");
+    assert_eq!(bi.body.len(), 2);
+
+    for bad in [
+        "ASK { $this ex:p ?v }",
+        "SELECT $this (SUM(*) AS ?s) WHERE { $this ex:v ?v }",
+        r#"SELECT $this (SUM(?v; SEPARATOR=",") AS ?s) WHERE { $this ex:v ?v }"#,
+        "SELECT $this (GROUP_CONCAT(?v; SEPARATOR=1) AS ?s) WHERE { $this ex:v ?v }",
+        "SELECT $this WHERE { $this ex:v ?v . FILTER (BNODE(1, 2)) }",
+        "SELECT $this WHERE { $this ex:v ?v . FILTER (SUBSTR(?v)) }",
+    ] {
+        let err = parse_query_with_prefixes(bad, &p).expect_err(bad);
+        assert_eq!(err.kind, RefusalKind::Syntax);
+    }
+}
+
+#[test]
+fn parses_parenthesized_sequence_paths() {
+    let p = ex_prefixes();
+    let q = parse_query_with_prefixes(
+        r#"
+        SELECT $this ?a ?b ?c WHERE {
+          $this (<http://example.org/ns#p>/<http://example.org/ns#q>) ?a ;
+                ((ex:x/ex:y)/ex:z) ?b ;
+                (ex:single) ?c ;
+                (a/ex:label) "ok" .
+        }
+        "#,
+        &p,
+    )
+    .expect("parenthesized sequence paths must parse");
+
+    let Pattern::Bgp(triples) = &q.body[0] else {
+        panic!("expected BGP");
+    };
+    assert_eq!(triples.len(), 4);
+    assert_eq!(
+        triples[0].predicate,
+        Predicate::Sequence(vec![
+            "http://example.org/ns#p".into(),
+            "http://example.org/ns#q".into(),
+        ])
+    );
+    assert_eq!(
+        triples[1].predicate,
+        Predicate::Sequence(vec![
+            "http://example.org/ns#x".into(),
+            "http://example.org/ns#y".into(),
+            "http://example.org/ns#z".into(),
+        ])
+    );
+    assert_eq!(
+        triples[2].predicate,
+        Predicate::Iri("http://example.org/ns#single".into())
+    );
+    assert_eq!(
+        triples[3].predicate,
+        Predicate::Sequence(vec![RDF_TYPE.into(), "http://example.org/ns#label".into()])
+    );
+
+    for (src, want) in [
+        (
+            "SELECT $this WHERE { $this (ex:p/ex:q)* ?v }",
+            RefusalKind::UnsupportedPath,
+        ),
+        (
+            "SELECT $this WHERE { $this (ex:p)+ ?v }",
+            RefusalKind::UnsupportedPath,
+        ),
+        ("SELECT $this WHERE { $this () ?v }", RefusalKind::Syntax),
+        ("SELECT $this WHERE { $this (?p) ?v }", RefusalKind::Syntax),
+        (
+            "SELECT $this WHERE { $this (ex:p/ex:q ?v }",
+            RefusalKind::Syntax,
+        ),
+    ] {
+        let err = parse_query_with_prefixes(src, &p).expect_err(src);
+        assert_eq!(err.kind, want, "{src}");
+    }
+
+    let open = "(".repeat(140);
+    let close = ")".repeat(140);
+    let deep = format!("SELECT $this WHERE {{ $this {open}ex:p{close} ?v }}");
+    let err = parse_query_with_prefixes(&deep, &p).expect_err("deep path parens");
+    assert_eq!(err.kind, RefusalKind::TooDeep);
 }

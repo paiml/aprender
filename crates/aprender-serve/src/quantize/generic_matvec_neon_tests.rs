@@ -122,3 +122,66 @@ fn neon_matvec4_dispatch_returns_none_for_zero_dims_and_unknown_format() {
             .is_none()
     );
 }
+
+std::thread_local! {
+    static MAX_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Called by `neon_matvec4_dispatch`: the most rows one kernel call got on this thread.
+pub(super) fn note_rows(rows: usize) {
+    MAX_ROWS.with(|m| m.set(m.get().max(rows)));
+}
+
+/// A kernel call is one task. Before the tiles, a matrix of any size was ONE call on ONE core.
+fn assert_tiled<F: QuantBlockFormat>(d_off: usize) {
+    let sb = F::SUPERBLOCK_BYTES;
+    let x: Vec<f32> = (0..F::ELEMENTS_PER_SUPERBLOCK)
+        .map(|i| (i as f32 * 0.11).sin() * 0.25)
+        .collect();
+    for rows in [255usize, 256, 515] {
+        let w = synth_blocks(rows, sb, d_off);
+        let mut whole = vec![0.0f32; rows];
+        neon_matvec4_dispatch::<F>(&w, &x, (x.len(), rows), &mut whole)
+            .expect("known format")
+            .expect("whole");
+        // One worker, so that every task runs on this thread and the counter sees it.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("pool");
+        let (got, most) = pool.install(|| {
+            #[cfg(not(target_arch = "aarch64"))]
+            let _g = crate::quantize::neon_iq4xs_matvec4::tests::ForceNeonGuard::enable();
+            let mut got = vec![-999.0f32; rows];
+            generic_parallel_matvec_into::<F>(&w, &x, x.len(), rows, &mut got, panic_dot)
+                .expect("tiled");
+            (got, MAX_ROWS.with(std::cell::Cell::get))
+        });
+        let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&got), bits(&whole), "{} rows={rows}", F::FORMAT_ID);
+        let want = if rows < 256 { rows } else { 64 };
+        assert_eq!(
+            most,
+            want,
+            "{} rows={rows}: rows in one kernel call",
+            F::FORMAT_ID
+        );
+    }
+}
+
+#[test]
+fn neon_matvec_of_a_large_matrix_is_split_into_tiles_with_equal_results() {
+    assert_tiled::<Q4_0Fmt>(0);
+    assert_tiled::<Q8_0Fmt>(0);
+    assert_tiled::<Q4K>(0);
+    assert_tiled::<Q5K>(0);
+    assert_tiled::<Q6K>(208);
+}
+
+#[test]
+fn a_large_matrix_of_an_unknown_format_still_falls_back() {
+    let mut out = vec![7.0f32; 300];
+    let w = vec![0u8; 300 * 99];
+    assert!(super::neon_matvec4_tiles::<UnknownFmt>(&w, &[0.0; 32], (32, 300), &mut out).is_none());
+    assert!(out.iter().all(|&v| v == 7.0));
+}

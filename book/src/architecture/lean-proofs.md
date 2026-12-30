@@ -1083,6 +1083,54 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling`.
 - Not proved: IEEE-754 `f32` rounding in `powf`/`sin`/`cos`/`ln`/`sqrt`, `dim = 2` edge case in NTK/DynamicNTK, general `alpha != 1` NTK variants, YaRN `mscale > 1` attention-temperature rescaling (which intentionally scales norms by `mscale^2`), and `ScaledRoPE::new` runtime shape/even-dim checks; contract YAML drift: `yarnRamp`/`yarnMixedFreq` follow `scaled_rope.rs:189-222` wavelength ramp polarity (`ramp = 0` extrap `freq`, `ramp = 1` interp `freq / scale`) rather than `contracts/rope-extrapolation-v1.yaml:57-67` `equations.yarn_mixed_frequency` rotation-count `s_i = 1 - ramp` polarity (`s_i = 0` interp, `s_i = 1` extrap).
 
+**`ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry`** (`contracts/crux-F-09-v1.yaml`)
+- Proved: over exact real arithmetic, `computeGradNormL2` returns distinct outcomes for empty vs non-finite gradients and yields `0 ≤ v` with `v² = sumSq` on non-empty finite vectors; `clipVec`/`clipNormPair` with `maxNorm > 0` are non-expansive (`post ≤ pre`), leave the gradient vector unchanged (`clipVec g maxNorm = g`, `post = pre`) when `pre ≤ maxNorm`, and respect the cap (`post ≤ maxNorm ≤ maxNorm + 1e-6`); `windowSlice` has length `window`, odd/even `medianOfSorted` lies in `[min, max]`, and `detectGradSpike` returns `.notEnoughHistory` for `k < window` and flags `.spike` iff `val > mult * medianOfSorted` (with dominance above `mult * max` and below `mult * min`); and `analyzeHistory` on non-empty records satisfies `numSteps = len`, `min ≤ mean ≤ max`, `allNonNegative → 0 ≤ minVal`, `maxGradNorm = none → maxExceedsCap = false`, and exact `allNonNegative`/`maxExceedsCap` equivalences.
+- Code: `compute_grad_norm_l2`, `clip_grad_norm`, `detect_grad_spike`, and `analyze_history` in `crates/aprender-core/src/metrics/grad_norm.rs`.
+- Test: `crates/aprender-core/src/metrics/grad_norm.rs::l2_norm_of_3_4_is_5` (plus companion clip, spike, and history tests in the same module).
+- Not proved: IEEE-754 `f64` rounding/overflow/NaN/Inf (`GradVal`), in-place `f64` `sort_by` on `history[k-window..k]` (abstracted to sorted window `w0 :: ws`), `detect_grad_spike` `ratio` field and `assert!` preconditions, `clip_grad_norm` error variants (`EmptyGradients`, `NonFiniteGradient`, `NonFiniteMaxNorm`, `NonPositiveMaxNorm` — `clipNormPair [] maxNorm = (0, 0)` vs Rust `ClipOutcome::EmptyGradients` at `grad_norm.rs:78`), empty-history defaults/`num_spikes`/`clipping_non_expansive` (`+ 1e-9` tolerance at `grad_norm.rs:206-210` vs exact `<=` in YAML), and CLI `--history-file --json` dispatch/8-key JSON serialization/unimplemented live `--log-grad-norm` hook (`CF0EFDC-INV-005`, exempt via `crates/apr-cli/src/commands/grad_norm.rs::well_formed_but_empty_history_is_still_a_validation_failure` and integration test `crates/apr-cli/tests/falsification_crux_f_09.rs::falsify_crux_f_09_json_emits_aggregate_keys`).
+
+**`ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles`** (`contracts/crux-E-07-v1.yaml`)
+- Proved: for sorted non-empty `List Nat` samples, nearest-rank `nearestRankIdx p n` is monotone non-decreasing in `p` (`P50 ≤ P95 ≤ P99`), preserves strict positivity and membership, and selects `n - 1` (`max`) at `p = 100`; `validatePercentile` maps empty, out-of-range, non-finite, and negative inputs to four pairwise-distinct failure variants never equal to `.ok` (all 10 constructor disequalities); and `computePercentileLadder` returns `.pointsNotSorted` on unsorted points, `.subFailure .emptySamples` on empty samples, and `.ok` with a monotone non-decreasing ladder on valid ascending points (including `[50, 95, 99]`).
+- Code: `compute_percentile` and `compute_percentile_ladder` in `crates/aprender-core/src/metrics/percentile.rs`.
+- Test: `crates/aprender-core/src/metrics/percentile.rs::ladder_50_95_99_monotone_on_positive` (plus companion `empty_samples_distinct_outcome`, `p100_equals_max`, and `p50_of_sorted_1_to_10_is_5`).
+- Not proved: IEEE-754 `f64` rounding/casting in `(percentile / 100.0 * n).ceil() as usize`, non-integer/non-finite `f64` percentiles, in-place `f64` `sort_by`, CLI `--percentiles` parsing/JSON formatting/live benchmarking (`CE08FD8-INV-005` exempt via `crates/apr-cli/src/commands/bench_brick_name.rs::parse_percentile_accepts_the_documented_range` and integration test `crates/apr-cli/tests/falsification_crux_e_07.rs::falsify_crux_e_07_help_mentions_default_50_95_99`; `FALSIFY-CRUX-E-07-006` blocked on GGUF fixture), and the fact that `crates/apr-cli/src/commands/bench.rs:536-545` loops over `compute_percentile` directly (mapping non-`Ok` to `null`) rather than calling `compute_percentile_ladder`.
+
+**`ProvableContracts.Theorems.Shacl.TriBool`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: Kleene K3 three-valued logic (`True`, `False`, `Error`) satisfies commutativity, associativity, idempotence, involution, De Morgan laws, distributivity, absorption, and SPARQL 1.1 §17.2 `passesFilter` semantics (`passesFilter x = true ↔ x = .t`).
+- Code: `TriBool` in `crates/aprender-contracts/src/ontology/sparql/expr.rs`.
+- Test: `crates/aprender-contracts/src/ontology/sparql/expr_tests.rs::tribool_kleene_truth_tables_and_filter`.
+- Not proved: XSD lexical parsing and IEEE-754 floating-point edge cases in `effective_boolean_value` and `compare_terms`.
+
+**`ProvableContracts.Theorems.Shacl.VerdictLattice`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: `ShaclVerdict.merge` forms a bounded join-semilattice (`Conforms < Violation < Malformed < Refused`) with commutativity, associativity, idempotence, `Conforms` identity, `Refused` absorption, monotone `exitCode` (`0/1/2/3`), and fail-closed `toCoreVerdict` mapping.
+- Code: `ShaclVerdict::merge` in `crates/aprender-contracts/src/ontology/shacl_verdict.rs`.
+- Test: `crates/aprender-contracts/src/ontology/shacl_verdict.rs::merge_exit_code_monotone` (plus commutativity, associativity, identity, and absorption tests in the same module).
+- Not proved: CLI argument parsing or OS process exit-code propagation outside `ShaclVerdict::exit_code`.
+
+**`ProvableContracts.Theorems.Shacl.PathClosure`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: finite-graph BFS closure (`bfsZeroOrMore`, `bfsOneOrMore`) terminates on arbitrary cyclic finite graphs (`Fin n`) and is sound and complete (`zeroOrMore_iff`, `oneOrMore_iff`) with respect to reflexive-transitive and transitive reachability.
+- Code: `eval_path` in `crates/aprender-contracts/src/ontology/path.rs`.
+- Test: `crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes`.
+- Not proved: runtime step-budget exhaustion (`PathError::BudgetExceeded`) and RDF blank-node list parsing (`parse_property_path`).
+
+**`ProvableContracts.Theorems.AprCode.Sovereign`** (`contracts/apr-code-sovereign-v1.yaml`)
+- Proved: `allowEgress` blocks external network sockets in `localAirGap` mode and unconditionally blocks telemetry across all modes and endpoints (`pv_code_001_airgap_and_telemetry`); `classifyTurnReceipt` returns `inputNotConsumed` on any prompt byte drop and `ok_iff_integrity` proves `classifyTurnReceipt r expected = .ok ↔` exact byte conservation, valid 64-character lowercase hex SHA-256 prompt and model digests, and exact pinned model digest equality; `allowWrite` blocks writes to `readOnlyEvalSuite`, `readOnlyContractPin`, and `outsideWorkspace` (`allowWrite_true_iff`: `allowWrite z = true ↔ z = .workspaceWritable`); and `pass_iff_measured_green` proves `isVerifiedPass o = true ↔` `verifierRan = true ∧ verifierExitCode = 0 ∧ evalSuiteDigestIntact = true`, while unmeasured runs (`verifierRan = false`) never pass.
+- Code: `allow_egress`, `classify_turn_receipt` / `validate_turn_receipt`, `allow_write`, and `is_verified_pass` in `crates/aprender-orchestrate/src/agent/sovereign/{airgap,receipt,sandbox}.rs`.
+- Test: `airgap_tests::pv001_airgap_blocks_external_and_telemetry`, `receipt_tests::pv002_planted_drop_and_model_reroute_fail_loudly`, `sandbox_tests::pv004_sandbox_blocks_traversal_and_detects_tampering`, and `sandbox_tests::pv005_unmeasured_or_nonzero_verifier_never_passes`.
+- Not proved: Linux `unshare -r -n` network namespace isolation, OS filesystem symlink/TOCTOU enforcement, or SHA-256/BLAKE3 cryptographic collision resistance.
+
+**`ProvableContracts.Theorems.Rooflab.MeasurementRigor`** (`contracts/measurement-rigor-v1.yaml`)
+- Proved: confound precedence (`aa_noise_floor_gate` exit 2, `thermal_throttle_void` exit 1, `power_cap_imbalance_gate` >= 15 pp exit 1 vs clean exit 0), bounded clock elasticity clamping and unit-ratio/zero-elasticity identity (`bounded_clock_elasticity`), Miller (2024) discordant-pair SE radicand non-negativity and small-sample zero-discordant inconclusive guard (`miller_discordant_pair_se`), speculative throughput domain guard and exact cross-multiplied speedup identity (`speculative_throughput_identity`), and folded Plackett-Burman exact orthogonality (`folded_pb_orthogonality`).
+- Code: `crates/aprender-cgp/src/analysis/stats_rigor.rs`, `stats_rigor_clock.rs`, `non_inferiority.rs`, and `doe_pb.rs`.
+- Test: `crates/aprender-cgp/src/analysis/stats_rigor_tests.rs::missing_aa_returns_exit_2` (plus companion clock, non-inferiority, and Plackett-Burman tests in `*_tests.rs`).
+- Not proved: IEEE-754 `f64` rounding in OLS slope, `sqrt`, and z-score CI arithmetic, or concrete PB12/20/24/48 generator tables.
+
+**`ProvableContracts.Theorems.Rooflab.RooflineV2`** (`contracts/roofline-model-v1.yaml`)
+- Proved: GDN recurrent state read+write traffic (`gdn_recurrent_state_bytes`, `rm71bc_inv_008`), P2 DRAM ceiling tightening and state-byte monotonicity (`p2_dram_ceiling`, `rm71bc_bnd_006`), CUDA Graph+Host launch/sync ceiling positivity and strict tightening (`graph_host_ceiling`, `rm71bc_bnd_007`), positive bandwidth/compute ceilings (`rm71bc_bnd_001`), memory-bound classification (`rm71bc_inv_002`), coupled throughput upper bound (`rm71bc_bnd_003`), parameter-to-bytes and bandwidth-ceiling monotonicity (`rm71bc_mon_004`), and exact scalar/SIMD roofline equivalence (`rm71bc_eq_005`).
+- Code: `crates/aprender-cgp/src/analysis/roofline_coupled.rs`.
+- Test: `crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth` (plus graph+host and coupled-bound tests in the same file).
+- Not proved: IEEE-754 `f64` division rounding or hardware-measured P2/P0 memory clock transitions.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

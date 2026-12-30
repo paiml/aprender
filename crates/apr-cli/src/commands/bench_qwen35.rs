@@ -11,7 +11,7 @@ fn run_qwen35_session_benchmark(
     use_cuda: bool,
     start: Instant,
     tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(BenchResult, ExecutedBackend)> {
     use realizar::gguf::qwen35_session::Qwen35Session;
 
     let mut session = Qwen35Session::load(mapped, !use_cuda)
@@ -19,6 +19,15 @@ fn run_qwen35_session_benchmark(
     for notice in session.notices() {
         bench_log(config, notice);
     }
+    let backend = if session.on_gpu() {
+        ExecutedBackend::cuda()
+    } else {
+        let reason = session
+            .notices()
+            .first()
+            .map_or("Qwen3.5 session fell back to CPU", String::as_str);
+        ExecutedBackend::cpu_or_fallback(use_cuda, reason)
+    };
     let device = if session.on_gpu() {
         " (qwen35 session, GPU)"
     } else {
@@ -51,7 +60,10 @@ fn run_qwen35_session_benchmark(
         bench_log_iter(config, i, iter_time, Some(tokens_generated));
     }
     bench_log_done(config);
-    calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)
+    Ok((
+        calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)?,
+        backend,
+    ))
 }
 
 /// One timed turn: `(turn, total, time to first token)`. The prompt must be

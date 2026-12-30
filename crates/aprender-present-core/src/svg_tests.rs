@@ -425,7 +425,8 @@ fn text_command_renders_escaped_xml_and_kills_silent_drop() {
     );
     assert!(!svg.contains("<script>"));
     assert_eq!(digest, SvgCanvas::fnv1a_64(svg.as_bytes()));
-    let (empty_svg, empty_digest) = SvgCanvas::render_with_digest(&[], 200.0, 80.0).unwrap();
+    let (empty_svg, empty_digest) =
+        SvgCanvas::render_with_digest(&[], 200.0, 80.0).expect("valid empty SVG");
     assert_ne!(svg, empty_svg);
     assert_ne!(digest, empty_digest);
 }

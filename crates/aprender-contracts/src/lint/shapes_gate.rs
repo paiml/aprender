@@ -1033,7 +1033,7 @@ fn findings_of(
                 c.violations += 1;
                 RuleSeverity::Error
             }
-            (true, Severity::Warning) => {
+            (true, Severity::Warning | Severity::Info) => {
                 c.warnings += 1;
                 RuleSeverity::Warning
             }
@@ -1041,7 +1041,7 @@ fn findings_of(
                 c.unarmed_violations += 1;
                 RuleSeverity::Warning
             }
-            (false, Severity::Warning) => RuleSeverity::Warning,
+            (false, Severity::Warning | Severity::Info) => RuleSeverity::Warning,
         };
         // a model node is a sha256 IRI; say which rung that is, since that is what a person acts on
         let rung = graph
@@ -1255,6 +1255,7 @@ mod tests {
             or: Vec::new(),
             not: None,
             allow_empty: None,
+            logic: Default::default(),
         }
     }
 
@@ -1844,6 +1845,7 @@ mod tests {
             target_class: crate::ontology::rdf::ont(class),
             target_subjects_of: None,
             allow_empty: allow_empty.map(str::to_string),
+            logic: Default::default(),
             ..kernel_shape(id)
         }
     }

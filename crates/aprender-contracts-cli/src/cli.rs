@@ -132,13 +132,41 @@ pub enum Commands {
         #[command(flatten)]
         release: Box<ReleaseArgs>,
     },
-    /// Judge an N-Triples data graph by shapes in the contract YAML dialect (aprender#7561). Exit 0 conforms, 1 violations, 2 unreadable input, 3 nothing judged
+    /// Judge an RDF data graph (`.ttl`/`.nt`) by SHACL shapes (`.ttl`, `.nt`, or `.yaml`). Exit 0 conforms, 1 violations, 2 malformed input, 3 refused
     ShapeValidate {
-        /// The data graph, N-Triples without blank nodes
+        /// The data graph (`.ttl` or `.nt`)
         data: PathBuf,
-        /// YAML with a `shapes:` list (or one `shape:` block)
+        /// SHACL shapes file (`.ttl`, `.nt`, or `.yaml`)
         #[arg(long)]
         shapes: PathBuf,
+        /// Output format: text (default), nt, ttl, or json
+        #[arg(long, value_enum, default_value_t = ShapeFormat::Text)]
+        format: ShapeFormat,
+    },
+    /// DX-1: Print deterministic SHACL target summary and SPARQL BGP join plan
+    #[command(name = "shape-explain")]
+    ShapeExplain {
+        /// SHACL shapes file (`.ttl` or `.nt`)
+        #[arg(long)]
+        shapes: PathBuf,
+        /// Optional RDF data graph (`.ttl` or `.nt`) for target counts and index selectivity
+        data: Option<PathBuf>,
+    },
+    /// DX-3: Static closed-subset and W3C SHACL Appendix A safety check
+    #[command(name = "shape-check")]
+    ShapeCheck {
+        /// SHACL shapes file (`.ttl`, `.nt`, or `.yaml`)
+        #[arg(long)]
+        shapes: PathBuf,
+    },
+    /// DX-5: Run SHACL validation and emit deterministic JSON telemetry
+    #[command(name = "shape-stats")]
+    ShapeStats {
+        /// SHACL shapes file (`.ttl` or `.nt`)
+        #[arg(long)]
+        shapes: PathBuf,
+        /// RDF data graph (`.ttl` or `.nt`)
+        data: PathBuf,
     },
     /// Σ as OWL and its advisory TBox (ONT-001 §3.8, ONT-2c)
     Ontology {
@@ -585,6 +613,16 @@ pub enum Commands {
         /// Path to the `hw-matrix-parity-v1` JSON receipt (must have sibling `.sha256`)
         receipt: PathBuf,
     },
+    /// Read RDF files: `rdf nq` turns Turtle into N-Quads (PVSHACL-001, aprender#8039)
+    Rdf {
+        #[command(subcommand)]
+        command: RdfCommand,
+    },
+    /// SHACL over RDF files (aprender#8039)
+    Shacl {
+        #[command(subcommand)]
+        command: ShaclCommand,
+    },
 }
 
 /// `pv discharge` actions (PVL-001 EV-6a, #4139).
@@ -739,6 +777,20 @@ pub enum CensusFormat {
     Json,
 }
 
+/// Output format for `pv shape-validate` (PVSHACL-001 C8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum ShapeFormat {
+    /// Human-readable summary lines.
+    #[default]
+    Text,
+    /// Canonical sorted N-Triples (`sh:ValidationReport`).
+    Nt,
+    /// Prefixed Turtle (`sh:ValidationReport`).
+    Ttl,
+    /// Deterministic JSON report.
+    Json,
+}
+
 /// aprender#3715 — the release subject `extract:release-evidence` reads, for `pv lint --gate shapes` and
 /// `pv extract`. All absent → no release graph. `--release-version` and `--release-commit` come together; the
 /// rest need them.
@@ -859,5 +911,30 @@ pub enum OntologyCommand {
         /// Workspace root: its README.md, and every README.md and Cargo.toml under crates/
         #[arg(default_value = ".")]
         root: PathBuf,
+    },
+}
+
+/// `pv rdf …` (PVSHACL-001, aprender#8039).
+#[derive(Subcommand, Clone, Debug)]
+pub enum RdfCommand {
+    /// Turtle in, N-Quads out, one graph `<file://FILE>` per file. Exit 0, 1 a file does not parse, 2 output not written
+    Nq {
+        /// The Turtle files
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+}
+
+/// `pv shacl …` (aprender#8039).
+#[derive(Subcommand, Clone, Debug)]
+pub enum ShaclCommand {
+    /// Judge RDF data by SHACL shapes, both Turtle or N-Triples. Exit 0 conforms, 1 does not, 2 unreadable input, 3 nothing judged
+    Validate {
+        /// The shapes graph, `.ttl` or `.nt`
+        #[arg(long, required = true)]
+        shapes: PathBuf,
+        /// The data graph, `.ttl` or `.nt`
+        #[arg(long, required = true)]
+        data: PathBuf,
     },
 }

@@ -267,6 +267,7 @@ mod tests {
             latency_stddev_ms: 120.0,
             error_rate: 0.05,
             prompt_tokens_total: 950,
+            cached_prompt_tokens_total: None,
             completion_tokens_total: 1425,
             truncated_pct: 0.0,
             sse_batch_ratio: 0.0,
