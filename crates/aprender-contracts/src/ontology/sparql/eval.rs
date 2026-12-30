@@ -10,6 +10,10 @@ use crate::ontology::sparql::parse::{
 };
 use crate::ontology::sparql::plan;
 
+#[path = "eval_expr.rs"]
+mod eval_expr;
+pub use eval_expr::eval_expr;
+
 /// One SPARQL solution mapping from variable name (without `?`/`$`) to bound RDF [`Term`].
 pub type BindingRow = BTreeMap<String, Term>;
 type Row = BindingRow;
@@ -65,8 +69,7 @@ impl<'a> EvalCtx<'a> {
                 _ => {}
             }
         }
-        let _ = filters;
-        Ok(rows)
+        eval_expr::apply_filters(self, &filters, rows)
     }
     fn eval_bgp(&mut self, ts: &[TriplePattern], mut rows: Vec<Row>) -> Res<Vec<Row>> {
         if rows.is_empty() || ts.is_empty() {
@@ -176,9 +179,15 @@ pub fn eval_select(idx: &TripleIndex, q: &Query, pre: &Row, max: usize) -> Res<V
     for row in &rows {
         ctx.tick()?;
         let mut p = Row::new();
+        let mut sc = BTreeMap::new();
         for item in &q.projection {
-            if let SelectItem::Var(v) = item {
-                p.extend(row.get(v).map(|t| (v.clone(), t.clone())));
+            match item {
+                SelectItem::Var(v) => p.extend(row.get(v).map(|t| (v.clone(), t.clone()))),
+                SelectItem::Expr { expr, alias } => {
+                    if let Some(t) = eval_expr::eval_row(&mut ctx, row, &mut sc, expr)? {
+                        p.insert(alias.clone(), t);
+                    }
+                }
             }
         }
         out.push(p);
