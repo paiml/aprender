@@ -50,7 +50,8 @@ impl Terms<'_> {
         };
         let numeric = v.as_literal().is_some_and(|(value, datatype)| {
             datatype.strip_prefix(XSD_NS).is_some_and(|t| {
-                !matches!(t, "string" | "boolean" | "date" | "dateTime") && DATATYPES.contains(&t)
+                !matches!(t, "string" | "anyURI" | "boolean" | "date" | "dateTime")
+                    && DATATYPES.contains(&t)
             }) && well_formed(value, datatype)
         });
         if !numeric {
@@ -155,10 +156,16 @@ fn entry(node: &Term, value: &Term) -> Result<InEntry, ShapeError> {
         Term::Iri(i) => Ok(InEntry {
             lexical: i.clone(),
             datatype: IRI_ENTRY.to_string(),
+            lang: None,
         }),
-        Term::Literal { value, datatype } => Ok(InEntry {
+        Term::Literal {
+            value,
+            datatype,
+            lang,
+        } => Ok(InEntry {
             lexical: value.clone(),
             datatype: datatype.clone(),
+            lang: lang.clone(),
         }),
         Term::Blank(_) => Err(unsupported(&name(node), "a blank node as a value".into())),
     }

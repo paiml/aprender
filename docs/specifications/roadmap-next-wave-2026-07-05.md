@@ -1,5 +1,9 @@
 # Roadmap — Next Wave (2026-07-05): Fable Architectural Review Integration
 
+> [!WARNING]
+> **§3 SUPERSEDED (2026-12-30) by [`docs/specifications/APR-ARCH-AUDIT-2026-12.md`](APR-ARCH-AUDIT-2026-12.md) (`#10111`).**
+> **§3 ("Do-not-do (review §7c)")** — which conceded P1 LAPACK-bound classical ML speed (Lasso `19×`, PCA `18.6×`, KMeans `2×`, Ridge `1.5×`), P2 raw training throughput (`11×`), P3 Unsloth GPU tok/s, P4 concurrent serving, and Apple Silicon Metal decode — is **formally revoked**; historical text is retained verbatim below for traceability.
+
 **Supersedes** the beat-batch framing in `roadmap-next-wave-2026-06-21.md` and
 `roadmap-v054-beat-batch-2026-06-22.md` as the live continuation of the autonomous campaign
 (mandate per `autonomous-continuous-operation-2026-06-15.md`, four-pillar mission per

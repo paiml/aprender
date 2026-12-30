@@ -1,0 +1,196 @@
+metadata:
+  version: 1.0.0
+  kind: schema
+  created: '2026-12-29'
+  author: PAIML Engineering
+  description: Measurement Rigor v2 — counterbalanced A/B statistical gates, confound precedence, paired non-inferiority, speculative decomposition, and folded Plackett-Burman screening
+  references:
+  - 'scientist42-lab/rooflab (MIT License) — Measurement Rigor v2 methodology'
+  - 'Wilcoxon (1945) Individual Comparisons by Ranking Methods, Biometrics Bulletin 1(6):80-83'
+  - 'Plackett & Burman (1946) The Design of Optimum Multifactorial Experiments, Biometrika 33(4):305-325'
+  - 'Miller (2024) Adding Error Bars to Evals, arXiv:2411.00640'
+  - 'Kalibera & Jones (2013) Rigorous Benchmarking in Reasonable Time, OOPSLA'
+  - 'Hoefler & Belli (2015) Scientific Benchmarking of Parallel Computing Systems, SC'
+equations:
+  aa_noise_floor_gate:
+    formula: aa_calibration.is_none() ==> exit_code == 2 (NEEDS_AA_CALIBRATION)
+    domain: aa_calibration ∈ Option<AaCalibration>
+    codomain: exit_code ∈ {0, 1, 2}
+    invariants:
+    - 'Precedence 1: missing A/A calibration always returns NeedsAaCalibration (exit_code == 2)'
+    preconditions:
+    - 'true'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.aa_noise_floor_gate
+  bounded_clock_elasticity:
+    formula: e = clamp(slope, 0.0, 1.0); delta_adj = (1.0 + raw_delta) / clk_ratio^e - 1.0
+    domain: slope ∈ ℝ, clk_ratio > 0, raw_delta ∈ ℝ
+    codomain: e ∈ [0.0, 1.0], delta_adj ∈ ℝ
+    invariants:
+    - 0.0 <= e <= 1.0 for all finite or non-finite raw slopes
+    - clk_ratio == 1.0 or e == 0.0 implies delta_adj == raw_delta
+    preconditions:
+    - 'clk_ratio > 0.0'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.bounded_clock_elasticity
+  thermal_throttle_void:
+    formula: 'aa.is_some() && inputs_valid && (thermal_a || thermal_b) ==> VOID_THERMAL (exit_code == 1)'
+    domain: aa ∈ Option<AaCalibration>, thermal_a ∈ Bool, thermal_b ∈ Bool
+    codomain: ConfoundStatus ∈ {Clean, VoidThermal}
+    invariants:
+    - 'Precedence 3: after A/A presence and input validation, thermal throttling voids the run'
+    preconditions:
+    - 'aa.is_some() && inputs_valid'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.thermal_throttle_void
+  power_cap_imbalance_gate:
+    formula: 'aa.is_some() && inputs_valid && !(thermal_a || thermal_b) && |cap_a - cap_b| >= 15.0 ==> POWER_CAP_CONFOUND (exit_code == 1)'
+    domain: cap_a ∈ [0.0, 100.0], cap_b ∈ [0.0, 100.0]
+    codomain: ConfoundStatus ∈ {Clean, PowerCapConfound}
+    invariants:
+    - 'Precedence 4: asymmetric power-cap >= 15.0 pp voids non-thermally-throttled runs'
+    - Symmetric power caps (imbalance < 15.0 pp) do not trigger POWER_CAP_CONFOUND
+    preconditions:
+    - 'aa.is_some() && inputs_valid && !(thermal_a || thermal_b)'
+    - 'cap_a >= 0.0 && cap_a <= 100.0 && cap_b >= 0.0 && cap_b <= 100.0'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.power_cap_imbalance_gate
+  miller_discordant_pair_se:
+    formula: se = sqrt((b + c) - (b - c)^2 / n) / n; ci95_low_pp = 100 * ((b - c) / n - 1.959963984540054 * se) >= -margin_pp
+    domain: n = both_pass + a_only + b_only + both_fail > 0, margin_pp > 0
+    codomain: se >= 0.0, verdict ∈ {NonInferior, Inferior, Inconclusive}
+    invariants:
+    - se >= 0.0 for all valid non-overflowing contingency counts
+    - Zero discordant pairs with n < 30 returns Inconclusive
+    preconditions:
+    - 'n > 0 && margin_pp > 0.0'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.miller_discordant_pair_se
+  speculative_throughput_identity:
+    formula: tps = 1000.0 * tau / t_step_ms
+    domain: tau > 0, t_step_ms > 0
+    codomain: tps > 0 (tokens/second)
+    invariants:
+    - Non-finite, non-positive, or overflowing tau, t_step_ms, or tps is rejected loudly
+    - Speedup ratio equals (tau_1 / tau_0) * (t_step_0 / t_step_1)
+    preconditions:
+    - 'tau > 0.0 && t_step_ms > 0.0'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.speculative_throughput_identity
+  folded_pb_orthogonality:
+    formula: X^T X = N * I_k (unfolded) and X_fold^T X_fold = 2N * I_k where X_fold = [X; -X]
+    domain: N ∈ {12, 20, 24, 48}, k <= N - 1, X ∈ {-1, +1}^{N × k}
+    codomain: X^T X ∈ ℤ^{k × k}
+    invariants:
+    - Every entry is strictly in {-1, +1}, diagonal equals N (or 2N), off-diagonal and column sums equal 0
+    preconditions:
+    - 'N == 12 || N == 20 || N == 24 || N == 48'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.MeasurementRigor.folded_pb_orthogonality
+proof_obligations:
+- id: MR-INV-001
+  type: invariant
+  property: Mandatory A/A calibration gate (precedence 1)
+  formal: aa.is_none() ⟹ verdict.confound == NeedsAaCalibration ∧ verdict.exit_code == 2
+  applies_to: all
+- id: MR-BND-002
+  type: bound
+  property: Clock elasticity bounded in [0, 1]
+  formal: ∀ slope ∈ ℝ, 0.0 ≤ clock_elasticity_adjust(d, r, slope).1 ≤ 1.0
+  applies_to: all
+- id: MR-INV-003
+  type: invariant
+  property: Power-cap residency imbalance gate (precedence 4)
+  formal: 'aa.is_some() ∧ inputs_valid ∧ ¬(thermal_a ∨ thermal_b) ∧ |cap_a - cap_b| ≥ 15.0 ⟹ verdict.confound == PowerCapConfound ∧ verdict.exit_code == 1'
+  applies_to: all
+- id: MR-INV-004
+  type: invariant
+  property: Thermal throttle void (precedence 3)
+  formal: 'aa.is_some() ∧ inputs_valid ∧ (thermal_a ∨ thermal_b) ⟹ verdict.confound == VoidThermal ∧ verdict.exit_code == 1'
+  applies_to: all
+- id: MR-EQ-005
+  type: equivalence
+  property: Miller (2024) discordant-pair SE closed form
+  formal: '|se - sqrt((b + c) - (b - c)^2 / n) / n| ≤ 1e-12'
+  tolerance: 1.0e-12
+  applies_to: all
+- id: MR-EQ-006
+  type: equivalence
+  property: Speculative throughput identity and domain guard
+  formal: '∀ tau > 0, t_step_ms > 0: tps == 1000.0 * tau / t_step_ms; Err otherwise'
+  tolerance: 1.0e-12
+  applies_to: all
+- id: MR-INV-007
+  type: invariant
+  property: Folded Plackett-Burman exact orthogonality
+  formal: ∀ N ∈ {12, 20, 24, 48}, X ∈ {-1,+1}^{N×(N-1)} ∧ X^T X == N * I_{N-1} ∧ X_fold^T X_fold == 2N * I_{N-1}
+  applies_to: all
+falsification_tests:
+- id: FALSIFY-MR-001
+  rule: Missing A/A calibration returns exit code 2
+  prediction: evaluate_ab_ba(None, ...) returns NeedsAaCalibration and exit_code == 2
+  test: analysis::stats_rigor::tests::missing_aa_returns_exit_2
+  if_fails: Release gate allows uncalibrated StatWin claims
+- id: FALSIFY-MR-002
+  rule: Clock elasticity strictly clamped to [0.0, 1.0]
+  prediction: Out-of-range slopes -0.5 and 2.5 clamp to 0.0 and 1.0 respectively
+  test: analysis::stats_rigor::tests::clock_elasticity_clamps_out_of_range_slopes
+  if_fails: Unbounded OLS slope corrupts clock-adjusted delta
+- id: FALSIFY-MR-003
+  rule: Power-cap imbalance >= 15 pp triggers PowerCapConfound
+  prediction: '+18 pp SW_POWER_CAP difference returns PowerCapConfound with exit_code == 1'
+  test: analysis::stats_rigor::tests::power_cap_imbalance_triggers_confound
+  if_fails: Asymmetric power throttling leaks into performance claims
+- id: FALSIFY-MR-004
+  rule: Thermal throttle triggers VoidThermal
+  prediction: Thermal flag on either arm returns VoidThermal with exit_code == 1
+  test: analysis::stats_rigor::tests::thermal_throttle_triggers_void
+  if_fails: Thermally throttled runs contaminate benchmark verdicts
+- id: FALSIFY-MR-005
+  rule: Null A/A synthetic stream returns NoChange
+  prediction: Identical-distribution A/A arms with valid calibration return NoChange (exit 0)
+  test: analysis::stats_rigor::tests::null_aa_stream_returns_no_change
+  if_fails: False-positive StatWin on noise
+- id: FALSIFY-MR-006
+  rule: Miller (2024) closed-form SE matches to 1e-12
+  prediction: PairedOutcomes::discordant_se matches exact formula within 1e-12
+  test: analysis::non_inferiority::tests::miller_se_matches_closed_form
+  if_fails: Incorrect paired standard error or CI width
+- id: FALSIFY-MR-007
+  rule: Speculative identity and zero/negative step-latency refusal
+  prediction: tps == 1000.0 * tau / t_step_ms and t_step_ms <= 0.0 returns Err
+  test: analysis::non_inferiority::tests::speculative_identity_and_nonpositive_step_error
+  if_fails: Silent division by zero or invalid speedup attribution
+- id: FALSIFY-MR-008
+  rule: PB12/20/24/48 exact orthogonality
+  prediction: X^T X == N * I for all columns in PB12, PB20, PB24, PB48 and 2N * I when folded
+  test: analysis::doe_pb::tests::pb_designs_are_exactly_orthogonal
+  if_fails: Aliased screening matrix produces biased main-effect contrasts
+kani_harnesses:
+- id: KANI-MR-001
+  obligation: MR-BND-002
+  property: Clock elasticity clamped to [0.0, 1.0]
+  bound: 8
+  strategy: stub_float
+- id: KANI-MR-002
+  obligation: MR-INV-001
+  property: Missing A/A returns exit code 2
+  bound: 4
+  strategy: exhaustive
+- id: KANI-MR-003
+  obligation: MR-INV-003
+  property: Power-cap imbalance >= 15 pp returns PowerCapConfound when non-thermal and valid
+  bound: 8
+  strategy: stub_float
+- id: KANI-MR-004
+  obligation: MR-INV-007
+  property: PB12 orthogonality X^T X = 12 I
+  bound: 12
+  strategy: exhaustive
+qa_gate:
+  id: F-MR-001
+  name: Measurement Rigor v2 Contract
+  description: Counterbalanced A/B statistical rigor, confound precedence, non-inferiority, and orthogonal screening gate
+  checks:
+  - aa_calibration_mandatory
+  - clock_elasticity_bounded
+  - power_cap_imbalance_gated
+  - thermal_throttle_voided
+  - miller_se_exact
+  - speculative_identity_guarded
+  - pb_orthogonality_exact
+  pass_criteria: All 8 falsification tests pass
+  falsification: Pass aa = None or t_step_ms = 0.0 to trigger loud gate refusal

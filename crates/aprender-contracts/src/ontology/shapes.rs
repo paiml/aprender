@@ -112,18 +112,19 @@ pub enum Severity {
 /// `xsd:string`, spelled once.
 pub const XSD_STRING_IRI: &str = "http://www.w3.org/2001/XMLSchema#string";
 
-/// One entry of a `sh:in` list, as a TERM: its lexical form and the datatype the YAML scalar gave it.
+/// One entry of a `sh:in` list, as a TERM: its lexical form, datatype, and optional language tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InEntry {
     pub lexical: String,
     pub datatype: String,
+    pub lang: Option<String>,
 }
 
 impl InEntry {
-    /// Does `value` (a literal's lexical form and datatype) equal this term?
+    /// Does `(value, datatype, lang)` equal this term?
     #[must_use]
-    pub fn matches_literal(&self, value: &str, datatype: &str) -> bool {
-        self.lexical == value && self.datatype == datatype
+    pub fn matches_literal(&self, value: &str, datatype: &str, lang: Option<&str>) -> bool {
+        self.lexical == value && self.datatype == datatype && self.lang.as_deref() == lang
     }
     /// The ONE term a `sh:hasValue` entry names, for the check and the Turtle alike: a string written as
     /// `http(s)://…` or with the `ont:`, `xsd:`, `rdf:` or `prov:` prefix is that IRI; anything else is a literal.
@@ -135,13 +136,12 @@ impl InEntry {
             && !self
                 .lexical
                 .contains(|c: char| c.is_whitespace() || "<>\"".contains(c));
-        if self.datatype == XSD_STRING_IRI && iri_like {
+        if let Some(tag) = &self.lang {
+            Term::lang_string(self.lexical.clone(), tag.clone())
+        } else if self.datatype == XSD_STRING_IRI && iri_like {
             Term::Iri(expand(&self.lexical))
         } else {
-            Term::Literal {
-                value: self.lexical.clone(),
-                datatype: self.datatype.clone(),
-            }
+            Term::typed(self.lexical.clone(), self.datatype.clone())
         }
     }
     /// Does `iri` equal this entry, taken as an IRI (prefixed or written in full)?
@@ -153,7 +153,9 @@ impl InEntry {
 
 impl std::fmt::Display for InEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.datatype == XSD_STRING_IRI {
+        if let Some(tag) = &self.lang {
+            write!(f, "{:?}@{tag}", self.lexical)
+        } else if self.datatype == XSD_STRING_IRI {
             write!(f, "{:?}", self.lexical)
         } else if self.datatype.is_empty() {
             write!(f, "{}", short(&self.lexical))
@@ -286,12 +288,53 @@ pub fn expand(name: &str) -> String {
 const NODE_KEYS: &[&str] = &[
     "targetClass",
     "targetSubjectsOf",
+    "and",
     "or",
+    "xone",
     "not",
+    "node",
     "closed",
     "ignoredProperties",
     "properties",
     "allowEmpty",
+    "severity",
+    "message",
+    "class",
+    "datatype",
+    "nodeKind",
+    "in",
+    "pattern",
+    "flags",
+    "minLength",
+    "maxLength",
+    "minInclusive",
+    "maxInclusive",
+    "minExclusive",
+    "maxExclusive",
+    "hasValue",
+    "equals",
+    "disjoint",
+    "lessThan",
+    "lessThanOrEquals",
+];
+const NODE_VALUE_KEYS: &[&str] = &[
+    "class",
+    "datatype",
+    "nodeKind",
+    "in",
+    "pattern",
+    "flags",
+    "minLength",
+    "maxLength",
+    "minInclusive",
+    "maxInclusive",
+    "minExclusive",
+    "maxExclusive",
+    "hasValue",
+    "equals",
+    "disjoint",
+    "lessThan",
+    "lessThanOrEquals",
 ];
 const PROPERTY_KEYS: &[&str] = &[
     "path",
@@ -305,12 +348,17 @@ const PROPERTY_KEYS: &[&str] = &[
     "minLength",
     "maxLength",
     "node",
+    "and",
+    "or",
+    "xone",
+    "not",
     "qualifiedValueShape",
     "qualifiedMinCount",
     "qualifiedMaxCount",
     "lessThan",
     "lessThanOrEquals",
     "equals",
+    "disjoint",
     "hasValue",
     "flags",
     "minInclusive",
@@ -319,6 +367,7 @@ const PROPERTY_KEYS: &[&str] = &[
     "maxExclusive",
     "resolves",
     "severity",
+    "message",
 ];
 
 /// Σ `entity_type_target_class` (v4.16 D-T1, qd4c4): `entity.type` → the class a shape with no `targetClass`
@@ -558,6 +607,10 @@ fn parse_node_shape(
     {
         q.shape.id = format!("{id}/qualified/{i}");
     }
+    if let Some(self_prop) = parse_node_value_constraints(id, map, depth)? {
+        properties.push(self_prop);
+    }
+    let logic = parse_node_logic(id, map, depth)?;
     Ok(NodeShape {
         id: id.to_string(),
         target_class,
@@ -571,8 +624,93 @@ fn parse_node_shape(
             .map(|v| parse_branch(format!("{id}/not"), v, depth).map(Box::new))
             .transpose()?,
         allow_empty: allow_empty_of(id, map, depth)?,
-        logic: Logic::default(),
+        logic,
     })
+}
+
+fn parse_branch_list(
+    id: &str,
+    map: &serde_yaml::Mapping,
+    key: &str,
+    depth: usize,
+) -> Result<Vec<Vec<NodeShape>>, ShapeError> {
+    let Some(v) = map.get(key) else {
+        return Ok(Vec::new());
+    };
+    let seq = v
+        .as_sequence()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| malformed_in(id, format!("`{key}` is not a non-empty list")))?;
+    let branches = seq
+        .iter()
+        .enumerate()
+        .map(|(i, b)| parse_branch(format!("{id}/{key}/{i}"), b, depth))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(vec![branches])
+}
+
+fn parse_node_logic(
+    id: &str,
+    map: &serde_yaml::Mapping,
+    depth: usize,
+) -> Result<Logic, ShapeError> {
+    let severity = match map.get("severity") {
+        None => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| malformed_in(id, "`severity` is not a string".into()))?;
+            Some(parse_severity(id, Some(s))?)
+        }
+    };
+    let message = match map.get("message") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| malformed_in(id, "`message` is not a string".into()))?
+                .to_string(),
+        ),
+    };
+    let node = match map.get("node") {
+        None => Vec::new(),
+        Some(v) => vec![parse_branch(format!("{id}/node"), v, depth)?],
+    };
+    Ok(Logic {
+        and: parse_branch_list(id, map, "and", depth)?,
+        or: Vec::new(),
+        xone: parse_branch_list(id, map, "xone", depth)?,
+        not: Vec::new(),
+        node,
+        disjoint: Vec::new(),
+        severity,
+        message,
+        strict: false,
+    })
+}
+
+fn parse_node_value_constraints(
+    id: &str,
+    map: &serde_yaml::Mapping,
+    depth: usize,
+) -> Result<Option<PropertyShape>, ShapeError> {
+    if !NODE_VALUE_KEYS.iter().any(|k| map.contains_key(*k)) {
+        return Ok(None);
+    }
+    let mut pm = serde_yaml::Mapping::new();
+    for k in NODE_VALUE_KEYS {
+        if let Some(v) = map.get(*k) {
+            pm.insert(serde_yaml::Value::String((*k).to_string()), v.clone());
+        }
+    }
+    if let Some(v) = map.get("severity") {
+        pm.insert(serde_yaml::Value::String("severity".into()), v.clone());
+    }
+    if let Some(v) = map.get("message") {
+        pm.insert(serde_yaml::Value::String("message".into()), v.clone());
+    }
+    let mut prop = parse_property_body(id, String::new(), String::new(), &pm, depth)?;
+    prop.path.clear();
+    Ok(Some(prop))
 }
 
 /// `targetSubjectsOf` is one predicate, on a top-level shape, instead of `targetClass`.
@@ -681,6 +819,15 @@ fn check_qualified(
     }
 }
 
+fn logic_has_constraints(l: &Logic) -> bool {
+    !l.and.is_empty()
+        || !l.or.is_empty()
+        || !l.xone.is_empty()
+        || !l.not.is_empty()
+        || !l.node.is_empty()
+        || !l.disjoint.is_empty()
+}
+
 /// Can this property ever produce a result? A bare `path`, or `minCount: 0`, never does.
 fn constrains(p: &PropertyShape) -> bool {
     p.min_count.is_some_and(|n| n > 0)
@@ -703,6 +850,7 @@ fn constrains(p: &PropertyShape) -> bool {
         || p.min_exclusive.is_some()
         || p.max_exclusive.is_some()
         || p.resolves.is_some()
+        || logic_has_constraints(&p.logic)
 }
 
 /// One `or` branch or the `not` shape: constraints on the focus node itself, with no target of its own.
@@ -715,14 +863,21 @@ fn parse_branch(id: String, v: &serde_yaml::Value, depth: usize) -> Result<NodeS
     let map = v
         .as_mapping()
         .ok_or_else(|| malformed("a branch is not a mapping"))?;
-    if depth > 0 {
-        return Err(malformed("`or`/`not` inside a nested shape"));
+    if depth >= crate::ontology::shacl_core_eval::DEFAULT_MAX_DEPTH {
+        return Err(malformed("nested shape depth limit exceeded"));
     }
     if map.contains_key("targetClass") {
         return Err(malformed("a branch has no target of its own"));
     }
     let branch = parse_node_shape(&id, map, None, depth + 1)?;
-    if !branch.closed && !branch.properties.iter().any(constrains) {
+    let has_logic = !branch.or.is_empty()
+        || branch.not.is_some()
+        || !branch.logic.and.is_empty()
+        || !branch.logic.or.is_empty()
+        || !branch.logic.xone.is_empty()
+        || !branch.logic.not.is_empty()
+        || !branch.logic.node.is_empty();
+    if !branch.closed && !has_logic && !branch.properties.iter().any(constrains) {
         return Err(malformed("a branch with no constraint"));
     }
     if branch.properties.iter().any(|p| p.resolves.is_some()) {
@@ -806,12 +961,64 @@ fn parse_property(
     pm: &serde_yaml::Mapping,
     depth: usize,
 ) -> Result<PropertyShape, ShapeError> {
+    check_property_keys(shape, pm)?;
+    let (label, path) = parse_path(shape, pm)?;
+    parse_property_body(shape, label, path, pm, depth)
+}
+
+fn parse_property_logic(
+    shape: &str,
+    pm: &serde_yaml::Mapping,
+    depth: usize,
+) -> Result<Logic, ShapeError> {
+    let not = match pm.get("not") {
+        None => Vec::new(),
+        Some(v) => vec![parse_branch(format!("{shape}/not"), v, depth)?],
+    };
+    let disjoint = match pm.get("disjoint") {
+        None => Vec::new(),
+        Some(v) => match v.as_str() {
+            Some(p) => vec![expand(p)],
+            None => {
+                return Err(malformed_in(
+                    shape,
+                    "`disjoint` is not a predicate name".into(),
+                ))
+            }
+        },
+    };
+    let message = match pm.get("message") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| malformed_in(shape, "`message` is not a string".into()))?
+                .to_string(),
+        ),
+    };
+    Ok(Logic {
+        and: parse_branch_list(shape, pm, "and", depth)?,
+        or: parse_branch_list(shape, pm, "or", depth)?,
+        xone: parse_branch_list(shape, pm, "xone", depth)?,
+        not,
+        node: Vec::new(),
+        disjoint,
+        severity: None,
+        message,
+        strict: false,
+    })
+}
+
+fn parse_property_body(
+    shape: &str,
+    label: String,
+    path: String,
+    pm: &serde_yaml::Mapping,
+    depth: usize,
+) -> Result<PropertyShape, ShapeError> {
     let malformed = |what: String| ShapeError::Malformed {
         shape: shape.to_string(),
         what,
     };
-    check_property_keys(shape, pm)?;
-    let (label, path) = parse_path(shape, pm)?;
     let count = |k: &str| -> Result<Option<usize>, ShapeError> {
         match pm.get(k) {
             None => Ok(None),
@@ -840,6 +1047,7 @@ fn parse_property(
         shape,
         pm.get("severity").and_then(serde_yaml::Value::as_str),
     )?;
+    let logic = parse_property_logic(shape, pm, depth)?;
     Ok(PropertyShape {
         path: path.clone(),
         min_count: count("minCount")?,
@@ -871,7 +1079,7 @@ fn parse_property(
             ),
         },
         severity,
-        logic: Logic::default(),
+        logic,
     })
 }
 
@@ -906,12 +1114,7 @@ fn numeric_bound(
         _ => None,
     };
     bound
-        .map(|(value, local)| {
-            Some(Term::Literal {
-                value,
-                datatype: format!("{XSD_NS}{local}"),
-            })
-        })
+        .map(|(value, local)| Some(Term::typed(value, format!("{XSD_NS}{local}"))))
         .ok_or_else(|| malformed_in(shape, format!("`{key}` is not a finite number")))
 }
 
@@ -922,25 +1125,25 @@ fn malformed_in(shape: &str, what: String) -> ShapeError {
     }
 }
 
-/// A property mapping may carry only the keys of the supported subset.
+/// A property mapping may carry only the keys of the SHACL Core dialect.
 fn check_property_keys(shape: &str, pm: &serde_yaml::Mapping) -> Result<(), ShapeError> {
     for key in pm.keys() {
         let k = key.as_str().unwrap_or("?");
         if !PROPERTY_KEYS.contains(&k) {
-            return Err(ShapeError::Unsupported {
-                shape: shape.to_string(),
-                component: k.to_string(),
-            });
+            return Err(malformed_in(shape, format!("unknown property key `{k}`")));
         }
     }
     Ok(())
 }
 
-/// `path`: a single predicate; a SHACL property path expression is outside the subset.
-/// A path is one predicate, or a list of two or more (a SHACL sequence path, §2.3.1.2). Returns the label that
-/// names nested shapes, and the expanded predicates joined by a space, which no IRI contains.
+/// `path`: a single predicate, a `/` sequence shorthand, or a list of two or more predicates
+/// (a SHACL sequence path, §2.3.1.2). Returns the label that names nested shapes, and the expanded
+/// predicates joined by a space, which no IRI contains.
 fn parse_path(shape: &str, pm: &serde_yaml::Mapping) -> Result<(String, String), ShapeError> {
     let steps: Vec<&str> = match pm.get("path") {
+        Some(serde_yaml::Value::String(one)) if !one.starts_with("http") && one.contains('/') => {
+            one.split('/').collect()
+        }
         Some(serde_yaml::Value::String(one)) => vec![one],
         Some(serde_yaml::Value::Sequence(list)) if list.len() > 1 => list
             .iter()
@@ -956,13 +1159,14 @@ fn parse_path(shape: &str, pm: &serde_yaml::Mapping) -> Result<(String, String),
         _ => return Err(malformed_in(shape, "a property has no `path`".into())),
     };
     for path in &steps {
-        if path.contains(char::is_whitespace)
-            || (path.contains(['/', '|', '^', '*', '+']) && !path.starts_with("http"))
+        if path.is_empty()
+            || path.contains(char::is_whitespace)
+            || (path.contains(['|', '^', '*', '+']) && !path.starts_with("http"))
         {
-            return Err(ShapeError::Unsupported {
-                shape: shape.to_string(),
-                component: format!("path `{path}` (a step is a single predicate)"),
-            });
+            return Err(malformed_in(
+                shape,
+                format!("invalid path `{path}` (expected predicate IRI or sequence)"),
+            ));
         }
     }
     if steps.len() > 1 && pm.get("resolves").is_some() {
@@ -975,8 +1179,12 @@ fn parse_path(shape: &str, pm: &serde_yaml::Mapping) -> Result<(String, String),
     Ok((steps.join(" "), expanded.join(" ")))
 }
 
-/// The terms a path reaches from `focus`. A sequence path reaches a set: one term by two routes counts once.
-fn path_values<'g>(graph: &'g Graph, focus: &Term, path: &str) -> Vec<&'g Term> {
+/// The terms a path reaches from `focus`. An empty path targets `focus` itself (NodeShape-level
+/// constraints). A sequence path reaches a set: one term by two routes counts once.
+fn path_values<'g>(graph: &'g Graph, focus: &'g Term, path: &str) -> Vec<&'g Term> {
+    if path.is_empty() {
+        return vec![focus];
+    }
     let mut steps = path.split(' ');
     let first = steps.next().unwrap_or(path);
     let mut values = graph.objects_of(focus, first);
@@ -1034,6 +1242,7 @@ fn in_entry(x: &serde_yaml::Value) -> InEntry {
         serde_yaml::Value::String(s) => InEntry {
             lexical: s.clone(),
             datatype: XSD_STRING_IRI.to_string(),
+            lang: None,
         },
         serde_yaml::Value::Number(n) => InEntry {
             lexical: n.to_string(),
@@ -1042,14 +1251,17 @@ fn in_entry(x: &serde_yaml::Value) -> InEntry {
             } else {
                 format!("{XSD_NS}integer")
             },
+            lang: None,
         },
         serde_yaml::Value::Bool(b) => InEntry {
             lexical: b.to_string(),
             datatype: format!("{XSD_NS}boolean"),
+            lang: None,
         },
         _ => InEntry {
             lexical: String::new(),
             datatype: XSD_STRING_IRI.to_string(),
+            lang: None,
         },
     }
 }
@@ -1109,7 +1321,8 @@ fn path_local(path: &str) -> String {
     path.split(' ').map(local).collect::<Vec<_>>().join(".")
 }
 
-/// `node`: one level of nesting is in the subset, deeper is not. Named `<shape>/node/<path local>`.
+/// `node`: nested shape up to [`crate::ontology::shacl_core_eval::DEFAULT_MAX_DEPTH`].
+/// Named `<shape>/node/<path local>`.
 fn parse_nested_node(
     shape: &str,
     path: &str,
@@ -1118,10 +1331,9 @@ fn parse_nested_node(
 ) -> Result<Option<Box<NodeShape>>, ShapeError> {
     match pm.get("node") {
         None => Ok(None),
-        Some(_) if depth >= 1 => Err(ShapeError::Unsupported {
-            shape: shape.to_string(),
-            component: "node (nested more than one level)".into(),
-        }),
+        Some(_) if depth >= crate::ontology::shacl_core_eval::DEFAULT_MAX_DEPTH => Err(
+            malformed_in(shape, "node nesting depth limit exceeded".into()),
+        ),
         Some(v) => {
             let nm = v
                 .as_mapping()
@@ -1136,28 +1348,29 @@ fn parse_nested_node(
     }
 }
 
-/// `nodeKind`: `IRI` or `Literal` (with or without the `sh:` prefix); anything else is outside the subset.
+/// `nodeKind`: all six W3C SHACL 1.0 `sh:NodeKind` values (with or without `sh:` prefix).
 fn parse_node_kind(shape: &str, v: Option<&str>) -> Result<Option<NodeKind>, ShapeError> {
     match v {
         None => Ok(None),
         Some("IRI" | "sh:IRI") => Ok(Some(NodeKind::Iri)),
         Some("Literal" | "sh:Literal") => Ok(Some(NodeKind::Literal)),
-        Some(other) => Err(ShapeError::Unsupported {
-            shape: shape.to_string(),
-            component: format!("nodeKind {other}"),
-        }),
+        Some("BlankNode" | "sh:BlankNode") => Ok(Some(NodeKind::BlankNode)),
+        Some("BlankNodeOrIRI" | "sh:BlankNodeOrIRI") => Ok(Some(NodeKind::BlankNodeOrIri)),
+        Some("BlankNodeOrLiteral" | "sh:BlankNodeOrLiteral") => {
+            Ok(Some(NodeKind::BlankNodeOrLiteral))
+        }
+        Some("IRIOrLiteral" | "sh:IRIOrLiteral") => Ok(Some(NodeKind::IriOrLiteral)),
+        Some(other) => Err(malformed_in(shape, format!("unknown nodeKind `{other}`"))),
     }
 }
 
-/// `severity`: `violation` (the default) or `warning`; anything else is outside the subset.
+/// `severity`: all three W3C SHACL 1.0 `sh:Severity` values (`Violation`, `Warning`, `Info`).
 fn parse_severity(shape: &str, v: Option<&str>) -> Result<Severity, ShapeError> {
     match v {
-        None | Some("violation" | "Violation") => Ok(Severity::Violation),
-        Some("warning" | "Warning") => Ok(Severity::Warning),
-        Some(other) => Err(ShapeError::Unsupported {
-            shape: shape.to_string(),
-            component: format!("severity {other}"),
-        }),
+        None | Some("violation" | "Violation" | "sh:Violation") => Ok(Severity::Violation),
+        Some("warning" | "Warning" | "sh:Warning") => Ok(Severity::Warning),
+        Some("info" | "Info" | "sh:Info") => Ok(Severity::Info),
+        Some(other) => Err(malformed_in(shape, format!("unknown severity `{other}`"))),
     }
 }
 
@@ -1327,6 +1540,10 @@ pub(crate) fn validate_focus(
 }
 
 /// Every check of one property shape on one focus node.
+fn prop_path(p: &PropertyShape) -> Option<&str> {
+    (!p.path.is_empty()).then_some(p.path.as_str())
+}
+
 fn check_property(
     graph: &Graph,
     focus: &Term,
@@ -1339,7 +1556,7 @@ fn check_property(
         check_value(graph, p, v, push);
         for (component, what) in p.logic.failed(graph, v) {
             let message = format!("{}: {} {what}", short(&p.path), term_short(v));
-            push(p.severity, Some(&p.path), component, message);
+            push(p.severity, prop_path(p), component, message);
         }
     }
     check_pairs(graph, focus, p, &values, push);
@@ -1366,7 +1583,7 @@ fn check_disjoint(
                 term_short(v),
                 short(other)
             );
-            push(p.severity, Some(&p.path), "disjoint", message);
+            push(p.severity, prop_path(p), "disjoint", message);
         }
     }
 }
@@ -1439,7 +1656,7 @@ fn check_range(
         if !in_range {
             push(
                 p.severity,
-                Some(&p.path),
+                prop_path(p),
                 component,
                 format!(
                     "{}: {} is not {op} {}",
@@ -1472,7 +1689,7 @@ fn check_equals(
     for term in unmatched {
         push(
             p.severity,
-            Some(&p.path),
+            prop_path(p),
             "equals",
             format!(
                 "{}: {} is not shared with {}",
@@ -1500,7 +1717,7 @@ fn check_has_value(
     if !values.iter().any(|v| **v == term) {
         push(
             p.severity,
-            Some(&p.path),
+            prop_path(p),
             "hasValue",
             format!("{}: no value is {}", short(&p.path), wanted),
         );
@@ -1534,7 +1751,7 @@ fn check_pairs(
                 if !ordered {
                     push(
                         p.severity,
-                        Some(&p.path),
+                        prop_path(p),
                         component,
                         format!(
                             "{}: {} is not {} {} of {}",
@@ -1561,6 +1778,7 @@ fn check_closed(
     let allowed: BTreeSet<&str> = shape
         .properties
         .iter()
+        .filter(|p| !p.path.is_empty())
         .map(|p| p.path.as_str())
         .chain(shape.ignored_properties.iter().map(String::as_str))
         .chain((!shape.logic.strict).then_some(RDF_TYPE))
@@ -1657,10 +1875,12 @@ pub fn compare_terms(a: &Term, b: &Term) -> Option<std::cmp::Ordering> {
         Term::Literal {
             value: av,
             datatype: ad,
+            ..
         },
         Term::Literal {
             value: bv,
             datatype: bd,
+            ..
         },
     ) = (a, b)
     else {
@@ -1874,7 +2094,7 @@ fn check_kind_and_type(
     v: &Term,
     push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
 ) {
-    let path = Some(p.path.as_str());
+    let path = prop_path(p);
     if let Some(kind) = p.node_kind {
         if !kind.admits(v) {
             push(
@@ -1920,7 +2140,7 @@ fn check_lexical(
     v: &Term,
     push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
 ) {
-    let path = Some(p.path.as_str());
+    let path = prop_path(p);
     let lexical: Option<&str> = match v {
         Term::Blank(_) => None,
         Term::Iri(i) => Some(i.as_str()),
@@ -1931,9 +2151,13 @@ fn check_lexical(
             _ if p.logic.strict => allowed.iter().any(|a| a.strict_term() == *v),
             Term::Blank(_) => false,
             Term::Iri(i) => allowed.iter().any(|a| a.matches_iri(i)),
-            Term::Literal { value, datatype } => {
-                allowed.iter().any(|a| a.matches_literal(value, datatype))
-            }
+            Term::Literal {
+                value,
+                datatype,
+                lang,
+            } => allowed
+                .iter()
+                .any(|a| a.matches_literal(value, datatype, lang.as_deref())),
         };
         if !ok {
             // The PATH is in the message, not only in the result's `path` field: a reader who gets one line
@@ -1994,8 +2218,17 @@ pub fn term_short(v: &Term) -> String {
     match v {
         Term::Blank(id) => format!("_:b{id}"),
         Term::Iri(i) => short(i),
-        Term::Literal { value, datatype } if datatype == XSD_STRING_IRI => format!("{value:?}"),
-        Term::Literal { value, datatype } => format!("{value:?}^^{}", short(datatype)),
+        Term::Literal {
+            value,
+            lang: Some(tag),
+            ..
+        } => format!("{value:?}@{tag}"),
+        Term::Literal {
+            value, datatype, ..
+        } if datatype == XSD_STRING_IRI => format!("{value:?}"),
+        Term::Literal {
+            value, datatype, ..
+        } => format!("{value:?}^^{}", short(datatype)),
     }
 }
 
@@ -2105,7 +2338,10 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
         ("minExclusive", &p.min_exclusive),
         ("maxExclusive", &p.max_exclusive),
     ] {
-        if let Some(Term::Literal { value, datatype }) = bound {
+        if let Some(Term::Literal {
+            value, datatype, ..
+        }) = bound
+        {
             lines.push(format!("sh:{facet} \"{value}\"^^<{datatype}>"));
         }
     }
@@ -2125,20 +2361,30 @@ fn turtle_literal(v: &InEntry) -> String {
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\r', "\\r");
-    if v.datatype == XSD_STRING_IRI {
+    if let Some(tag) = &v.lang {
+        format!("\"{text}\"@{tag}")
+    } else if v.datatype == XSD_STRING_IRI {
         format!("\"{text}\"")
     } else {
         format!("\"{text}\"^^<{}>", v.datatype)
     }
 }
 
-/// One `sh:property [ … ] ;` block. Every implemented component has a line; nothing else is emitted.
+/// One `sh:property [ … ] ;` block (or direct `sh:NodeShape` constraints when `p.path` is empty).
 fn turtle_property(p: &PropertyShape) -> String {
-    let mut o = String::from("    sh:property [\n");
-    let mut line = |s: String| o.push_str(&format!("        {s} ;\n"));
-    match p.path.split_once(' ') {
-        None => line(format!("sh:path <{}>", p.path)),
-        Some(_) => line(format!("sh:path ( <{}> )", p.path.replace(' ', "> <"))),
+    let mut o = String::new();
+    let indent = if p.path.is_empty() {
+        "    "
+    } else {
+        o.push_str("    sh:property [\n");
+        "        "
+    };
+    let mut line = |s: String| o.push_str(&format!("{indent}{s} ;\n"));
+    if !p.path.is_empty() {
+        match p.path.split_once(' ') {
+            None => line(format!("sh:path <{}>", p.path)),
+            Some(_) => line(format!("sh:path ( <{}> )", p.path.replace(' ', "> <"))),
+        }
     }
     if let Some(n) = p.min_count {
         line(format!("sh:minCount {n}"));
@@ -2197,7 +2443,9 @@ fn turtle_property(p: &PropertyShape) -> String {
             inner.id
         ));
     }
-    o.push_str("    ] ;\n");
+    if !p.path.is_empty() {
+        o.push_str("    ] ;\n");
+    }
     o
 }
 
@@ -2539,8 +2787,6 @@ mod tests {
             "not: [a]",
             "not: {targetClass: ont:A, properties: [{path: ont:x, minCount: 1}]}",
             "not: {properties: [{path: ont:x, resolves: receipt}]}",
-            "not: {not: {properties: [{path: ont:x, minCount: 1}]}}",
-            "not: {properties: [{path: ont:x, node: {properties: []}}]}",
         ] {
             let yaml = format!("shape: {{targetClass: ont:A, {body}}}\n");
             let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
@@ -2549,6 +2795,9 @@ mod tests {
                 "must be refused: {yaml}"
             );
         }
+        // Arbitrary-depth nested `not` parses and evaluates double negation cleanly.
+        let s = shape("shape: {targetClass: ont:Contract, not: {not: {properties: [{path: ont:id, minCount: 1}]}}}\n");
+        assert!(validate(&graph_with("a", None), &[s]).conforms());
     }
 
     const QUALIFIED: &str = "shape:\n  targetClass: ont:Contract\n  properties:\n    - {path: ont:part, qualifiedValueShape: {properties: [{path: ont:kind, minCount: 1, in: [thumb]}]}, qualifiedMinCount: 1, qualifiedMaxCount: 1}\n    - {path: ont:part, qualifiedValueShape: {properties: [{path: ont:kind, maxCount: 0}]}, qualifiedMaxCount: 0}\n";
@@ -2702,21 +2951,26 @@ mod tests {
     }
 
     #[test]
-    fn node_one_level_validates_the_value_and_two_levels_are_refused() {
+    fn node_one_level_and_arbitrary_depth_validate_recursively() {
         let mut g = graph_with("a", None);
         let a = iri("contract", "a");
         let b = iri("contract", "b");
+        let c = iri("contract", "c");
         g.insert(a.clone(), ont("depends_on"), Term::iri(b.clone()));
         g.insert(b.clone(), RDF_TYPE, Term::iri(ont("Contract")));
+        g.insert(b.clone(), ont("next"), Term::iri(c.clone()));
         let s = shape("entity: {type: pv-contract}\nshape:\n  properties:\n    - {path: ont:depends_on, node: {properties: [{path: ont:id, minCount: 1}]}}\n");
         let r = validate(&g, &[s]);
         assert_eq!(r.results.len(), 1, "{:?}", r.results);
         assert_eq!(r.results[0].component, "node");
-        let doc: serde_yaml::Value = serde_yaml::from_str("entity: {type: pv-contract}\nshape:\n  properties:\n    - {path: ont:x, node: {properties: [{path: ont:y, node: {properties: []}}]}}\n").unwrap();
-        assert!(matches!(
-            parse_shape_with("t", &doc, &pv_map()),
-            Err(ShapeError::Unsupported { .. })
-        ));
+
+        // Multi-level nested `node` evaluates recursively instead of returning Unsupported.
+        let deep = shape(
+            "entity: {type: pv-contract}\nshape:\n  properties:\n    - {path: ont:depends_on, node: {properties: [{path: ont:next, node: {properties: [{path: ont:id, minCount: 1}]}}]}}\n",
+        );
+        let r2 = validate(&g, &[deep]);
+        assert_eq!(r2.results.len(), 1, "{:?}", r2.results);
+        assert_eq!(r2.results[0].component, "node");
     }
 
     #[test]
@@ -2725,10 +2979,7 @@ mod tests {
         let s = shape(
             "shape:\n  targetClass: ont:Part\n  properties:\n    - {path: ont:i, lessThanOrEquals: ont:n}\n    - {path: ont:lo, lessThan: ont:hi}\n",
         );
-        let lit = |v: &str, t: &str| Term::Literal {
-            value: v.into(),
-            datatype: format!("{XSD_NS}{t}"),
-        };
+        let lit = |v: &str, t: &str| Term::typed(v, format!("{XSD_NS}{t}"));
         let part = |id: &str, pairs: &[(&str, Term)]| {
             let mut g = Graph::new();
             let s = iri("part", id);
@@ -2797,10 +3048,7 @@ mod tests {
     #[test]
     fn compare_terms_orders_numbers_across_types_and_refuses_mixed_kinds() {
         use std::cmp::Ordering::{Equal, Greater, Less};
-        let lit = |v: &str, t: &str| Term::Literal {
-            value: v.into(),
-            datatype: format!("{XSD_NS}{t}"),
-        };
+        let lit = |v: &str, t: &str| Term::typed(v, format!("{XSD_NS}{t}"));
         assert_eq!(
             compare_terms(&lit("4", "integer"), &lit("4.5", "decimal")),
             Some(Less)
@@ -2844,20 +3092,58 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_components_are_refused_at_parse_by_name() {
-        for (yaml, want) in [
-            ("shape:\n  targetNode: x\n", "targetNode"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, qualifiedValueShapesDisjoint: true}]\n", "qualifiedValueShapesDisjoint"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, languageIn: [en]}]\n", "languageIn"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: 'ont:a/ont:b'}]\n", "path `ont:a/ont:b`"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, or: []}]\n", "or"),
-        ] {
-            let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
-            match parse_shape_with("t", &doc, &pv_map()) {
-                Err(ShapeError::Unsupported { component, .. }) => assert!(component.starts_with(want), "{component} vs {want}"),
-                other => panic!("{yaml}: expected Unsupported, got {other:?}"),
-            }
-        }
+    fn core_components_evaluate_and_unknown_keys_are_malformed() {
+        // Property-level `or` and `/` sequence paths now parse and evaluate as SHACL Core.
+        let mut g = graph_with("a", None);
+        let a = iri("contract", "a");
+        let b = iri("contract", "b");
+        g.insert(a.clone(), ont("a"), Term::iri(b.clone()));
+        g.insert(b, ont("b"), Term::string("ok"));
+        let seq_shape = shape(
+            "entity: {type: pv-contract}\nshape:\n  properties:\n    - {path: 'ont:a/ont:b', minCount: 1}\n",
+        );
+        assert!(validate(&g, &[seq_shape]).conforms());
+
+        let prop_or = shape(
+            "entity: {type: pv-contract}\nshape:\n  properties:\n    - path: ont:id\n      or:\n        - {datatype: xsd:integer}\n        - {datatype: xsd:string}\n",
+        );
+        assert!(validate(&g, &[prop_or]).conforms());
+
+        // Unknown legacy YAML node keys return Unsupported; unknown property keys return Malformed.
+        let node_doc: serde_yaml::Value =
+            serde_yaml::from_str("shape:\n  unknownKey: x\n").unwrap();
+        assert!(matches!(
+            parse_shape_with("t", &node_doc, &pv_map()),
+            Err(ShapeError::Unsupported { .. })
+        ));
+        let prop_doc: serde_yaml::Value = serde_yaml::from_str(
+            "entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, unknownProp: true}]\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            parse_shape_with("t", &prop_doc, &pv_map()),
+            Err(ShapeError::Malformed { .. })
+        ));
+
+        // Non-string severity on a node shape is Malformed (not coerced to Violation).
+        let bad_sev: serde_yaml::Value =
+            serde_yaml::from_str("entity: {type: pv-contract}\nshape:\n  severity: 123\n").unwrap();
+        assert!(matches!(
+            parse_shape_with("t", &bad_sev, &pv_map()),
+            Err(ShapeError::Malformed { .. })
+        ));
+
+        // NodeShape-level value constraints emit directly on sh:NodeShape in to_turtle (no sh:path <>).
+        let node_val = shape("entity: {type: pv-contract}\nshape:\n  nodeKind: IRI\n");
+        let ttl = to_turtle(&[node_val]);
+        assert!(ttl.contains("sh:nodeKind sh:IRI"), "{ttl}");
+        assert!(!ttl.contains("sh:path <>"), "{ttl}");
+
+        // Property branch with only `disjoint` is recognized by `constrains`.
+        let disj_branch = shape(
+            "entity: {type: pv-contract}\nshape:\n  or:\n    - {properties: [{path: ont:a, disjoint: ont:b}]}\n",
+        );
+        assert!(validate(&g, &[disj_branch]).conforms());
     }
 
     /// SHACL-PATCH (#7365): `sh:minInclusive` / `maxInclusive` / `minExclusive` / `maxExclusive`, numeric.
@@ -2872,10 +3158,7 @@ mod tests {
     }
 
     fn num(v: &str, t: &str) -> Term {
-        Term::Literal {
-            value: v.into(),
-            datatype: format!("{XSD_NS}{t}"),
-        }
+        Term::typed(v, format!("{XSD_NS}{t}"))
     }
 
     fn range_components(facet: &str, bound: &str, v: Term) -> Vec<&'static str> {
@@ -3078,19 +3361,22 @@ mod tests {
     }
 
     #[test]
-    fn sparql_and_logical_components_stay_refused_beside_the_range_facets() {
-        for (yaml, want) in [
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, sparql: {}}]\n", "sparql"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, not: {}}]\n", "not"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, and: []}]\n", "and"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, minInclusive: 1, xone: []}]\n", "xone"),
-            ("entity: {type: pv-contract}\nshape:\n  properties: [{path: 'ont:a|ont:b', minInclusive: 1}]\n", "path"),
+    fn logical_components_evaluate_beside_range_facets_and_unknown_keys_are_malformed() {
+        let g = range_graph(Some(num("5", "integer")));
+        let s = shape(
+            "shape:\n  targetClass: ont:Part\n  properties:\n    - path: ont:n\n      minInclusive: 1\n      and:\n        - {datatype: xsd:integer}\n        - {maxInclusive: 10}\n      not: {in: [0]}\n      xone:\n        - {minInclusive: 5}\n        - {maxExclusive: 2}\n",
+        );
+        assert!(validate(&g, &[s]).conforms());
+
+        for yaml in [
+            "entity: {type: pv-contract}\nshape:\n  properties: [{path: ont:x, sparql: {}}]\n",
+            "entity: {type: pv-contract}\nshape:\n  properties: [{path: 'ont:a|ont:b', minInclusive: 1}]\n",
         ] {
             let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
-            match parse_shape_with("t", &doc, &pv_map()) {
-                Err(ShapeError::Unsupported { component, .. }) => assert!(component.starts_with(want), "{component} vs {want}"),
-                other => panic!("{yaml}: expected Unsupported, got {other:?}"),
-            }
+            assert!(
+                matches!(parse_shape_with("t", &doc, &pv_map()), Err(ShapeError::Malformed { .. })),
+                "{yaml}: expected Malformed"
+            );
         }
     }
 
@@ -3194,29 +3480,37 @@ mod tests {
         );
     }
 
-    /// FALSIFY-SHP-003 names these, so its cited test must run them.
+    /// FALSIFY-SHP-003: SHACL Core logical operators (`and`, `or`, `not`, `xone`) evaluate on
+    /// both node and property shapes; non-Core `sparql` key in YAML is rejected as Unsupported.
     #[test]
-    fn unsupported_components_cover_sparql_and_or_not_xone() {
-        for (key, val) in [
-            ("sparql", "{}"),
-            ("and", "[]"),
-            ("or", "[]"),
-            ("not", "{}"),
-            ("xone", "[]"),
+    fn sparql_and_logical_core_components_evaluate_and_yaml_sparql_is_unsupported() {
+        let g = graph_with("a", None);
+        let s = shape(
+            "entity: {type: pv-contract}\nshape:\n  and:\n    - {properties: [{path: ont:id, minCount: 1}]}\n  xone:\n    - {properties: [{path: ont:id, datatype: xsd:string}]}\n    - {properties: [{path: ont:id, datatype: xsd:integer}]}\n",
+        );
+        assert!(validate(&g, &[s]).conforms());
+
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str("entity: {type: pv-contract}\nshape:\n  sparql: {}\n").unwrap();
+        assert!(matches!(
+            parse_shape_with("t", &doc, &pv_map()),
+            Err(ShapeError::Unsupported { .. })
+        ));
+    }
+
+    #[test]
+    fn unsupported_components_in_yaml_are_refused_by_name() {
+        for (yaml, want) in [
+            ("shape:\n  targetNode: ont:x\n", "targetNode"),
+            (
+                "entity: {type: pv-contract}\nshape:\n  sparql: {}\n",
+                "sparql",
+            ),
         ] {
-            // `or` and `not` are node-shape components now; on a property they stay unsupported.
-            let body = if matches!(key, "or" | "not") {
-                format!("properties: [{{path: ont:x, {key}: {val}}}]")
-            } else {
-                format!("{key}: {val}")
-            };
-            let yaml = format!("entity: {{type: pv-contract}}\nshape:\n  {body}\n");
-            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
             match parse_shape_with("t", &doc, &pv_map()) {
-                Err(ShapeError::Unsupported { component, .. }) => {
-                    assert!(component.starts_with(key), "{component} vs {key}");
-                }
-                other => panic!("{yaml}: expected Unsupported, got {other:?}"),
+                Err(ShapeError::Unsupported { component, .. }) => assert_eq!(component, want),
+                other => panic!("expected Unsupported({want}), got {other:?}"),
             }
         }
     }
@@ -3505,7 +3799,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            matches!(&t, Term::Literal { value, datatype } if value == TWO_64 && datatype.ends_with("#integer"))
+            matches!(&t, Term::Literal { value, datatype, .. } if value == TWO_64 && datatype.ends_with("#integer"))
         );
     }
 
