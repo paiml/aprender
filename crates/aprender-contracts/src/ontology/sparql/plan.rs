@@ -1,10 +1,13 @@
 //! PVSHACL-001 C4a (#10091, #8039) — deterministic SPARQL 1.1 BGP join planner and DX-1 explain.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::ontology::sparql::parse::{Predicate, TermOrVar, TriplePattern};
+use crate::ontology::sparql::parse::{
+    Expr, ParsedQuery, Pattern, Predicate, TermOrVar, TriplePattern,
+};
 
 /// Physical index access path chosen for a triple pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -109,4 +112,143 @@ pub fn plan_bgp(
         });
     }
     out
+}
+
+#[derive(Serialize)]
+struct QueryPlan {
+    kind: &'static str,
+    prebound: Vec<String>,
+    steps: Vec<PlanNode>,
+}
+
+#[derive(Serialize)]
+struct PlanNode {
+    op: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    triples: Vec<PlannedTriple>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<PlanNode>,
+}
+
+fn node(op: &'static str, children: Vec<PlanNode>) -> PlanNode {
+    PlanNode {
+        op,
+        triples: Vec::new(),
+        children,
+    }
+}
+
+fn collect_exists<'a>(expr: &'a Expr, out: &mut Vec<(&'static str, &'a [Pattern])>) {
+    match expr {
+        Expr::Var(_) | Expr::Term(_) | Expr::Aggregate { arg: None, .. } => {}
+        Expr::Unary(_, e) | Expr::Cast { arg: e, .. } | Expr::Aggregate { arg: Some(e), .. } => {
+            collect_exists(e, out);
+        }
+        Expr::Binary(_, l, r) => {
+            collect_exists(l, out);
+            collect_exists(r, out);
+        }
+        Expr::In { expr, list, .. } => {
+            collect_exists(expr, out);
+            list.iter().for_each(|e| collect_exists(e, out));
+        }
+        Expr::Builtin { args, .. } => args.iter().for_each(|e| collect_exists(e, out)),
+        Expr::Exists { negated, body } => {
+            out.push((if *negated { "NOT EXISTS" } else { "EXISTS" }, body));
+        }
+    }
+}
+
+fn build_nodes(pats: &[Pattern], bound: &mut BTreeSet<String>) -> Vec<PlanNode> {
+    pats.iter()
+        .map(|pat| match pat {
+            Pattern::Bgp(triples) => {
+                let planned = plan_bgp(triples, bound);
+                planned
+                    .iter()
+                    .for_each(|pt| bound.extend(pt.newly_bound_vars.iter().cloned()));
+                PlanNode {
+                    op: "BGP",
+                    triples: planned,
+                    children: Vec::new(),
+                }
+            }
+            Pattern::Filter(expr) => {
+                let mut ex = Vec::new();
+                collect_exists(expr, &mut ex);
+                let kids = ex
+                    .into_iter()
+                    .map(|(t, b)| node(t, build_nodes(b, &mut bound.clone())))
+                    .collect();
+                node("FILTER", kids)
+            }
+            Pattern::Optional(sub) => node("OPTIONAL", build_nodes(sub, &mut bound.clone())),
+            Pattern::Union(br) => node(
+                "UNION",
+                br.iter()
+                    .map(|b| node("BRANCH", build_nodes(b, &mut bound.clone())))
+                    .collect(),
+            ),
+            Pattern::Bind { var, .. } => {
+                bound.insert(var.clone());
+                node("BIND", Vec::new())
+            }
+            Pattern::Values { vars, .. } => {
+                bound.extend(vars.iter().cloned());
+                node("VALUES", Vec::new())
+            }
+            Pattern::Group(sub) => node("GROUP", build_nodes(sub, bound)),
+        })
+        .collect()
+}
+
+fn build_plan(query: &ParsedQuery, prebound: &BTreeSet<String>) -> QueryPlan {
+    let (kind, body) = match query {
+        ParsedQuery::Select(q) => ("SELECT", q.body.as_slice()),
+        ParsedQuery::Ask(q) => ("ASK", q.body.as_slice()),
+    };
+    QueryPlan {
+        kind,
+        prebound: prebound.iter().cloned().collect(),
+        steps: build_nodes(body, &mut prebound.clone()),
+    }
+}
+
+fn render_nodes(nodes: &[PlanNode], d: usize, out: &mut String) {
+    let pad = "  ".repeat(d);
+    for n in nodes {
+        let _ = writeln!(out, "{pad}{}", n.op);
+        for (i, pt) in n.triples.iter().enumerate() {
+            let nb = pt.newly_bound_vars.join(", ");
+            let _ = writeln!(
+                out,
+                "{pad}  {}. [{} cost={}] #{} bind=[{nb}]",
+                i + 1,
+                pt.access.label(),
+                pt.estimated_cost,
+                pt.original_index,
+            );
+        }
+        render_nodes(&n.children, d + 1, out);
+    }
+}
+
+/// Format a deterministic human-readable DX-1 explain plan for a parsed query.
+#[must_use]
+pub fn explain_query(query: &ParsedQuery, prebound: &BTreeSet<String>) -> String {
+    let plan = build_plan(query, prebound);
+    let pre = if plan.prebound.is_empty() {
+        "(none)".to_string()
+    } else {
+        plan.prebound.join(", ")
+    };
+    let mut out = format!("QUERY {}\nPREBOUND {pre}\n", plan.kind);
+    render_nodes(&plan.steps, 0, &mut out);
+    out
+}
+
+/// Format a deterministic JSON DX-1 explain plan for a parsed query.
+#[must_use]
+pub fn explain_query_json(query: &ParsedQuery, prebound: &BTreeSet<String>) -> String {
+    serde_json::to_string(&build_plan(query, prebound)).unwrap_or_default()
 }
