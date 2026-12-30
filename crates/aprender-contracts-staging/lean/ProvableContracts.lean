@@ -223,3 +223,4 @@ import ProvableContracts.Theorems.Compute.BlisThreadCap
 import ProvableContracts.Theorems.Inference.RopeExtrapolation
 import ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry
 import ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles
+import ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward

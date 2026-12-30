@@ -1095,6 +1095,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-core/src/metrics/percentile.rs::ladder_50_95_99_monotone_on_positive` (plus companion `empty_samples_distinct_outcome`, `p100_equals_max`, and `p50_of_sorted_1_to_10_is_5`).
 - Not proved: IEEE-754 `f64` rounding/casting in `(percentile / 100.0 * n).ceil() as usize`, non-integer/non-finite `f64` percentiles, in-place `f64` `sort_by`, CLI `--percentiles` parsing/JSON formatting/live benchmarking (`CE08FD8-INV-005` exempt via `crates/apr-cli/src/commands/bench_brick_name.rs::parse_percentile_accepts_the_documented_range` and integration test `crates/apr-cli/tests/falsification_crux_e_07.rs::falsify_crux_e_07_help_mentions_default_50_95_99`; `FALSIFY-CRUX-E-07-006` blocked on GGUF fixture), and the fact that `crates/apr-cli/src/commands/bench.rs:536-545` loops over `compute_percentile` directly (mapping non-`Ok` to `null`) rather than calling `compute_percentile_ladder`.
 
+**`ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward`**
+- Proved: all 9 analytic EmbeddingGemma 2 forward-pass obligations (`EG2-INV-001`..`EG2-INV-009`): permutation-equivariant file-derived layer kinds (`layerKindAt`), symmetric sliding-window local attention (`|i - j| ≤ W / 2`) with partition of unity, bidirectional global attention positive on real tokens and zero on padding, strict `silu x < geluTanh c x` separation (`c ≥ 1/2, x > 0`), padding-invariant mean pooling, projection/mean-pool commutativity, exact L2 unit normalization (`≤ 1e-5`), scale-invariant Matryoshka prefix truncation re-normalization, and padded-batch order invariance.
+- Code: `EmbeddingGemma2::embed`, `truncate_to`, and `unit_length` in `crates/aprender-serve/src/gguf/inference/forward/forward_embedding_gemma2.rs` and `layer_attention_kinds` in `crates/aprender-serve/src/model_kind.rs`.
+- Test: `crates/aprender-serve/src/gguf/inference/forward/forward_embedding_gemma2_tests.rs::embeds_to_a_unit_vector_of_the_output_width_eg2` (plus `a_position_outside_the_window_has_no_effect_eg2`, `truncation_keeps_the_prefix_direction_at_unit_length_eg2`, and `falsify_eg2l_003_swapped_shapes_swap_kinds`).
+- Not proved: empirical external `llama.cpp` golden-vector cosine parity (`EG2-EQ-010` exempt via `crates/apr-cli/src/commands/qa_golden_embedding.rs::falsify_eg5_golden_embedding_passes_an_ordered_triple`), IEEE-754 `f32`/`f64` rounding/overflow/NaN guards, and full multi-layer trunk dynamics.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
