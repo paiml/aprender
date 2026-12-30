@@ -105,7 +105,7 @@ fn what_cannot_be_checked_is_refused_not_passed() {
     let urn_class = format!(
         "{DATA}<https://x.test/p> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:x:C> .\n"
     );
-    let tagged = format!("{DATA}<https://x.test/p> <https://x.test/title> \"Home\"@fr .\n");
+    let bad_lang = format!("{DATA}<https://x.test/p> <https://x.test/title> \"Home\"@123 .\n");
     let resolves = format!("{SHAPES}        resolves: file\n");
     let nested = format!("{SHAPES}        node:\n          properties:\n            - path: https://x.test/a\n              resolves: file\n");
     let misspelled = format!("{SHAPES}shpaes: []\n");
@@ -113,7 +113,7 @@ fn what_cannot_be_checked_is_refused_not_passed() {
     for (data, shapes, want) in [
         (urn_predicate.as_str(), SHAPES, "urn:x:secret"),
         (urn_class.as_str(), SHAPES, "urn:x:C"),
-        (tagged.as_str(), SHAPES, "language-tagged"),
+        (bad_lang.as_str(), SHAPES, "invalid language tag"),
         (DATA, resolves.as_str(), "resolves"),
         (DATA, listed.as_str(), "resolves` is not a string"),
         (DATA, nested.as_str(), "resolves"),

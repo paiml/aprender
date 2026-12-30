@@ -14,6 +14,13 @@ Next-generation ML framework in pure Rust — `cargo install aprender` for the `
 [![docs.rs](https://docs.rs/aprender/badge.svg)](https://docs.rs/aprender)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/paiml/aprender/blob/HEAD/LICENSE)
 
+![Pure Rust](https://img.shields.io/badge/pv-pure%20rust%20%7C%20zero%20java-d97757?style=flat-square)
+![W3C SHACL 1.0](https://img.shields.io/badge/W3C%20SHACL%201.0-Core%20%2B%20SPARQL%20100%25-2e7d32?style=flat-square)
+![Lean 4 Proofs](https://img.shields.io/badge/Lean%204-0%20sorry%20%7C%20Mathlib--free-1565c0?style=flat-square)
+![Fail-Closed Lattice](https://img.shields.io/badge/exit%20lattice-0%20%7C%201%20%7C%202%20%7C%203-424242?style=flat-square)
+
+> **Verified by `pv` (`aprender-contracts`)** — Offline, zero-Java, byte-deterministic verification across five locked layers: **YAML Pre/Postconditions** → **Lean 4 Proofs (L4)** → **`#[contract]` Compiler Macros (L5)** → **W3C SHACL Core (R1)** → **W3C SHACL-SPARQL (R2)**. Fail-closed exit lattice: `0` Conforms · `1` Violation · `2` Malformed · `3` Refused. See [pv Architecture Cheat Sheet](docs/pv-architecture-cheatsheet.md).
+
 ## What it is
 
 A machine-learning framework in pure Rust. One `cargo install` gives you `apr`, a single binary that runs, serves, fine-tunes, quantizes and inspects models in GGUF, SafeTensors and its own `.apr` format. The same code is available as a Rust library.

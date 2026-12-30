@@ -90,9 +90,11 @@ impl<'g> Terms<'g> {
     pub fn text(&self, node: &Term, local: &str) -> Result<Option<String>, ShapeError> {
         match self.one(node, local)? {
             None => Ok(None),
-            Some(Term::Literal { value, datatype }) if datatype == XSD_STRING => {
-                Ok(Some(value.clone()))
-            }
+            Some(Term::Literal {
+                value,
+                datatype,
+                lang: None,
+            }) if datatype == XSD_STRING => Ok(Some(value.clone())),
             Some(v) => Err(malformed(
                 &name(node),
                 format!("sh:{local} {v} is not a string"),

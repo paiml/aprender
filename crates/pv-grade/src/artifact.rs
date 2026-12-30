@@ -107,10 +107,7 @@ fn emit_value(g: &mut Graph, parent: &str, file: &str, segments: &[String], val:
                     if let Some(u) = n.as_u64() {
                         Term::integer(u)
                     } else if let Some(i) = n.as_i64() {
-                        Term::Literal {
-                            value: i.to_string(),
-                            datatype: "http://www.w3.org/2001/XMLSchema#integer".into(),
-                        }
+                        Term::signed(i)
                     } else if let Some(f) = n.as_f64() {
                         Term::double(f)
                     } else {

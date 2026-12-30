@@ -20,8 +20,18 @@
 
 use std::collections::BTreeMap;
 
-use crate::ontology::rdf::{Graph, Term, XSD_BOOLEAN, XSD_INTEGER, XSD_STRING};
+use crate::ontology::index::TripleIndex;
+use crate::ontology::ntriples;
+use crate::ontology::rdf::{
+    BlankAllocator, Graph, Term, RDF_LANG_STRING, XSD_BOOLEAN, XSD_INTEGER, XSD_STRING,
+};
+use crate::ontology::shacl_bridge;
+use crate::ontology::shacl_known::SH_NS;
+use crate::ontology::shacl_report::{
+    Severity as CoreSeverity, ValidationReport as CoreReport, ValidationResult as CoreResult,
+};
 use crate::ontology::shapes::{self, NodeShape, Severity, RDF_NS, XSD_NS};
+use crate::ontology::turtle_parse;
 
 /// The embedded translations: `(id, yaml)`.
 pub const CASES: &[(&str, &str)] = &[
@@ -125,29 +135,70 @@ pub const CASES: &[(&str, &str)] = &[
         "path/path-sequence-001",
         include_str!("../../w3c/path-path-sequence-001.yaml"),
     ),
+    // PVSHACL-001 B5: 15 verbatim W3C SHACL 1.0 Core manifests + 1 synthetic 3-level
+    // qualifiedValueShape fixture (`property-qualifiedValueShape-001.ttl`)
+    (
+        "node/class-001",
+        include_str!("../../w3c/node-class-001.ttl"),
+    ),
+    (
+        "node/class-002",
+        include_str!("../../w3c/node-class-002.ttl"),
+    ),
+    (
+        "node/class-003",
+        include_str!("../../w3c/node-class-003.ttl"),
+    ),
+    (
+        "node/datatype-001",
+        include_str!("../../w3c/node-datatype-001.ttl"),
+    ),
+    (
+        "node/datatype-002",
+        include_str!("../../w3c/node-datatype-002.ttl"),
+    ),
+    ("node/in-001", include_str!("../../w3c/node-in-001.ttl")),
+    (
+        "node/pattern-001",
+        include_str!("../../w3c/node-pattern-001.ttl"),
+    ),
+    (
+        "node/pattern-002",
+        include_str!("../../w3c/node-pattern-002.ttl"),
+    ),
+    (
+        "node/minLength-001",
+        include_str!("../../w3c/node-minLength-001.ttl"),
+    ),
+    (
+        "node/maxLength-001",
+        include_str!("../../w3c/node-maxLength-001.ttl"),
+    ),
+    (
+        "node/nodeKind-001",
+        include_str!("../../w3c/node-nodeKind-001.ttl"),
+    ),
+    ("node/node-001", include_str!("../../w3c/node-node-001.ttl")),
+    (
+        "node/closed-001",
+        include_str!("../../w3c/node-closed-001.ttl"),
+    ),
+    (
+        "property/datatype-003",
+        include_str!("../../w3c/property-datatype-003.ttl"),
+    ),
+    (
+        "property/nodeKind-001",
+        include_str!("../../w3c/property-nodeKind-001.ttl"),
+    ),
+    (
+        "property/qualifiedValueShape-001",
+        include_str!("../../w3c/property-qualifiedValueShape-001.ttl"),
+    ),
 ];
 
-/// The cases of ONT-0's table that the subset cannot run, each with the reason — measured at this row, not
-/// guessed: ONT-0 counted 32 by component name; 15 of them use a FORM the subset does not attach.
-pub const NOT_VENDORED: &[(&str, &str)] = &[
-    ("node/class-001", "sh:class on the node shape itself; the subset attaches constraints to property shapes"),
-    ("node/class-002", "sh:class on the node shape itself"),
-    ("node/class-003", "sh:class on the node shape itself"),
-    ("node/datatype-001", "sh:datatype on the node shape itself"),
-    ("node/datatype-002", "sh:datatype on the node shape itself"),
-    ("node/in-001", "sh:in on the node shape itself"),
-    ("node/pattern-001", "sh:pattern on the node shape itself"),
-    ("node/pattern-002", "sh:pattern on the node shape itself"),
-    ("node/minLength-001", "sh:minLength on the node shape itself"),
-    ("node/maxLength-001", "sh:maxLength on the node shape itself"),
-    ("node/nodeKind-001", "sh:nodeKind on the node shape itself, with sh:BlankNode variants"),
-    ("node/node-001", "sh:node on the node shape itself"),
-    ("node/closed-001", "expects an rdf:type violation under sh:closed; the subset always admits rdf:type on a closed shape (every extracted node is typed, §3.6) — closed-002, with sh:ignoredProperties (rdf:type), is the vendored form"),
-    ("property/datatype-003", "sh:or on a property shape — outside the subset, refused by name"),
-    ("property/nodeKind-001", "data blank nodes and sh:BlankNode / sh:IRIOrLiteral kinds — the graph has no blank node (R-15) and the subset knows IRI and Literal"),
-    // #7561: not one of ONT-0's 32
-    ("property/qualifiedValueShape-001", "sh:node inside a property of sh:qualifiedValueShape; the subset nests one level"),
-];
+/// Every W3C SHACL 1.0 Core case in ONT-0's table is now vendored and run.
+pub const NOT_VENDORED: &[(&str, &str)] = &[];
 
 /// One expected `sh:ValidationResult`, as the case states it (component as W3C's short name, lower camel).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -286,39 +337,46 @@ fn iri_term(s: &str, prefix: &str) -> String {
     expand_term(s, prefix)
 }
 
+fn quoted_object(o: &str, rest: &str, prefix: &str) -> Result<Term, CaseError> {
+    let Some(end) = rest.rfind('"') else {
+        return Err(CaseError(format!("unterminated literal `{o}`")));
+    };
+    let value = rest[..end].to_string();
+    let tail = &rest[end + 1..];
+    if let Some(after_at) = tail.strip_prefix('@') {
+        let (tag, rem) = ntriples::lang_tag(after_at).map_err(CaseError)?;
+        if !rem.is_empty() {
+            return Err(CaseError(format!("invalid language tag in `{o}`")));
+        }
+        return Ok(Term::lang_string(value, tag));
+    }
+    if let Some(dt) = tail.strip_prefix("^^") {
+        let dt = iri_term(dt, prefix);
+        if dt == RDF_LANG_STRING {
+            return Err(CaseError(format!(
+                "rdf:langString without a language tag in `{o}`"
+            )));
+        }
+        return Ok(Term::typed(value, dt));
+    }
+    if !tail.is_empty() {
+        return Err(CaseError(format!("unexpected literal suffix in `{o}`")));
+    }
+    Ok(Term::typed(value, XSD_STRING))
+}
+
 fn object_term(o: &str, prefix: &str) -> Result<Term, CaseError> {
     if let Some(rest) = o.strip_prefix('"') {
-        let Some(end) = rest.rfind('"') else {
-            return Err(CaseError(format!("unterminated literal `{o}`")));
-        };
-        let value = rest[..end].to_string();
-        let tail = &rest[end + 1..];
-        let datatype = if let Some(dt) = tail.strip_prefix("^^") {
-            iri_term(dt, prefix)
-        } else if tail.starts_with('@') {
-            format!("{RDF_NS}langString")
-        } else {
-            XSD_STRING.to_string()
-        };
-        return Ok(Term::Literal { value, datatype });
+        return quoted_object(o, rest, prefix);
     }
     if o == "true" || o == "false" {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: XSD_BOOLEAN.to_string(),
-        });
+        return Ok(Term::typed(o, XSD_BOOLEAN));
     }
     if o.parse::<i64>().is_ok() {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: XSD_INTEGER.to_string(),
-        });
+        return Ok(Term::typed(o, XSD_INTEGER));
     }
     if o.parse::<f64>().is_ok() && o.contains('.') {
-        return Ok(Term::Literal {
-            value: o.to_string(),
-            datatype: format!("{XSD_NS}decimal"),
-        });
+        return Ok(Term::typed(o, format!("{XSD_NS}decimal")));
     }
     Ok(Term::iri(iri_term(o, prefix)))
 }
@@ -460,14 +518,235 @@ fn render(list: &[Expected], prefix: &str) -> String {
     format!("[{}]", items.join(" "))
 }
 
+const MF_RESULT: &str = "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#result";
+
+fn sh_term(local: &str) -> Term {
+    Term::iri(format!("{SH_NS}{local}"))
+}
+
+fn is_turtle_case(src: &str) -> bool {
+    src.trim_start().starts_with("@prefix")
+}
+
+fn parse_expected_result(idx: &TripleIndex, node: &Term) -> Result<CoreResult, CaseError> {
+    let req = |local: &str| -> Result<Term, CaseError> {
+        idx.objects_of(node, &sh_term(local))
+            .first()
+            .copied()
+            .cloned()
+            .ok_or_else(|| CaseError(format!("mf:result entry {node} missing sh:{local}")))
+    };
+    let opt = |local: &str| -> Option<Term> {
+        idx.objects_of(node, &sh_term(local))
+            .first()
+            .copied()
+            .cloned()
+    };
+    let comp = req("sourceConstraintComponent")?
+        .as_iri()
+        .map(str::to_owned)
+        .ok_or_else(|| CaseError("sh:sourceConstraintComponent is not an IRI".into()))?;
+    let severity = match opt("resultSeverity").and_then(|t| t.as_iri().map(str::to_owned)) {
+        None => CoreSeverity::Violation,
+        Some(iri) => CoreSeverity::from_iri(&iri)
+            .ok_or_else(|| CaseError(format!("unknown sh:resultSeverity <{iri}>")))?,
+    };
+    let message = opt("resultMessage").and_then(|t| t.as_literal().map(|(v, _)| v.to_owned()));
+    Ok(CoreResult {
+        focus_node: req("focusNode")?,
+        result_path: opt("resultPath"),
+        value: opt("value"),
+        source_shape: req("sourceShape")?,
+        source_constraint_component: comp,
+        severity,
+        message,
+    })
+}
+
+fn extract_expected_report(idx: &TripleIndex) -> Result<(bool, CoreReport), CaseError> {
+    let mf_res = Term::iri(MF_RESULT);
+    let report_node = idx
+        .match_pattern(None, Some(&mf_res), None)
+        .first()
+        .map(|t| t.object.clone())
+        .ok_or_else(|| CaseError("Turtle manifest missing mf:result".into()))?;
+    let conforms = idx
+        .objects_of(&report_node, &sh_term("conforms"))
+        .first()
+        .and_then(|t| t.as_literal())
+        .map(|(v, _)| v == "true")
+        .ok_or_else(|| CaseError("mf:result missing sh:conforms".into()))?;
+    let mut results = Vec::new();
+    for rnode in idx.objects_of(&report_node, &sh_term("result")) {
+        results.push(parse_expected_result(idx, rnode)?);
+    }
+    let mut report = CoreReport { results };
+    report.canonicalize();
+    Ok((conforms, report))
+}
+
+fn bind_term(
+    a: &Term,
+    b: &Term,
+    fwd: &mut BTreeMap<u32, u32>,
+    rev: &mut BTreeMap<u32, u32>,
+) -> bool {
+    match (a, b) {
+        (Term::Blank(ba), Term::Blank(bb)) => {
+            if let Some(&mapped) = fwd.get(ba) {
+                return mapped == *bb;
+            }
+            if rev.contains_key(bb) {
+                return false;
+            }
+            fwd.insert(*ba, *bb);
+            rev.insert(*bb, *ba);
+            true
+        }
+        _ => a == b,
+    }
+}
+
+fn bind_opt_term(
+    a: Option<&Term>,
+    b: Option<&Term>,
+    fwd: &mut BTreeMap<u32, u32>,
+    rev: &mut BTreeMap<u32, u32>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(ta), Some(tb)) => bind_term(ta, tb, fwd, rev),
+        _ => false,
+    }
+}
+
+fn try_bind_result(
+    a: &CoreResult,
+    b: &CoreResult,
+    fwd: &BTreeMap<u32, u32>,
+    rev: &BTreeMap<u32, u32>,
+) -> Option<(BTreeMap<u32, u32>, BTreeMap<u32, u32>)> {
+    if a.severity != b.severity || a.source_constraint_component != b.source_constraint_component {
+        return None;
+    }
+    let (mut nf, mut nr) = (fwd.clone(), rev.clone());
+    let ok = bind_term(&a.focus_node, &b.focus_node, &mut nf, &mut nr)
+        && bind_opt_term(
+            a.result_path.as_ref(),
+            b.result_path.as_ref(),
+            &mut nf,
+            &mut nr,
+        )
+        && bind_opt_term(a.value.as_ref(), b.value.as_ref(), &mut nf, &mut nr)
+        && bind_term(&a.source_shape, &b.source_shape, &mut nf, &mut nr);
+    ok.then_some((nf, nr))
+}
+
+fn match_iso(
+    actual: &[CoreResult],
+    expected: &[CoreResult],
+    idx: usize,
+    used: &mut [bool],
+    fwd: &BTreeMap<u32, u32>,
+    rev: &BTreeMap<u32, u32>,
+) -> bool {
+    if idx == actual.len() {
+        return true;
+    }
+    for (j, exp) in expected.iter().enumerate() {
+        if used[j] {
+            continue;
+        }
+        if let Some((nf, nr)) = try_bind_result(&actual[idx], exp, fwd, rev) {
+            used[j] = true;
+            if match_iso(actual, expected, idx + 1, used, &nf, &nr) {
+                return true;
+            }
+            used[j] = false;
+        }
+    }
+    false
+}
+
+/// Compare two W3C [`CoreReport`]s up to blank-node isomorphism (bijective renaming of
+/// [`Term::Blank`] IDs across `focus_node`, `result_path`, `value`, and `source_shape`),
+/// preserving result multiplicity and ignoring optional `message` text.
+#[must_use]
+pub fn reports_isomorphic(actual: &CoreReport, expected: &CoreReport) -> bool {
+    if actual.conforms() != expected.conforms() || actual.results.len() != expected.results.len() {
+        return false;
+    }
+    let mut used = vec![false; expected.results.len()];
+    match_iso(
+        &actual.results,
+        &expected.results,
+        0,
+        &mut used,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )
+}
+
+fn run_turtle_case(id: &str, ttl: &str) -> Result<CaseResult, CaseError> {
+    let base = format!("http://datashapes.org/sh/tests/core/{id}.ttl");
+    let mut alloc = BlankAllocator::default();
+    let graph = turtle_parse::read(
+        ttl,
+        id,
+        turtle_parse::Source::Turtle(Some(&base)),
+        turtle_parse::Texts::Any,
+        &mut alloc,
+    )
+    .map_err(|e| CaseError(format!("{id}: {e}")))?;
+    let idx = TripleIndex::from_graph(&graph);
+    let (exp_conforms, expected) = extract_expected_report(&idx)?;
+    let actual = shacl_bridge::validate_rdf_shapes(&idx, &idx)
+        .map_err(|e| CaseError(format!("{id}: {e}")))?;
+    if actual.conforms() != exp_conforms {
+        return Ok(CaseResult {
+            id: id.to_string(),
+            passed: false,
+            detail: format!(
+                "conforms {} (expected {}); got {} results",
+                actual.conforms(),
+                exp_conforms,
+                actual.results.len()
+            ),
+        });
+    }
+    if !reports_isomorphic(&actual, &expected) {
+        return Ok(CaseResult {
+            id: id.to_string(),
+            passed: false,
+            detail: format!(
+                "results differ (got {} vs expected {}):\nGOT:\n{}\nEXPECTED:\n{}",
+                actual.results.len(),
+                expected.results.len(),
+                actual.to_turtle(),
+                expected.to_turtle()
+            ),
+        });
+    }
+    Ok(CaseResult {
+        id: id.to_string(),
+        passed: true,
+        detail: String::new(),
+    })
+}
+
 /// Every embedded case. A case that does not parse is a failed case naming the translation error — a
 /// vendored file that cannot be read must never count as passed.
 #[must_use]
 pub fn run_all() -> W3cRun {
     let mut run = W3cRun::default();
-    for (id, yaml) in CASES {
-        match parse_case(id, yaml) {
-            Ok(case) => run.results.push(run_case(&case)),
+    for (id, src) in CASES {
+        let res = if is_turtle_case(src) {
+            run_turtle_case(id, src)
+        } else {
+            parse_case(id, src).map(|case| run_case(&case))
+        };
+        match res {
+            Ok(cr) => run.results.push(cr),
             Err(e) => run.results.push(CaseResult {
                 id: (*id).to_string(),
                 passed: false,
@@ -543,6 +822,7 @@ mod tests {
             o.as_literal().map(|(_, d)| d),
             Some(format!("{RDF_NS}langString").as_str())
         );
+        assert_eq!(o.lang(), Some("en"));
         let (_, _, o) = parse_line("ex:a ex:p 11.1 .", p).expect("ok").expect("t");
         assert_eq!(
             o.as_literal(),
@@ -557,6 +837,16 @@ mod tests {
         );
         assert!(parse_line("ex:a ex:p", p).is_err());
         assert!(parse_line("# comment", p).expect("ok").is_none());
+        for bad in [
+            "ex:a ex:p \"x\"@ .",
+            "ex:a ex:p \"x\"@123 .",
+            "ex:a ex:p \"x\"@en- .",
+            "ex:a ex:p \"x\"@en_US .",
+            "ex:a ex:p \"x\"@en^^xsd:string .",
+            "ex:a ex:p \"x\"^^rdf:langString .",
+        ] {
+            assert!(parse_line(bad, p).is_err(), "expected error for `{bad}`");
+        }
     }
 
     #[test]
@@ -571,5 +861,46 @@ mod tests {
             "{}",
             r.detail
         );
+    }
+
+    #[test]
+    fn reports_isomorphic_handles_blank_node_renaming_and_multiplicity() {
+        let mk = |focus: Term, shape: Term| CoreResult {
+            focus_node: focus,
+            result_path: Some(Term::iri("urn:ex:p")),
+            value: None,
+            source_shape: shape,
+            source_constraint_component: format!("{SH_NS}NodeKindConstraintComponent"),
+            severity: CoreSeverity::Violation,
+            message: None,
+        };
+        let a = CoreReport {
+            results: vec![
+                mk(Term::Blank(1), Term::Blank(10)),
+                mk(Term::Blank(2), Term::Blank(10)),
+            ],
+        };
+        let b = CoreReport {
+            results: vec![
+                mk(Term::Blank(99), Term::Blank(50)),
+                mk(Term::Blank(88), Term::Blank(50)),
+            ],
+        };
+        assert!(reports_isomorphic(&a, &b));
+
+        // Non-bijective collapse (two distinct blanks mapped to one) must be rejected.
+        let collapsed = CoreReport {
+            results: vec![
+                mk(Term::Blank(99), Term::Blank(50)),
+                mk(Term::Blank(99), Term::Blank(50)),
+            ],
+        };
+        assert!(!reports_isomorphic(&a, &collapsed));
+
+        // Multiplicity mismatch must be rejected.
+        let single = CoreReport {
+            results: vec![mk(Term::Blank(99), Term::Blank(50))],
+        };
+        assert!(!reports_isomorphic(&collapsed, &single));
     }
 }

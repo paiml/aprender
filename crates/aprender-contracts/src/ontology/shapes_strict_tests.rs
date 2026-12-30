@@ -1,10 +1,7 @@
 use super::*;
 
 fn lit(value: &str, local: &str) -> Term {
-    Term::Literal {
-        value: value.into(),
-        datatype: format!("{XSD_NS}{local}"),
-    }
+    Term::typed(value, format!("{XSD_NS}{local}"))
 }
 
 #[test]
@@ -132,13 +129,25 @@ fn a_strict_entry_is_the_term_as_written() {
     let text = InEntry {
         lexical: "http://example.org/a".into(),
         datatype: format!("{XSD_NS}string"),
+        lang: None,
     };
     assert_eq!(text.strict_term(), lit("http://example.org/a", "string"));
     let iri = InEntry {
         lexical: "urn:x".into(),
         datatype: IRI_ENTRY.into(),
+        lang: None,
     };
     assert_eq!(iri.strict_term(), Term::iri("urn:x"));
+    let fr = InEntry {
+        lexical: "chat".into(),
+        datatype: crate::ontology::rdf::RDF_LANG_STRING.into(),
+        lang: Some("fr".into()),
+    };
+    assert_eq!(fr.strict_term(), Term::lang_string("chat", "fr"));
+    assert_eq!(fr.term(), Term::lang_string("chat", "fr"));
+    assert!(fr.matches_literal("chat", crate::ontology::rdf::RDF_LANG_STRING, Some("fr")));
+    assert!(!fr.matches_literal("chat", crate::ontology::rdf::RDF_LANG_STRING, Some("en")));
+    assert!(!fr.matches_literal("chat", crate::ontology::rdf::RDF_LANG_STRING, None));
 }
 
 #[test]
