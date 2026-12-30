@@ -4,8 +4,8 @@
 
 # APR Complete Specification
 
-**Version**: 2.0.0-draft
-**Status**: Draft
+**Version**: 2.0.0
+**Status**: Implemented
 **Created**: 2025-12-16
 **GitHub Issue**: https://github.com/paiml/aprender/issues/119
 
@@ -17,12 +17,12 @@
 2. [Design Principles](#2-design-principles)
 3. [APR Binary Format](#3-apr-binary-format)
    - [3.1 Format Overview](#31-format-overview)
-   - [3.2 Header](#32-header-32-bytes)
+   - [3.2 Header (64 bytes)](#32-header-64-bytes)
    - [3.3 Feature Flags](#33-feature-flags)
    - [3.4 Metadata Section](#34-metadata-section)
    - [3.5 Tensor Index](#35-tensor-index-binary)
    - [3.6 Tensor Data Section](#36-tensor-data-section)
-   - [3.7 Footer](#37-footer-16-bytes)
+   - [3.7 Footer (4 bytes)](#37-footer-4-bytes)
    - [3.8 Sharding](#38-sharding-multi-file)
    - [3.9 WASM Considerations](#39-wasm-considerations)
 4. [CLI Operations](#4-cli-operations)
@@ -112,53 +112,72 @@ APR (Aprender Portable Representation) is a WASM-first model serialization forma
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ Header (32 bytes, aligned)                                  │
+│ Header (64 bytes, 64-byte aligned)                          │
 ├─────────────────────────────────────────────────────────────┤
-│ Metadata Section (JSON, variable length)                    │
+│ Metadata Section (JSON, variable, padded to 64-byte bound.) │
 ├─────────────────────────────────────────────────────────────┤
-│ Tensor Index (binary, variable length)                      │
-├─────────────────────────────────────────────────────────────┤
-│ [Padding to 64-byte alignment]                              │
+│ Tensor Index (binary, sorted by name, padded to 64B bound.) │
 ├─────────────────────────────────────────────────────────────┤
 │ Tensor Data Section (aligned tensors)                       │
 │   ├── Tensor 0 (64-byte aligned)                           │
 │   ├── Tensor 1 (64-byte aligned)                           │
 │   └── ...                                                   │
 ├─────────────────────────────────────────────────────────────┤
-│ Footer (16 bytes)                                           │
+│ Footer Checksum (4 bytes, CRC32 little-endian)              │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-### 3.2 Header (32 bytes)
+### 3.2 Header (64 bytes)
 
-| Offset | Size | Field | Description |
-|--------|------|-------|-------------|
-| 0 | 4 | magic | `APR2` (0x41505232) |
-| 4 | 2 | version_major | Format major version (2) |
-| 6 | 2 | version_minor | Format minor version (0) |
-| 8 | 4 | flags | Feature flags (see below) |
-| 12 | 4 | metadata_offset | Offset to metadata section |
-| 16 | 4 | metadata_size | Size of metadata section |
-| 20 | 4 | index_offset | Offset to tensor index |
-| 24 | 4 | index_size | Size of tensor index |
-| 28 | 4 | data_offset | Offset to tensor data section |
+All multi-byte integers are little-endian.
+
+| Offset | Size | Type | Field | Description |
+|--------|------|------|-------|-------------|
+| 0 | 4 | `[u8; 4]` | `magic` | `APR\0` (`[0x41, 0x50, 0x52, 0x00]`, `0x41505200`) |
+| 4 | 1 | `u8` | `version_major` | Format major version (`2`) |
+| 5 | 1 | `u8` | `version_minor` | Format minor version (`0`) |
+| 6 | 2 | `u16` | `flags` | Feature flags (`AprV2Flags`, see Section 3.3) |
+| 8 | 4 | `u32` | `tensor_count` | Number of tensors in the tensor index |
+| 12 | 8 | `u64` | `metadata_offset` | Byte offset to JSON metadata section (default `64`) |
+| 20 | 4 | `u32` | `metadata_size` | Unpadded byte length of JSON metadata section |
+| 24 | 8 | `u64` | `tensor_index_offset` | Byte offset to binary tensor index section |
+| 32 | 8 | `u64` | `data_offset` | Byte offset to tensor data section |
+| 40 | 4 | `u32` | `checksum` | Header CRC32 over bytes `0..40` concatenated with `44..64` |
+| 44 | 20 | `[u8; 20]` | `reserved` | Reserved for future use (zero-padded) |
+
+#### Version Compatibility Rules
+
+- **Unknown major versions (`version_major != 2`)**: Readers MUST reject the file with `V2FormatError::InvalidHeader`. Major version increments indicate breaking binary layout changes.
+- **Minor versions (`version_major == 2`, any `version_minor`)**: Readers MUST accept any `2.x` minor version. Minor version increments are strictly backward-compatible additions (such as optional JSON metadata keys or additive non-breaking flag bits).
+- **Reserved bytes (`44..64`)**: Writers MUST zero-fill `reserved`. Readers MUST include `reserved` in the header CRC32 check and ignore unrecognized values in future `2.x` files.
 
 ### 3.3 Feature Flags
 
+Flags are stored as a 16-bit little-endian bitmask (`AprV2Flags(u16)`):
+
 ```rust
-bitflags! {
-    pub struct AprFlags: u32 {
-        const COMPRESSED     = 0b0000_0001;  // LZ4 compression enabled
-        const ALIGNED_64     = 0b0000_0010;  // 64-byte tensor alignment
-        const ALIGNED_32     = 0b0000_0100;  // 32-byte tensor alignment (GGUF compat)
-        const SHARDED        = 0b0000_1000;  // Multi-file model
-        const ENCRYPTED      = 0b0001_0000;  // AES-256-GCM encryption
-        const SIGNED         = 0b0010_0000;  // Ed25519 signature present
-        const QUANTIZED      = 0b0100_0000;  // Contains quantized tensors
-        const STREAMING      = 0b1000_0000;  // Streaming-optimized layout
-    }
+pub struct AprV2Flags(u16);
+
+impl AprV2Flags {
+    pub const LZ4_COMPRESSED: u16      = 0b0000_0000_0000_0001; // 0x0001: LZ4 compression
+    pub const ZSTD_COMPRESSED: u16     = 0b0000_0000_0000_0010; // 0x0002: Zstd compression
+    pub const ENCRYPTED: u16           = 0b0000_0000_0000_0100; // 0x0004: AES-256-GCM encryption
+    pub const SIGNED: u16              = 0b0000_0000_0000_1000; // 0x0008: Ed25519 signature present
+    pub const SHARDED: u16             = 0b0000_0000_0001_0000; // 0x0010: Multi-file sharded model
+    pub const QUANTIZED: u16           = 0b0000_0000_0010_0000; // 0x0020: Contains quantized tensors
+    pub const HAS_FILTERBANK: u16      = 0b0000_0000_0100_0000; // 0x0040: Embedded mel filterbank
+    pub const HAS_MODEL_CARD: u16      = 0b0000_0000_1000_0000; // 0x0080: Model card metadata present
+    pub const STREAMING: u16           = 0b0000_0001_0000_0000; // 0x0100: Streaming/chunked layout
+    pub const HAS_VOCAB: u16           = 0b0000_0010_0000_0000; // 0x0200: Embedded vocabulary/tokenizer
+    pub const LAYOUT_ROW_MAJOR: u16    = 0b0000_0100_0000_0000; // 0x0400: Row-major layout (LAYOUT-002)
+    pub const LAYOUT_COLUMN_MAJOR: u16 = 0b0000_1000_0000_0000; // 0x0800: Column-major layout (FORBIDDEN)
 }
 ```
+
+#### Flag Compatibility Rules
+
+- **Layout enforcement (`LAYOUT_COLUMN_MAJOR`, `0x0800`)**: Readers MUST reject any file with `LAYOUT_COLUMN_MAJOR` set (`V2FormatError::InvalidHeader`). Writers set `LAYOUT_ROW_MAJOR` (`0x0400`); legacy files with neither layout bit set are treated as row-major.
+- **Unknown flag bits (`0x1000..=0x8000`)**: Readers MUST preserve raw bits when parsing `AprV2Flags` and ignore unrecognized bits for forward compatibility with future `2.x` minor versions.
 
 ### 3.4 Metadata Section
 
@@ -203,52 +222,43 @@ JSON object containing model configuration and auxiliary data.
 
 ### 3.5 Tensor Index (Binary)
 
-#### Index Header (8 bytes)
+The tensor index starts at `header.tensor_index_offset`, contains `header.tensor_count` entries sorted lexicographically by tensor name, and is zero-padded to a 64-byte boundary.
 
-| Offset | Size | Field |
-|--------|------|-------|
-| 0 | 4 | tensor_count |
-| 4 | 4 | reserved |
-
-#### Tensor Entry (variable, ~40+ bytes each)
+#### Tensor Entry (variable length)
 
 | Offset | Size | Field | Description |
 |--------|------|-------|-------------|
-| 0 | 2 | name_len | Length of tensor name |
-| 2 | name_len | name | UTF-8 tensor name |
-| +0 | 1 | dtype | Data type enum |
-| +1 | 1 | n_dims | Number of dimensions (1-8) |
-| +2 | 8×n_dims | dims | Dimension sizes (u64 each) |
-| +n | 8 | offset | Byte offset in data section |
-| +n+8 | 8 | size | Compressed size (or raw size) |
-| +n+16 | 8 | raw_size | Uncompressed size (0 if not compressed) |
-| +n+24 | 4 | flags | Per-tensor flags |
+| 0 | 2 | `name_len` | Length of tensor name (`u16` LE, max 256) |
+| 2 | `name_len` | `name` | UTF-8 tensor name |
+| +0 | 1 | `dtype` | Data type enum (`TensorDType`) |
+| +1 | 1 | `ndim` | Number of dimensions (0–8) |
+| +2 | `8×ndim` | `dims` | Dimension sizes (`u64` LE each) |
+| +n | 8 | `offset` | Byte offset relative to `data_offset` (`u64` LE, 64-byte aligned) |
+| +n+8 | 8 | `size` | Tensor byte size in data section (`u64` LE) |
 
 #### Data Type Enum
 
 ```rust
 #[repr(u8)]
-pub enum DType {
-    F32 = 0, F16 = 1, BF16 = 2, I8 = 3, I16 = 4, I32 = 5, I64 = 6, U8 = 7,
-    Q8_0 = 16, Q4_0 = 17, Q4_1 = 18, Q5_0 = 19, Q5_1 = 20,
+pub enum TensorDType {
+    F32 = 0, F16 = 1, F64 = 3, I32 = 4, I64 = 5, I8 = 6, U8 = 7,
+    Q4K = 12, Q6K = 14, BF16 = 30,
+    AprQ4 = 128, AprQ8 = 129, // Legacy IDs 8 and 9 accepted on read
 }
 ```
 
 ### 3.6 Tensor Data Section
 
-Tensors stored contiguously with alignment padding.
+Tensors stored contiguously with 64-byte alignment padding.
 
-- **Default**: 64-byte alignment (cache-line optimal)
-- **GGUF-compatible**: 32-byte alignment
-- **Compression**: Per-tensor LZ4 block compression (64KB blocks)
+- **Alignment**: 64-byte alignment (cache-line optimal, zero-copy mmap)
+- **Compression**: Per-tensor LZ4 block compression (64KB blocks) or Zstd
 
-### 3.7 Footer (16 bytes)
+### 3.7 Footer (4 bytes)
 
-| Offset | Size | Field | Description |
-|--------|------|-------|-------------|
-| 0 | 4 | crc32 | CRC32 of all preceding bytes |
-| 4 | 4 | magic_end | `2RPA` (reverse magic) |
-| 8 | 8 | file_size | Total file size for validation |
+| Offset | Size | Type | Field | Description |
+|--------|------|------|-------|-------------|
+| EOF-4 | 4 | `u32` | `crc32` | Little-endian CRC32 of all preceding bytes |
 
 ### 3.8 Sharding (Multi-File)
 
@@ -1588,7 +1598,7 @@ This checklist unifies structural, physical, operational, and conversion require
 
 | # | Claim | Test Command | Falsification (How to Fail) |
 |---|-------|--------------|-----------------------------|
-| 1 | **Magic bytes valid** | `head -c4 m.apr \| grep APR2` | Edit file to start with "APR1" or random bytes |
+| 1 | **Magic bytes valid** | `head -c4 m.apr \| od -tx1` (`41 50 52 00` = `APR\0`) | Edit file to start with "APR1" or random bytes |
 | 2 | **Header size fixed** | `apr inspect m.apr --header` | Insert 1 byte before data offset |
 | 3 | **Version supported** | Load v2.0 file | Load v3.0 file (should fail E003) |
 | 4 | **Checksum valid** | `apr validate m.apr --checksum` | Flip 1 bit in payload (should fail E004) |
@@ -1599,7 +1609,7 @@ This checklist unifies structural, physical, operational, and conversion require
 | 9 | **Sharding Manifest** | Load sharded model | Delete one shard file (should fail E007) |
 | 10 | **Endianness** | Read on Big Endian system | (Simulate BE) Read LE floats incorrectly |
 | 11 | **Flags Parsed** | Check specific flag bits | Set undefined flag bit (should warn/ignore) |
-| 12 | **Footer Magic** | Check `2RPA` at EOF | Truncate last 16 bytes (should fail) |
+| 12 | **Footer Checksum** | Verify trailing 4-byte CRC32 at EOF | Truncate last 4 bytes (should fail) |
 | 13 | **File Size** | Header size == `ls -l` | Append garbage to EOF (should warn) |
 | 14 | **Tensor Offsets** | Read last tensor | Set offset beyond EOF (should fail E002) |
 | 15 | **Empty Model** | Load model with 0 tensors | Create valid header, 0 tensors (should pass) |
