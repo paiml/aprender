@@ -193,3 +193,196 @@ hf:ReleaseCardShape
                     hf:isPrimary true ;
                     hf:cohortSize ?n1 ;
                     hf:passBps ?p1 .
+                ?r3 hf:armId "arm3_self_play_ungated" ;
+                    hf:benchmark ?bench ;
+                    hf:isPrimary true ;
+                    hf:cohortSize ?n3 ;
+                    hf:passBps ?p3 .
+                FILTER (?n1 != ?n3 || ?p3 < (?p1 + 1000))
+            }
+        """ ;
+    ] .
+
+hf:ArmResultShape
+    a sh:NodeShape ;
+    sh:property [
+        sh:path hf:armId ;
+        sh:in ( "arm0_base" "arm1_sft_control" "arm2_shacl_rlvr" "arm3_self_play_ungated" "arm3g_runtime_gated" ) ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path hf:cohortSize ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1 ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path hf:passBps ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 10000 ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path hf:verdictLogSha256 ;
+        sh:datatype xsd:string ;
+        sh:pattern "^[0-9a-f]{64}$" ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] .
+````
+
+## **6.2 contracts/hf-release-ablation-v1.yaml**
+
+```
+metadata:
+  version: "1.0.0"
+  created: "2026-12-30"
+  kind: schema
+  author: "PAIML Engineering"
+  description: "Fail-closed controlled ablation, parity, and Hugging Face publication gate (PVHF-001)"
+  references:
+    - "docs/specifications/pvshacl-001.md"
+    - "docs/specifications/pvnsym-001.md"
+    - "docs/specifications/pvhf-001.md"
+
+equations:
+  release_gate_approval:
+    formula: "approved(arm1, arm3, g, f) ⟺ n1 > 0 ∧ n1 == n3 ∧ p3 >= p1 + g ∧ drop3 <= f ∧ parity1 ∧ parity3"
+    domain: "arm1, arm3 ∈ ArmMetrics, g = 1000 bps (+10pp), f = 200 bps (2pp)"
+    codomain: "Bool"
+    invariants:
+      - "Cohort denominators must match exactly between Arm 1 and Arm 3"
+      - "Ungated Arm 3 must strictly beat equal-compute SFT control Arm 1 by >= min_gain_bps"
+      - "safetensors <-> .apr parity must hold on every published arm"
+    preconditions:
+      - "min_gain_bps > 0"
+    postconditions:
+      - "!ret || (arm1.cohort_size > 0 && arm1.cohort_size == arm3.cohort_size && arm3.pass_bps >= arm1.pass_bps + min_gain_bps && arm3.retention_drop_bps <= max_forget_bps && arm1.parity_pass && arm3.parity_pass)"
+    lean_theorem: "ProvableContractsCore.Release.AblationGate.approved_implies_strict_gain"
+
+falsification_tests:
+  - id: FALSIFY-HF-001
+    rule: "Mismatched cohort sizes between Arm 1 and Arm 3 fail closed"
+    prediction: "Mutating arm3.cohortSize by 1 flips pv shape-validate on model_card.nt to exit 1"
+    if_fails: "Denominator drift allowed onto public Hugging Face model card"
+  - id: FALSIFY-HF-002
+    rule: "safetensors <-> .apr logit drift above 1e-3 blocks publication"
+    prediction: "Setting hf:parityMaxLogitDelta to 0.002 flips pv shape-validate to exit 1"
+    if_fails: "Divergent .apr weights could ship alongside safetensors"
+  - id: FALSIFY-HF-003
+    rule: "Contamination overlap > 0 blocks training and publication"
+    prediction: "Injecting 1 held-out VeriContest problem into SFT data triggers contamination audit exit 2"
+    if_fails: "Benchmark leakage invalidates ablation claims"
+```
+
+# **7\. Formal Proof (ProvableContractsCore/Release/AblationGate.lean)**
+
+Mathlib-free Lean 4 proof (zero sorry, compiles under 1 second, passes pv discharge):
+
+```
+namespace ProvableContractsCore.Release.AblationGate
+
+/-- Paired evaluation metrics for a release arm in basis points (0..10000). -/
+structure ArmMetrics where
+  cohortSize : Nat
+  passBps : Nat
+  retentionDropBps : Nat
+  parityPass : Bool
+  deriving DecidableEq, Repr
+
+/-- Fail-closed publication gate for claiming ungated Arm 3 beats Arm 1 (SFT control). -/
+def releaseApproved (arm1 arm3 : ArmMetrics) (minGainBps maxForgetBps : Nat) : Bool :=
+  decide (arm1.cohortSize > 0) &&
+  decide (arm1.cohortSize = arm3.cohortSize) &&
+  decide (arm3.passBps ≥ arm1.passBps + minGainBps) &&
+  decide (arm3.retentionDropBps ≤ maxForgetBps) &&
+  arm1.parityPass &&
+  arm3.parityPass
+
+theorem approved_implies_aligned_cohorts (arm1 arm3 : ArmMetrics) (g f : Nat)
+    (h : releaseApproved arm1 arm3 g f = true) :
+    arm1.cohortSize > 0 ∧ arm1.cohortSize = arm3.cohortSize := by
+  unfold releaseApproved at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨hpos, heq⟩, _⟩, _⟩, _⟩, _⟩
+  exact ⟨hpos, heq⟩
+
+theorem approved_implies_strict_gain (arm1 arm3 : ArmMetrics) (g f : Nat)
+    (hg : g > 0) (h : releaseApproved arm1 arm3 g f = true) :
+    arm1.passBps < arm3.passBps := by
+  unfold releaseApproved at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨_, _⟩, hgain⟩, _⟩, _⟩, _⟩
+  omega
+
+theorem approved_implies_retention_and_parity (arm1 arm3 : ArmMetrics) (g f : Nat)
+    (h : releaseApproved arm1 arm3 g f = true) :
+    arm3.retentionDropBps ≤ f ∧ arm1.parityPass = true ∧ arm3.parityPass = true := by
+  unfold releaseApproved at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  rcases h with ⟨⟨⟨⟨⟨_, _⟩, _⟩, hret⟩, hp1⟩, hp3⟩
+  exact ⟨hret, hp1, hp3⟩
+
+theorem mismatched_cohort_never_approved (arm1 arm3 : ArmMetrics) (g f : Nat)
+    (hne : arm1.cohortSize ≠ arm3.cohortSize) :
+    releaseApproved arm1 arm3 g f = false := by
+  cases h : releaseApproved arm1 arm3 g f with
+  | false => rfl
+  | true =>
+      have ⟨_, heq⟩ := approved_implies_aligned_cohorts arm1 arm3 g f h
+      exact absurd heq hne
+
+end ProvableContractsCore.Release.AblationGate
+```
+
+# **8\. Phased Implementation & Release Plan (Slices H0–H7, \<= 200 LOC / PR (sub-sliced))**
+
+Execute strictly in order after PVSHACL-001 and PVNSYM-001 are green on main.
+
+| Slice | Target Repo / Crate | Deliverable | Slice Exit Gate |
+| :---- | :---- | :---- | :---- |
+| H0 | aprender-contracts, ProvableContractsCore | Commit contracts/hf-model-card-v1.ttl, contracts/hf-release-ablation-v1.yaml, AblationGate.lean, and \#\[contract\]-bound release\_approved(). | pv validate, pv shape-check (DX-3), pv discharge, and FALSIFY-HF-001/002 pass with 0 sorry. |
+| H1 | aprender (eval/) | Build deterministic eval runner \+ 13-gram contamination firewall covering Tier A (W3C SHACL held-out, 500 bashrs traps, 300 ruchy parity tasks), Tier B (VeriContest, dalek-lean-bench, LiveCodeBench v6 Hard), and Tier C (MMLU-Pro, GPQA Diamond). | FALSIFY-HF-003 passes; pinned benchmark manifest SHA-256 committed; Arm 0 baseline receipts generated. |
+| H2 | aprender (train/) | Curate clean, decontaminated SFT corpus; train Arm 1 (SFT Control) from Qwen4-35B-A3B for token budget T; record full arm1\_verdicts.jsonl and safetensors \<-\> .apr parity. | Zero contamination overlap; parity max \|Δ logit\| \<= 1e-3; Arm 1 receipts stored. |
+| H3 | aprender (train/rlvr\_shacl) | Train Arm 2 (+ SHACL-RLVR) on matched token budget T using PVNSYM-001 lexicographic Verdict GRPO \+ DPO repair pairs; evaluate ungated on identical cohorts. | Zero reward-hacking violations; arm2\_verdicts.jsonl and parity receipt recorded. |
+| H4 | aprender, ruchy, bashrs | Train Arm 3 (+ Iterative-SPO Self-Play) on matched token budget T alternating ruchy/bashrs frontier self-play with frozen ground-truth anchor epochs; evaluate Arm 3 (ungated) and Arm 3G (gated). | release\_approved(arm1, arm3, 1000, 200\) \== true, paired McNemar p \< 0.01, retention drop \<= 2.0 pp. |
+| H5 | aprender (train/distill) | Harvest verified Conforms traces, DPO pairs, and repair trajectories from Arm 3; distill into Qwen3.5-9B and Qwen3.5-4B students \+ short RLVR polish. | Both distilled students beat unadapted Qwen3.5-9B/4B and equal-budget student SFT controls on identical cohorts. |
+| H6 | aprender, aprender-contracts | Build deterministic model\_card.nt \+ README.md generator, repro.sh (validated by bashrs \+ bashrs-policy.ttl), and dual-format safetensors \+ .apr packager. | pv shape-validate \--shapes contracts/hf-model-card-v1.ttl verification/model\_card.nt exits 0 (Conforms). |
+| H7 | Hugging Face Hub (paiml/\*) | Publish teacher \+ student checkpoints, open verified trajectory datasets (paiml/pv-shacl-trajectories-v1), and per-problem verdicts.jsonl; run fresh-clone offline verification of repro.sh. | Clean external clone reproduces sh:conforms true and all SHA-256 receipts offline with exit 0\. |
+
+# **9\. Definition of Done & Pre-Publish CLI Gate**
+
+No model checkpoint or dataset may be tagged or pushed to Hugging Face until every command below exits 0:
+
+```
+# 1. Formal release contracts, SHACL model-card shapes (DX-3), and Lean 4 proofs
+pv validate contracts/hf-release-ablation-v1.yaml
+pv shape-check --shapes contracts/hf-model-card-v1.ttl
+pv discharge
+pv proof-status --binding
+
+# 2. Contamination firewall & dual-format safetensors <-> .apr parity check
+apr audit-contamination --train-manifest data/train_manifest.json --eval-manifest eval/heldout_manifest.json
+apr verify-parity --safetensors dist/model --apr dist/apr/model.apr --max-logit-delta 0.001
+
+# 3. Fail-closed SHACL validation of the generated Hugging Face model card
+pv shape-validate --shapes contracts/hf-model-card-v1.ttl dist/verification/model_card.nt
+
+# 4. Deterministic POSIX reproduction script passes bashrs SHACL gate
+bashrs export-rdf dist/repro.sh --out /tmp/repro.nt
+pv shape-validate --shapes contracts/bashrs-policy.ttl /tmp/repro.nt
+
+# 5. Clean offline verification of README claims and receipts
+sh dist/repro.sh --verify-only
+```
+
+
+
+### 6.1.1 Hardening Addenda (Settled in Plan Review)
+* **Anti-Vacuity Per-Arm Cardinality:** `hf:ReleaseCardShape` must include five `sh:qualifiedValueShape` + `sh:qualifiedMinCount 1` constraints (one per distinct `hf:armId`: `arm0_base`, `arm1_sft_control`, `arm2_shacl_rlvr`, `arm3_self_play_ungated`, `arm3g_runtime_gated`) so duplicate arm rows cannot satisfy `sh:minCount 5` vacuously.
+* **Retention & Significance Gates:** `hf:ArmResultShape` requires `hf:retentionDropBps` (`sh:maxInclusive 200` on `arm3_self_play_ungated`) and `hf:mcnemarPValue` (`< 0.01` on primary benchmark pairs in the `sh:sparql` check, plus a `NOT EXISTS` guard refusing missing primary `arm1`/`arm3` pairs).
+* **Unified CLI Gate:** `apr audit-contamination`, `apr verify-parity`, and the `hf-model-card-v1.ttl` SHACL check wire directly into `APR-PUBLISH-001` (`publish_sovereign.rs`) as fail-closed pre-publish gates.
