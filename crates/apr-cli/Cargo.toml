@@ -129,7 +129,7 @@ libc = "0.2"
 # gating its handler on a feature its Cargo.toml never declared, so the cfg was
 # permanently false and the error it printed named a rebuild that cannot be
 # performed. A surface and its capability must not be able to drift.
-apr-test = { workspace = true }
+apr-test = { workspace = true, features = ["browser"] }
 # Core aprender library
 aprender = { path = "../aprender-core", version = "0.83.1", package = "aprender-core", default-features = true, features = ["format-compression"] }
 # Provable-contracts engine — `apr beat-run` parses + evaluates BeatBenchmark contracts (PMAT-741)

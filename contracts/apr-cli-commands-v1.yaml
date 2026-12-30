@@ -577,7 +577,10 @@ commands:
     #          `network` because it drives an HTTP endpoint, and may spawn the
     #          runtime under test via --start
     #          `llm ttft-verdict` reads receipts on disk and touches no network
-    subcommands: [tensor, llm]
+    # web    — open each configured page in headless Chrome at desktop and phone
+    #          viewports, exercise every control via UxCoverageTracker, and fail
+    #          naming unused/inert controls or zero-control pages (#9887)
+    subcommands: [tensor, llm, web]
 
   - name: diagnose
     category: misc

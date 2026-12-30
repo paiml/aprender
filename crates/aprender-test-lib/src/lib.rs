@@ -215,6 +215,7 @@ pub mod replay;
     clippy::doc_markdown
 )]
 pub mod ux_coverage;
+pub mod web_controls;
 
 /// Deterministic DOM Layout & Geometry Audit Gate
 pub mod layout_audit;

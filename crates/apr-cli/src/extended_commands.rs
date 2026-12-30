@@ -1747,6 +1747,21 @@ pub enum TestSubcommand {
         #[command(subcommand)]
         command: LlmSubcommand,
     },
+
+    /// Test every control of each configured web page in headless Chrome (#9887).
+    ///
+    /// Opens each page at desktop and phone viewports, registers every button,
+    /// input, select, and clickable canvas in `UxCoverageTracker`, exercises
+    /// each control, and fails naming any control that was never used or
+    /// changed nothing (or any page with zero controls).
+    Web {
+        /// Path to YAML/JSON web test config listing pages and viewports
+        #[arg(value_name = "CONFIG")]
+        config: ConfigPath,
+        /// Output results as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// GH-876 Milestone 2 — `apr test llm <SUB>`.
