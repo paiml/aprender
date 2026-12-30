@@ -169,7 +169,8 @@ fn find_psd_pivot(a: &[f64], dim: usize, k: usize, tol: f64) -> Result<usize, Me
 fn verify_remaining_zero(a: &[f64], dim: usize, k: usize, tol: f64) -> Result<(), MergeError> {
     for i in k..dim {
         for j in i..dim {
-            if !(a[i * dim + j].abs() <= tol) {
+            let abs_val = a[i * dim + j].abs();
+            if abs_val.is_nan() || abs_val > tol {
                 return Err(MergeError::InvalidConfig(
                     "Gram matrix is indefinite (not PSD)".into(),
                 ));
