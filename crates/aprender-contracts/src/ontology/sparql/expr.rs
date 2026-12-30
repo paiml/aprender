@@ -7,6 +7,9 @@ use crate::ontology::rdf_datatypes::{self, DATATYPES};
 use crate::ontology::shapes::XSD_NS;
 use crate::ontology::shapes_strict;
 
+mod expr_builtins;
+pub use expr_builtins::*;
+
 /// W3C SPARQL 1.1 §17.2 Kleene 3-valued logic truth value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriBool {
