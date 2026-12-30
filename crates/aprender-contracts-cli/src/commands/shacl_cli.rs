@@ -107,7 +107,7 @@ fn collect_child_qvs(graph: &RdfShapeGraph, cid: &Term, sibs: &mut BTreeSet<Term
     }
 }
 
-fn qvs_siblings(graph: &RdfShapeGraph, prop_id: &Term) -> Vec<Term> {
+fn qvs_siblings(graph: &RdfShapeGraph, prop_id: &Term, self_qvs: &Term) -> Vec<Term> {
     let mut sibs = BTreeSet::new();
     for parent in graph.shapes.values() {
         let children: Vec<&Term> = parent
@@ -121,10 +121,11 @@ fn qvs_siblings(graph: &RdfShapeGraph, prop_id: &Term) -> Vec<Term> {
         if !children.contains(&prop_id) {
             continue;
         }
-        for cid in children.into_iter().filter(|cid| *cid != prop_id) {
+        for cid in children {
             collect_child_qvs(graph, cid, &mut sibs);
         }
     }
+    sibs.remove(self_qvs);
     sibs.into_iter().collect()
 }
 
@@ -142,7 +143,7 @@ fn qvs_constraint(
         max_count: max.map(u64_to_usize),
         disjoint,
         siblings: if disjoint {
-            qvs_siblings(graph, shape_id)
+            qvs_siblings(graph, shape_id, shape)
         } else {
             Vec::new()
         },
@@ -383,4 +384,57 @@ pub fn check_all_sparql_queries(
         return Err(RdfCliError::Malformed(messages.join("; ")));
     }
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use provable_contracts::ontology::shacl_parse_rdf::parse_rdf_shapes;
+    use provable_contracts::ontology::turtle_parse::{self, Source};
+
+    #[test]
+    fn qvs_siblings_handles_same_property_and_shared_qvs() {
+        let ttl = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:Parent a sh:NodeShape ;
+    sh:property ex:PropA, ex:PropB .
+
+ex:PropA a sh:PropertyShape ;
+    sh:path ex:rel ;
+    sh:qualifiedValueShape ex:S1, ex:S2 ;
+    sh:qualifiedMinCount 1 ;
+    sh:qualifiedValueShapesDisjoint true .
+
+ex:PropB a sh:PropertyShape ;
+    sh:path ex:rel ;
+    sh:qualifiedValueShape ex:S1, ex:S3 ;
+    sh:qualifiedMinCount 1 ;
+    sh:qualifiedValueShapesDisjoint true .
+
+ex:S1 a sh:NodeShape .
+ex:S2 a sh:NodeShape .
+ex:S3 a sh:NodeShape .
+"#;
+        let mut blanks = BlankAllocator::new();
+        let g = turtle_parse::read(
+            ttl,
+            "test.ttl",
+            Source::Turtle(None),
+            Texts::Any,
+            &mut blanks,
+        )
+        .expect("valid turtle");
+        let idx = TripleIndex::from_graph(&g);
+        let parsed = parse_rdf_shapes(&idx).expect("parse shapes");
+
+        let prop_a = Term::iri("http://example.org/PropA");
+        let s1 = Term::iri("http://example.org/S1");
+        let s2 = Term::iri("http://example.org/S2");
+        let s3 = Term::iri("http://example.org/S3");
+
+        // Same-property sibling (S2) AND other-property sibling (S3) included; self_qvs (S1) excluded even though PropB also references S1.
+        assert_eq!(qvs_siblings(&parsed, &prop_a, &s1), vec![s2, s3]);
+    }
 }
