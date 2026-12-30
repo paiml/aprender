@@ -159,11 +159,11 @@ fn eval_binary(env: &mut ExprEnv<'_, '_>, op: BinOp, l: &Expr, r: &Expr) -> Res<
 }
 
 pub(crate) fn eval_num_op(op: BinOp, lhs: &Term, rhs: &Term) -> Option<Term> {
-    let valid = |t: &Term| -> Option<(&str, &str)> {
+    fn valid(t: &Term) -> Option<(&str, &str)> {
         let (v, d) = t.as_literal()?;
         let l = d.strip_prefix(XSD_NS)?;
         (is_numeric_local(l) && rdf_datatypes::literal(v, d).is_ok()).then_some((v, l))
-    };
+    }
     let ((lv, ll), (rv, rl)) = (valid(lhs)?, valid(rhs)?);
     let lit = |value, dt: &str| {
         Some(Term::Literal {
