@@ -111,17 +111,51 @@ pub(crate) fn cmp_sparql_term(a: &Term, b: &Term) -> Ordering {
     a.cmp(b)
 }
 
+fn merge_rows(left: &Row, right: &Row) -> Option<Row> {
+    let mut merged = left.clone();
+    for (k, v) in right {
+        if merged.entry(k.clone()).or_insert_with(|| v.clone()) != v {
+            return None;
+        }
+    }
+    Some(merged)
+}
+
+pub(crate) fn join_rows(ctx: &mut EvalCtx<'_>, left: Vec<Row>, right: Vec<Row>) -> Res<Vec<Row>> {
+    let mut out = Vec::new();
+    for l in &left {
+        for r in &right {
+            ctx.tick()?;
+            out.extend(merge_rows(l, r));
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn eval_optional(
     ctx: &mut EvalCtx<'_>,
     sub: &[Pattern],
     rows: Vec<Row>,
 ) -> Res<Vec<Row>> {
+    let (rhs, filters) = ctx.eval_body_split(sub, vec![ctx.prebound.clone()])?;
     let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
+    for l in rows {
         ctx.tick()?;
-        let matched = ctx.eval_patterns(sub, vec![row.clone()])?;
+        let mut matched = Vec::new();
+        'rhs: for r in &rhs {
+            ctx.tick()?;
+            let Some(m) = merge_rows(&l, r) else { continue };
+            let mut sc = Scoped::new();
+            for f in &filters {
+                ctx.tick()?;
+                if !ebv_opt(eval_row(ctx, &m, &mut sc, f)?).passes_filter() {
+                    continue 'rhs;
+                }
+            }
+            matched.push(m);
+        }
         if matched.is_empty() {
-            out.push(row);
+            out.push(l);
         } else {
             out.extend(matched);
         }
@@ -134,12 +168,12 @@ pub(crate) fn eval_union(
     branches: &[Vec<Pattern>],
     rows: Vec<Row>,
 ) -> Res<Vec<Row>> {
-    let mut out = Vec::new();
+    let mut rhs = Vec::new();
     for branch in branches {
         ctx.tick()?;
-        out.extend(ctx.eval_patterns(branch, rows.clone())?);
+        rhs.extend(ctx.eval_patterns(branch, vec![ctx.prebound.clone()])?);
     }
-    Ok(out)
+    join_rows(ctx, rows, rhs)
 }
 
 pub(crate) fn eval_bind(
@@ -408,15 +442,19 @@ fn agg_concat(
     let (mut parts, mut seen) = (Vec::new(), BTreeSet::new());
     for r in g {
         ctx.tick()?;
-        let Some(s) = eval_row(ctx, r, &mut Scoped::new(), e)?.and_then(|t| str_fn(&t)) else {
+        let Some(t) = eval_row(ctx, r, &mut Scoped::new(), e)? else {
+            return Ok(None);
+        };
+        if distinct && !seen.insert(t.clone()) {
+            continue;
+        }
+        let Some(s) = str_fn(&t) else {
             return Ok(None);
         };
         let Some((v, _)) = s.as_literal() else {
             return Ok(None);
         };
-        if !distinct || seen.insert(v.to_string()) {
-            parts.push(v.to_string());
-        }
+        parts.push(v.to_string());
     }
     Ok(Some(Term::string(parts.join(sep))))
 }

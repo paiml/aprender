@@ -1,9 +1,9 @@
 //! PVSHACL-001 C4b/C5/C6 (#10091, #10092, #10093, #8039) — pure-Rust SPARQL 1.1 evaluator.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::ontology::index::TripleIndex;
-use crate::ontology::path::{self, PathError, PropertyPath};
+use crate::ontology::path::PathError;
 use crate::ontology::rdf::{BlankAllocator, Term};
 use crate::ontology::sparql::parse::{
     AskQuery, Expr, Pattern, Predicate, Query, TermOrVar, TriplePattern, ValueTerm,
@@ -43,17 +43,33 @@ impl From<PathError> for EvalError {
 
 pub(crate) struct EvalCtx<'a> {
     pub(crate) index: &'a TripleIndex,
+    pub(crate) prebound: Row,
     pub(crate) steps: usize,
     pub(crate) max_steps: usize,
     pub(crate) alloc: BlankAllocator,
 }
 impl<'a> EvalCtx<'a> {
     pub(crate) fn new(index: &'a TripleIndex, max_steps: usize) -> Self {
+        Self::with_prebound(index, &Row::new(), max_steps)
+    }
+    pub(crate) fn with_prebound(index: &'a TripleIndex, pre: &Row, max_steps: usize) -> Self {
+        let mut alloc = BlankAllocator::new();
+        for t in index.triples() {
+            for term in [&t.subject, &t.object] {
+                if let Some(id) = term.as_blank() {
+                    alloc.advance_past(id);
+                }
+            }
+        }
+        pre.values()
+            .filter_map(Term::as_blank)
+            .for_each(|id| alloc.advance_past(id));
         Self {
             index,
+            prebound: pre.clone(),
             steps: 0,
             max_steps,
-            alloc: BlankAllocator::new(),
+            alloc,
         }
     }
     pub(crate) fn tick(&mut self) -> Res<()> {
@@ -61,16 +77,20 @@ impl<'a> EvalCtx<'a> {
             .then(|| self.steps += 1)
             .ok_or(EvalError::BudgetExhausted)
     }
-    fn rem(&self) -> usize {
-        self.max_steps.saturating_sub(self.steps)
-    }
-    pub(crate) fn eval_patterns(&mut self, pats: &[Pattern], mut rows: Vec<Row>) -> Res<Vec<Row>> {
-        let mut filters: Vec<&Expr> = Vec::new();
+    pub(crate) fn eval_body_split<'p>(
+        &mut self,
+        pats: &'p [Pattern],
+        mut rows: Vec<Row>,
+    ) -> Res<(Vec<Row>, Vec<&'p Expr>)> {
+        let mut filters: Vec<&'p Expr> = Vec::new();
         for pat in pats {
             match pat {
                 Pattern::Filter(e) => filters.push(e),
                 Pattern::Bgp(ts) => rows = self.eval_bgp(ts, rows)?,
-                Pattern::Group(sub) => rows = self.eval_patterns(sub, rows)?,
+                Pattern::Group(sub) => {
+                    let rhs = self.eval_patterns(sub, vec![self.prebound.clone()])?;
+                    rows = eval_algebra::join_rows(self, rows, rhs)?;
+                }
                 Pattern::Optional(sub) => rows = eval_algebra::eval_optional(self, sub, rows)?,
                 Pattern::Union(bs) => rows = eval_algebra::eval_union(self, bs, rows)?,
                 Pattern::Bind { expr, var } => {
@@ -81,6 +101,10 @@ impl<'a> EvalCtx<'a> {
                 }
             }
         }
+        Ok((rows, filters))
+    }
+    pub(crate) fn eval_patterns(&mut self, pats: &[Pattern], rows: Vec<Row>) -> Res<Vec<Row>> {
+        let (rows, filters) = self.eval_body_split(pats, rows)?;
         eval_expr::apply_filters(self, &filters, rows)
     }
     fn eval_bgp(&mut self, ts: &[TriplePattern], mut rows: Vec<Row>) -> Res<Vec<Row>> {
@@ -126,36 +150,81 @@ impl<'a> EvalCtx<'a> {
         Ok(())
     }
     fn eval_seq(&mut self, tp: &TriplePattern, steps: &[String], row: &Row) -> Res<Vec<Row>> {
+        if steps.is_empty() {
+            return Ok(Vec::new());
+        }
         let (s, o) = (resolve_tov(&tp.subject, row), resolve_tov(&tp.object, row));
-        let idx = self.index;
-        let pp =
-            PropertyPath::Sequence(steps.iter().cloned().map(PropertyPath::Predicate).collect());
-        let mut out = Vec::new();
         if let (None, Some(ot)) = (&s, &o) {
-            for src in path::eval_inverse(idx, ot, &pp, self.rem())? {
-                self.tick()?;
-                out.extend(bind_so(row, tp, &src, ot));
-            }
-            return Ok(out);
+            return self.eval_seq_rev(tp, steps, row, ot);
         }
-        let srcs: BTreeSet<Term> = match s {
-            Some(st) => BTreeSet::from([st]),
-            None => steps.first().map_or_else(BTreeSet::new, |f| {
-                idx.match_pattern(None, Some(&Term::iri(f.as_str())), None)
-                    .into_iter()
-                    .map(|t| t.subject.clone())
-                    .collect()
-            }),
+        self.eval_seq_fwd(tp, steps, row, s, o)
+    }
+    fn eval_seq_rev(
+        &mut self,
+        tp: &TriplePattern,
+        steps: &[String],
+        row: &Row,
+        ot: &Term,
+    ) -> Res<Vec<Row>> {
+        let mut cur = vec![ot.clone()];
+        for pred in steps.iter().rev() {
+            cur = self.step_rev(&cur, pred)?;
+        }
+        Ok(cur
+            .iter()
+            .filter_map(|src| bind_so(row, tp, src, ot))
+            .collect())
+    }
+    fn step_rev(&mut self, cur: &[Term], pred: &str) -> Res<Vec<Term>> {
+        let (pt, mut next) = (Term::iri(pred), Vec::new());
+        for node in cur {
+            self.tick()?;
+            for t in self.index.match_pattern(None, Some(&pt), Some(node)) {
+                self.tick()?;
+                next.push(t.subject.clone());
+            }
+        }
+        Ok(next)
+    }
+    fn eval_seq_fwd(
+        &mut self,
+        tp: &TriplePattern,
+        steps: &[String],
+        row: &Row,
+        s: Option<Term>,
+        o: Option<Term>,
+    ) -> Res<Vec<Row>> {
+        let (mut frontier, rest) = match s {
+            Some(st) => (vec![(st.clone(), st)], steps),
+            None => (self.seed_seq(&steps[0])?, &steps[1..]),
         };
-        for src in srcs {
-            for dst in path::eval_path(idx, &src, &pp, self.rem())? {
+        for pred in rest {
+            frontier = self.step_fwd(&frontier, pred)?;
+        }
+        Ok(frontier
+            .into_iter()
+            .filter(|(_, dst)| o.as_ref().is_none_or(|ot| ot == dst))
+            .filter_map(|(src, dst)| bind_so(row, tp, &src, &dst))
+            .collect())
+    }
+    fn seed_seq(&mut self, first: &str) -> Res<Vec<(Term, Term)>> {
+        let (pt, mut init) = (Term::iri(first), Vec::new());
+        for t in self.index.match_pattern(None, Some(&pt), None) {
+            self.tick()?;
+            init.push((t.subject.clone(), t.object.clone()));
+        }
+        Ok(init)
+    }
+    fn step_fwd(&mut self, frontier: &[(Term, Term)], pred: &str) -> Res<Vec<(Term, Term)>> {
+        let (pt, mut next) = (Term::iri(pred), Vec::new());
+        for (src, node) in frontier {
+            self.tick()?;
+            for t in self.index.match_pattern(Some(node), Some(&pt), None) {
                 self.tick()?;
-                if o.as_ref().is_none_or(|ot| ot == &dst) {
-                    out.extend(bind_so(row, tp, &src, &dst));
-                }
+                next.push((src.clone(), t.object.clone()));
             }
         }
-        Ok(out)
+        Ok(next)
     }
 }
 
@@ -185,14 +254,14 @@ fn bind_so(base: &Row, tp: &TriplePattern, s: &Term, o: &Term) -> Option<Row> {
 
 /// Evaluate a SPARQL `SELECT` query with initial `prebound` variable bindings.
 pub fn eval_select(idx: &TripleIndex, q: &Query, pre: &Row, max: usize) -> Res<Vec<Row>> {
-    let mut ctx = EvalCtx::new(idx, max);
+    let mut ctx = EvalCtx::with_prebound(idx, pre, max);
     let rows = ctx.eval_patterns(&q.body, vec![pre.clone()])?;
     eval_algebra::project_or_group(&mut ctx, q, rows)
 }
 
 /// Evaluate a SPARQL `ASK` query with initial `prebound` variable bindings.
 pub fn eval_ask(idx: &TripleIndex, q: &AskQuery, pre: &Row, max: usize) -> Res<bool> {
-    Ok(!EvalCtx::new(idx, max)
+    Ok(!EvalCtx::with_prebound(idx, pre, max)
         .eval_patterns(&q.body, vec![pre.clone()])?
         .is_empty())
 }

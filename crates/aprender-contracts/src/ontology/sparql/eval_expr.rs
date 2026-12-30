@@ -104,10 +104,10 @@ pub(crate) fn eval_env(env: &mut ExprEnv<'_, '_>, expr: &Expr) -> Res<Option<Ter
             negated,
         } => eval_in(env, e, list, *negated),
         Expr::Exists { negated, body } => {
-            let hit = !env
-                .ctx
-                .eval_patterns(body, vec![env.row.clone()])?
-                .is_empty();
+            let prev = std::mem::replace(&mut env.ctx.prebound, env.row.clone());
+            let res = env.ctx.eval_patterns(body, vec![env.row.clone()]);
+            env.ctx.prebound = prev;
+            let hit = !res?.is_empty();
             Ok(Some(Term::boolean(if *negated { !hit } else { hit })))
         }
         Expr::Builtin { func, args } => eval_builtins::eval_builtin(env, *func, args),

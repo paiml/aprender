@@ -188,6 +188,11 @@ impl BlankAllocator {
         self.next
     }
 
+    /// Ensure all future allocations start strictly above `id`.
+    pub(crate) fn advance_past(&mut self, id: u32) {
+        self.next = self.next.max(u64::from(id) + 1);
+    }
+
     /// Open a per-document label scope backed by this invocation-wide allocator.
     #[must_use]
     pub fn scope(&mut self) -> BlankScope<'_> {
