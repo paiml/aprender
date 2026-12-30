@@ -85,6 +85,7 @@ NOT_RAN_REASONS = (
     "model_not_pulled",
     "refused",
     "crashed",
+    "startup_readiness_timeout",
     "timed_out",
     "not_requested",
     "unclassified",
@@ -108,6 +109,11 @@ _NOT_RAN_PATTERNS = (
     ("model not pulled", "model_not_pulled"),
     ("no such model", "model_not_pulled"),
     ("refused", "refused"),
+    ("startup_readiness_timeout", "startup_readiness_timeout"),
+    ("startup readiness timeout", "startup_readiness_timeout"),
+    ("did not become ready", "startup_readiness_timeout"),
+    ("readiness timeout", "startup_readiness_timeout"),
+    ("startup timeout", "startup_readiness_timeout"),
     ("timed out", "timed_out"),
     ("timeout", "timed_out"),
     ("killed", "crashed"),
@@ -384,11 +390,17 @@ def parse_apr_chat(stdout):
     return out
 
 
+def _copy_reported(doc, out):
+    if isinstance(doc, dict) and isinstance(doc.get("reported"), dict):
+        out["reported"] = doc["reported"]
+
+
 def parse_engine_json(stdout):
     """Plugin-engine rows — hf, llamafile, vllm (row contract v1, #3739 issuecomment-5765991210):
     the engine driver writes `{"text": <the answer only>, "reported": {...}}`."""
     out = {"answer": None, "why": None, "reported": {}}
     doc, why = _engine_json_doc(stdout)
+    _copy_reported(doc, out)
     if why is not None:
         out["why"] = why
         return out
@@ -400,14 +412,14 @@ def parse_engine_json(stdout):
 
 
 def _engine_json_doc(stdout):
-    """parse_engine_json's decode step -> (doc, None), or (None, why) when the row is unreadable."""
+    """parse_engine_json's decode step -> (doc, None), or (doc|None, why) when the row is unreadable."""
     try:
         doc = json.loads(stdout)
     except ValueError as exc:
         return None, "stdout is not the contract's JSON: %s" % exc
     if isinstance(doc, dict) and doc.get("protocol_fault"):
         # #3962 R2 (aprender-19): the wire broke. Named, never read as a missing text field.
-        return None, "protocol fault: %s" % doc["protocol_fault"]
+        return doc, "protocol fault: %s" % doc["protocol_fault"]
     return _engine_json_reasoning(doc), None
 
 
@@ -597,7 +609,7 @@ def _entry_parse_chat(engine, e, stdout):
 
 def _entry_parse_run(row, engine, e, stdout, stderr, content):
     if engine == "apr":
-        return _entry_parse_apr_run(e, stdout, stderr)
+        return _entry_parse_apr_run(row, e, stdout, stderr)
     if engine == "llama.cpp":
         return parse_llamacpp_cli(stdout, content)
     if engine == "ollama":
@@ -608,7 +620,9 @@ def _entry_parse_run(row, engine, e, stdout, stderr, content):
     return None
 
 
-def _entry_parse_apr_run(e, stdout, stderr):
+def _entry_parse_apr_run(row, e, stdout, stderr):
+    if row.get("verb") == "code":
+        return parse_engine_json(stdout)
     p = parse_apr(stdout, stderr)
     e["backend"] = p["backend"]
     e["prompt_ids"] = p["prompt_ids"]
@@ -652,12 +666,39 @@ def _entry_think_unknown(row, engine, p, e, prompt_opened):
     return False
 
 
+def _stderr_tail_snippet(reported, limit=240):
+    if not isinstance(reported, dict):
+        return None
+    tail = reported.get("stderr_tail")
+    if not isinstance(tail, str):
+        return None
+    text = norm(tail)
+    if not text:
+        return None
+    return text if len(text) <= limit else ("…" + text[-(limit - 1):])
+
+
+def _with_stderr_tail(why, reported):
+    tail = _stderr_tail_snippet(reported)
+    if not tail:
+        return why
+    return "%s; stderr_tail: %s" % (why, tail) if why else ("stderr_tail: %s" % tail)
+
+
+def _nonzero_exit_why(row, p):
+    why = "exit %s" % row.get("rc")
+    p_why = p.get("why")
+    if isinstance(p_why, str) and p_why.startswith("protocol fault: "):
+        why = "%s (%s)" % (why, p_why)
+    return _with_stderr_tail(why, p.get("reported"))
+
+
 def _entry_answer_why(row, p):
     """-> (stop, why): a non-zero exit, no answer, a degenerate answer."""
     if row.get("rc") != 0:
-        return True, "exit %s" % row.get("rc")
+        return True, _nonzero_exit_why(row, p)
     if p["answer"] is None:
-        return True, p["why"]
+        return True, _with_stderr_tail(p["why"], p.get("reported"))
     if degenerate(p["answer"]):
         return True, "degenerate output (one character is >=90%% of it): %r" % p["answer"][:24]
     return False, None
