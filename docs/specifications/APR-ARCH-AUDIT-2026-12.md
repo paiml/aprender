@@ -323,7 +323,7 @@ An exhaustive deterministic sweep of all **85 live specifications** under `docs/
 | # | In-Tree Specification | Defect Found | Mitigation Applied (`#10111`) |
 |---|---|---|---|
 | 1 | `docs/specifications/fable-architectural-review.md` | 0 pre-training mentions, blanket §7c concessions (P1–P4), omitted `PMAT-737`, 15/18 hygiene backlog | Superseded via `[!WARNING]` banner (lines 3–6); §7c revoked by §2; lines 7–307 retained verbatim for history |
-| 2 | `docs/specifications/PP-066-release-spec.md` | `D-2` (line 34) cited `#2292` §7c as standing doctrine holding back Unsloth training parity (`T-7`) | `D-2` updated to **REVOKED (2026-12-30)** citing §2 (`#10111`) and active parity climb (`#9822`) |
+| 2 | `docs/specifications/PP-066-release-spec.md` | `D-2` (line 34) cited `#2292` §7c as standing doctrine holding back Unsloth training parity (`T-7`) | `D-2` formally **REVOKED (2026-12-30)** by §2 (`#10111`); 1-line spec update lands on sibling `agent/pp-066-revoke-d2` PR (satisfying `check_row_pr_write_set`) |
 | 3 | `docs/specifications/roadmap-next-wave-2026-07-05.md` | Verbatim replication of `#2292` §7c in §3 (`lines 92, 95, 155–165`), conceding P1/P2/P3/P4 speed | Superseded via `[!WARNING]` banner revoking §3; historical body preserved verbatim |
 | 4 | `docs/specifications/EPIC-0.75-crux-finetune-distill-plan.md` | Propagated Unsloth GPU QLoRA throughput `"CONCEDED"` claim (`lines 16, 116`) into `O-1` | Annotated line 16 and resolved `O-1`: Unsloth concession **REVOKED** (`#9822`, `#10024`, `#9566`) |
 | 5 | `docs/specifications/APR-EMBED-001-embeddinggemma-2-support.md` | `G16` (`line 81`) inherited `"apr concedes in-loop QLoRA throughput on GPU"` from `EPIC-0.75` | Annotated `G16` as **REVOKED (2026-12-30)** by §2 (`#10111`) |
