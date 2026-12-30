@@ -1119,6 +1119,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-cgp/src/analysis/stats_rigor_tests.rs::missing_aa_returns_exit_2` (plus companion clock, non-inferiority, and Plackett-Burman tests in `*_tests.rs`).
 - Not proved: IEEE-754 `f64` rounding in OLS slope, `sqrt`, and z-score CI arithmetic, or concrete PB12/20/24/48 generator tables.
 
+**`ProvableContracts.Theorems.Rooflab.RooflineV2`** (`contracts/roofline-model-v1.yaml`)
+- Proved: GDN recurrent state read+write traffic (`gdn_recurrent_state_bytes`, `rm71bc_inv_008`), P2 DRAM ceiling tightening and state-byte monotonicity (`p2_dram_ceiling`, `rm71bc_bnd_006`), CUDA Graph+Host launch/sync ceiling positivity and strict tightening (`graph_host_ceiling`, `rm71bc_bnd_007`), positive bandwidth/compute ceilings (`rm71bc_bnd_001`), memory-bound classification (`rm71bc_inv_002`), coupled throughput upper bound (`rm71bc_bnd_003`), parameter-to-bytes and bandwidth-ceiling monotonicity (`rm71bc_mon_004`), and exact scalar/SIMD roofline equivalence (`rm71bc_eq_005`).
+- Code: `crates/aprender-cgp/src/analysis/roofline_coupled.rs`.
+- Test: `crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth` (plus graph+host and coupled-bound tests in the same file).
+- Not proved: IEEE-754 `f64` division rounding or hardware-measured P2/P0 memory clock transitions.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
