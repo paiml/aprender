@@ -2951,7 +2951,7 @@ mod tests {
     }
 
     #[test]
-    fn node_nested_arbitrary_depth_validates_recursively() {
+    fn node_one_level_and_arbitrary_depth_validate_recursively() {
         let mut g = graph_with("a", None);
         let a = iri("contract", "a");
         let b = iri("contract", "b");
@@ -3483,7 +3483,7 @@ mod tests {
     /// FALSIFY-SHP-003: SHACL Core logical operators (`and`, `or`, `not`, `xone`) evaluate on
     /// both node and property shapes; non-Core `sparql` key in YAML is rejected as Unsupported.
     #[test]
-    fn core_logical_components_evaluate_and_sparql_key_is_unsupported() {
+    fn sparql_and_logical_core_components_evaluate_and_yaml_sparql_is_unsupported() {
         let g = graph_with("a", None);
         let s = shape(
             "entity: {type: pv-contract}\nshape:\n  and:\n    - {properties: [{path: ont:id, minCount: 1}]}\n  xone:\n    - {properties: [{path: ont:id, datatype: xsd:string}]}\n    - {properties: [{path: ont:id, datatype: xsd:integer}]}\n",
@@ -3496,6 +3496,23 @@ mod tests {
             parse_shape_with("t", &doc, &pv_map()),
             Err(ShapeError::Unsupported { .. })
         ));
+    }
+
+    #[test]
+    fn unsupported_components_in_yaml_are_refused_by_name() {
+        for (yaml, want) in [
+            ("shape:\n  targetNode: ont:x\n", "targetNode"),
+            (
+                "entity: {type: pv-contract}\nshape:\n  sparql: {}\n",
+                "sparql",
+            ),
+        ] {
+            let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+            match parse_shape_with("t", &doc, &pv_map()) {
+                Err(ShapeError::Unsupported { component, .. }) => assert_eq!(component, want),
+                other => panic!("expected Unsupported({want}), got {other:?}"),
+            }
+        }
     }
 
     #[test]
