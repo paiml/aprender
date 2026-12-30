@@ -226,3 +226,6 @@ import ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles
 import ProvableContracts.Theorems.Shacl.PathClosure
 import ProvableContracts.Theorems.Shacl.TriBool
 import ProvableContracts.Theorems.Shacl.VerdictLattice
+import ProvableContracts.Theorems.AprCode.Sovereign
+import ProvableContracts.Theorems.Rooflab.MeasurementRigor
+import ProvableContracts.Theorems.Rooflab.RooflineV2

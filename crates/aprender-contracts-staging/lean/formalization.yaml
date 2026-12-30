@@ -692,3 +692,21 @@ models:
       kind: test_witnessed
       test: crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes
       evidence: FALSIFY-SHACL-005 (contracts/shacl-engine-v1.yaml), verifies cycle-safe finite-graph BFS termination and zeroOrMore/oneOrMore reachability soundness and completeness
+  - module: ProvableContracts/Theorems/AprCode/Sovereign.lean
+    model_of: batuta::agent::sovereign::airgap::allow_egress
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-orchestrate/src/agent/sovereign/airgap_tests.rs::pv001_airgap_blocks_external_and_telemetry
+      evidence: FALSIFY-CODE-001..005 (contracts/apr-code-sovereign-v1.yaml), verifies air-gap egress and telemetry blocking, receipt byte conservation, sandbox write boundaries, and measured-pass gating
+  - module: ProvableContracts/Theorems/Rooflab/MeasurementRigor.lean
+    model_of: cgp::analysis::stats_rigor::evaluate_ab_ba
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-cgp/src/analysis/stats_rigor_tests.rs::missing_aa_returns_exit_2
+      evidence: FALSIFY-MR-001..008 (contracts/measurement-rigor-v1.yaml), verifies A/A noise-floor gate, clock elasticity clamping, thermal/power confound guards, Miller SE, speculative throughput, and folded PB orthogonality
+  - module: ProvableContracts/Theorems/Rooflab/RooflineV2.lean
+    model_of: cgp::analysis::roofline_coupled::p2_dram_ceiling
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
+      evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
