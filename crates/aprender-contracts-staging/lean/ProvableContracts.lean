@@ -223,3 +223,6 @@ import ProvableContracts.Theorems.Compute.BlisThreadCap
 import ProvableContracts.Theorems.Inference.RopeExtrapolation
 import ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry
 import ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles
+import ProvableContracts.Theorems.Whisper.ChunkCursor
+import ProvableContracts.Theorems.Whisper.SilenceHallucinationReward
+import ProvableContracts.Theorems.Whisper.ZeroAllocBudget
