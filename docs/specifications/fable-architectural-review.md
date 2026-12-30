@@ -1,5 +1,9 @@
 # Fable Architectural Review: EV-Ordered, Falsifiable Engineering Roadmap
 
+> [!WARNING]
+> **SUPERSEDED (2026-12-30) by [`docs/specifications/APR-ARCH-AUDIT-2026-12.md`](APR-ARCH-AUDIT-2026-12.md) (`#10111`).**
+> This July 2026 audit is retained verbatim for historical traceability only. Its **§7c Do-not-do concessions** (P1 Lasso/PCA/KMeans/Ridge, P2 MLP training throughput, P3 Unsloth GPU tok/s, P4 concurrent serving, Apple Silicon Metal decode), its **omission of pre-training** and **`PMAT-737` (CPU Q4_K decode parity)**, and its **15/18 hygiene-skewed §7b backlog** are **formally revoked**. Use `APR-ARCH-AUDIT-2026-12.md` for all current architectural direction and prioritization.
+
 **Date:** 2026-07-05
 **Auditor:** Claude Fable 5 (14-agent verification workflow, 406 tool calls, all claims artifact-grounded)
 **Reference HEAD:** `origin/main` @ `9f0b89fb1c333756a4cf8df98e0426965a4ca38d` (proof-corpus climb wave 2, #2288)
