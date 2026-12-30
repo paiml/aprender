@@ -214,14 +214,23 @@ fn constraint_component_ask_node_property_and_generic_validators() {
         ex:SplitComponent a sh:ConstraintComponent ;
             sh:parameter [ sh:path ex:minLen ] ;
             sh:nodeValidator [
-                a sh:SPARQLAskValidator ;
+                a sh:SPARQLSelectValidator ;
                 sh:message "Node {$value} IRI shorter than {$minLen}" ;
-                sh:ask "ASK { FILTER (STRLEN(STR($value)) >= $minLen) }" ;
+                sh:select """
+                    SELECT $this WHERE {
+                        FILTER (STRLEN(STR($this)) < $minLen)
+                    }
+                """ ;
             ] ;
             sh:propertyValidator [
-                a sh:SPARQLAskValidator ;
+                a sh:SPARQLSelectValidator ;
                 sh:message "Prop {$value} shorter than {$minLen}" ;
-                sh:ask "ASK { FILTER (STRLEN(STR($value)) >= $minLen) }" ;
+                sh:select """
+                    SELECT $this ?value WHERE {
+                        $this $PATH ?value .
+                        FILTER (STRLEN(STR(?value)) < $minLen)
+                    }
+                """ ;
             ] .
 
         ex:NodePrefixShape a sh:NodeShape ;
@@ -414,4 +423,251 @@ fn validate_shacl_full_combines_core_and_sparql_deterministically() {
     assert!(nt1.contains("shacl#MinInclusiveConstraintComponent"));
     assert!(nt1.contains("shacl#SPARQLConstraintComponent"));
     assert_eq!(r1.to_turtle(), r2.to_turtle());
+}
+
+#[test]
+fn sh_node_traverses_sparql_violations_and_unsafe_service_and_logical_refuses() {
+    let shapes = parse_ttl(
+        r#"
+        ex:OuterShape a sh:NodeShape ;
+            sh:targetClass ex:Wrapper ;
+            sh:property [
+                sh:path ex:inner ;
+                sh:node ex:InnerShape ;
+            ] .
+        ex:InnerShape a sh:NodeShape ;
+            sh:sparql [
+                sh:message "Inner {$this} rejected" ;
+                sh:select "SELECT $this WHERE { $this <http://example.org/bad> true }" ;
+            ] .
+        "#,
+    );
+    let data = parse_ttl(
+        r#"
+        ex:w1 a ex:Wrapper ; ex:inner ex:i1 .
+        ex:i1 ex:bad true .
+        "#,
+    );
+    let rep = validate_shacl_full(&data, &shapes).expect("eval");
+    assert!(!rep.conforms());
+    assert!(rep.results.iter().any(|r| {
+        r.focus_node == ex("i1")
+            && r.source_shape == ex("InnerShape")
+            && r.source_constraint_component == SH_SPARQL_CONSTRAINT_COMPONENT
+    }));
+
+    // Unsafe SERVICE inside sh:node target must fail closed even on empty data graph.
+    let unsafe_node = parse_ttl(
+        r#"
+        ex:OuterUnsafe a sh:NodeShape ;
+            sh:targetClass ex:Wrapper ;
+            sh:node ex:UnsafeInner .
+        ex:UnsafeInner a sh:NodeShape ;
+            sh:sparql [
+                sh:select "SELECT $this WHERE { SERVICE <http://example.org/ep> { $this <http://example.org/p> ?x } }" ;
+            ] .
+        "#,
+    );
+    let empty = TripleIndex::from_graph(&crate::ontology::rdf::Graph::new());
+    let err =
+        validate_shacl_full(&empty, &unsafe_node).expect_err("must refuse SERVICE in sh:node");
+    assert_eq!(err.exit_code(), EXIT_REFUSED);
+
+    // Logical operator (sh:and) referencing a SPARQL shape fails closed (no silent fail-open).
+    let logical_sparql = parse_ttl(
+        r#"
+        ex:AndOuter a sh:NodeShape ;
+            sh:targetNode ex:x ;
+            sh:and ( ex:InnerSparql ) .
+        ex:InnerSparql a sh:NodeShape ;
+            sh:sparql [ sh:select "SELECT $this WHERE { $this <http://example.org/p> ?v }" ] .
+        "#,
+    );
+    let lerr = validate_shacl_full(&empty, &logical_sparql).expect_err("must refuse sh:and SPARQL");
+    assert_eq!(lerr.exit_code(), EXIT_REFUSED);
+}
+
+#[test]
+fn select_failure_flag_row_message_unbound_prop_value_and_shape_message_override() {
+    // ?failure = true returns Refused error instead of ValidationResult.
+    let fail_shapes = parse_ttl(
+        r#"
+        ex:FailShape a sh:NodeShape ;
+            sh:targetNode ex:x ;
+            sh:sparql [
+                sh:select "SELECT $this ?failure WHERE { BIND(true AS ?failure) }" ;
+            ] .
+        "#,
+    );
+    let empty = TripleIndex::from_graph(&crate::ontology::rdf::Graph::new());
+    let parsed_fail = parse_rdf_shapes(&fail_shapes).expect("parse");
+    let ferr = validate_sparql(&empty, &fail_shapes, &parsed_fail, SparqlLimits::default())
+        .expect_err("?failure=true must refuse");
+    assert_eq!(ferr.exit_code(), EXIT_REFUSED);
+
+    // PropertyShape with unbound ?value => value is None; ?message bound in SELECT is used.
+    let prop_shapes = parse_ttl(
+        r#"
+        ex:UnboundProp a sh:PropertyShape ;
+            sh:targetNode ex:x ;
+            sh:path ex:p ;
+            sh:sparql [
+                sh:select "SELECT $this ?message WHERE { $this $PATH ?v . BIND('Row msg' AS ?message) }" ;
+            ] .
+        "#,
+    );
+    let data = parse_ttl(r#"ex:x ex:p "abc" ."#);
+    let parsed_prop = parse_rdf_shapes(&prop_shapes).expect("parse");
+    let rep =
+        validate_sparql(&data, &prop_shapes, &parsed_prop, SparqlLimits::default()).expect("eval");
+    assert_eq!(rep.results.len(), 1);
+    assert_eq!(rep.results[0].value, None);
+    assert_eq!(rep.results[0].result_path, Some(ex("p")));
+    assert_eq!(rep.results[0].message.as_deref(), Some("Row msg"));
+
+    // Shape sh:message overrides validator default sh:message.
+    let override_shapes = parse_ttl(
+        r#"
+        ex:TagComp a sh:ConstraintComponent ;
+            sh:parameter [ sh:path ex:want ] ;
+            sh:validator [
+                a sh:SPARQLAskValidator ;
+                sh:message "Validator default" ;
+                sh:ask "ASK { FILTER (STR($value) = $want) }" ;
+            ] .
+        ex:OverrideShape a sh:NodeShape ;
+            sh:targetNode "nope" ;
+            sh:message "Shape override for {$value} != {$want}" ;
+            ex:want "yes" .
+        "#,
+    );
+    let parsed_ov = parse_rdf_shapes(&override_shapes).expect("parse");
+    let orep = validate_sparql(
+        &empty,
+        &override_shapes,
+        &parsed_ov,
+        SparqlLimits::default(),
+    )
+    .expect("eval");
+    assert_eq!(orep.results.len(), 1);
+    assert_eq!(
+        orep.results[0].message.as_deref(),
+        Some("Shape override for nope != yes")
+    );
+}
+
+#[test]
+fn component_optional_multi_valued_reserved_params_and_ask_in_node_validator_rejected() {
+    // Optional parameter (both present and omitted) + multi-valued mandatory parameter.
+    let shapes = parse_ttl(
+        r#"
+        ex:MatchComp a sh:ConstraintComponent ;
+            sh:parameter [ sh:path ex:pat ] ;
+            sh:parameter [ sh:path ex:flags ; sh:optional true ] ;
+            sh:validator [
+                a sh:SPARQLAskValidator ;
+                sh:ask "ASK { FILTER (IF(BOUND($flags), REGEX(STR($value), $pat, $flags), REGEX(STR($value), $pat))) }" ;
+            ] .
+        ex:WithFlags a sh:NodeShape ;
+            sh:targetNode "ABC" ;
+            ex:pat "^abc$" ;
+            ex:flags "i" .
+        ex:NoFlagsMulti a sh:NodeShape ;
+            sh:targetNode "abc" ;
+            ex:pat "^a", "^z" .
+        "#,
+    );
+    let empty = TripleIndex::from_graph(&crate::ontology::rdf::Graph::new());
+    let parsed = parse_rdf_shapes(&shapes).expect("parse");
+    let rep = validate_sparql(&empty, &shapes, &parsed, SparqlLimits::default()).expect("eval");
+    // WithFlags conforms; NoFlagsMulti passes "^a" and fails "^z" => 1 violation.
+    assert_eq!(rep.results.len(), 1);
+    assert_eq!(rep.results[0].source_shape, ex("NoFlagsMulti"));
+
+    // Reserved parameter name `this` => Malformed.
+    let reserved = parse_ttl(
+        r#"
+        ex:BadComp a sh:ConstraintComponent ;
+            sh:parameter [ sh:path ex:this ] ;
+            sh:validator [ a sh:SPARQLAskValidator ; sh:ask "ASK { FILTER (true) }" ] .
+        ex:S a sh:NodeShape ; sh:targetNode ex:x ; ex:this "a" .
+        "#,
+    );
+    let pr = parse_rdf_shapes(&reserved).expect("parse");
+    let err = validate_sparql(&empty, &reserved, &pr, SparqlLimits::default())
+        .expect_err("reserved param must fail");
+    assert!(matches!(err, ShaclSparqlError::Malformed(_)));
+
+    // ASK validator inside sh:nodeValidator => Malformed per W3C §6.2.3.
+    let bad_node_val = parse_ttl(
+        r#"
+        ex:AskNodeComp a sh:ConstraintComponent ;
+            sh:parameter [ sh:path ex:k ] ;
+            sh:nodeValidator [ a sh:SPARQLAskValidator ; sh:ask "ASK { FILTER (true) }" ] .
+        ex:S2 a sh:NodeShape ; sh:targetNode ex:x ; ex:k "a" .
+        "#,
+    );
+    let pbn = parse_rdf_shapes(&bad_node_val).expect("parse");
+    let err2 = validate_sparql(&empty, &bad_node_val, &pbn, SparqlLimits::default())
+        .expect_err("sh:ask in sh:nodeValidator must fail");
+    assert!(matches!(err2, ShaclSparqlError::Malformed(_)));
+}
+
+#[test]
+fn malformed_sparql_budget_exhaustion_and_prebound_param_rebind_refusal() {
+    let empty = TripleIndex::from_graph(&crate::ontology::rdf::Graph::new());
+
+    // Malformed SPARQL syntax => Malformed (exit 2).
+    let malformed = parse_ttl(
+        r#"
+        ex:BadSyntax a sh:NodeShape ;
+            sh:targetNode ex:x ;
+            sh:sparql [ sh:select "SELECT $this WHERE { BROKEN" ] .
+        "#,
+    );
+    let pm = parse_rdf_shapes(&malformed).expect("parse");
+    let err = validate_sparql(&empty, &malformed, &pm, SparqlLimits::default())
+        .expect_err("malformed syntax");
+    assert_eq!(err.exit_code(), EXIT_MALFORMED);
+    assert!(matches!(err, ShaclSparqlError::Malformed(_)));
+
+    // Budget exhaustion => Eval(BudgetExhausted) (exit 2).
+    let budget_shapes = parse_ttl(
+        r#"
+        ex:BudgetShape a sh:NodeShape ;
+            sh:targetNode ex:x ;
+            sh:sparql [ sh:select "SELECT $this ?v WHERE { $this <http://example.org/p> ?v }" ] .
+        "#,
+    );
+    let data = parse_ttl(r#"ex:x ex:p 1, 2, 3 ."#);
+    let pb = parse_rdf_shapes(&budget_shapes).expect("parse");
+    let berr = validate_sparql(
+        &data,
+        &budget_shapes,
+        &pb,
+        SparqlLimits {
+            max_steps: 1,
+            ..SparqlLimits::default()
+        },
+    )
+    .expect_err("budget exhausted");
+    assert_eq!(berr, ShaclSparqlError::Eval(EvalError::BudgetExhausted));
+
+    // Rebinding $value or $param in validator => Refused (exit 3).
+    for (name, query) in [
+        ("REBIND_VALUE", "ASK { BIND(1 AS $value) }"),
+        ("REBIND_PARAM", "ASK { BIND(1 AS $k) }"),
+    ] {
+        let rebind = parse_ttl(&format!(
+            r#"
+            ex:RebindComp a sh:ConstraintComponent ;
+                sh:parameter [ sh:path ex:k ] ;
+                sh:validator [ a sh:SPARQLAskValidator ; sh:ask "{query}" ] .
+            ex:S a sh:NodeShape ; sh:targetNode ex:x ; ex:k "a" .
+            "#
+        ));
+        let pr = parse_rdf_shapes(&rebind).expect("parse");
+        let rerr = validate_sparql(&empty, &rebind, &pr, SparqlLimits::default()).expect_err(name);
+        assert_eq!(rerr.exit_code(), EXIT_REFUSED, "{name}: {rerr}");
+    }
 }

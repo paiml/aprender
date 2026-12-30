@@ -623,8 +623,18 @@ fn parses_parenthesized_sequence_paths() {
         ),
         ("SELECT $this WHERE { $this () ?v }", RefusalKind::Syntax),
         ("SELECT $this WHERE { $this (?p) ?v }", RefusalKind::Syntax),
+        (
+            "SELECT $this WHERE { $this (ex:p/ex:q ?v }",
+            RefusalKind::Syntax,
+        ),
     ] {
         let err = parse_query_with_prefixes(src, &p).expect_err(src);
         assert_eq!(err.kind, want, "{src}");
     }
+
+    let open = "(".repeat(140);
+    let close = ")".repeat(140);
+    let deep = format!("SELECT $this WHERE {{ $this {open}ex:p{close} ?v }}");
+    let err = parse_query_with_prefixes(&deep, &p).expect_err("deep path parens");
+    assert_eq!(err.kind, RefusalKind::TooDeep);
 }
