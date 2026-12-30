@@ -213,6 +213,8 @@ mod tests {
             path: path.into(),
             min_count: None,
             max_count: None,
+            min_count_of: None,
+            max_count_of: None,
             datatype: None,
             class: None,
             node_kind: None,

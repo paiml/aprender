@@ -171,6 +171,12 @@ pub struct PropertyShape {
     pub path: String,
     pub min_count: Option<usize>,
     pub max_count: Option<usize>,
+    /// Data-driven `minCount`: predicate IRI on the focus node whose integer value(s)
+    /// supply the minimum required count of `path` values (#10045).
+    pub min_count_of: Option<String>,
+    /// Data-driven `maxCount`: predicate IRI on the focus node whose integer value(s)
+    /// supply the maximum allowed count of `path` values (#10045).
+    pub max_count_of: Option<String>,
     pub datatype: Option<String>,
     pub class: Option<String>,
     pub node_kind: Option<NodeKind>,
@@ -832,6 +838,8 @@ fn logic_has_constraints(l: &Logic) -> bool {
 fn constrains(p: &PropertyShape) -> bool {
     p.min_count.is_some_and(|n| n > 0)
         || p.max_count.is_some()
+        || p.min_count_of.is_some()
+        || p.max_count_of.is_some()
         || p.datatype.is_some()
         || p.class.is_some()
         || p.node_kind.is_some()
@@ -1029,6 +1037,26 @@ fn parse_property_body(
                 .ok_or_else(|| malformed(format!("`{k}` is not a non-negative integer"))),
         }
     };
+    let count_or_pred = |k: &str| -> Result<(Option<usize>, Option<String>), ShapeError> {
+        match pm.get(k) {
+            None => Ok((None, None)),
+            Some(v) => {
+                if let Some(n) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    return Ok((Some(n), None));
+                }
+                if let Some(s) = v.as_str() {
+                    if is_predicate_ref(s) {
+                        return Ok((None, Some(expand(s))));
+                    }
+                }
+                Err(malformed(format!(
+                    "`{k}` is not a non-negative integer or predicate IRI"
+                )))
+            }
+        }
+    };
+    let (min_count, min_count_of) = count_or_pred("minCount")?;
+    let (max_count, max_count_of) = count_or_pred("maxCount")?;
     let iri_opt = |k: &str| pm.get(k).and_then(serde_yaml::Value::as_str).map(expand);
     let node_kind = parse_node_kind(
         shape,
@@ -1050,8 +1078,10 @@ fn parse_property_body(
     let logic = parse_property_logic(shape, pm, depth)?;
     Ok(PropertyShape {
         path: path.clone(),
-        min_count: count("minCount")?,
-        max_count: count("maxCount")?,
+        min_count,
+        max_count,
+        min_count_of,
+        max_count_of,
         datatype: iri_opt("datatype"),
         class: iri_opt("class"),
         node_kind,
@@ -1551,7 +1581,7 @@ fn check_property(
     push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
 ) {
     let values = path_values(graph, focus, &p.path);
-    check_counts(p, &values, push);
+    check_counts(graph, focus, p, &values, push);
     for v in &values {
         check_value(graph, p, v, push);
         for (component, what) in p.logic.failed(graph, v) {
@@ -1588,8 +1618,116 @@ fn check_disjoint(
     }
 }
 
-/// `sh:minCount` / `sh:maxCount` on one property of one focus node.
+/// True if `s` is a prefixed predicate name (`prefix:local`) or full IRI (`http(s)://...`, `urn:...`)
+/// with no whitespace. Rejects bare numbers like `"3"` so quoted integers remain malformed (#10045).
+fn is_predicate_ref(s: &str) -> bool {
+    if s.is_empty() || s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("urn:") {
+        return s.len() > s.find(':').map_or(0, |i| i + 1);
+    }
+    match s.split_once(':') {
+        Some((prefix, local)) => !prefix.is_empty() && !local.is_empty(),
+        None => false,
+    }
+}
+
+/// Extract a non-negative `usize` from an XSD integer literal term (#10045).
+fn nonneg_int_term(t: &Term) -> Option<usize> {
+    let Term::Literal {
+        value, datatype, ..
+    } = t
+    else {
+        return None;
+    };
+    let is_int_dt = matches!(
+        datatype.strip_prefix(XSD_NS),
+        Some(
+            "integer"
+                | "nonNegativeInteger"
+                | "positiveInteger"
+                | "int"
+                | "long"
+                | "short"
+                | "byte"
+                | "unsignedInt"
+                | "unsignedLong"
+                | "unsignedShort"
+                | "unsignedByte"
+        )
+    );
+    if !is_int_dt {
+        return None;
+    }
+    value.trim().parse::<usize>().ok()
+}
+
+/// Evaluate a data-driven `minCount` or `maxCount` supplied by predicate `pred` on `focus` (#10045).
+fn check_data_count(
+    graph: &Graph,
+    focus: &Term,
+    p: &PropertyShape,
+    values: &[&Term],
+    pred: &str,
+    is_max: bool,
+    push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
+) {
+    let comp = if is_max { "maxCount" } else { "minCount" };
+    let bounds = graph.objects_of(focus, pred);
+    if bounds.is_empty() {
+        push(
+            p.severity,
+            Some(&p.path),
+            comp,
+            format!(
+                "has no value of {} to supply {comp} for {}",
+                short(pred),
+                short(&p.path)
+            ),
+        );
+        return;
+    }
+    for b in bounds {
+        let Some(limit) = nonneg_int_term(b) else {
+            push(
+                p.severity,
+                Some(&p.path),
+                comp,
+                format!(
+                    "value {} of {} is not a non-negative integer for {comp} of {}",
+                    term_short(b),
+                    short(pred),
+                    short(&p.path)
+                ),
+            );
+            continue;
+        };
+        let violated = if is_max {
+            values.len() > limit
+        } else {
+            values.len() < limit
+        };
+        if violated {
+            push(
+                p.severity,
+                Some(&p.path),
+                comp,
+                format!(
+                    "has {} value(s) of {}, {comp} from {} is {limit}",
+                    values.len(),
+                    short(&p.path),
+                    short(pred)
+                ),
+            );
+        }
+    }
+}
+
+/// `sh:minCount` / `sh:maxCount` (constant or data-driven via predicate, #10045) on one property.
 fn check_counts(
+    graph: &Graph,
+    focus: &Term,
     p: &PropertyShape,
     values: &[&Term],
     push: &mut impl FnMut(Severity, Option<&str>, &'static str, String),
@@ -1608,10 +1746,11 @@ fn check_counts(
             );
         }
     }
+    if let Some(pred) = &p.min_count_of {
+        check_data_count(graph, focus, p, values, pred, false, push);
+    }
     if let Some(max) = p.max_count {
         if values.len() > max {
-            // name the values (up to five): a `maxCount 0` on a materialized edge — `missingGreenHost`,
-            // `receiptHexMismatch` (ONT-4c1) — is only actionable when the message says WHICH host, WHICH file
             let named: Vec<String> = values
                 .iter()
                 .take(5)
@@ -1633,6 +1772,9 @@ fn check_counts(
                 ),
             );
         }
+    }
+    if let Some(pred) = &p.max_count_of {
+        check_data_count(graph, focus, p, values, pred, true, push);
     }
 }
 
@@ -4020,5 +4162,99 @@ shape:
             "{:#?}",
             bad_report.results
         );
+    }
+
+    #[test]
+    fn issue_10045_data_driven_min_and_max_count_from_predicate() {
+        let yaml = r#"
+shapes:
+  - id: all-rows-present
+    targetClass: ex:Item
+    properties:
+      - {path: ex:row, minCount: ex:rowCount, maxCount: ex:rowCount}
+"#;
+        let shapes =
+            parse_shapes_str("mincount", yaml).expect("predicate minCount/maxCount parses");
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(
+            shapes[0].properties[0].min_count_of.as_deref(),
+            Some("https://ont.paiml.dev/v1alpha1/ex/rowCount")
+        );
+        assert_eq!(
+            shapes[0].properties[0].max_count_of.as_deref(),
+            Some("https://ont.paiml.dev/v1alpha1/ex/rowCount")
+        );
+
+        let ex = |local: &str| format!("https://ont.paiml.dev/v1alpha1/ex/{local}");
+        let make_graph = |n_rows: usize, count_term: Option<Term>| {
+            let mut g = Graph::new();
+            g.insert("urn:ex:1", RDF_TYPE, Term::iri(ex("Item")));
+            if let Some(t) = count_term {
+                g.insert("urn:ex:1", ex("rowCount"), t);
+            }
+            for i in 0..n_rows {
+                g.insert("urn:ex:1", ex("row"), Term::iri(format!("urn:ex:r{i}")));
+            }
+            g
+        };
+
+        let int_term = |n: i64| Term::typed(n.to_string(), format!("{XSD_NS}integer"));
+
+        // 1. Exact issue #10045 failure case: rowCount=3, only 2 rows -> minCount violation.
+        let r_short = validate(&make_graph(2, Some(int_term(3))), &shapes);
+        assert!(!r_short.conforms(), "2 rows < rowCount 3 must fail");
+        assert!(
+            r_short
+                .results
+                .iter()
+                .any(|r| r.component == "minCount" && r.message.contains("rowCount")),
+            "{:#?}",
+            r_short.results
+        );
+
+        // 2. Matching count: rowCount=3, 3 rows -> conforms.
+        let r_ok = validate(&make_graph(3, Some(int_term(3))), &shapes);
+        assert!(r_ok.conforms(), "{:#?}", r_ok.results);
+
+        // 3. Too many rows: rowCount=3, 4 rows -> maxCount violation.
+        let r_over = validate(&make_graph(4, Some(int_term(3))), &shapes);
+        assert!(!r_over.conforms(), "4 rows > rowCount 3 must fail");
+        assert!(
+            r_over
+                .results
+                .iter()
+                .any(|r| r.component == "maxCount" && r.message.contains("rowCount")),
+            "{:#?}",
+            r_over.results
+        );
+
+        // 4. Fail-closed: missing ex:rowCount predicate on focus node -> violation (never silent pass).
+        let r_missing = validate(&make_graph(3, None), &shapes);
+        assert!(!r_missing.conforms(), "missing rowCount must fail closed");
+        assert!(r_missing
+            .results
+            .iter()
+            .any(|r| r.message.contains("has no value of")));
+
+        // 5. Fail-closed: negative or non-integer ex:rowCount value -> violation.
+        let r_neg = validate(&make_graph(2, Some(int_term(-1))), &shapes);
+        assert!(!r_neg.conforms(), "negative rowCount must fail closed");
+        let r_str = validate(&make_graph(2, Some(Term::string("3"))), &shapes);
+        assert!(!r_str.conforms(), "string rowCount must fail closed");
+    }
+
+    #[test]
+    fn issue_10045_malformed_count_values_still_rejected() {
+        for bad in ["\"3\"", "-1", "\"has space\"", "true", "1.5", "\"\""] {
+            let yaml = format!(
+                "shapes:\n  - id: bad-count\n    targetClass: ex:Item\n    properties:\n      - {{path: ex:row, minCount: {bad}}}\n"
+            );
+            let err =
+                parse_shapes_str("bad", &yaml).expect_err(&format!("must reject minCount: {bad}"));
+            assert!(
+                err.contains("is not a non-negative integer or predicate IRI"),
+                "expected malformed error for {bad}, got {err}"
+            );
+        }
     }
 }
