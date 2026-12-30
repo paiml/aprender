@@ -1032,6 +1032,30 @@ serve_row "$d/manifest.jsonl" llama.cpp $P stream 0 "$d/llama-$P-stream.json"; s
 run_judge "$d"; GOT_RC=$?
 got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"].get("mode")=="stream"][0]; print(c["verdict"], c["engines"]["apr"]["why"])' "$d/receipt.json" 2>/dev/null)
 case "$got" in "RED protocol fault: stream_truncated"*) ok "J/R2: a protocol_fault is named on the apr entry" ;; *) broke "J/R2 protocol fault: '$got'" ;; esac
+# #9999: failing `apr code` subprocess (non-zero exit / startup readiness timeout) must propagate
+# reported.stderr_tail into the top-level cell failure summary and classify readiness timeouts explicitly.
+d=$(newcase j_code_stderr_tail); control_green "$d"
+python3 -c 'import json,sys; json.dump({"text": None, "protocol_fault": "startup_readiness_timeout: apr code exited 1 (apr serve did not become ready)", "refused": None, "reported": {"interface": "apr code -p", "stderr_tail": "Launched apr serve on port 9999\nError: apr serve did not become ready within 30s"}}, open(sys.argv[1], "w"))' "$d/apr-code-$P.out"
+: > "$d/apr-code-$P.err"
+ROW_VERB=code row "$d/manifest.jsonl" apr $P 3 "$d/apr-code-$P.out" "$d/apr-code-$P.err"
+for e in llama hf; do serve_json "$d" $e $P code "$T4"; done
+ROW_VERB=code row "$d/manifest.jsonl" llama.cpp $P 0 "$d/llama-$P-code.json" ""
+ROW_VERB=code row "$d/manifest.jsonl" hf $P 0 "$d/hf-$P-code.json" ""
+run_judge "$d"; GOT_RC=$?
+got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"]["verb"]=="code"][0]; print(c["verdict"], c["engines"]["apr"].get("not_ran_reason"), " | ".join(c["reasons"]))' "$d/receipt.json" 2>/dev/null)
+case "$got" in "RED startup_readiness_timeout "*"stderr_tail:"*"did not become ready within 30s"*) ok "J/#9999: apr code startup readiness timeout surfaces stderr_tail and classifies explicitly" ;; *) broke "J/#9999 readiness timeout: '$got'" ;; esac
+if grep -q "did not become ready within 30s" "$d/receipt.md"; then ok "  ...and render_md surfaces stderr_tail in the summary table"; else broke "J/#9999 render_md missing stderr_tail"; fi
+# #9999 (unclassified non-zero exit): generic subprocess crash with stderr_tail is also surfaced.
+d=$(newcase j_code_crash_stderr); control_green "$d"
+python3 -c 'import json,sys; json.dump({"text": None, "protocol_fault": "exit_1: apr code exited non-zero", "refused": None, "reported": {"interface": "apr code -p", "stderr_tail": "CUDA OOM: failed to allocate 4096 MiB"}}, open(sys.argv[1], "w"))' "$d/apr-code-$P.out"
+: > "$d/apr-code-$P.err"
+ROW_VERB=code row "$d/manifest.jsonl" apr $P 3 "$d/apr-code-$P.out" "$d/apr-code-$P.err"
+for e in llama hf; do serve_json "$d" $e $P code "$T4"; done
+ROW_VERB=code row "$d/manifest.jsonl" llama.cpp $P 0 "$d/llama-$P-code.json" ""
+ROW_VERB=code row "$d/manifest.jsonl" hf $P 0 "$d/hf-$P-code.json" ""
+run_judge "$d"; GOT_RC=$?
+got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"]["verb"]=="code"][0]; print(c["verdict"], c["engines"]["apr"].get("not_ran_reason"), " | ".join(c["reasons"]))' "$d/receipt.json" 2>/dev/null)
+case "$got" in "RED crashed "*"stderr_tail:"*"CUDA OOM: failed to allocate 4096 MiB"*) ok "J/#9999: apr code non-zero crash surfaces stderr_tail in top-level failure summary" ;; *) broke "J/#9999 crash stderr: '$got'" ;; esac
 # dd's admitted_by_sha: a prompt the certification did not admit FOR THIS MODEL is RED, even if right.
 d=$(newcase j_not_admitted); control_green "$d"
 apr_out "$d" golden-paris "<answer>Paris</answer>" gpu false; llama_out "$d" golden-paris "What is the capital of France?" "<answer>Paris</answer>"

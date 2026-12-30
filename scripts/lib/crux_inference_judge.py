@@ -84,6 +84,7 @@ NOT_RAN_REASONS = (
     "not_on_PATH",
     "model_not_pulled",
     "refused",
+    "startup_readiness_timeout",
     "crashed",
     "timed_out",
     "not_requested",
@@ -108,6 +109,10 @@ _NOT_RAN_PATTERNS = (
     ("model not pulled", "model_not_pulled"),
     ("no such model", "model_not_pulled"),
     ("refused", "refused"),
+    ("startup_readiness_timeout", "startup_readiness_timeout"),
+    ("startup readiness timeout", "startup_readiness_timeout"),
+    ("did not become ready", "startup_readiness_timeout"),
+    ("readiness timeout", "startup_readiness_timeout"),
     ("timed out", "timed_out"),
     ("timeout", "timed_out"),
     ("killed", "crashed"),
@@ -116,18 +121,25 @@ _NOT_RAN_PATTERNS = (
 )
 
 
-def classify_not_ran(why):
-    """Map an engine's free-text `why` onto NOT_RAN_REASONS.
+def _match_not_ran(text, only_reason=None):
+    low = str(text or "").lower()
+    for needle, reason in _NOT_RAN_PATTERNS:
+        if (only_reason is None or reason == only_reason) and needle in low:
+            return reason
+    return None
+
+
+def classify_not_ran(why, stderr_tail=None):
+    """Map an engine's free-text `why` (and optional `stderr_tail`) onto NOT_RAN_REASONS.
 
     Unrecognised text is `unclassified`, never a guess: a wrong reason is worse
     than an unknown one, because it reads as a fact someone measured.
     """
-    if not why:
-        return "unclassified"
-    low = str(why).lower()
-    for needle, reason in _NOT_RAN_PATTERNS:
-        if needle in low:
-            return reason
+    hit = _match_not_ran(why) if why else None
+    if hit:
+        return hit
+    if stderr_tail:
+        return _match_not_ran(stderr_tail, only_reason="startup_readiness_timeout") or "unclassified"
     return "unclassified"
 
 
@@ -193,6 +205,21 @@ def _apr_stderr_fields(stderr, out):
         out["prompt_ids"] = [int(x) for x in m.group(2).replace(" ", "").split(",") if x]
 
 
+def _apr_reported_from_doc(doc, prompt_token_count):
+    rep = doc.get("reported") if isinstance(doc.get("reported"), dict) else {}
+    reported = {
+        "reported_by": "apr",
+        "prompt_tokens": prompt_token_count,
+        "completion_tokens": doc.get("tokens_generated"),
+        "decode_rate": doc.get("tok_per_sec"),
+        "rate_unit": "tokens per second, as the engine reported it",
+        "inference_ms": doc.get("inference_time_ms"),
+    }
+    if rep.get("stderr_tail"):
+        reported["stderr_tail"] = rep["stderr_tail"]
+    return reported
+
+
 def parse_apr(stdout, stderr):
     """apr's `run` verb with `--format json -v`: the answer is stdout JSON; -v
     puts the prompt apr actually built, and its token ids, on stderr."""
@@ -208,15 +235,12 @@ def parse_apr(stdout, stderr):
     except ValueError as exc:
         out["why"] = "stdout JSON unparseable: %s" % exc
         return out
+    if isinstance(doc, dict) and doc.get("protocol_fault"):
+        out["reported"] = dict(doc["reported"]) if isinstance(doc.get("reported"), dict) else {}
+        out["why"] = "protocol fault: %s" % doc["protocol_fault"]
+        return out
     out["backend"] = doc.get("backend")
-    out["reported"] = {
-        "reported_by": "apr",
-        "prompt_tokens": out["prompt_token_count"],
-        "completion_tokens": doc.get("tokens_generated"),
-        "decode_rate": doc.get("tok_per_sec"),
-        "rate_unit": "tokens per second, as the engine reported it",
-        "inference_ms": doc.get("inference_time_ms"),
-    }
+    out["reported"] = _apr_reported_from_doc(doc, out["prompt_token_count"])
     text = doc.get("text")
     if not isinstance(text, str):
         out["why"] = "stdout JSON has no text field"
@@ -390,6 +414,8 @@ def parse_engine_json(stdout):
     out = {"answer": None, "why": None, "reported": {}}
     doc, why = _engine_json_doc(stdout)
     if why is not None:
+        if isinstance(doc, dict) and isinstance(doc.get("reported"), dict):
+            out["reported"] = dict(doc["reported"])
         out["why"] = why
         return out
     if not isinstance(doc, dict) or not isinstance(doc.get("text"), str):
@@ -400,14 +426,15 @@ def parse_engine_json(stdout):
 
 
 def _engine_json_doc(stdout):
-    """parse_engine_json's decode step -> (doc, None), or (None, why) when the row is unreadable."""
+    """parse_engine_json's decode step -> (doc, None), or (doc|None, why) when the row is unreadable."""
     try:
         doc = json.loads(stdout)
     except ValueError as exc:
         return None, "stdout is not the contract's JSON: %s" % exc
     if isinstance(doc, dict) and doc.get("protocol_fault"):
         # #3962 R2 (aprender-19): the wire broke. Named, never read as a missing text field.
-        return None, "protocol fault: %s" % doc["protocol_fault"]
+        # Keep `doc` so `reported.stderr_tail` survives into the entry (#9999).
+        return doc, "protocol fault: %s" % doc["protocol_fault"]
     return _engine_json_reasoning(doc), None
 
 
@@ -519,6 +546,11 @@ def oracle_eval(prompt, entry):
             "extracted": crux_oracles.extract(prompt, judged)}
 
 
+def _attach_stderr_tail(e, engine, row, stderr):
+    if engine == "apr" and row.get("rc") not in (None, 0) and stderr.strip() and not e["reported"].get("stderr_tail"):
+        e["reported"] = dict(e["reported"], stderr_tail=_clip_stderr_tail(stderr))
+
+
 def engine_entry(row, prompt, prompt_opened=None):
     """One engine's answer to one cell, from its manifest row. `prompt_opened` is the model's own
     template's answer to "does thinking ON open the block in the prompt?" (prompt_opens_think)."""
@@ -542,6 +574,7 @@ def engine_entry(row, prompt, prompt_opened=None):
     if not stop:
         stop, why = _entry_lane_why(row, engine, p)
     if stop:
+        _attach_stderr_tail(e, engine, row, stderr)
         e["why"] = why
         return e
     e["answered"] = True
@@ -652,9 +685,17 @@ def _entry_think_unknown(row, engine, p, e, prompt_opened):
     return False
 
 
+def _clip_stderr_tail(stderr, n=600):
+    s = stderr or ""
+    return s if len(s) <= n else f"[{len(s) - n} earlier chars dropped] {s[-n:]}"
+
+
 def _entry_answer_why(row, p):
     """-> (stop, why): a non-zero exit, no answer, a degenerate answer."""
     if row.get("rc") != 0:
+        pwhy = p.get("why") or ""
+        if pwhy.startswith("protocol fault:"):
+            return True, "exit %s (%s)" % (row.get("rc"), pwhy)
         return True, "exit %s" % row.get("rc")
     if p["answer"] is None:
         return True, p["why"]
@@ -966,9 +1007,32 @@ def judge_cell(entries, prompt, fmt):
     return ("RED" if why else "GREEN"), ok, why, ext
 
 
+def _stderr_tail_summary(entry, limit=240):
+    """Compact single-line tail of `reported.stderr_tail` for top-level failure summaries (#9999)."""
+    raw = (entry.get("reported") or {}).get("stderr_tail")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    lines = [ln.strip() for ln in raw.strip().splitlines() if ln.strip()]
+    tail = " | ".join(lines[-3:])
+    return tail if len(tail) <= limit else ("…" + tail[-(limit - 1):])
+
+
+def _needs_stderr_tail(entry, why_text):
+    return (
+        entry.get("rc") not in (None, 0)
+        or "protocol fault" in str(why_text or "").lower()
+        or classify_not_ran(why_text) == "unclassified"
+    )
+
+
 def _cell_apr_reason(a, ok, ev, why):
     if not a.get("answered"):
-        why.append("apr did not answer: %s" % (a.get("why") or "no row"))
+        base = a.get("why") or "no row"
+        tail = _stderr_tail_summary(a)
+        if tail and _needs_stderr_tail(a, base):
+            why.append("apr did not answer: %s; stderr_tail: %s" % (base, tail))
+        else:
+            why.append("apr did not answer: %s" % base)
     elif not ok["apr"]:
         why.append("apr is wrong: %s" % ev["apr"]["why"])
 
@@ -1244,7 +1308,10 @@ def _collect_stamp(entries, ok, versions):
         # across fields a reader can see a count without provenance.
         entries[eng]["version"] = versions.get(eng)
         if not entries[eng].get("answered"):
-            entries[eng]["not_ran_reason"] = classify_not_ran(entries[eng].get("why"))
+            entries[eng]["not_ran_reason"] = classify_not_ran(
+                entries[eng].get("why"),
+                (entries[eng].get("reported") or {}).get("stderr_tail"),
+            )
 
 
 def _collect_cells(keys, ctx):
@@ -1491,7 +1558,13 @@ def _md_header(r, s):
 
 def _md_engine_col(v):
     mark = "✅" if v["correct"] else ("❌" if v.get("answered") else "⛔")
-    return "%s %s" % (mark, short(v["answer"]) if v.get("answered") else short(v.get("why"), 60))
+    if v.get("answered"):
+        return "%s %s" % (mark, short(v["answer"]))
+    why = v.get("why") or ""
+    tail = _stderr_tail_summary(v, limit=60)
+    if tail and _needs_stderr_tail(v, why):
+        return "%s %s (%s)" % (mark, short(why, 48), tail)
+    return "%s %s" % (mark, short(why, 60))
 
 
 def _md_parity(tp):
