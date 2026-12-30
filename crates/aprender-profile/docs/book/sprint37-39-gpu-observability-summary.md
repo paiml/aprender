@@ -670,7 +670,3 @@ Complexity:         ✅ All functions ≤10 cyclomatic complexity
 **Sprint Range:** 37-39
 **Total Effort:** 6-8 days
 **LOC Added:** 854 lines (production code + tests)
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude <noreply@anthropic.com>

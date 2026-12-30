@@ -252,10 +252,7 @@ Implements:
 
 Coverage: 95.2%
 TDG: A- (92/100)
-Mutation: 82% kill rate
-
-🤖 Generated with Claude Code
-Co-Authored-By: Claude <noreply@anthropic.com>"
+Mutation: 82% kill rate"
    ```
 
 ### Phase 2: SIMD Backends (Weeks 3-4)
@@ -387,10 +384,7 @@ Added 15 property tests (100 cases each):
 Coverage: 42% → 78%
 ROI: 2.4%/test
 Mutation score: 83%
-TDG: C+ → B- (65 → 72)
-
-🤖 Generated with Claude Code
-Co-Authored-By: Claude <noreply@anthropic.com>"
+TDG: C+ → B- (65 → 72)"
 
 # 7. Continue
 pmat prompt continue --format text

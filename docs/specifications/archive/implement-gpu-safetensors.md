@@ -818,7 +818,3 @@ fi
 
 echo "=== Falsification Complete: CORROBORATED ==="
 ```
-
----
-
-**Co-Authored-By:** Claude Opus 4.5 <noreply@anthropic.com>

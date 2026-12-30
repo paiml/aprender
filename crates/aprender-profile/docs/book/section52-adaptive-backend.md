@@ -640,7 +640,3 @@ Memory Overhead:     O(unique operations × input sizes) - bounded
 **Commit:** 9b16e39
 **LOC:** 17,329 bytes
 **Tests:** 19 passing
-
-Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude <noreply@anthropic.com>

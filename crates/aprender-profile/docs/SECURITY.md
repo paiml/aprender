@@ -581,7 +581,3 @@ renacer trace --max-output 100MB ./app
 **Document Version:** 1.0
 **Last Security Audit:** 2025-11-21
 **Next Scheduled Audit:** 2025-11-21 + 1 year
-
-Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude <noreply@anthropic.com>

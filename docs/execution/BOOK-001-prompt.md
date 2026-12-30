@@ -183,10 +183,6 @@ prompt: |
   Coverage: 95%
 
   Closes #${ISSUE_NUMBER}
-
-  🤖 Generated with [Claude Code](https://claude.com/claude-code)
-
-  Co-Authored-By: Claude <noreply@anthropic.com>
   EOF
   )"
   ```
@@ -224,8 +220,6 @@ prompt: |
   - [x] No regressions (all existing tests pass)
   - [x] Clippy warnings fixed
   - [x] Acceptance criteria verified
-
-  🤖 Generated with [Claude Code](https://claude.com/claude-code)
   EOF
   )" \
     --assignee @me

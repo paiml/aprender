@@ -299,7 +299,3 @@ pub struct AlimentarRepl {
 |------|------|------|--------|
 | Author | Claude | 2025-11-29 | Draft |
 | Reviewer | | | Pending |
-
----
-
-*🤖 Generated with [Claude Code](https://claude.com/claude-code)*

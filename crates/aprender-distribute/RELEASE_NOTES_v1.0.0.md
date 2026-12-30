@@ -110,5 +110,3 @@ See [CHANGELOG.md](https://github.com/paiml/repartir/blob/main/CHANGELOG.md) for
 
 **Built with the Iron Lotus Framework**
 *Quality is not inspected in; it is built in.*
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)

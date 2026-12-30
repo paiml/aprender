@@ -732,7 +732,3 @@ impl AdaptiveBackend {
 **Document Version:** 1.0
 **Last Updated:** 2025-11-21
 **Maintained By:** Renacer Core Team
-
-Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude <noreply@anthropic.com>

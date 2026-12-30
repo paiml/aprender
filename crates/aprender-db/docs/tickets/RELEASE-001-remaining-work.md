@@ -127,10 +127,6 @@ async fn calibrate_pcie_bandwidth(device: &GpuDevice) -> Result<f64> {
 
 ```
 feat: Implement Top-K selection API (Refs RELEASE-001-TOPK)
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude <noreply@anthropic.com>
 ```
 
 ---

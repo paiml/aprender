@@ -301,7 +301,6 @@ CLOSES_GUARD="$REPO_ROOT/scripts/check_pr_closes_issue.sh"
 owed=$(bash "$CLOSES_GUARD" --list-owed --body "$AP/pr_body.md") || die "check_pr_closes_issue.sh --list-owed could not read $AP/pr_body.md"
 owed=$(printf '%s' "$owed" | tr '\n' ' ')
 [ -z "$owed" ] || printf '\nkeep-open: %s -- cited by the CHANGELOG for context; each closes via its own PR; the release EPIC closes at T-4\n' "$owed" >> "$AP/pr_body.md"
-printf '\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n' >> "$AP/pr_body.md"
 bash "$CLOSES_GUARD" --body "$AP/pr_body.md" > "$AP/r2.log" 2>&1 || die "the bump PR body fails §6 R-2; nothing committed, pushed or opened ($AP/r2.log, $AP/pr_body.md)"
 # THE MODEL-LADDER RECEIPTS FOR THE NEW VERSION RIDE ON THE BUMP (#3708). The dogfood's
 # check_model_ladder row reads evidence/dogfood/models/<V>/<host>.json for the version being cut;
@@ -338,7 +337,7 @@ per docs/specifications/06x-release-schedule.md §4.2. After this merges, script
 deep (T-1, local), pre-publish dogfood, tag + release, clean-room.yml dispatched on the tag (T-3, run id recorded), assets by command, preflight, cascade (T-4, automated), install, host + installer receipts, close.
 
 Pmat-Ticket: PMAT-$EPIC
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Author-Model: Claude Opus 5.5
 MSG
 # REHEARSAL (APR-071 B1, H10; scripts/release/rehearse.sh): every gate above ran for real and the bump
 # commit exists in the rehearsal's own clone. The push, the PR and the arm are WOULD lines; the commit
