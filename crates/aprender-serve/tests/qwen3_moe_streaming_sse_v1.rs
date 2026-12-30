@@ -31,17 +31,23 @@ use realizar::infer::qwen3_moe_generate::{
 };
 use std::time::Instant;
 
-fn gguf_path() -> Option<String> {
-    std::env::var("QWEN3_MOE_GGUF_PATH").ok()
+fn require_gguf_path(env_var: &str) -> String {
+    std::env::var(env_var).unwrap_or_else(|_| panic!("{env_var} not set; refusing silent skip"))
 }
 
-fn fixture_setup() -> Option<(MappedGGUFModel, OwnedQuantizedModel)> {
-    let path = gguf_path()?;
+fn fixture_setup() -> (MappedGGUFModel, OwnedQuantizedModel) {
+    let path = require_gguf_path("QWEN3_MOE_GGUF_PATH");
     let mapped = MappedGGUFModel::from_path(&path)
         .unwrap_or_else(|e| panic!("Failed to mmap GGUF at {path}: {e}"));
     let model =
         OwnedQuantizedModel::from_mapped(&mapped).expect("OwnedQuantizedModel::from_mapped");
-    Some((mapped, model))
+    (mapped, model)
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_gguf_path_refuses_silent_skip_when_unarmed() {
+    let _ = require_gguf_path("QWEN3_MOE_GGUF_PATH_NONEXISTENT_TEST_VAR");
 }
 
 const PROMPT: &[u32] = &[9707, 198]; // "Hello\n"
@@ -64,10 +70,7 @@ fn greedy_config() -> QuantizedGenerateConfig {
 #[test]
 #[ignore]
 fn v1_001_callback_fires_per_token() {
-    let Some((mapped, model)) = fixture_setup() else {
-        eprintln!("SKIP: QWEN3_MOE_GGUF_PATH not set");
-        return;
-    };
+    let (mapped, model) = fixture_setup();
 
     // Run non-streaming once to establish the expected token sequence.
     let cfg = greedy_config();
@@ -100,10 +103,7 @@ fn v1_001_callback_fires_per_token() {
 #[test]
 #[ignore]
 fn v1_003_inter_token_latency_floor() {
-    let Some((mapped, model)) = fixture_setup() else {
-        eprintln!("SKIP: QWEN3_MOE_GGUF_PATH not set");
-        return;
-    };
+    let (mapped, model) = fixture_setup();
 
     let cfg = QuantizedGenerateConfig {
         max_tokens: 32,
@@ -155,10 +155,7 @@ fn v1_003_inter_token_latency_floor() {
 #[test]
 #[ignore]
 fn callback_stop_short_circuits() {
-    let Some((mapped, model)) = fixture_setup() else {
-        eprintln!("SKIP: QWEN3_MOE_GGUF_PATH not set");
-        return;
-    };
+    let (mapped, model) = fixture_setup();
 
     let cfg = greedy_config();
     let mut count = 0usize;

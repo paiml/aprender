@@ -9,25 +9,26 @@
 
 use aprender_rag::embed::{cosine_similarity, Embedder, NemotronConfig, NemotronEmbedder};
 
-/// Test model path - set via environment variable or use default
-fn test_model_path() -> Option<String> {
-    std::env::var("NEMOTRON_MODEL_PATH").ok()
+/// Require the GGUF model path from `env_var` and construct the embedder,
+/// panicking loudly instead of silently skipping when unarmed.
+fn require_test_embedder(env_var: &str) -> NemotronEmbedder {
+    let path = std::env::var(env_var)
+        .unwrap_or_else(|_| panic!("{env_var} not set; refusing silent skip"));
+    let config = NemotronConfig::new(&path).with_gpu(false);
+    NemotronEmbedder::new(config)
+        .unwrap_or_else(|e| panic!("failed to load Nemotron model at {path:?}: {e}"))
 }
 
-/// Create a test embedder if model is available
-fn create_test_embedder() -> Option<NemotronEmbedder> {
-    let path = test_model_path()?;
-    let config = NemotronConfig::new(&path).with_gpu(false);
-    NemotronEmbedder::new(config).ok()
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_test_embedder_refuses_silent_skip_when_unarmed() {
+    let _ = require_test_embedder("NEMOTRON_MODEL_PATH_NONEXISTENT_TEST_VAR");
 }
 
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_embedder_dimension() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     // Dimension depends on model - just verify it's positive
     let dim = embedder.dimension();
@@ -38,10 +39,7 @@ fn test_nemotron_embedder_dimension() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_model_id() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     // Model ID should be the expected value
     assert_eq!(embedder.model_id(), "nvidia/NV-Embed-v2");
@@ -50,10 +48,7 @@ fn test_nemotron_model_id() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_embed_query() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     let embedding =
         embedder.embed_query("What is machine learning?").expect("Failed to embed query");
@@ -68,10 +63,7 @@ fn test_nemotron_embed_query() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_embed_document() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     let embedding = embedder
         .embed_document("Machine learning is a branch of artificial intelligence.")
@@ -83,10 +75,7 @@ fn test_nemotron_embed_document() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_asymmetric_retrieval() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     // Query and passage for the same text should produce different embeddings
     // due to asymmetric prefixes (if the model supports it)
@@ -108,10 +97,7 @@ fn test_nemotron_asymmetric_retrieval() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_semantic_similarity() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     // Semantically similar sentences
     let emb1 = embedder.embed_document("The cat sat on the mat.").expect("embed1");
@@ -132,10 +118,7 @@ fn test_nemotron_semantic_similarity() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_embed_batch() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     let texts = vec![
         "First document about machine learning.",
@@ -154,10 +137,7 @@ fn test_nemotron_embed_batch() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_empty_query_error() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     let result = embedder.embed_query("");
     assert!(result.is_err());
@@ -166,10 +146,7 @@ fn test_nemotron_empty_query_error() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_empty_document_error() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     let result = embedder.embed_document("");
     assert!(result.is_err());
@@ -180,10 +157,7 @@ fn test_nemotron_empty_document_error() {
 fn test_nemotron_embed_chunks() {
     use aprender_rag::{Chunk, DocumentId};
 
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     let doc_id = DocumentId::new();
     let mut chunks = vec![
@@ -202,10 +176,7 @@ fn test_nemotron_embed_chunks() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_config_getter() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     let config = embedder.config();
     assert!(!config.query_prefix.is_empty());
@@ -215,10 +186,7 @@ fn test_nemotron_config_getter() {
 #[test]
 #[ignore = "Requires GGUF model file (set NEMOTRON_MODEL_PATH env var)"]
 fn test_nemotron_debug() {
-    let Some(embedder) = create_test_embedder() else {
-        eprintln!("Skipping: NEMOTRON_MODEL_PATH not set");
-        return;
-    };
+    let embedder = require_test_embedder("NEMOTRON_MODEL_PATH");
 
     let debug_str = format!("{embedder:?}");
     assert!(debug_str.contains("NemotronEmbedder"));

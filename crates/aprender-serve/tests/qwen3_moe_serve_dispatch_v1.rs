@@ -30,8 +30,14 @@ use realizar::gguf::{MappedGGUFModel, OwnedQuantizedModel};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-fn gguf_path() -> Option<String> {
-    std::env::var("QWEN3_MOE_GGUF_PATH").ok()
+fn require_gguf_path(env_var: &str) -> String {
+    std::env::var(env_var).unwrap_or_else(|_| panic!("{env_var} not set; refusing silent skip"))
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_gguf_path_refuses_silent_skip_when_unarmed() {
+    let _ = require_gguf_path("QWEN3_MOE_GGUF_PATH_NONEXISTENT_TEST_VAR");
 }
 
 fn ensure_qwen3_moe_arch(arch: &str) {
@@ -77,14 +83,7 @@ fn build_app_state(gguf_path: &str) -> AppState {
 #[tokio::test]
 #[ignore = "requires real Qwen3-MoE GGUF via QWEN3_MOE_GGUF_PATH env var"]
 async fn falsify_qwen3_moe_serve_dispatch_v1_001() {
-    let Some(path) = gguf_path() else {
-        eprintln!(
-            "SKIP: QWEN3_MOE_GGUF_PATH not set. Discharges V1_001 only when a \
-             real qwen3_moe GGUF is available. See \
-             contracts/qwen3-moe-serve-dispatch-v1.yaml."
-        );
-        return;
-    };
+    let path = require_gguf_path("QWEN3_MOE_GGUF_PATH");
 
     let state = build_app_state(&path);
     let app = create_router(state);

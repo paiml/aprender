@@ -90,20 +90,16 @@ fn f_qw3_moe_c22214_000_require_model_fails_closed() {
 }
 
 #[test]
+#[ignore = "requires cached 17.3 GB Qwen3-Coder-30B-A3B GGUF (APR_QW3_MOE_GGUF); run with --ignored"]
 fn f_qw3_moe_c22214_001_apr_run_emits_at_least_one_non_whitespace_char() {
-    let require = std::env::var("APR_QW3_MOE_REQUIRE_MODEL").as_deref() == Ok("1");
     let resolved = resolve_model(
         std::env::var("APR_QW3_MOE_GGUF").ok(),
         CANONICAL_QWEN3_CODER_GGUF_PATHS,
-        require,
+        true,
     );
-    let Some(gguf_path) = resolved.unwrap_or_else(|e| panic!("F-QW3-MOE-C22214-001: {e}")) else {
-        eprintln!(
-            "F-QW3-MOE-C22214-001: SKIP — no cached Qwen3-Coder GGUF at any of {:?}",
-            CANONICAL_QWEN3_CODER_GGUF_PATHS
-        );
-        return;
-    };
+    let gguf_path = resolved
+        .unwrap_or_else(|e| panic!("F-QW3-MOE-C22214-001 (refusing silent skip): {e}"))
+        .expect("require=true returns Some or Err");
     let gguf_path = gguf_path.as_str();
 
     eprintln!("F-QW3-MOE-C22214-001: live `apr run` against {gguf_path}");

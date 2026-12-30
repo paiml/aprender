@@ -18,17 +18,23 @@
 use realizar::gguf::{MappedGGUFModel, OwnedQuantizedModel, QuantizedGenerateConfig};
 use realizar::infer::qwen3_moe_generate::run_qwen3_moe_generate;
 
-fn gguf_path() -> Option<String> {
-    std::env::var("QWEN3_MOE_GGUF_PATH").ok()
+fn require_gguf_path(env_var: &str) -> String {
+    std::env::var(env_var).unwrap_or_else(|_| panic!("{env_var} not set; refusing silent skip"))
 }
 
-fn fixture_setup() -> Option<(MappedGGUFModel, OwnedQuantizedModel)> {
-    let path = gguf_path()?;
+fn fixture_setup() -> (MappedGGUFModel, OwnedQuantizedModel) {
+    let path = require_gguf_path("QWEN3_MOE_GGUF_PATH");
     let mapped = MappedGGUFModel::from_path(&path)
         .unwrap_or_else(|e| panic!("Failed to mmap GGUF at {path}: {e}"));
     let model =
         OwnedQuantizedModel::from_mapped(&mapped).expect("OwnedQuantizedModel::from_mapped");
-    Some((mapped, model))
+    (mapped, model)
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_gguf_path_refuses_silent_skip_when_unarmed() {
+    let _ = require_gguf_path("QWEN3_MOE_GGUF_PATH_NONEXISTENT_TEST_VAR");
 }
 
 const PROMPT: &[u32] = &[9707, 198]; // "Hello\n"
@@ -45,10 +51,7 @@ fn generate(
 #[test]
 #[ignore = "requires real Qwen3-MoE GGUF via QWEN3_MOE_GGUF_PATH env var"]
 fn v1_001_greedy_fallback_temperature_zero_is_deterministic() {
-    let Some((mapped, model)) = fixture_setup() else {
-        eprintln!("SKIP: QWEN3_MOE_GGUF_PATH not set");
-        return;
-    };
+    let (mapped, model) = fixture_setup();
 
     let mk_cfg = || QuantizedGenerateConfig {
         max_tokens: MAX_TOKENS,
@@ -77,10 +80,7 @@ fn v1_001_greedy_fallback_temperature_zero_is_deterministic() {
 #[test]
 #[ignore = "requires real Qwen3-MoE GGUF via QWEN3_MOE_GGUF_PATH env var"]
 fn v1_002_temperature_positive_with_fixed_seed_is_deterministic() {
-    let Some((mapped, model)) = fixture_setup() else {
-        eprintln!("SKIP: QWEN3_MOE_GGUF_PATH not set");
-        return;
-    };
+    let (mapped, model) = fixture_setup();
 
     let mk_cfg = || QuantizedGenerateConfig {
         max_tokens: MAX_TOKENS,
@@ -109,10 +109,7 @@ fn v1_002_temperature_positive_with_fixed_seed_is_deterministic() {
 #[test]
 #[ignore = "requires real Qwen3-MoE GGUF via QWEN3_MOE_GGUF_PATH env var"]
 fn v1_003_temperature_positive_different_seeds_diverge() {
-    let Some((mapped, model)) = fixture_setup() else {
-        eprintln!("SKIP: QWEN3_MOE_GGUF_PATH not set");
-        return;
-    };
+    let (mapped, model) = fixture_setup();
 
     let mk_cfg = |seed| QuantizedGenerateConfig {
         max_tokens: 8, // a bit more to give RNG room to diverge
@@ -145,10 +142,7 @@ fn v1_003_temperature_positive_different_seeds_diverge() {
 #[test]
 #[ignore = "requires real Qwen3-MoE GGUF via QWEN3_MOE_GGUF_PATH env var"]
 fn v1_004_top_k_one_is_greedy_regardless_of_temperature() {
-    let Some((mapped, model)) = fixture_setup() else {
-        eprintln!("SKIP: QWEN3_MOE_GGUF_PATH not set");
-        return;
-    };
+    let (mapped, model) = fixture_setup();
 
     // top_k=1 + very high temperature should STILL pick argmax (greedy fallback).
     let high_temp_top_k_one = QuantizedGenerateConfig {
