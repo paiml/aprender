@@ -153,7 +153,7 @@ proof_obligations:
   applies_to: schur_cdq
   lean_theorem: AprenderLean.Quant.LedoitWolfPSD.ledoit_wolf_shrinkage_preserves_psd
 - id: NQ-DOM-005
-  type: dominance
+  type: ordering
   property: 1D Hessian-Ray & 2D (d, dmin) 4-corner FP16 KKT dominates naive rounding
   formal: 'L_H(q_kkt) <= L_H(q_naive)'
   applies_to: schur_cdq
