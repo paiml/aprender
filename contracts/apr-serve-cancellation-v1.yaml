@@ -1,11 +1,12 @@
 metadata:
-  version: 1.1.0
+  version: 1.2.0
   created: '2026-08-13'
   author: PAIML Engineering
   description: apr serve must stop generating when the HTTP client disconnects
   references:
   - aprender#2376 finding 3
   - aprender#2465 finding 1
+  - aprender#9981
   lessons_learned:
   - 'aprender#2376(3): one abandoned request pinned a core at ~250% CPU for the remaining
     life of the process, with zero open connections'
@@ -38,6 +39,11 @@ metadata:
     only cancellation-free decode loop in the crate outside every CI test job. Gating
     the module rather than its CUDA-dependent items is what made the hole invisible.
     A guard that cannot be compiled cannot fail.'
+  - 'aprender#9981: in continuous-batching streaming, logical stop (Phase 1) must
+    silence output immediately without retiring physical KV while an active batch
+    step is still in flight; physical KV retirement (Phase 2) must wait for the
+    matching StreamTicket completion, fence stale tickets with zero side effects,
+    and honor bounded downstream stream queue credit without deadlocking on stop.'
 
 equations:
   tokens_generated_bound:
@@ -106,6 +112,32 @@ equations:
     - cancel.peek_cancelled() == false after a request that ran to completion
     - the decode loop terminates with tokens_generated < cfg.max_tokens
     - a completed request's response body is unchanged by the layer
+  two_phase_stream_settlement:
+    formula: settle(cur, recv, cancelled, remaining, final_chunk, eos, queue_has_room)
+      -> SettleDecision
+    domain: cur, recv in StreamTicket; cancelled, final_chunk, eos, queue_has_room
+      in bool; remaining in N
+    codomain: '{IgnoreStale, DeferBackpressure, EmitAndContinue, EmitAndRetire, SilenceAndRetire}'
+    invariants:
+    - recv != cur => IgnoreStale (zero side effects)
+    - recv == cur and cancelled => SilenceAndRetire (emit_output == false, retire_kv
+      == true, consume_credit == false)
+    - recv == cur and !cancelled and !queue_has_room => DeferBackpressure (emit_output
+      == false, retire_kv == false, backpressure == true)
+    - recv == cur and !cancelled and queue_has_room and (final_chunk or eos or remaining
+      == 0) => EmitAndRetire
+    - recv == cur and !cancelled and queue_has_room and !final_chunk and !eos and
+      remaining > 0 => EmitAndContinue
+    - retired_count <= 1 per slot and every settle after GatePhase::Retired returns
+      IgnoreStale
+    preconditions:
+    - each active batch step carries the StreamTicket assigned to its stream slot
+    - Phase 1 logical stop transitions Active -> Stopping without retiring physical
+      KV
+    postconditions:
+    - physical KV retirement occurs at most once per slot and only on a matching active
+      batch step completion
+    - queue_in_flight <= queue_capacity at every step
 
 falsification_tests:
 - id: FALSIFY-SERVE-CANCEL-001
@@ -246,6 +278,31 @@ falsification_tests:
     fails rather than silently matching nothing. Mutation-verified by setting the
     /v1/completions site to CancelToken::never(): RED, naming the file and printing the
     offending literal.'
+- id: FALSIFY-SERVE-CANCEL-012
+  name: two_phase_stream_settlement_fences_stale_tickets_and_defers_kv_retirement
+  prediction: 'The exhaustive 96-row truth table over stream_gate::settle and the
+    StreamSettlementGate lifecycle tests prove that stale tickets have zero effects,
+    Phase 1 request_stop silences output without retiring KV, Phase 2 retires KV
+    exactly once on the matching step completion (even under full backpressure),
+    uncancelled !queue_has_room defers without dropping or retiring, and duplicate
+    settles after retirement return IgnoreStale.'
+  test_harness: cargo test -p aprender-serve --lib stream_gate
+  expected_output: 'test result: ok'
+  if_fails: 'Either stale tickets mutate credit/retire KV, logical stop retires KV
+    before the active batch step completes, backpressure drops/retires a terminal
+    chunk, cancel under full backpressure deadlocks, or double-settle retires KV
+    more than once.'
+- id: FALSIFY-SERVE-CANCEL-013
+  name: two_phase_stream_settlement_adversarial_replay_preserves_invariants
+  prediction: '64 deterministic adversarial fault-replay seeds x 200 interleaved
+    stop/drain/stale/matching/terminal operations preserve monotone GatePhase,
+    retired_count <= 1, queue_in_flight <= queue_capacity, post-stop silence, and
+    zero-effect stale fencing at every step.'
+  test_harness: cargo test -p aprender-serve --lib seeded_adversarial_fault_replay_preserves_all_invariants
+  expected_output: 'test result: ok'
+  if_fails: 'An interleaved sequence of stop, credit drain, backpressure, stale
+    ticket, or duplicate completion violated one of the two-phase settlement
+    invariants.'
 
 proof_obligations:
 - id: ASC-INV-001
@@ -334,6 +391,22 @@ proof_obligations:
     sufficient. Any future scheduler-thread backend inherits this obligation:
     the request struct must carry the token as a REQUIRED field, so omitting it is
     a compile error rather than a silent regression.
+- id: ASC-INV-007
+  type: invariant
+  property: Logical stop silences output immediately while deferring physical KV
+    retirement until the matching active batch step completes
+  formal: for all stream gates g, request_stop(g) preserves retired_count(g) == 0
+    and silences all subsequent output; retire_kv == true iff received_ticket ==
+    current_ticket and phase != Retired and (cancelled or (queue_has_room and
+    (final_chunk or eos or remaining == 0))); retired_count(g) <= 1 and
+    queue_in_flight(g) <= queue_capacity(g)
+  applies_to: api/stream_gate.rs::settle, api/stream_gate.rs::StreamSettlementGate
+  discharged_by: FALSIFY-SERVE-CANCEL-012, FALSIFY-SERVE-CANCEL-013
+  notes: >-
+    aprender#9981 Slice 2. Decouples logical cancellation (Phase 1) from physical
+    KV teardown (Phase 2) via monotonic StreamTicket fencing and bounded stream
+    queue credit, remaining unconditional (not feature-gated on cuda) so default
+    CI test jobs exercise every branch and adversarial fault-replay seed.
 
 kani_harnesses:
 - id: KANI-SERVE-CANCEL-001
@@ -359,5 +432,7 @@ qa_gate:
     so a dropped response body stops it
   - Every work item submitted to a scheduler THREAD carries the requesting handler's
     CancelToken as a required field, and that scheduler's decode loop polls it
-  pass_criteria: All eleven FALSIFY-SERVE-CANCEL falsifiers pass, and each has been
+  - Stream settlement separates Phase 1 logical stop from Phase 2 physical KV
+    retirement via StreamTicket fencing and bounded downstream queue credit
+  pass_criteria: All thirteen FALSIFY-SERVE-CANCEL falsifiers pass, and each has been
     mutation-verified by removing the mechanism it covers and observing RED
