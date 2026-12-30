@@ -38,6 +38,7 @@ pub mod shacl_scope;
 pub mod shacl_terms;
 pub mod shacl_unjudged;
 pub mod shacl_values;
+pub mod shacl_verdict;
 pub mod shapes;
 pub mod shapes_logic;
 pub mod shapes_strict;
