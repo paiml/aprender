@@ -1023,6 +1023,36 @@ ROW_VERB=code row "$d/manifest.jsonl" hf $P 0 "$d/hf-$P-code.json" ""
 run_judge "$d"; GOT_RC=$?
 got=$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print([(c["verdict"], c["engines"]["llama.cpp"].get("answered")) for c in r["cells"] if c["key"]["verb"]=="code"])' "$d/receipt.json" 2>/dev/null)
 [ "$got" = "[('GREEN', True)]" ] && ok "J/code: llama's serve-JSON code row answers the code cell" || broke "J/code comparator json: '$got'"
+# #9999: failing apr code cell surfaces reported.stderr_tail in top-level reasons and classifies startup readiness timeouts.
+d=$(newcase j_code_apr_stderr_tail); control_green "$d"
+python3 -c 'import json,sys; json.dump({"text": None, "protocol_fault": "exit_1: apr code exited non-zero", "reported": {"stderr_tail": "FATAL: simulated cuda startup failure\n"}}, open(sys.argv[1], "w"))' "$d/apr-$P-code.json"
+ROW_VERB=code row "$d/manifest.jsonl" apr $P 3 "$d/apr-$P-code.json" ""
+for e in llama hf; do serve_json "$d" $e $P code "$T4"; done
+ROW_VERB=code row "$d/manifest.jsonl" llama.cpp $P 0 "$d/llama-$P-code.json" ""
+ROW_VERB=code row "$d/manifest.jsonl" hf $P 0 "$d/hf-$P-code.json" ""
+run_judge "$d"; GOT_RC=$?
+got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"]["verb"]=="code"][0]; a=c["engines"]["apr"]; print(c["verdict"], a.get("not_ran_reason"), "FATAL: simulated cuda startup failure" in " | ".join(c["reasons"]), "FATAL: simulated cuda startup failure" in (a.get("reported", {}).get("stderr_tail") or ""))' "$d/receipt.json" 2>/dev/null)
+[ "$got" = "RED crashed True True" ] && ok "J/code stderr_tail: failing apr code propagates stderr_tail to top-level reasons" || broke "J/code stderr_tail: '$got'"
+
+d=$(newcase j_code_apr_readiness_timeout); control_green "$d"
+python3 -c 'import json,sys; json.dump({"text": None, "protocol_fault": "startup_readiness_timeout: apr code exited 1 during startup readiness wait", "reported": {"stderr_tail": "Error: apr serve did not become ready within 120s (override via APR_SERVE_READY_TIMEOUT_S)\n"}}, open(sys.argv[1], "w"))' "$d/apr-$P-code.json"
+ROW_VERB=code row "$d/manifest.jsonl" apr $P 3 "$d/apr-$P-code.json" ""
+for e in llama hf; do serve_json "$d" $e $P code "$T4"; done
+ROW_VERB=code row "$d/manifest.jsonl" llama.cpp $P 0 "$d/llama-$P-code.json" ""
+ROW_VERB=code row "$d/manifest.jsonl" hf $P 0 "$d/hf-$P-code.json" ""
+run_judge "$d"; GOT_RC=$?
+got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"]["verb"]=="code"][0]; a=c["engines"]["apr"]; print(c["verdict"], a.get("not_ran_reason"), "did not become ready within 120s" in " | ".join(c["reasons"]))' "$d/receipt.json" 2>/dev/null)
+[ "$got" = "RED startup_readiness_timeout True" ] && ok "J/code readiness timeout: classified explicitly as startup_readiness_timeout with stderr_tail" || broke "J/code readiness timeout: '$got'"
+
+d=$(newcase j_code_apr_unclassified_fault_stderr); control_green "$d"
+python3 -c 'import json,sys; json.dump({"text": None, "protocol_fault": "mystery_wire_fault", "reported": {"stderr_tail": "stderr diagnostic line\n"}}, open(sys.argv[1], "w"))' "$d/apr-$P-code.json"
+ROW_VERB=code row "$d/manifest.jsonl" apr $P 3 "$d/apr-$P-code.json" ""
+for e in llama hf; do serve_json "$d" $e $P code "$T4"; done
+ROW_VERB=code row "$d/manifest.jsonl" llama.cpp $P 0 "$d/llama-$P-code.json" ""
+ROW_VERB=code row "$d/manifest.jsonl" hf $P 0 "$d/hf-$P-code.json" ""
+run_judge "$d"; GOT_RC=$?
+got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"]["verb"]=="code"][0]; print(c["verdict"], "mystery_wire_fault" in " | ".join(c["reasons"]), "stderr diagnostic line" in " | ".join(c["reasons"]))' "$d/receipt.json" 2>/dev/null)
+[ "$got" = "RED True True" ] && ok "J/code unclassified fault: surfaces stderr_tail in top-level reasons" || broke "J/code unclassified fault: '$got'"
 # aprender-19 R2: a broken wire is named, never read as a missing text field.
 d=$(newcase j_protocol_fault); control_green "$d"
 python3 -c 'import json,sys; json.dump({"text": None, "protocol_fault": "stream_truncated", "reported": {"device": "fixture"}}, open(sys.argv[1], "w"))' "$d/apr-$P-stream.json"

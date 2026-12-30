@@ -17,7 +17,7 @@ use crate::pyre::{
     rate_line, think_either, you_prompt,
 };
 use crate::pyval::{
-    concat_str, dict, is_py_space, py_eq, py_lower, py_lstrip, py_ne, py_repr, py_sorted,
+    concat_str, dict, is_py_space, norm_ws, py_eq, py_lower, py_lstrip, py_ne, py_repr, py_sorted,
     py_sorted_by, py_str, py_strip, repr_str, slice_chars, Dict, PyInt, Val,
 };
 
@@ -26,7 +26,7 @@ pub const PLUGIN_ENGINES: [&str; 3] = ["hf", "llamafile", "vllm"];
 pub const ENGINES: [&str; 6] = ["apr", "llama.cpp", "ollama", "hf", "llamafile", "vllm"];
 
 /// Text an engine's `why` may carry -> its NOT_RAN reason; the first match wins.
-const NOT_RAN_PATTERNS: [(&str, &str); 15] = [
+const NOT_RAN_PATTERNS: [(&str, &str); 20] = [
     ("not requested", "not_requested"),
     ("command not found", "not_on_PATH"),
     ("not found on path", "not_on_PATH"),
@@ -37,6 +37,11 @@ const NOT_RAN_PATTERNS: [(&str, &str); 15] = [
     ("model not pulled", "model_not_pulled"),
     ("no such model", "model_not_pulled"),
     ("refused", "refused"),
+    ("startup_readiness_timeout", "startup_readiness_timeout"),
+    ("startup readiness timeout", "startup_readiness_timeout"),
+    ("did not become ready", "startup_readiness_timeout"),
+    ("readiness timeout", "startup_readiness_timeout"),
+    ("startup timeout", "startup_readiness_timeout"),
     ("timed out", "timed_out"),
     ("timeout", "timed_out"),
     ("killed", "crashed"),
@@ -348,6 +353,14 @@ pub fn parse_apr_chat(stdout: &str) -> Dict {
     out
 }
 
+fn copy_reported(doc: &Val, out: &mut Dict) {
+    if let Val::Dict(d) = doc {
+        if let Some(r @ Val::Dict(_)) = d.get_str("reported") {
+            out.put("reported", r.clone());
+        }
+    }
+}
+
 /// `parse_engine_json(stdout)`: the row-contract v1 JSON of a plugin driver,
 /// the OpenAI client, or the pty helper.
 pub fn parse_engine_json(stdout: &str) -> PyResult<Dict> {
@@ -363,6 +376,7 @@ pub fn parse_engine_json(stdout: &str) -> PyResult<Dict> {
         }
         Err(e) => return Err(e),
     };
+    copy_reported(&doc, &mut out);
     if let Val::Dict(d) = &doc {
         if let Some(pf) = d.get_str("protocol_fault").filter(|v| v.truthy()) {
             out.put("why", Val::Str(format!("protocol fault: {}", py_str(pf))));
@@ -745,7 +759,7 @@ fn parse_output(
         parse_serve(e, engine, &out.stdout)
     } else if is(&verb, "chat") {
         parse_chat(e, engine, &out.stdout)
-    } else if is(&verb, "code") && one_of(engine, &COMPARATORS) {
+    } else if is(&verb, "code") && (one_of(engine, &COMPARATORS) || is(engine, "apr")) {
         parse_engine_json(&out.stdout).map(Some)
     } else {
         parse_cli(e, row, engine, out, content)
@@ -840,6 +854,51 @@ fn device_why(row: &Val, engine: &Val, p: &Dict) -> PyResult<Option<String>> {
     Ok(None)
 }
 
+fn stderr_tail_snippet(reported: &Val) -> Option<String> {
+    let Val::Dict(rep) = reported else {
+        return None;
+    };
+    let Val::Str(tail) = rep.get_str("stderr_tail")? else {
+        return None;
+    };
+    let text = norm_ws(tail);
+    if text.is_empty() {
+        return None;
+    }
+    const LIMIT: usize = 240;
+    let count = text.chars().count();
+    if count <= LIMIT {
+        Some(text)
+    } else {
+        let start = text
+            .char_indices()
+            .nth(count - (LIMIT - 1))
+            .map_or(0, |(idx, _)| idx);
+        Some(format!("…{}", &text[start..]))
+    }
+}
+
+fn with_stderr_tail(why: Val, reported: &Val) -> Val {
+    let Some(tail) = stderr_tail_snippet(reported) else {
+        return why;
+    };
+    if why.truthy() {
+        Val::Str(format!("{}; stderr_tail: {tail}", py_str(&why)))
+    } else {
+        Val::Str(format!("stderr_tail: {tail}"))
+    }
+}
+
+fn nonzero_exit_why(rc: &Val, p: &Dict, reported: &Val) -> Val {
+    let mut why = format!("exit {}", py_str(rc));
+    if let Val::Str(p_why) = pget(p, "why") {
+        if p_why.starts_with("protocol fault: ") {
+            why = format!("{why} ({p_why})");
+        }
+    }
+    with_stderr_tail(Val::Str(why), reported)
+}
+
 /// `engine_entry(row, prompt, prompt_opened)`: one engine's answer to one cell.
 pub fn engine_entry(row: &Val, prompt: &Val, prompt_opened: &Val) -> PyResult<Dict> {
     let mut e = Dict::from_pairs(vec![
@@ -869,17 +928,18 @@ pub fn engine_entry(row: &Val, prompt: &Val, prompt_opened: &Val) -> PyResult<Di
     if reattach_think(row, &engine, prompt_opened, &mut p, &mut e)? {
         return Ok(e);
     }
-    e.put("reported", pget(&p, "reported"));
+    let reported = pget(&p, "reported");
+    e.put("reported", reported.clone());
     let answer = pget(&p, "answer");
     e.put("answer", answer.clone());
     let rc = row.get("rc")?;
     if py_ne(&rc, &Val::int(0)) {
-        e.put("why", Val::Str(format!("exit {}", py_str(&rc))));
+        e.put("why", nonzero_exit_why(&rc, &p, &reported));
         return Ok(e);
     }
     let Val::Str(answer) = answer else {
         // only None reaches here: every parser's answer is a str or None
-        e.put("why", pget(&p, "why"));
+        e.put("why", with_stderr_tail(pget(&p, "why"), &reported));
         return Ok(e);
     };
     let why = if degenerate(&answer) {
@@ -1795,7 +1855,95 @@ mod tests {
             "not_on_PATH"
         );
         assert_eq!(classify_not_ran(&Val::str("connection REFUSED")), "refused");
+        assert_eq!(
+            classify_not_ran(&Val::str(
+                "exit 3 (protocol fault: startup_readiness_timeout: apr code exited 1)"
+            )),
+            "startup_readiness_timeout"
+        );
+        assert_eq!(
+            classify_not_ran(&Val::str(
+                "exit 3 (protocol fault: exit_1: apr code exited non-zero); stderr_tail: apr serve did not become ready within 120s"
+            )),
+            "startup_readiness_timeout"
+        );
         assert_eq!(classify_not_ran(&Val::str("weird")), "unclassified");
+    }
+
+    #[test]
+    fn code_apr_stderr_tail_and_readiness_timeout() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let prompt = dict(vec![(
+            "messages",
+            Val::List(vec![dict(vec![
+                ("role", Val::str("user")),
+                ("content", Val::str("write add")),
+            ])]),
+        )]);
+
+        let crash_path = dir.join(format!("crux-judge-crash-{pid}.json"));
+        std::fs::write(
+            &crash_path,
+            r#"{"text": null, "protocol_fault": "exit_1: apr code exited non-zero", "reported": {"stderr_tail": "FATAL: simulated cuda startup failure\n"}}"#,
+        )
+        .expect("write crash fixture");
+        let crash_row = dict(vec![
+            ("engine", Val::str("apr")),
+            ("verb", Val::str("code")),
+            ("rc", Val::int(3)),
+            (
+                "stdout",
+                Val::Str(crash_path.to_string_lossy().into_owned()),
+            ),
+            ("stderr", Val::str("")),
+        ]);
+        let crash_entry =
+            engine_entry(&crash_row, &prompt, &Val::None).expect("crash entry parses");
+        let _ = std::fs::remove_file(&crash_path);
+        let crash_why = py_str(crash_entry.get_str("why").expect("crash entry has why"));
+        assert!(crash_why.contains("protocol fault: exit_1"));
+        assert!(crash_why.contains("FATAL: simulated cuda startup failure"));
+        assert_eq!(
+            classify_not_ran(crash_entry.get_str("why").expect("crash entry has why")),
+            "crashed"
+        );
+
+        let tmo_path = dir.join(format!("crux-judge-tmo-{pid}.json"));
+        std::fs::write(
+            &tmo_path,
+            r#"{"text": null, "protocol_fault": "startup_readiness_timeout: apr code exited 1 during startup readiness wait", "reported": {"stderr_tail": "Error: apr serve did not become ready within 120s (override via APR_SERVE_READY_TIMEOUT_S)\n"}}"#,
+        )
+        .expect("write timeout fixture");
+        let tmo_row = dict(vec![
+            ("engine", Val::str("apr")),
+            ("verb", Val::str("code")),
+            ("rc", Val::int(3)),
+            ("stdout", Val::Str(tmo_path.to_string_lossy().into_owned())),
+            ("stderr", Val::str("")),
+        ]);
+        let tmo_entry = engine_entry(&tmo_row, &prompt, &Val::None).expect("tmo entry parses");
+        let _ = std::fs::remove_file(&tmo_path);
+        let tmo_why_val = tmo_entry.get_str("why").expect("tmo entry has why");
+        let tmo_why = py_str(tmo_why_val);
+        assert!(tmo_why.contains("startup_readiness_timeout"));
+        assert!(tmo_why.contains("did not become ready within 120s"));
+        assert_eq!(classify_not_ran(tmo_why_val), "startup_readiness_timeout");
+
+        let mut entries = Dict::new();
+        entries.put("apr", Val::Dict(tmo_entry));
+        for eng in COMPARATORS {
+            entries.put(eng, dict(vec![("answered", Val::Bool(false))]));
+        }
+        let verdict =
+            judge_cell(&entries, &prompt, &Val::str("gguf")).expect("judge_cell succeeds");
+        assert_eq!(verdict.verdict, "RED");
+        assert!(verdict
+            .why
+            .iter()
+            .any(|r| r.starts_with("apr did not answer:")
+                && r.contains("startup_readiness_timeout")
+                && r.contains("did not become ready within 120s")));
     }
 
     #[test]
