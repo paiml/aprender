@@ -202,6 +202,24 @@ impl PtxKernel {
         self.shared_memory
     }
 
+    /// Get kernel entry name (KERNEL-VERIFY-001).
+    #[must_use]
+    pub fn kernel_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Borrow lowered PTX instructions directly (KERNEL-VERIFY-001).
+    #[must_use]
+    pub fn instructions(&self) -> &[PtxInstruction] {
+        &self.instructions
+    }
+
+    /// Borrow declared branch labels (KERNEL-VERIFY-001).
+    #[must_use]
+    pub fn labels(&self) -> &[String] {
+        &self.labels
+    }
+
     /// Set maximum registers per thread (`.maxnreg` directive)
     ///
     /// Tells ptxas to use up to `n` registers per thread. Higher values

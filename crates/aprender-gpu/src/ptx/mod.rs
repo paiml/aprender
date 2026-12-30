@@ -25,6 +25,7 @@
 pub mod builder;
 mod emit;
 mod instructions;
+pub mod lean_export;
 pub mod optimize;
 pub mod parity;
 mod registers;
