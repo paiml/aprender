@@ -1754,15 +1754,15 @@ bindings:
 - contract: shacl-engine-v1.yaml
   equation: term_total_order
   module_path: provable_contracts::ontology::rdf
-  function: Term::cmp
-  status: not_implemented
+  function: Term::cmp_canonical
+  status: implemented
   notes: 'Canonical RDF term total order (PVSHACL-001 §5.1, B1a).'
 - contract: shacl-engine-v1.yaml
   equation: tribool_soundness
-  module_path: provable_contracts::ontology::sparql
+  module_path: provable_contracts::ontology::sparql::expr
   function: TriBool::and
-  status: not_implemented
-  notes: 'Kleene K3 three-valued logic for SPARQL FILTER evaluation (PVSHACL-001 §5.1).'
+  status: implemented
+  notes: 'Kleene K3 three-valued logic for SPARQL FILTER evaluation (PVSHACL-001 §5.1, C3).'
 - contract: shacl-engine-v1.yaml
   equation: verdict_fail_closed
   module_path: provable_contracts::ontology::shacl_verdict
@@ -1771,16 +1771,16 @@ bindings:
   notes: 'Fail-closed ShaclVerdict join-semilattice (Refused > Malformed > Violation > Conforms) in crates/aprender-contracts/src/ontology/shacl_verdict.rs.'
 - contract: shacl-engine-v1.yaml
   equation: path_closure_terminates
-  module_path: provable_contracts::ontology::shapes
+  module_path: provable_contracts::ontology::path
   function: eval_path
-  status: not_implemented
-  notes: 'Finite-graph SHACL property-path transitive closure with visited bound (PVSHACL-001 §5.1).'
+  status: implemented
+  notes: 'Finite-graph SHACL property-path transitive closure with visited bound (PVSHACL-001 §5.1, B2).'
 - contract: shacl-engine-v1.yaml
   equation: sparql_prebind_invariance
-  module_path: provable_contracts::ontology::sparql
-  function: eval_with_prebind
-  status: not_implemented
-  notes: 'SHACL-SPARQL $this pre-binding invariance across BGP/FILTER evaluation (PVSHACL-001 §5.1).'
+  module_path: provable_contracts::ontology::sparql::check
+  function: check_prebind_safety
+  status: implemented
+  notes: 'SHACL-SPARQL $this pre-binding invariance static guard (PVSHACL-001 §5.1, C2b).'
 
 critical_path:
 - softmax
