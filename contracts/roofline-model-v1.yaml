@@ -50,7 +50,7 @@ equations:
     preconditions:
     - 'num_gdn_layers >= 0'
     - 'state_bytes_per_layer >= 0'
-    lean_theorem: Theorems.Gdn_Recurrent_State_Bytes
+    lean_theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.gdn_recurrent_state_bytes
   p2_dram_ceiling:
     formula: p2_dram_ceiling = p2_effective_bandwidth_GB_s / ((model_bytes + kv_bytes + gdn_state_bytes) / 1e9)
     domain: p2_effective_bandwidth_GB_s > 0, model_bytes > 0, kv_bytes >= 0, gdn_state_bytes >= 0
@@ -61,7 +61,7 @@ equations:
     preconditions:
     - 'p2_effective_bandwidth_GB_s > 0.0'
     - 'model_bytes > 0'
-    lean_theorem: Theorems.P2_Dram_Ceiling
+    lean_theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.p2_dram_ceiling
   graph_host_ceiling:
     formula: graph_host_ceiling = 1000.0 / (t_dram_ms + t_graph_launch_ms + t_host_sync_ms)
     domain: t_dram_ms > 0, t_graph_launch_ms >= 0, t_host_sync_ms >= 0
@@ -73,7 +73,7 @@ equations:
     - 't_dram_ms > 0.0'
     - 't_graph_launch_ms >= 0.0'
     - 't_host_sync_ms >= 0.0'
-    lean_theorem: Theorems.Graph_Host_Ceiling
+    lean_theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.graph_host_ceiling
   throughput_bound:
     formula: throughput <= min(bw_ceiling, compute_ceiling, graph_host_ceiling, p2_dram_ceiling)
     domain: bw_ceiling > 0, compute_ceiling > 0, graph_host_ceiling > 0, p2_dram_ceiling > 0
@@ -91,41 +91,65 @@ proof_obligations:
   property: Ceilings positive
   formal: bw_ceiling > 0 ∧ compute_ceiling > 0 for valid inputs
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_001
+    status: proved
 - id: RM71BC-INV-002
   type: invariant
   property: Memory-bound classification
   formal: bw_ceiling < compute_ceiling ⟹ system is memory-bound
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_inv_002
+    status: proved
 - id: RM71BC-BND-003
   type: bound
   property: Throughput bounded
   formal: throughput <= min(bw_ceiling, compute_ceiling)
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_003
+    status: proved
 - id: RM71BC-MON-004
   type: monotonicity
   property: Model bytes monotonic
   formal: more params (same quant) → more bytes → lower bw ceiling
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_mon_004
+    status: proved
 - id: RM71BC-EQ-005
   type: equivalence
   property: SIMD roofline equivalence
   tolerance: 0.0
   applies_to: simd
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_eq_005
+    status: proved
 - id: RM71BC-BND-006
   type: bound
   property: P2 DRAM ceiling tightens nominal bandwidth ceiling
   formal: p2_effective_bandwidth_GB_s <= effective_bandwidth_GB_s ∧ kv_bytes >= 0 ∧ gdn_state_bytes >= 0 ⟹ p2_dram_ceiling <= bw_ceiling
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_006
+    status: proved
 - id: RM71BC-BND-007
   type: bound
   property: Graph+Host ceiling positive and monotone in launch overhead
   formal: t_dram_ms > 0 ∧ t_graph_launch_ms >= 0 ∧ t_host_sync_ms >= 0 ⟹ 0 < graph_host_ceiling <= 1000.0 / t_dram_ms
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_007
+    status: proved
 - id: RM71BC-INV-008
   type: invariant
   property: GDN recurrent state traffic counts both read and write
   formal: '∀ num_gdn_layers ≥ 0: gdn_state_bytes == 2 × num_gdn_layers × state_bytes_per_layer'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_inv_008
+    status: proved
 falsification_tests:
 - id: FALSIFY-RM-001
   rule: Positive ceilings

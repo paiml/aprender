@@ -1119,6 +1119,18 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `airgap_tests::pv001_airgap_blocks_external_and_telemetry`, `receipt_tests::pv002_planted_drop_and_model_reroute_fail_loudly`, `sandbox_tests::pv004_sandbox_blocks_traversal_and_detects_tampering`, and `sandbox_tests::pv005_unmeasured_or_nonzero_verifier_never_passes`.
 - Not proved: Linux `unshare -r -n` network namespace isolation, OS filesystem symlink/TOCTOU enforcement, or SHA-256/BLAKE3 cryptographic collision resistance.
 
+**`ProvableContracts.Theorems.Rooflab.MeasurementRigor`** (`contracts/measurement-rigor-v1.yaml`)
+- Proved: confound precedence (`aa_noise_floor_gate` exit 2, `thermal_throttle_void` exit 1, `power_cap_imbalance_gate` >= 15 pp exit 1 vs clean exit 0), bounded clock elasticity clamping and unit-ratio/zero-elasticity identity (`bounded_clock_elasticity`), Miller (2024) discordant-pair SE radicand non-negativity and small-sample zero-discordant inconclusive guard (`miller_discordant_pair_se`), speculative throughput domain guard and exact cross-multiplied speedup identity (`speculative_throughput_identity`), and folded Plackett-Burman exact orthogonality (`folded_pb_orthogonality`).
+- Code: `crates/aprender-cgp/src/analysis/stats_rigor.rs`, `stats_rigor_clock.rs`, `non_inferiority.rs`, and `doe_pb.rs`.
+- Test: `crates/aprender-cgp/src/analysis/stats_rigor_tests.rs::missing_aa_returns_exit_2` (plus companion clock, non-inferiority, and Plackett-Burman tests in `*_tests.rs`).
+- Not proved: IEEE-754 `f64` rounding in OLS slope, `sqrt`, and z-score CI arithmetic, or concrete PB12/20/24/48 generator tables.
+
+**`ProvableContracts.Theorems.Rooflab.RooflineV2`** (`contracts/roofline-model-v1.yaml`)
+- Proved: GDN recurrent state read+write traffic (`gdn_recurrent_state_bytes`, `rm71bc_inv_008`), P2 DRAM ceiling tightening and state-byte monotonicity (`p2_dram_ceiling`, `rm71bc_bnd_006`), CUDA Graph+Host launch/sync ceiling positivity and strict tightening (`graph_host_ceiling`, `rm71bc_bnd_007`), positive bandwidth/compute ceilings (`rm71bc_bnd_001`), memory-bound classification (`rm71bc_inv_002`), coupled throughput upper bound (`rm71bc_bnd_003`), parameter-to-bytes and bandwidth-ceiling monotonicity (`rm71bc_mon_004`), and exact scalar/SIMD roofline equivalence (`rm71bc_eq_005`).
+- Code: `crates/aprender-cgp/src/analysis/roofline_coupled.rs`.
+- Test: `crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth` (plus graph+host and coupled-bound tests in the same file).
+- Not proved: IEEE-754 `f64` division rounding or hardware-measured P2/P0 memory clock transitions.
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
