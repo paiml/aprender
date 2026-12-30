@@ -1,11 +1,21 @@
 //! PVSHACL-001 B4 — W3C SHACL 1.0 §4 Core constraint components evaluator.
 
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use regex::RegexBuilder;
+
+use crate::ontology::index::TripleIndex;
 use crate::ontology::path::{PathError, PropertyPath};
-use crate::ontology::rdf::Term;
+use crate::ontology::rdf::{Term, RDF_TYPE};
+use crate::ontology::rdf_datatypes;
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_report::{Severity, ValidationResult};
 use crate::ontology::shacl_targets::TargetSpec;
+use crate::ontology::sparql::expr::compare_terms;
 
+const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+const RDF_LANG_PREFIX: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString@";
 /// Default step budget for property path transitive closures (`*` / `+`).
 pub const DEFAULT_PATH_MAX_STEPS: usize = 10_000;
 /// Default maximum logical/shape recursion depth.
@@ -148,7 +158,6 @@ impl CoreShape {
         })
     }
 }
-#[allow(dead_code)]
 fn make_result(
     s: &CoreShape,
     f: &Term,
@@ -165,4 +174,182 @@ fn make_result(
         severity: s.severity,
         message: s.message.clone(),
     }
+}
+
+fn lang_tag(term: &Term) -> Option<&str> {
+    term.as_literal()?
+        .1
+        .strip_prefix(RDF_LANG_PREFIX)
+        .filter(|t| !t.is_empty())
+}
+
+fn lang_matches(tag: &str, range: &str) -> bool {
+    if range == "*" {
+        return !tag.is_empty();
+    }
+    tag.eq_ignore_ascii_case(range)
+        || (tag.len() > range.len()
+            && tag.as_bytes().get(range.len()) == Some(&b'-')
+            && tag
+                .get(..range.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(range)))
+}
+
+fn lexical_form(term: &Term) -> Option<&str> {
+    match term {
+        Term::Iri(s) => Some(s.as_str()),
+        Term::Literal { value, .. } => Some(value.as_str()),
+        Term::Blank(_) => None,
+    }
+}
+
+fn datatype_ok(term: &Term, expected: &str) -> bool {
+    let Some((val, dt)) = term.as_literal() else {
+        return false;
+    };
+    if expected == RDF_LANG_STRING {
+        return lang_tag(term).is_some();
+    }
+    if dt != expected {
+        return false;
+    }
+    rdf_datatypes::supported(dt).is_err() || rdf_datatypes::literal(val, dt).is_ok()
+}
+
+fn compile_regex(pattern: &str, flags: Option<&str>) -> Result<regex::Regex, CoreEvalError> {
+    let (mut b, fl) = (RegexBuilder::new(pattern), flags.unwrap_or(""));
+    for ch in fl.chars() {
+        match ch {
+            'i' => b.case_insensitive(true),
+            'm' => b.multi_line(true),
+            's' => b.dot_matches_new_line(true),
+            'x' => b.ignore_whitespace(true),
+            o => {
+                return Err(CoreEvalError::InvalidRegex {
+                    pattern: pattern.into(),
+                    flags: fl.into(),
+                    reason: format!("unsupported flag '{o}'"),
+                });
+            }
+        };
+    }
+    b.build().map_err(|e| CoreEvalError::InvalidRegex {
+        pattern: pattern.into(),
+        flags: fl.into(),
+        reason: e.to_string(),
+    })
+}
+
+fn check_values(
+    values: &[Term],
+    comp: &str,
+    mut ok: impl FnMut(&Term) -> bool,
+    emit: &mut impl FnMut(Option<&Term>, &str),
+) {
+    for v in values.iter().filter(|v| !ok(v)) {
+        emit(Some(v), comp);
+    }
+}
+
+#[allow(dead_code)]
+fn eval_c1_to_c4(
+    data: &TripleIndex,
+    shape: &CoreShape,
+    focus: &Term,
+    rp: &Option<Term>,
+    values: &[Term],
+    c: &CoreConstraint,
+    out: &mut Vec<ValidationResult>,
+) -> Result<bool, CoreEvalError> {
+    let mut emit = |v: Option<&Term>, comp: &str| {
+        out.push(make_result(shape, focus, rp.clone(), v.cloned(), comp));
+    };
+    match c {
+        CoreConstraint::Class(cls) => {
+            let (rt, subs) = (Term::iri(RDF_TYPE), data.subclasses_of(cls));
+            check_values(
+                values,
+                "Class",
+                |v| {
+                    v.as_literal().is_none()
+                        && data.objects_of(v, &rt).iter().any(|t| subs.contains(*t))
+                },
+                &mut emit,
+            );
+        }
+        CoreConstraint::Datatype(dt) => {
+            check_values(values, "Datatype", |v| datatype_ok(v, dt), &mut emit);
+        }
+        CoreConstraint::NodeKind(nk) => {
+            check_values(values, "NodeKind", |v| nk.matches(v), &mut emit);
+        }
+        CoreConstraint::MinCount(n) if values.len() < *n => emit(None, "MinCount"),
+        CoreConstraint::MaxCount(n) if values.len() > *n => emit(None, "MaxCount"),
+        CoreConstraint::MinCount(_) | CoreConstraint::MaxCount(_) => {}
+        CoreConstraint::MinExclusive(b) => check_values(
+            values,
+            "MinExclusive",
+            |v| compare_terms(v, b) == Some(Ordering::Greater),
+            &mut emit,
+        ),
+        CoreConstraint::MinInclusive(b) => check_values(
+            values,
+            "MinInclusive",
+            |v| compare_terms(v, b).is_some_and(|o| o != Ordering::Less),
+            &mut emit,
+        ),
+        CoreConstraint::MaxExclusive(b) => check_values(
+            values,
+            "MaxExclusive",
+            |v| compare_terms(v, b) == Some(Ordering::Less),
+            &mut emit,
+        ),
+        CoreConstraint::MaxInclusive(b) => check_values(
+            values,
+            "MaxInclusive",
+            |v| compare_terms(v, b).is_some_and(|o| o != Ordering::Greater),
+            &mut emit,
+        ),
+        CoreConstraint::MinLength(n) => check_values(
+            values,
+            "MinLength",
+            |v| lexical_form(v).is_some_and(|s| s.chars().count() >= *n),
+            &mut emit,
+        ),
+        CoreConstraint::MaxLength(n) => check_values(
+            values,
+            "MaxLength",
+            |v| lexical_form(v).is_some_and(|s| s.chars().count() <= *n),
+            &mut emit,
+        ),
+        CoreConstraint::Pattern { pattern, flags } => {
+            let re = compile_regex(pattern, flags.as_deref())?;
+            check_values(
+                values,
+                "Pattern",
+                |v| lexical_form(v).is_some_and(|s| re.is_match(s)),
+                &mut emit,
+            );
+        }
+        CoreConstraint::LanguageIn(langs) => check_values(
+            values,
+            "LanguageIn",
+            |v| lang_tag(v).is_some_and(|t| langs.iter().any(|r| lang_matches(t, r))),
+            &mut emit,
+        ),
+        CoreConstraint::UniqueLang(true) => {
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for tag in values.iter().filter_map(lang_tag) {
+                *counts.entry(tag.to_ascii_lowercase()).or_insert(0) += 1;
+            }
+            for (_, n) in counts {
+                if n > 1 {
+                    emit(None, "UniqueLang");
+                }
+            }
+        }
+        CoreConstraint::UniqueLang(false) => {}
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
