@@ -237,6 +237,7 @@ fn fetch_safetensors_companions(model_path: &Path, resolved_uri: &str) -> Result
     let cache_dir = model_path
         .parent()
         .ok_or_else(|| CliError::ValidationFailed("Model path has no parent directory".into()))?;
+    let endpoint = super::hf_endpoint::current_endpoint()?;
 
     for filename in &companions {
         // GAP-UX-002: Use hash-prefixed filename (e.g., "d71534cb.config.json")
@@ -252,10 +253,7 @@ fn fetch_safetensors_companions(model_path: &Path, resolved_uri: &str) -> Result
             continue;
         }
 
-        let url = format!(
-            "https://huggingface.co/{}/resolve/main/{}",
-            repo_id, filename
-        );
+        let url = super::hf_endpoint::pull_url(&endpoint, &repo_id, "main", filename);
 
         // GH-355: Use hf_get() for auth — ureq::get() bypassed gated model tokens
         match hf_get(&url)?.call() {
@@ -429,8 +427,13 @@ fn select_best_gguf(gguf_files: &[&str], org: &str, repo: &str) -> ResolvedModel
 
 /// Download and parse sharded SafeTensors index, returning shard filenames.
 fn resolve_sharded_safetensors(org: &str, repo: &str) -> Result<ResolvedModel> {
-    let index_url =
-        format!("https://huggingface.co/{org}/{repo}/resolve/main/model.safetensors.index.json");
+    let endpoint = super::hf_endpoint::current_endpoint()?;
+    let index_url = super::hf_endpoint::pull_url(
+        &endpoint,
+        &format!("{org}/{repo}"),
+        "main",
+        "model.safetensors.index.json",
+    );
     let index_response = hf_get(&index_url)?
         .call()
         .map_err(|e| CliError::NetworkError(format!("Failed to download model index: {e}")))?;
@@ -507,7 +510,8 @@ pub(crate) fn resolve_hf_model(uri: &str) -> Result<ResolvedModel> {
     let org = parts[0];
     let repo = parts[1];
 
-    let api_url = format!("https://huggingface.co/api/models/{org}/{repo}");
+    let endpoint = super::hf_endpoint::current_endpoint()?;
+    let api_url = super::hf_endpoint::model_api_url(&endpoint, &format!("{org}/{repo}"));
     let mut response = hf_get(&api_url)?.call().map_err(|e| match &e {
         ureq::Error::StatusCode(401) => {
             CliError::NetworkError(format_gated_model_error(&api_url))

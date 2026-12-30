@@ -145,7 +145,8 @@ fn run_single_file(model_ref: &str, force: bool) -> Result<()> {
 /// chunked read, computes BLAKE3 incrementally, and saves to the pacha cache.
 fn run_single_file_streaming(model_ref: &str, force: bool) -> Result<()> {
     let (org, repo, filename) = parse_hf_single_uri(model_ref)?;
-    let url = format!("https://huggingface.co/{org}/{repo}/resolve/main/{filename}");
+    let endpoint = super::hf_endpoint::current_endpoint()?;
+    let url = super::hf_endpoint::pull_url(&endpoint, &format!("{org}/{repo}"), "main", &filename);
 
     let cache_dir = get_pacha_cache_dir()?;
     std::fs::create_dir_all(&cache_dir)?;
@@ -376,7 +377,9 @@ fn run_sharded(org: &str, repo: &str, shard_files: &[String], force: bool) -> Re
     let cache_dir = resolve_shard_cache_dir(org, repo)?;
     std::fs::create_dir_all(&cache_dir)?;
 
-    let base_url = format!("https://huggingface.co/{org}/{repo}/resolve/main");
+    let endpoint = super::hf_endpoint::current_endpoint()?;
+    let base_url =
+        super::hf_endpoint::resolve_base_url(&endpoint, &format!("{org}/{repo}"), "main");
 
     // #1893: sharded GGUF (`model-NNNNN-of-MMMMM.gguf`) has NO index.json and
     // needs no SafeTensors conversion — download all parts and point usage at
@@ -570,10 +573,16 @@ pub(crate) fn resolve_cache_dir_for_ref(model_ref: &str) -> Result<std::path::Pa
     if as_path.is_dir() {
         return Ok(as_path.to_path_buf());
     }
-    let trimmed = model_ref
+    let mut trimmed = model_ref
         .trim_start_matches("hf://")
-        .trim_start_matches("https://huggingface.co/")
-        .trim_matches('/');
+        .trim_start_matches("https://huggingface.co/");
+    if let Ok(endpoint) = super::hf_endpoint::current_endpoint() {
+        let prefix = format!("{endpoint}/");
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            trimmed = rest;
+        }
+    }
+    let trimmed = trimmed.trim_matches('/');
     let mut parts = trimmed.splitn(2, '/');
     match (parts.next(), parts.next()) {
         (Some(org), Some(repo)) if !org.is_empty() && !repo.is_empty() => {
@@ -830,6 +839,7 @@ fn run_dry_run(
 pub(crate) struct DryRunReport {
     pub(crate) model: String,
     pub(crate) resolved: String,
+    pub(crate) endpoint: String,
     pub(crate) revision: String,
     pub(crate) revision_kind: String,
     pub(crate) offline: bool,
@@ -852,6 +862,7 @@ impl DryRunReport {
         let doc = serde_json::json!({
             "model": self.model,
             "resolved": self.resolved,
+            "endpoint": self.endpoint,
             "revision": self.revision,
             "revision_kind": self.revision_kind,
             "offline": self.offline,
@@ -867,10 +878,11 @@ impl DryRunReport {
             "false".yellow()
         };
         format!(
-            "{}\n\nModel:    {}\nResolved: {}\nRevision: {} ({})\nOffline:  {}\nMode:     {} (no network I/O)",
+            "{}\n\nModel:    {}\nResolved: {}\nEndpoint: {}\nRevision: {} ({})\nOffline:  {}\nMode:     {} (no network I/O)",
             "=== APR Pull ===".cyan().bold(),
             self.model.cyan(),
             self.resolved.green(),
+            self.endpoint.green(),
             self.revision.green(),
             self.revision_kind,
             offline,
@@ -896,6 +908,8 @@ pub(crate) fn build_dry_run_report(
         return Err(unknown_short_name_error(model_ref));
     };
 
+    let endpoint = super::hf_endpoint::current_endpoint()?;
+
     let rev_spec = revision.unwrap_or(rev::DEFAULT_REVISION);
     let rev_kind = rev::classify_revision(rev_spec).map_err(|msg| {
         CliError::ValidationFailed(format!("CRUX-A-03: invalid --revision {rev_spec:?}: {msg}"))
@@ -910,6 +924,7 @@ pub(crate) fn build_dry_run_report(
     Ok(DryRunReport {
         model: model_ref.to_string(),
         resolved,
+        endpoint,
         revision: rev_spec.to_string(),
         revision_kind: format!("{rev_kind:?}"),
         offline: is_offline,
