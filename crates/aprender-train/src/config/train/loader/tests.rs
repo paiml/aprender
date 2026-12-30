@@ -516,7 +516,11 @@ fn test_resolve_model_path_hf_repo_id() {
     // Without hub-publish feature: error with helpful message
     // With hub-publish feature: would attempt download
     #[cfg(not(feature = "hub-publish"))]
-    assert!(result.unwrap_err().to_string().contains("hub-publish"));
+    {
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("hub-publish"), "{message}");
+        assert!(message.contains("apr pull Qwen/Qwen2.5-Coder-0.5B"), "{message}");
+    }
     #[cfg(feature = "hub-publish")]
     let _ = result; // May succeed or fail depending on network
 }
