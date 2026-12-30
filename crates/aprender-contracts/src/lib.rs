@@ -29,6 +29,7 @@ pub mod flux_gen;
 pub mod fuzz_gen;
 pub mod generate;
 pub mod graph;
+pub mod hf_ablation;
 pub mod hf_scaffold;
 pub mod infer;
 pub mod invariant_gen;
