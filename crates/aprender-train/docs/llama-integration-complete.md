@@ -519,7 +519,7 @@ make llama-ci   # Complete LLaMA CI pipeline
 - **trueno:** Latest (SIMD-accelerated tensor operations)
 
 ### Optional (for observability):
-- **renacer:** `cargo install renacer` (profiling)
+- **aprender-profile:** `cargo install aprender-profile` (profiling; library crate `renacer`)
 - **Docker:** For Jaeger backend (OTLP tracing)
 - **jq:** For analysis script (JSON parsing)
 

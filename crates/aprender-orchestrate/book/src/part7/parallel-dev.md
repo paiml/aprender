@@ -88,18 +88,16 @@ for chunk in data.chunks(1000) {
 
 ### Setting Up Workers
 
-```bash
-# On each worker node
-cargo install repartir --features remote
+`aprender-distribute` (library crate `repartir`) is a Rust library crate; enable the `remote` (or `remote-tls`) feature in your worker service's `Cargo.toml`:
 
-# Start worker daemon
-repartir-worker --bind 0.0.0.0:9000
-
-# With TLS (production)
-repartir-worker --bind 0.0.0.0:9443 \
-    --cert ./certs/server.pem \
-    --key ./certs/server.key
+```toml
+[dependencies]
+aprender-distribute = { version = "0.83", features = ["remote"] }
+# Or with TLS for production:
+# aprender-distribute = { version = "0.83", features = ["remote-tls"] }
 ```
+
+Then run your worker binary built against `aprender-distribute` (e.g., listening on `0.0.0.0:9000` or `0.0.0.0:9443` with TLS).
 
 ### Coordinator Code
 
