@@ -21,22 +21,29 @@ const CANONICAL_GGUF: &str =
     "/mnt/nvme-raid0/models/ship-two-001/qwen2.5-coder-7b-instruct-q4k.gguf";
 const CANONICAL_APR: &str = "/mnt/nvme-raid0/models/ship-two-001/qwen2.5-coder-7b-instruct-q4k.apr";
 
-fn run_one(model_path: &str, prompt: &str, max_tokens: usize) -> Option<String> {
+fn require_model_path(model_path: &str) -> &Path {
     let path = Path::new(model_path);
-    if !path.exists() {
-        eprintln!("[gguf_prompt_sensitivity] skipping: host lacks {model_path}");
-        return None;
-    }
+    assert!(
+        path.exists(),
+        "[gguf_prompt_sensitivity] host lacks {model_path}; refusing silent skip"
+    );
+    path
+}
+
+fn run_one(model_path: &str, prompt: &str, max_tokens: usize) -> String {
+    let path = require_model_path(model_path);
     let config = InferenceConfig::new(path)
         .with_prompt(prompt.to_string())
         .with_max_tokens(max_tokens);
-    match run_inference(&config) {
-        Ok(result) => Some(result.text),
-        Err(e) => {
-            eprintln!("[gguf_prompt_sensitivity] run_inference failed: {e:?}");
-            None
-        },
-    }
+    run_inference(&config)
+        .unwrap_or_else(|e| panic!("[gguf_prompt_sensitivity] run_inference failed: {e:?}"))
+        .text
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_model_path_refuses_silent_skip_when_absent() {
+    let _ = require_model_path("/nonexistent/ship-two-001/qwen2.5-coder-7b-instruct-q4k.gguf");
 }
 
 /// FALSIFY-GGUF-PROMPT-SENS-001: two distinct prompts on canonical 7B GGUF
@@ -51,14 +58,8 @@ fn falsify_gguf_prompt_sensitivity_distinct_prompts_distinct_outputs() {
     let p1 = "What is 2+2? The answer is ";
     let p2 = "Hello, my name is";
 
-    let out_a = match run_one(CANONICAL_GGUF, p1, 32) {
-        Some(s) => s,
-        None => return,
-    };
-    let out_b = match run_one(CANONICAL_GGUF, p2, 32) {
-        Some(s) => s,
-        None => return,
-    };
+    let out_a = run_one(CANONICAL_GGUF, p1, 32);
+    let out_b = run_one(CANONICAL_GGUF, p2, 32);
 
     eprintln!(
         "[falsify-gguf-prompt-sens-001] P1 output (first 80 chars): {:?}",
@@ -92,18 +93,9 @@ fn falsify_gguf_prompt_sensitivity_three_prompt_sweep() {
     let p2 = "Hello, my name is";
     let p3 = "def fibonacci(n):";
 
-    let out_1 = match run_one(CANONICAL_GGUF, p1, 32) {
-        Some(s) => s,
-        None => return,
-    };
-    let out_2 = match run_one(CANONICAL_GGUF, p2, 32) {
-        Some(s) => s,
-        None => return,
-    };
-    let out_3 = match run_one(CANONICAL_GGUF, p3, 32) {
-        Some(s) => s,
-        None => return,
-    };
+    let out_1 = run_one(CANONICAL_GGUF, p1, 32);
+    let out_2 = run_one(CANONICAL_GGUF, p2, 32);
+    let out_3 = run_one(CANONICAL_GGUF, p3, 32);
 
     let mut distinct = std::collections::HashSet::new();
     distinct.insert(out_1.clone());
@@ -138,14 +130,8 @@ fn falsify_gguf_prompt_sensitivity_apr_control_passes() {
     let p1 = "What is 2+2? The answer is ";
     let p2 = "Hello, my name is";
 
-    let out_a = match run_one(CANONICAL_APR, p1, 32) {
-        Some(s) => s,
-        None => return,
-    };
-    let out_b = match run_one(CANONICAL_APR, p2, 32) {
-        Some(s) => s,
-        None => return,
-    };
+    let out_a = run_one(CANONICAL_APR, p1, 32);
+    let out_b = run_one(CANONICAL_APR, p2, 32);
 
     eprintln!(
         "[falsify-gguf-prompt-sens-003] APR P1 (first 80 chars): {:?}",

@@ -95,29 +95,31 @@ const RATIO_TOL: f32 = 2.0;
 /// `evidence/ship-007-layer-3-anomaly/sub-ffn-bisection-2026-04-26.txt`.
 const CANONICAL_PROMPT: &str = "What is 2+2?";
 
+fn require_first_existing(candidates: &[&'static str], label: &str) -> &'static str {
+    candidates
+        .iter()
+        .copied()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or_else(|| panic!("{label}: no fixture in {candidates:?}; refusing silent skip"))
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_first_existing_refuses_silent_skip_when_absent() {
+    let _ = require_first_existing(&["/nonexistent/teacher.apr"], "M-FFN-GGUF-3");
+}
+
 #[test]
 #[ignore]
 fn falsify_ffn_gguf_003_layer_3_swigl_h1_h2_bisection() {
-    let Some(apr_path) = CANONICAL_QWEN25_CODER_7B_APR_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
-        eprintln!(
-            "M-FFN-GGUF-3 layer-3 swigl diff: skipped — no canonical 7B APR teacher \
-             in {CANONICAL_QWEN25_CODER_7B_APR_PATHS:?}"
-        );
-        return;
-    };
-    let Some(gguf_path) = CANONICAL_QWEN25_CODER_7B_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
-        eprintln!(
-            "M-FFN-GGUF-3 layer-3 swigl diff: skipped — no canonical 7B GGUF \
-             in {CANONICAL_QWEN25_CODER_7B_GGUF_PATHS:?}"
-        );
-        return;
-    };
+    let apr_path = require_first_existing(
+        CANONICAL_QWEN25_CODER_7B_APR_PATHS,
+        "M-FFN-GGUF-3 layer-3 swigl diff (APR)",
+    );
+    let gguf_path = require_first_existing(
+        CANONICAL_QWEN25_CODER_7B_GGUF_PATHS,
+        "M-FFN-GGUF-3 layer-3 swigl diff (GGUF)",
+    );
 
     eprintln!("M-FFN-GGUF-3: APR vs GGUF layer-3 ffn_swigl std H1/H2 bisection");
     eprintln!("  apr_path:    {apr_path}");

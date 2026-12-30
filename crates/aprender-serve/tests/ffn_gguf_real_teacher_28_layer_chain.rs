@@ -71,23 +71,82 @@ const OUT_DIM: usize = 1;
 /// Threshold band for "steady" classification: |rel_diff[i] - rel_diff[i-1]| / rel_diff[i-1] <= 10%.
 const STEADY_BAND: f32 = 0.10;
 
+fn require_first_existing(candidates: &[&'static str], label: &str) -> &'static str {
+    candidates
+        .iter()
+        .copied()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or_else(|| panic!("{label}: no fixture in {candidates:?}; refusing silent skip"))
+}
+
 #[test]
-#[ignore]
-fn falsify_ffn_gguf_017_real_teacher_28_layer_chain_residual() {
+#[should_panic(expected = "refusing silent skip")]
+fn require_first_existing_refuses_silent_skip_when_absent() {
+    let _ = require_first_existing(&["/nonexistent/teacher.apr"], "M-FFN-GGUF-7-EXT");
+}
+
+fn measure_layer_step(
+    layer_idx: usize,
+    raw_bytes: Option<&[u8]>,
+    act_a: &[f32],
+    act_b: &[f32],
+) -> Option<(f32, f32, f64)> {
     use realizar::quantize::{
         dequantize_q4_k_simd, fused_q4k_q8k_parallel_matvec_into, quantize_activations_q8k_into,
     };
 
-    let Some(apr_path) = CANONICAL_QWEN25_CODER_7B_APR_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
+    let Some(raw_bytes) = raw_bytes else {
         eprintln!(
-            "M-FFN-GGUF-7-EXT 28-layer chain: skipped — no canonical 7B APR \
-             teacher in {CANONICAL_QWEN25_CODER_7B_APR_PATHS:?}"
+            "  layer-{layer_idx}: ffn_down_weight is None — skipping layer \
+             (likely Q6_K instead of Q4_K)"
         );
-        return;
+        return None;
     };
+    if raw_bytes.len() < SUPER_BLOCK_BYTES {
+        eprintln!(
+            "  layer-{layer_idx}: raw_bytes too short ({}) — skipping",
+            raw_bytes.len()
+        );
+        return None;
+    }
+    let super_block = &raw_bytes[..SUPER_BLOCK_BYTES];
+
+    let weights_f32 = dequantize_q4_k_simd(super_block)
+        .unwrap_or_else(|e| panic!("dequantize_q4_k_simd layer-{layer_idx}: {e:?}"));
+    let result_a: f32 = act_a
+        .iter()
+        .zip(weights_f32.iter())
+        .map(|(x, y)| x * y)
+        .sum();
+
+    let mut q8k_scales = vec![0.0f32; 1];
+    let mut q8k_quants = vec![0i8; IN_DIM];
+    quantize_activations_q8k_into(act_b, &mut q8k_scales, &mut q8k_quants)
+        .unwrap_or_else(|e| panic!("q8k_quant layer-{layer_idx}: {e:?}"));
+    let mut result_b_buf = vec![0.0f32; OUT_DIM];
+    fused_q4k_q8k_parallel_matvec_into(
+        super_block,
+        &q8k_scales,
+        &q8k_quants,
+        IN_DIM,
+        OUT_DIM,
+        &mut result_b_buf,
+    )
+    .unwrap_or_else(|e| panic!("fused_matvec layer-{layer_idx}: {e:?}"));
+    let result_b = result_b_buf[0];
+
+    let diff = (result_a - result_b).abs();
+    let rel_diff = (diff as f64) / (result_a.abs().max(1e-9) as f64);
+    Some((result_a, result_b, rel_diff))
+}
+
+#[test]
+#[ignore]
+fn falsify_ffn_gguf_017_real_teacher_28_layer_chain_residual() {
+    let apr_path = require_first_existing(
+        CANONICAL_QWEN25_CODER_7B_APR_PATHS,
+        "M-FFN-GGUF-7-EXT 28-layer chain",
+    );
 
     eprintln!("M-FFN-GGUF-7-EXT / FALSIFY-FFN-GGUF-017: 28-layer real-teacher chain");
     eprintln!("  apr_path:   {apr_path}");
@@ -132,64 +191,12 @@ fn falsify_ffn_gguf_017_real_teacher_28_layer_chain_residual() {
     let mut per_layer_rel_diff: Vec<f64> = Vec::with_capacity(NUM_LAYERS);
 
     for (layer_idx, layer) in q4k_layers.iter().take(NUM_LAYERS).enumerate() {
-        let raw_bytes = match layer.ffn_down_weight.as_ref() {
-            Some(b) => b,
-            None => {
-                eprintln!(
-                    "  layer-{layer_idx}: ffn_down_weight is None — skipping layer \
-                     (likely Q6_K instead of Q4_K)"
-                );
-                continue;
-            },
-        };
-
-        // Take the FIRST super-block (144 bytes) — same fixture choice as
-        // M-FFN-GGUF-6 / M-FFN-GGUF-7 5-layer reference.
-        if raw_bytes.len() < SUPER_BLOCK_BYTES {
-            eprintln!(
-                "  layer-{layer_idx}: raw_bytes too short ({}) — skipping",
-                raw_bytes.len()
-            );
+        let Some((result_a, result_b, rel_diff)) =
+            measure_layer_step(layer_idx, layer.ffn_down_weight.as_deref(), &act_a, &act_b)
+        else {
             continue;
-        }
-        let super_block = &raw_bytes[..SUPER_BLOCK_BYTES];
-
-        // ---- Path A: standalone dequant + manual F32 dot ----
-        let weights_f32 = dequantize_q4_k_simd(super_block)
-            .unwrap_or_else(|e| panic!("dequantize_q4_k_simd layer-{layer_idx}: {e:?}"));
-        let result_a: f32 = act_a
-            .iter()
-            .zip(weights_f32.iter())
-            .map(|(x, y)| x * y)
-            .sum();
-
-        // ---- Path B: Q8K activation quant + fused matvec ----
-        let mut q8k_scales = vec![0.0f32; 1];
-        let mut q8k_quants = vec![0i8; IN_DIM];
-        quantize_activations_q8k_into(&act_b, &mut q8k_scales, &mut q8k_quants)
-            .unwrap_or_else(|e| panic!("q8k_quant layer-{layer_idx}: {e:?}"));
-        let mut result_b_buf = vec![0.0f32; OUT_DIM];
-        fused_q4k_q8k_parallel_matvec_into(
-            super_block,
-            &q8k_scales,
-            &q8k_quants,
-            IN_DIM,
-            OUT_DIM,
-            &mut result_b_buf,
-        )
-        .unwrap_or_else(|e| panic!("fused_matvec layer-{layer_idx}: {e:?}"));
-        let result_b = result_b_buf[0];
-
-        let diff = (result_a - result_b).abs();
-        let rel_diff = (diff as f64) / (result_a.abs().max(1e-9) as f64);
+        };
         per_layer_rel_diff.push(rel_diff);
-
-        // Update chained activations — propagate scalar through a
-        // realistic next-layer pattern: scale the original activation
-        // by `result_*` so subsequent layers see drift accumulating.
-        // This mirrors the 5-layer M-FFN-GGUF-7 chain semantics: the
-        // matvec output is folded back into the next-layer activation
-        // via a deterministic shape-preserving propagation.
         act_a = next_layer_activation(&initial_activation, result_a);
         act_b = next_layer_activation(&initial_activation, result_b);
     }

@@ -28,8 +28,14 @@ use realizar::gguf::qwen3_moe_load::load_qwen3_moe_layer;
 use realizar::gguf::{MappedGGUFModel, OwnedQuantizedModel, QuantizedGenerateConfig};
 use realizar::infer::qwen3_moe_generate::run_qwen3_moe_generate;
 
-fn gguf_path() -> Option<String> {
-    std::env::var("QWEN3_MOE_GGUF_PATH").ok()
+fn require_gguf_path(env_var: &str) -> String {
+    std::env::var(env_var).unwrap_or_else(|_| panic!("{env_var} not set; refusing silent skip"))
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_gguf_path_refuses_silent_skip_when_unarmed() {
+    let _ = require_gguf_path("QWEN3_MOE_GGUF_PATH_NONEXISTENT_TEST_VAR");
 }
 
 /// Legacy full-prefill-per-token decode (pre-M32d behavior). Used as the
@@ -81,13 +87,7 @@ fn legacy_full_prefill_generate(
 #[test]
 #[ignore = "requires real Qwen3-MoE GGUF via QWEN3_MOE_GGUF_PATH env var"]
 fn moe_kv_cache_matches_full_prefill_on_first_4_tokens() {
-    let Some(path) = gguf_path() else {
-        eprintln!(
-            "SKIP: QWEN3_MOE_GGUF_PATH not set. M32d numerical equivalence \
-             requires a real qwen3_moe GGUF on disk."
-        );
-        return;
-    };
+    let path = require_gguf_path("QWEN3_MOE_GGUF_PATH");
 
     let mapped = MappedGGUFModel::from_path(&path)
         .unwrap_or_else(|e| panic!("Failed to mmap GGUF at {path}: {e}"));

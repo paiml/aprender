@@ -60,6 +60,20 @@ const CANONICAL_QWEN25_CODER_7B_APR_PATHS: &[&str] = &[
 /// §27's measurement.
 const ANOMALY_LAYER: usize = 3;
 
+fn require_first_existing(candidates: &[&'static str], label: &str) -> &'static str {
+    candidates
+        .iter()
+        .copied()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or_else(|| panic!("{label}: no fixture in {candidates:?}; refusing silent skip"))
+}
+
+#[test]
+#[should_panic(expected = "refusing silent skip")]
+fn require_first_existing_refuses_silent_skip_when_absent() {
+    let _ = require_first_existing(&["/nonexistent/teacher.apr"], "M-FFN-GGUF-6");
+}
+
 #[test]
 #[ignore]
 fn falsify_ffn_gguf_014_real_teacher_q4k_matvec_a5_test() {
@@ -67,16 +81,10 @@ fn falsify_ffn_gguf_014_real_teacher_q4k_matvec_a5_test() {
         dequantize_q4_k_simd, fused_q4k_q8k_parallel_matvec_into, quantize_activations_q8k_into,
     };
 
-    let Some(apr_path) = CANONICAL_QWEN25_CODER_7B_APR_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
-        eprintln!(
-            "M-FFN-GGUF-6 real-teacher: skipped — no canonical 7B APR \
-             teacher in {CANONICAL_QWEN25_CODER_7B_APR_PATHS:?}"
-        );
-        return;
-    };
+    let apr_path = require_first_existing(
+        CANONICAL_QWEN25_CODER_7B_APR_PATHS,
+        "M-FFN-GGUF-6 real-teacher",
+    );
 
     eprintln!("M-FFN-GGUF-6 / FALSIFY-FFN-GGUF-014: real-teacher A5 test");
     eprintln!("  apr_path: {apr_path}");
