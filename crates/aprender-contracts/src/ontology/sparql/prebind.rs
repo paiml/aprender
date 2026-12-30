@@ -192,3 +192,7 @@ pub fn interpolate_message(tpl: &str, row: &BTreeMap<String, Term>, pre: &Prebin
     }
     out
 }
+
+#[cfg(test)]
+#[path = "prebind_tests.rs"]
+mod tests;
