@@ -44,7 +44,11 @@ pub use diagnostics::{
     GraphMetrics, HealthStatus, HealthSummary, StackDiagnostics,
 };
 pub use diagnostics_ml::{ErrorForecaster, ForecastMetrics, IsolationForest};
-pub use drift::{format_drift_errors, format_drift_json, DriftChecker, DriftReport, DriftSeverity};
+pub use drift::{
+    apply_self_drift_policy, format_drift_errors, format_drift_json, format_self_drift_error,
+    format_self_drift_warning, DriftChecker, DriftReport, DriftSeverity, SelfDriftOutcome,
+    SELF_CRATE_NAME,
+};
 pub use graph::DependencyGraph;
 pub use hero_image::{HeroImageResult, ImageFormat};
 pub use publish_status::{
@@ -66,7 +70,29 @@ pub use types::*;
 
 /// PAIML stack crate names for identification
 pub const PAIML_CRATES: &[&str] = &[
-    // Core compute layer
+    // Current monorepo aprender-* crates (aprender-orchestrate and its PAIML dependencies)
+    "aprender-orchestrate",
+    "aprender-compute",
+    "aprender-core",
+    "aprender-common",
+    "aprender-profile",
+    "aprender-zram-core",
+    "aprender-distribute",
+    "aprender-graph",
+    "aprender-db",
+    "aprender-present-terminal",
+    "aprender-registry",
+    "aprender-serve",
+    "aprender-train",
+    "aprender-data",
+    "aprender-rag",
+    "aprender-viz",
+    "aprender-simulate",
+    "aprender-test-lib",
+    "aprender-contracts",
+    "aprender-contracts-macros",
+    "aprender-build-sha",
+    // Core compute layer (legacy/published names)
     "trueno",
     "trueno-viz",
     "trueno-db",
@@ -183,7 +209,42 @@ mod tests {
 
     #[test]
     fn test_paiml_crates_count() {
-        // Stack now has 47 crates (added qwen-train-canary, qwen-coder-deploy)
-        assert!(PAIML_CRATES.len() >= 47);
+        // Stack now has 68+ crates (including current aprender-* monorepo names)
+        assert!(PAIML_CRATES.len() >= 68);
+    }
+
+    #[test]
+    fn test_aprender_orchestrate_and_current_deps_in_paiml_crates() {
+        let current_deps = [
+            "aprender-orchestrate",
+            "aprender-compute",
+            "aprender-core",
+            "aprender-common",
+            "aprender-profile",
+            "aprender-zram-core",
+            "aprender-distribute",
+            "aprender-graph",
+            "aprender-db",
+            "aprender-present-terminal",
+            "aprender-registry",
+            "aprender-serve",
+            "aprender-train",
+            "aprender-data",
+            "aprender-rag",
+            "aprender-viz",
+            "aprender-simulate",
+            "aprender-test-lib",
+            "aprender-contracts",
+            "aprender-contracts-macros",
+            "aprender-build-sha",
+            "pepita",
+        ];
+        for crate_name in current_deps {
+            assert!(
+                is_paiml_crate(crate_name),
+                "expected '{}' to be listed in PAIML_CRATES",
+                crate_name
+            );
+        }
     }
 }
