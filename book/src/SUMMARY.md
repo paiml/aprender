@@ -456,6 +456,7 @@
 - [aprender::preprocessing](./lib/preprocessing.md)
 - [aprender::primitives](./lib/primitives.md)
 - [aprender::pruning](./lib/pruning.md)
+- [aprender::publish_sovereign](./lib/publish_sovereign.md)
 - [aprender::qa](./lib/qa.md)
 - [aprender::random_projection](./lib/random_projection.md)
 - [aprender::recommend](./lib/recommend.md)
