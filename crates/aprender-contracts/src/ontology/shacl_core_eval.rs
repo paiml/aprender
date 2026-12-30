@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use regex::RegexBuilder;
 
 use crate::ontology::index::TripleIndex;
-use crate::ontology::path::{PathError, PropertyPath};
+use crate::ontology::path::{eval_path, PathError, PropertyPath};
 use crate::ontology::rdf::{Term, RDF_TYPE};
 use crate::ontology::rdf_datatypes;
 use crate::ontology::shacl_known::SH_NS;
-use crate::ontology::shacl_report::{Severity, ValidationResult};
-use crate::ontology::shacl_targets::TargetSpec;
+use crate::ontology::shacl_report::{Severity, ValidationReport, ValidationResult};
+use crate::ontology::shacl_targets::{resolve_targets, TargetSpec};
 use crate::ontology::sparql::expr::{compare_terms, rdf_equal, TriBool};
 
 const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
@@ -410,7 +410,7 @@ fn eval_closed(
     }
 }
 
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn eval_c5_and_c8(
     data: &TripleIndex,
     shapes: &BTreeMap<&Term, &CoreShape>,
@@ -486,4 +486,197 @@ fn eval_c5_and_c8(
         _ => return false,
     }
     true
+}
+
+struct EvalCtx<'a> {
+    shape: &'a CoreShape,
+    focus: &'a Term,
+    rp: Option<Term>,
+    values: &'a [Term],
+}
+impl EvalCtx<'_> {
+    fn push(&self, out: &mut Vec<ValidationResult>, v: Option<Term>, c: &str) {
+        out.push(make_result(self.shape, self.focus, self.rp.clone(), v, c));
+    }
+}
+
+/// Validate `data` against active `shapes` using default recursion/path limits.
+/// # Errors
+/// Returns [`CoreEvalError`] on cyclic shapes, unknown refs, invalid regexes, or path errors.
+pub fn validate_core(
+    data: &TripleIndex,
+    shapes: &[CoreShape],
+) -> Result<ValidationReport, CoreEvalError> {
+    validate_core_with_limits(data, shapes, DEFAULT_MAX_DEPTH, DEFAULT_PATH_MAX_STEPS)
+}
+/// Validate `data` against `shapes` with explicit recursion depth and path step limits.
+/// # Errors
+/// Returns [`CoreEvalError`] on cyclic shapes, unknown refs, invalid regexes, or path errors.
+pub fn validate_core_with_limits(
+    data: &TripleIndex,
+    shapes: &[CoreShape],
+    max_depth: usize,
+    path_max_steps: usize,
+) -> Result<ValidationReport, CoreEvalError> {
+    let mut ev = Evaluator {
+        data,
+        shapes: shapes.iter().map(|s| (&s.id, s)).collect(),
+        active: BTreeSet::new(),
+        depth: 0,
+        limits: (max_depth, path_max_steps),
+    };
+    let mut report = ValidationReport::default();
+    for s in shapes
+        .iter()
+        .filter(|s| !s.deactivated && !s.targets.is_empty())
+    {
+        for focus in resolve_targets(data, &s.targets) {
+            report.results.extend(ev.eval_shape(s, &focus)?);
+        }
+    }
+    report.canonicalize();
+    Ok(report)
+}
+struct Evaluator<'a> {
+    data: &'a TripleIndex,
+    shapes: BTreeMap<&'a Term, &'a CoreShape>,
+    active: BTreeSet<(Term, Term)>,
+    depth: usize,
+    limits: (usize, usize),
+}
+impl<'a> Evaluator<'a> {
+    fn lookup(&self, id: &Term) -> Result<&'a CoreShape, CoreEvalError> {
+        self.shapes
+            .get(id)
+            .copied()
+            .ok_or_else(|| CoreEvalError::UnknownShape(id.clone()))
+    }
+    fn count_conforming(&mut self, sids: &[Term], v: &Term) -> Result<usize, CoreEvalError> {
+        let mut hits = 0usize;
+        for sid in sids {
+            if self.eval_shape(self.lookup(sid)?, v)?.is_empty() {
+                hits += 1;
+            }
+        }
+        Ok(hits)
+    }
+    fn eval_shape(
+        &mut self,
+        shape: &CoreShape,
+        focus: &Term,
+    ) -> Result<Vec<ValidationResult>, CoreEvalError> {
+        if shape.deactivated {
+            return Ok(Vec::new());
+        }
+        let key = (shape.id.clone(), focus.clone());
+        if self.depth >= self.limits.0 || !self.active.insert(key.clone()) {
+            return Err(CoreEvalError::RecursionLimit {
+                shape: key.0,
+                focus: key.1,
+            });
+        }
+        self.depth += 1;
+        let res = self.eval_body(shape, focus);
+        self.depth -= 1;
+        self.active.remove(&key);
+        res
+    }
+    fn eval_body(
+        &mut self,
+        shape: &CoreShape,
+        focus: &Term,
+    ) -> Result<Vec<ValidationResult>, CoreEvalError> {
+        let values = match &shape.path {
+            Some(p) => eval_path(self.data, focus, p, self.limits.1)?,
+            None => vec![focus.clone()],
+        };
+        let ctx = EvalCtx {
+            shape,
+            focus,
+            rp: shape.effective_result_path(),
+            values: &values,
+        };
+        let mut out = Vec::new();
+        let (d, rp, vs) = (self.data, &ctx.rp, values.as_slice());
+        for c in &shape.constraints {
+            if eval_c1_to_c4(d, shape, focus, rp, vs, c, &mut out)?
+                || eval_c5_and_c8(d, &self.shapes, shape, focus, rp, vs, c, &mut out)
+            {
+                continue;
+            }
+            self.eval_c6_and_c7(&ctx, c, &mut out)?;
+        }
+        Ok(out)
+    }
+    fn eval_qualified(
+        &mut self,
+        ctx: &EvalCtx<'_>,
+        sid: &Term,
+        bounds: (Option<usize>, Option<usize>),
+        sibs: Option<&[Term]>,
+        out: &mut Vec<ValidationResult>,
+    ) -> Result<(), CoreEvalError> {
+        let mut matched = 0usize;
+        for v in ctx.values {
+            let ok = self.eval_shape(self.lookup(sid)?, v)?.is_empty()
+                && match sibs {
+                    Some(sb) => self.count_conforming(sb, v)? == 0,
+                    None => true,
+                };
+            matched += usize::from(ok);
+        }
+        if bounds.0.is_some_and(|m| matched < m) {
+            ctx.push(out, None, "QualifiedMinCount");
+        }
+        if bounds.1.is_some_and(|m| matched > m) {
+            ctx.push(out, None, "QualifiedMaxCount");
+        }
+        Ok(())
+    }
+    fn eval_logical(
+        &mut self,
+        ctx: &EvalCtx<'_>,
+        sids: &[Term],
+        ok: fn(usize, usize) -> bool,
+        comp: &str,
+        out: &mut Vec<ValidationResult>,
+    ) -> Result<(), CoreEvalError> {
+        for v in ctx.values {
+            if !ok(self.count_conforming(sids, v)?, sids.len()) {
+                ctx.push(out, Some(v.clone()), comp);
+            }
+        }
+        Ok(())
+    }
+    fn eval_c6_and_c7(
+        &mut self,
+        ctx: &EvalCtx<'_>,
+        c: &CoreConstraint,
+        out: &mut Vec<ValidationResult>,
+    ) -> Result<(), CoreEvalError> {
+        use std::slice::from_ref;
+        use CoreConstraint as C;
+        match c {
+            C::Not(s) => self.eval_logical(ctx, from_ref(s), |h, _| h == 0, "Not", out)?,
+            C::And(s) => self.eval_logical(ctx, s, |h, n| h == n, "And", out)?,
+            C::Or(s) => self.eval_logical(ctx, s, |h, _| h >= 1, "Or", out)?,
+            C::Xone(s) => self.eval_logical(ctx, s, |h, _| h == 1, "Xone", out)?,
+            C::Node(s) => self.eval_logical(ctx, from_ref(s), |h, _| h == 1, "Node", out)?,
+            C::Property(sid) => {
+                let ps = self.lookup(sid)?;
+                for v in ctx.values {
+                    out.extend(self.eval_shape(ps, v)?);
+                }
+            }
+            C::QualifiedValueShape {
+                shape: s,
+                min_count: mn,
+                max_count: mx,
+                disjoint: d,
+                siblings: sb,
+            } => self.eval_qualified(ctx, s, (*mn, *mx), d.then_some(sb.as_slice()), out)?,
+            _ => {}
+        }
+        Ok(())
+    }
 }
