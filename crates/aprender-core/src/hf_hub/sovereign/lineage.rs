@@ -136,13 +136,21 @@ impl LeaderboardSubmissionPacker {
                 receipt_blake3: &m.receipt_blake3,
             })
             .collect();
-        let payload = serde_json::json!({
-            "model_id": manifest.repo_id,
-            "revision": manifest.crate_version_tag,
-            "license": "apache-2.0",
-            "git_sha": manifest.git_sha,
-            "metrics": metrics,
-        });
+        #[derive(Serialize)]
+        struct OpenAsrPrPayload<'a> {
+            model_id: &'a str,
+            revision: &'a str,
+            license: &'static str,
+            git_sha: &'a str,
+            metrics: Vec<OpenAsrMetric<'a>>,
+        }
+        let payload = OpenAsrPrPayload {
+            model_id: &manifest.repo_id,
+            revision: &manifest.crate_version_tag,
+            license: "apache-2.0",
+            git_sha: &manifest.git_sha,
+            metrics,
+        };
         serde_json::to_string_pretty(&payload)
             .map_err(|e| PublishError::HubTransport(format!("failed to pack Open ASR PR: {e}")))
     }
@@ -170,13 +178,21 @@ impl LeaderboardSubmissionPacker {
                 "no GGUF quant artifacts found in manifest".to_string(),
             ));
         }
-        let payload = serde_json::json!({
-            "repo_id": manifest.repo_id,
-            "tag": manifest.crate_version_tag,
-            "base_model": manifest.base_model,
-            "license": "apache-2.0",
-            "quants": quants,
-        });
+        #[derive(Serialize)]
+        struct LocalLlmManifestPayload<'a> {
+            repo_id: &'a str,
+            tag: &'a str,
+            base_model: Option<&'a str>,
+            license: &'static str,
+            quants: Vec<LocalLlmQuantRow<'a>>,
+        }
+        let payload = LocalLlmManifestPayload {
+            repo_id: &manifest.repo_id,
+            tag: &manifest.crate_version_tag,
+            base_model: manifest.base_model.as_deref(),
+            license: "apache-2.0",
+            quants,
+        };
         serde_json::to_string_pretty(&payload).map_err(|e| {
             PublishError::HubTransport(format!("failed to pack Local LLM quant manifest: {e}"))
         })
