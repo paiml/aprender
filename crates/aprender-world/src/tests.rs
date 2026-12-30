@@ -58,6 +58,7 @@ on_both!(the_pilot_lands_every_start sixty_four_plays_never_move);
 on_both!(only_the_64_starts_begin the_push_table_follows_its_rule);
 on_both!(the_fingerprint_repeats_after_64_states);
 on_both!(a_landed_craft_stays);
+on_both!(noisy_replay_ends_and_covers_all_digits);
 
 /// The 64 starts differ in place and sideways speed, and in nothing else.
 fn every_start_moves_one_tick(w: World) -> bool {
@@ -305,4 +306,40 @@ fn the_fingerprint_repeats_after_64_states(w: World) -> bool {
         states.fold(0, |h, s| fingerprint(h, &s))
     };
     chain(a, b, 1) != chain(b, a, 1) && chain(a, b, 64) == chain(b, a, 64)
+}
+
+/// 200 deterministic noisy plays cover all 6 base-6 press digits, both landings and crashes,
+/// round-trip `press_digit`/`digit_press`, and every play finishes within `LAST` ticks.
+fn noisy_replay_ends_and_covers_all_digits(w: World) -> bool {
+    let roundtrip = (0u8..6).all(|d| super::pilot::press_digit(super::pilot::digit_press(d)) == d);
+    let mut z: u64 = 7;
+    let noises = [0u64, 3, 10, 40, 100];
+    let mut seen = [false; 6];
+    let mut landed = 0u32;
+    let mut crashed = 0u32;
+    let all_ended = (0u64..200).all(|g| {
+        let mut h = 0u64;
+        let end = super::pilot::noisy_play(
+            (g % 64) as i64,
+            noises[(g % 5) as usize],
+            &mut z,
+            |s, i| go(w, s, i),
+            |d, s| {
+                seen[d as usize] = true;
+                h = fingerprint(h, s);
+            },
+        );
+        match end {
+            Some(s) if s.phase == Phase::Landed => {
+                landed += 1;
+                h != 0
+            }
+            Some(s) if s.phase == Phase::Crashed => {
+                crashed += 1;
+                h != 0
+            }
+            _ => false,
+        }
+    });
+    roundtrip && all_ended && landed > 0 && crashed > 0 && seen.iter().all(|&b| b)
 }

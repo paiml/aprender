@@ -4,6 +4,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic, clippy::disallowed_types)]
 
+#[cfg(kani)]
+mod kani_proofs;
+
 #[cfg(test)]
 #[macro_use]
 mod tests;
