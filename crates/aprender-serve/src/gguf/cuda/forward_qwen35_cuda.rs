@@ -1383,16 +1383,34 @@ impl<'a> Qwen35CudaModel<'a> {
             )?;
             ex.gdn_kv_row_scatter_indirect_into(k_row, k_cache, &g.pos, kv_dim)?;
             ex.gdn_kv_row_scatter_indirect_into(v_row, v_cache, &g.pos, kv_dim)?;
-            ex.gdn_decode_attention_indirect_into(
-                &a.q_normed,
-                k_cache,
-                v_cache,
-                &a.attn_out_in,
-                &g.pos,
-                d.num_heads,
-                d.num_kv_heads,
-                d.attn_head_dim,
-            )?;
+            // #10030: match eager `gdn_decode_attention_into` and batched
+            // `gdn_decode_attention_slots_into` (warp-dot split attention) so
+            // solo graphed, solo eager, and batched decode are bitwise equal.
+            if CudaExecutor::gdn_decode_attention_has_slots(d.attn_head_dim) {
+                let k_entry = g.kv_table.as_ptr() + (il * 2 * 8) as u64;
+                let v_entry = g.kv_table.as_ptr() + ((il * 2 + 1) * 8) as u64;
+                ex.gdn_decode_attention_slots_into(
+                    &a.q_normed,
+                    k_entry,
+                    v_entry,
+                    &a.attn_out_in,
+                    &g.pos,
+                    g.max_pos,
+                    1,
+                    (d.num_heads, d.num_kv_heads, d.attn_head_dim),
+                )?;
+            } else {
+                ex.gdn_decode_attention_indirect_into(
+                    &a.q_normed,
+                    k_cache,
+                    v_cache,
+                    &a.attn_out_in,
+                    &g.pos,
+                    d.num_heads,
+                    d.num_kv_heads,
+                    d.attn_head_dim,
+                )?;
+            }
         } else {
             ex.gdn_partial_neox_rope_into(
                 &a.q_normed,

@@ -425,30 +425,64 @@ mod gemv_entry_name_tests_3477 {
         );
     }
 
-    /// #3850: every type the census found in the wild that has no kernel must
-    /// map to `None`, which is what `resolve_qtype` now refuses on. Before this
-    /// it fell through to Q4_K and the bytes were read as a different scheme.
+    /// #3850: every GGML quant type without a CUDA GEMV kernel must map to
+    /// `None`, which is what `resolve_qtype` refuses on. Before this it fell
+    /// through to Q4_K and the bytes were read as a different scheme.
     ///
-    /// These are not hypothetical: all were measured in lambda's inventory.
-    /// IQ2_XXS/IQ3_XXS/Q2_K in `Qwen3.5-0.8B-UD-IQ2_XXS`, IQ3_S in two more.
-    ///
-    /// #3869/#3884/#3885/#3908: IQ4_NL, IQ3_S, Q5_1 and BF16 were on this list
-    /// and have been REMOVED because they now have kernels. BF16 sat in
-    /// `Qwen3-0.6B-BF16` and in `qwen2.5-coder-0.5b-instruct.apr` (290 of its
-    /// 291 tensors), the model whose rc=14 #3908 was filed for. It is not deleted from the guard - it moved to
-    /// `iq4_nl_has_a_kernel_but_is_not_admitted_until_it_is_measured` below,
-    /// which asserts the other half. A row that outlives its premise is
-    /// converted, never dropped.
+    /// #3869/#3884/#3885/#3908/#3950/#3953/#3960/#3963/#8581/#8586/#8599:
+    /// IQ4_NL, IQ3_S, Q5_1, BF16, IQ2_XXS, IQ2_S, IQ3_XXS, Q2_K and Q3_K were
+    /// on this list and have been converted into positive admission tests as
+    /// each kernel was implemented and measured on device ("converted, never
+    /// dropped"). The remaining real GGML quant types without CUDA kernels stay
+    /// guarded here so this check cannot go vacuous.
     #[test]
     fn the_types_found_in_the_wild_without_kernels_resolve_to_none() {
         use crate::cuda::types::WeightQuantType;
-        let census: &[(u32, &str)] = &[(11, "Q3_K")];
+        let census: &[(u32, &str)] = &[
+            (9, "Q8_1"),
+            (15, "Q8_K"),
+            (17, "IQ2_XS"),
+            (19, "IQ1_S"),
+            (29, "IQ1_M"),
+        ];
+        assert!(
+            !census.is_empty(),
+            "anti-vacuity: census must guard at least one unimplemented GGML type"
+        );
         let admitted: Vec<String> = census
             .iter()
             .filter(|(t, _)| WeightQuantType::from_ggml_type(*t).is_some())
             .map(|(t, n)| format!("\n  - {n} (type {t}) claims a kernel it does not have"))
             .collect();
         assert!(admitted.is_empty(), "census drift:{}", admitted.join(""));
+    }
+
+    /// #8581/#8586/#8599/#10030: Q3_K (type 11) is admitted BECAUSE its GEMV
+    /// and prefill dequant kernels were implemented and measured on device.
+    /// Converted from `the_types_found_in_the_wild_without_kernels_resolve_to_none`.
+    #[test]
+    fn q3_k_is_admitted_because_its_kernel_was_measured() {
+        use crate::cuda::types::{GemvKernel, WeightQuantType};
+        assert_eq!(
+            WeightQuantType::from_ggml_type(11),
+            Some(WeightQuantType::Q3K),
+            "#8581/#8599: Q3_K kernel exists, so type 11 must resolve"
+        );
+        assert_eq!(
+            WeightQuantType::Q3K.bytes_per_superblock(),
+            110,
+            "Q3_K is natively 110 bytes per 256-element super-block"
+        );
+        assert_eq!(
+            crate::cuda::types::BoundWeight::bind(0x1000, 110 * 4, WeightQuantType::Q3K, 4, 256)
+                .kernel(),
+            GemvKernel::Q3K,
+            "binding Q3_K to any other kernel decodes 110-byte super-blocks as another scheme"
+        );
+        assert!(
+            !crate::gguf::gpu_unsupported_quant_qtype(11),
+            "#8581/#8586/#8599: Q3_K has measured GEMV + prefill kernels and must be GPU-eligible"
+        );
     }
 
     /// #3869: IQ4_NL is admitted BECAUSE its kernel was measured.

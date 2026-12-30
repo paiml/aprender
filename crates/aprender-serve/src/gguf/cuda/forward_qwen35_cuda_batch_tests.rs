@@ -206,6 +206,61 @@ fn host_logit_slots_step_in_the_batch_bitwise_their_solo_logits() {
     eprintln!("[batch] m={m}: host-logit slots bitwise their solo logits for {STEPS} steps");
 }
 
+/// FALSIFY (#10030): solo `forward_single` under the default CUDA decode graph
+/// must be bitwise identical to eager `forward_single` (`set_decode_graph(false)`).
+/// Previously, the solo graph launched the unsplit `DecodeAttention256Kernel`
+/// (`warp_dot = false`) while eager and batched paths launched
+/// `DecodeAttentionSplitKernel` (`warp_dot = true`), causing ~6.7e-6 FP32
+/// rounding drift between solo graphed and batched logits.
+#[test]
+#[serial_test::serial]
+fn solo_cuda_graph_logits_bitwise_equal_eager() {
+    if !std::path::Path::new(MODEL_PATH).exists() {
+        eprintln!("SKIP: {MODEL_PATH} is absent");
+        return;
+    }
+    let executor = crate::cuda_executor_or_skip!(0);
+    let mapped = crate::gguf::MappedGGUFModel::from_path(MODEL_PATH).expect("map the GGUF");
+    let base = Qwen35Model::create_base_model(&mapped.model, mapped.data()).expect("base model");
+    let qwen =
+        Qwen35Model::from_model_and_layers(&base, &mapped.model, mapped.data()).expect("qwen35");
+    let mut gpu = Qwen35CudaModel::new(&qwen, executor).expect("build the CUDA model");
+
+    let prompt = PROMPTS[2];
+    let stream = decode_alone(&mut gpu, prompt, STEPS);
+
+    gpu.set_decode_graph(false);
+    let eager = logits_alone(&mut gpu, prompt, &stream);
+    assert_eq!(
+        gpu.decode_graph_replays(),
+        0,
+        "eager run must not touch the decode graph"
+    );
+
+    gpu.set_decode_graph(true);
+    let graphed = logits_alone(&mut gpu, prompt, &stream);
+    assert!(
+        gpu.decode_graph_replays() >= (prompt.len() + STEPS - 2) as u64,
+        "solo decode graph must replay after capture, got {} replays",
+        gpu.decode_graph_replays()
+    );
+
+    assert_eq!(eager.len(), graphed.len());
+    for (step, (e, g)) in eager.iter().zip(&graphed).enumerate() {
+        let diff = e
+            .iter()
+            .zip(g)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        assert_eq!(
+            diff,
+            0,
+            "step {step}: solo CUDA graph logits differed from eager on {diff}/{} entries",
+            e.len()
+        );
+    }
+}
+
 /// Unequal lengths, and an empty batch, are refused by name.
 #[test]
 fn a_batch_whose_inputs_disagree_is_refused() {
