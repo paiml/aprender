@@ -1,5 +1,7 @@
 //! W3C SPARQL 1.1 §17.4 built-in functions (PVSHACL-001 C3, #10090, #8039).
 
+use std::collections::BTreeMap;
+
 use regex::RegexBuilder;
 use sha2::{Digest, Sha256};
 
@@ -25,6 +27,7 @@ fn build_regex(pattern: &str, flags: Option<&Term>) -> Option<regex::Regex> {
                 'i' => b.case_insensitive(true),
                 'm' => b.multi_line(true),
                 's' => b.dot_matches_new_line(true),
+                'x' => b.ignore_whitespace(true),
                 _ => return None,
             };
         }
@@ -35,17 +38,17 @@ fn sparql_round(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() || x == 0.0 {
         x
     } else {
-        (x + 0.5).floor()
+        let fl = x.floor();
+        if x - fl >= 0.5 {
+            fl + 1.0
+        } else {
+            fl
+        }
     }
 }
-fn numeric_i64(term: &Term) -> Option<i64> {
-    let (v, _, local) = valid_numeric(term)?;
-    if is_integer_local(local) {
-        return v.trim().parse::<i64>().ok();
-    }
-    let x = parse_xsd_f64(v)?;
-    x.is_finite()
-        .then(|| format!("{:.0}", sparql_round(x)).parse::<i64>().ok())?
+fn numeric_f64(term: &Term) -> Option<f64> {
+    let (v, _, _) = valid_numeric(term)?;
+    parse_xsd_f64(v)
 }
 fn numeric_unary(
     term: &Term,
@@ -129,26 +132,59 @@ def_builtins!(
 );
 
 #[must_use]
-pub fn bnode_fn(term: Option<&Term>, alloc: &mut BlankAllocator) -> Option<Term> {
+pub fn bnode_fn(
+    term: Option<&Term>,
+    alloc: &mut BlankAllocator,
+    scoped: &mut BTreeMap<String, Term>,
+) -> Option<Term> {
     match term {
         None => Some(alloc.fresh()),
-        Some(t) => as_str(t).map(|_| alloc.fresh()),
+        Some(t) => {
+            let label = as_str(t)?;
+            Some(
+                scoped
+                    .entry(label.to_string())
+                    .or_insert_with(|| alloc.fresh())
+                    .clone(),
+            )
+        }
     }
 }
 #[must_use]
 pub fn substr(s: &Term, start: &Term, len: Option<&Term>) -> Option<Term> {
-    let (text, start_pos) = (as_str(s)?, numeric_i64(start)?);
-    let max_len = match len {
-        Some(l) => Some(numeric_i64(l)?),
+    let text = as_str(s)?;
+    let start_f = sparql_round(numeric_f64(start)?);
+    let len_f = match len {
+        Some(l) => Some(sparql_round(numeric_f64(l)?)),
         None => None,
     };
-    let mut out = String::new();
-    for (idx, ch) in text.chars().enumerate() {
-        let pos = i64::try_from(idx).ok()?.saturating_add(1);
-        if pos >= start_pos && max_len.is_none_or(|l| pos < start_pos.saturating_add(l)) {
-            out.push(ch);
-        }
+    let end_f = len_f.map(|l| start_f + l);
+    if start_f.is_nan()
+        || (start_f.is_infinite() && start_f.is_sign_positive())
+        || end_f.is_some_and(|e| e.is_nan() || e <= 1.0)
+    {
+        return Some(Term::string(""));
     }
+    let start_idx = if start_f <= 1.0 {
+        0
+    } else {
+        format!("{start_f:.0}")
+            .parse::<usize>()
+            .unwrap_or(usize::MAX)
+            .saturating_sub(1)
+    };
+    let end_idx = end_f.filter(|e| e.is_finite()).map(|e| {
+        format!("{e:.0}")
+            .parse::<usize>()
+            .unwrap_or(usize::MAX)
+            .saturating_sub(1)
+    });
+    let out: String = text
+        .chars()
+        .enumerate()
+        .filter(|(idx, _)| *idx >= start_idx && end_idx.is_none_or(|e| *idx < e))
+        .map(|(_, ch)| ch)
+        .collect();
     Some(Term::string(out))
 }
 #[must_use]
@@ -162,6 +198,9 @@ pub fn concat(args: &[&Term]) -> Option<Term> {
 #[must_use]
 pub fn replace(s: &Term, pattern: &Term, replacement: &Term, flags: Option<&Term>) -> Option<Term> {
     let re = build_regex(as_str(pattern)?, flags)?;
+    if re.is_match("") {
+        return None;
+    }
     let out = re.replace_all(as_str(s)?, as_str(replacement)?);
     Some(Term::string(out.into_owned()))
 }
