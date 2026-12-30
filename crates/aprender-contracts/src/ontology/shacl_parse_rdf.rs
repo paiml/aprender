@@ -428,3 +428,7 @@ fn parse_component(idx: &TripleIndex, id: &Term) -> Res<CustomComponent> {
         property_validators: terms_of(idx, id, "propertyValidator"),
     })
 }
+
+#[cfg(test)]
+#[path = "shacl_parse_rdf_tests.rs"]
+mod tests;
