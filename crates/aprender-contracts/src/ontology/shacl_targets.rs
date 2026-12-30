@@ -134,3 +134,7 @@ pub fn resolve_targets(data_index: &TripleIndex, spec: &TargetSpec) -> Vec<Term>
 
     focus.into_iter().collect()
 }
+
+#[cfg(test)]
+#[path = "shacl_targets_tests.rs"]
+mod tests;

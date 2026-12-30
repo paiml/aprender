@@ -191,3 +191,7 @@ impl ValidationReport {
         serde_json::to_string_pretty(&val).unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+#[path = "shacl_report_tests.rs"]
+mod tests;
