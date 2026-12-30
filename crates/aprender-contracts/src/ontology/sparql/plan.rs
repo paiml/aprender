@@ -252,3 +252,7 @@ pub fn explain_query(query: &ParsedQuery, prebound: &BTreeSet<String>) -> String
 pub fn explain_query_json(query: &ParsedQuery, prebound: &BTreeSet<String>) -> String {
     serde_json::to_string(&build_plan(query, prebound)).unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "plan_tests.rs"]
+mod tests;
