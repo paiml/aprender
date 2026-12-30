@@ -1,5 +1,5 @@
 {
-  "tree_sha": "0d5bd3337858f9c25398a0bac1b93a4395c8f40d",
+  "tree_sha": "80c2dd1d9519dc7fcd942445eca72e3828f537e5",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,7 +7,7 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "616/616",
+  "challenges_closed": "620/620",
   "modules": [
     {
       "path": "ProvableContracts.lean",
@@ -238,17 +238,20 @@
     },
     {
       "path": "ProvableContracts/Theorems/AprCode/Sovereign.lean",
-      "blake3": "70ac444c72930b08e08bd2b35cacc3e2e18440e37d26a40bc55d36fa380736ce",
+      "blake3": "868947cffa10f5b9bbab61141308f18773041fe0b8fbb4546edd6e5624814816",
       "theorems": [
         "ProvableContracts.Theorems.AprCode.Sovereign.airgap_blocks_external",
         "ProvableContracts.Theorems.AprCode.Sovereign.telemetry_always_blocked",
+        "ProvableContracts.Theorems.AprCode.Sovereign.pv_code_001_airgap_and_telemetry",
         "ProvableContracts.Theorems.AprCode.Sovereign.drop_triggers_not_consumed",
         "ProvableContracts.Theorems.AprCode.Sovereign.ok_implies_integrity",
+        "ProvableContracts.Theorems.AprCode.Sovereign.ok_iff_integrity",
         "ProvableContracts.Theorems.AprCode.Sovereign.readonly_eval_immutable",
         "ProvableContracts.Theorems.AprCode.Sovereign.contract_pin_immutable",
         "ProvableContracts.Theorems.AprCode.Sovereign.outside_workspace_blocked",
         "ProvableContracts.Theorems.AprCode.Sovereign.allowWrite_true_iff",
         "ProvableContracts.Theorems.AprCode.Sovereign.pass_requires_measured_green",
+        "ProvableContracts.Theorems.AprCode.Sovereign.pass_iff_measured_green",
         "ProvableContracts.Theorems.AprCode.Sovereign.unmeasured_never_passes"
       ]
     },
