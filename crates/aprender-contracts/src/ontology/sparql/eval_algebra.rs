@@ -3,13 +3,13 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::eval_expr::{ebv_opt, eval_row, eval_row_group, Scoped};
+use super::eval_expr::{ebv_opt, eval_num_op, eval_row, eval_row_group, Scoped};
 use super::{eval_select, value_term_to_rdf, BindingRow, EvalCtx, Res};
 use crate::ontology::index::TripleIndex;
 use crate::ontology::rdf::Term;
-use crate::ontology::sparql::expr::compare_terms;
+use crate::ontology::sparql::expr::{compare_terms, str_fn};
 use crate::ontology::sparql::parse::{
-    AggFunc, Expr, GroupCondition, Pattern, Query, SelectItem, ValueTerm,
+    AggFunc, BinOp, Expr, GroupCondition, Pattern, Query, SelectItem, ValueTerm,
 };
 
 type Row = BindingRow;
@@ -290,12 +290,144 @@ fn build_groups(ctx: &mut EvalCtx<'_>, conds: &[GroupCondition], rows: Vec<Row>)
 }
 
 pub(crate) fn eval_aggregate(
-    _ctx: &mut EvalCtx<'_>,
-    _func: AggFunc,
-    _distinct: bool,
-    _arg: Option<&Expr>,
-    _sep: Option<&str>,
-    _group: &[Row],
+    ctx: &mut EvalCtx<'_>,
+    func: AggFunc,
+    distinct: bool,
+    arg: Option<&Expr>,
+    sep: Option<&str>,
+    group: &[Row],
 ) -> Res<Option<Term>> {
+    match func {
+        AggFunc::Count => agg_count(ctx, distinct, arg, group),
+        AggFunc::Sum => agg_sum_avg(ctx, distinct, arg, group, false),
+        AggFunc::Avg => agg_sum_avg(ctx, distinct, arg, group, true),
+        AggFunc::Min => agg_minmax(ctx, arg, group, false),
+        AggFunc::Max => agg_minmax(ctx, arg, group, true),
+        AggFunc::GroupConcat => agg_concat(ctx, distinct, arg, sep.unwrap_or(" "), group),
+        AggFunc::Sample => agg_sample(ctx, arg, group),
+    }
+}
+
+fn agg_count(
+    ctx: &mut EvalCtx<'_>,
+    distinct: bool,
+    arg: Option<&Expr>,
+    g: &[Row],
+) -> Res<Option<Term>> {
+    let n = match arg {
+        None if distinct => g.iter().collect::<BTreeSet<_>>().len(),
+        None => g.len(),
+        Some(e) => {
+            let (mut count, mut seen) = (0usize, BTreeSet::new());
+            for r in g {
+                ctx.tick()?;
+                if let Some(t) = eval_row(ctx, r, &mut Scoped::new(), e)? {
+                    if !distinct || seen.insert(t) {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        }
+    };
+    Ok(Some(Term::integer(u64::try_from(n).unwrap_or(u64::MAX))))
+}
+
+fn agg_sum_avg(
+    ctx: &mut EvalCtx<'_>,
+    distinct: bool,
+    arg: Option<&Expr>,
+    g: &[Row],
+    avg: bool,
+) -> Res<Option<Term>> {
+    if g.is_empty() {
+        return Ok(Some(Term::integer(0)));
+    }
+    let Some(e) = arg else { return Ok(None) };
+    let (mut acc, mut count, mut seen) = (Term::integer(0), 0u64, BTreeSet::new());
+    for r in g {
+        ctx.tick()?;
+        let Some(t) = eval_row(ctx, r, &mut Scoped::new(), e)? else {
+            return Ok(None);
+        };
+        if distinct && !seen.insert(t.clone()) {
+            continue;
+        }
+        let Some(next) = eval_num_op(BinOp::Add, &acc, &t) else {
+            return Ok(None);
+        };
+        acc = next;
+        count += 1;
+    }
+    Ok(if avg {
+        eval_num_op(BinOp::Div, &acc, &Term::integer(count))
+    } else {
+        Some(acc)
+    })
+}
+
+fn agg_minmax(
+    ctx: &mut EvalCtx<'_>,
+    arg: Option<&Expr>,
+    g: &[Row],
+    max: bool,
+) -> Res<Option<Term>> {
+    let Some(e) = arg else { return Ok(None) };
+    let mut best: Option<Term> = None;
+    for r in g {
+        ctx.tick()?;
+        let Some(t) = eval_row(ctx, r, &mut Scoped::new(), e)? else {
+            continue;
+        };
+        let replace = best.as_ref().is_none_or(|b| {
+            let ord = cmp_sparql_term(&t, b);
+            if max {
+                ord == Ordering::Greater
+            } else {
+                ord == Ordering::Less
+            }
+        });
+        if replace {
+            best = Some(t);
+        }
+    }
+    Ok(best)
+}
+
+fn agg_concat(
+    ctx: &mut EvalCtx<'_>,
+    distinct: bool,
+    arg: Option<&Expr>,
+    sep: &str,
+    g: &[Row],
+) -> Res<Option<Term>> {
+    if g.is_empty() {
+        return Ok(Some(Term::string("")));
+    }
+    let Some(e) = arg else { return Ok(None) };
+    let (mut parts, mut seen) = (Vec::new(), BTreeSet::new());
+    for r in g {
+        ctx.tick()?;
+        let Some(s) = eval_row(ctx, r, &mut Scoped::new(), e)?.and_then(|t| str_fn(&t)) else {
+            return Ok(None);
+        };
+        let Some((v, _)) = s.as_literal() else {
+            return Ok(None);
+        };
+        if !distinct || seen.insert(v.to_string()) {
+            parts.push(v.to_string());
+        }
+    }
+    Ok(Some(Term::string(parts.join(sep))))
+}
+
+fn agg_sample(ctx: &mut EvalCtx<'_>, arg: Option<&Expr>, g: &[Row]) -> Res<Option<Term>> {
+    let Some(e) = arg else { return Ok(None) };
+    for r in g {
+        ctx.tick()?;
+        if let Some(t) = eval_row(ctx, r, &mut Scoped::new(), e)? {
+            return Ok(Some(t));
+        }
+    }
     Ok(None)
 }
