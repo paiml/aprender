@@ -1,5 +1,6 @@
 metadata:
   version: 1.0.0
+  kind: schema
   created: '2026-05-19'
   author: PAIML Engineering
   description: Pure-Rust pre-training engine Phase 1 — cursor determinism, causal/doc mask soundness, overfit gate, Jidoka guard, and atomic checkpoints
@@ -83,28 +84,28 @@ proof_obligations:
 - id: PV-PRETRAIN-001
   type: equivalence
   property: Data cursor resume determinism
-  formal: advance(s, advance(s, c, m), n) = advance(s, c, m + n)
+  formal: '∀ s, c, m, n: advance(s, advance(s, c, m), n) = advance(s, c, m + n)'
   tolerance: 0.0
   applies_to: all
 - id: PV-PRETRAIN-002
   type: invariant
   property: Causal and cross-document attention mask soundness
-  formal: (q < k \/ docId(k) != docId(q)) => maskedWeight(docId, w, q, k) = 0
+  formal: (q < k ∨ docId(k) ≠ docId(q)) ⟹ maskedWeight(docId, w, q, k) = 0
   applies_to: all
 - id: PV-PRETRAIN-005
   type: bound
   property: Two-tier overfit falsification gate
-  formal: evalOverfitGate(200, 50, r) = pass => !r.hadNan /\ r.stepCount <= 200 /\ r.finalLossMilliNats < 50
+  formal: evalOverfitGate(200, 50, r) = pass ⟹ ¬r.hadNan ∧ r.stepCount ≤ 200 ∧ r.finalLossMilliNats < 50
   applies_to: all
 - id: PV-PRETRAIN-006
   type: invariant
   property: MTP gap and MoE router load balance Jidoka guard
-  formal: rolling_mtp_gap > max_mtp_gap \/ min_expert_load < min_expert_load_ratio => verdict != Continue
+  formal: rolling_mtp_gap > max_mtp_gap ∨ min_expert_load < min_expert_load_ratio ⟹ verdict ≠ Continue
   applies_to: all
 - id: PV-PRETRAIN-007
   type: invariant
   property: Atomic checkpoint integrity across crash or corrupt temp write
-  formal: StoreInvariant(st) => StoreInvariant(atomicRename(st)) /\ StoreInvariant(crashRecover(st))
+  formal: StoreInvariant(st) ⟹ StoreInvariant(atomicRename(st)) ∧ StoreInvariant(crashRecover(st))
   applies_to: all
 falsification_tests:
 - id: FALSIFY-PRETRAIN-001
