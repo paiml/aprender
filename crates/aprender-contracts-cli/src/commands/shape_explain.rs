@@ -6,12 +6,12 @@ use std::path::Path;
 use provable_contracts::ontology::index::TripleIndex;
 use provable_contracts::ontology::rdf::{BlankAllocator, Term};
 use provable_contracts::ontology::shacl_targets::resolve_targets;
-use provable_contracts::ontology::sparql::check::check_sparql_source;
 use provable_contracts::ontology::sparql::parse::{ParsedQuery, Pattern, Predicate};
 use provable_contracts::ontology::sparql::plan::{explain_query, plan_bgp};
-use provable_contracts::ontology::sparql::prebind::substitute_path;
 
-use super::shacl_cli::{extract_sparql_queries, load_rdf_index, load_rdf_shapes, RdfCliError};
+use super::shacl_cli::{
+    check_all_sparql_queries, extract_sparql_queries, load_rdf_index, load_rdf_shapes, RdfCliError,
+};
 
 pub fn run(shapes: &Path, data: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
     match explain(shapes, data) {
@@ -39,6 +39,10 @@ fn explain(shapes: &Path, data: Option<&Path>) -> Result<String, RdfCliError> {
     }
     let data_idx = data.map(|p| load_rdf_index(p, &mut blanks)).transpose()?;
 
+    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
+    // Evaluate ALL queries upfront so Refused(3) always dominates Malformed(2).
+    let parsed_queries = check_all_sparql_queries(&queries)?;
+
     let mut out = String::new();
     let _ = writeln!(out, "SHAPES: {}", shape_graph.shapes.len());
     if let Some(ref d) = data_idx {
@@ -59,27 +63,16 @@ fn explain(shapes: &Path, data: Option<&Path>) -> Result<String, RdfCliError> {
         }
     }
 
-    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
     if queries.is_empty() {
         let _ = writeln!(out, "(no SHACL-SPARQL queries)");
         return Ok(out);
     }
 
-    for q in queries {
-        let buf = q.path.as_ref().map(|p| substitute_path(&q.src, p));
-        let src = buf.as_deref().unwrap_or(&q.src);
-        let parsed = check_sparql_source(src, &q.prefixes, &q.prebound).map_err(|f| {
-            let msg = format!("{} ({}): {f}", q.owner, q.source_id);
-            if f.exit_code == 3 {
-                RdfCliError::Refused(msg)
-            } else {
-                RdfCliError::Malformed(msg)
-            }
-        })?;
+    for (q, parsed) in queries.iter().zip(&parsed_queries) {
         let _ = writeln!(out, "--- {} ({}) ---", q.owner, q.source_id);
-        out.push_str(&explain_query(&parsed, &q.prebound));
+        out.push_str(&explain_query(parsed, &q.prebound));
         if let Some(ref d) = data_idx {
-            append_data_selectivity(&parsed, &q.prebound, d, &mut out);
+            append_data_selectivity(parsed, &q.prebound, d, &mut out);
         }
     }
     Ok(out)

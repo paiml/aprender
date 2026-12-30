@@ -15,7 +15,11 @@ use provable_contracts::ontology::shacl_known::SH_NS;
 use provable_contracts::ontology::shacl_parse_rdf::{
     parse_rdf_shapes, CoreConstraint as ParseConstraint, NodeKind, RdfShapeGraph,
 };
-use provable_contracts::ontology::sparql::prebind::{resolve_sh_prefixes, PrebindError};
+use provable_contracts::ontology::sparql::check::check_sparql_source;
+use provable_contracts::ontology::sparql::parse::ParsedQuery;
+use provable_contracts::ontology::sparql::prebind::{
+    resolve_sh_prefixes, substitute_path, PrebindError,
+};
 use provable_contracts::ontology::turtle_parse::Texts;
 
 use super::rdf_file;
@@ -45,7 +49,7 @@ impl fmt::Display for RdfCliError {
     }
 }
 
-/// Returns `true` when `path` has a `.ttl` or `.nt` extension.
+/// Returns `true` when `path` has a `.ttl` or `.nt` extension (case-insensitive).
 #[must_use]
 pub fn is_rdf_path(path: &Path) -> bool {
     matches!(
@@ -57,12 +61,13 @@ pub fn is_rdf_path(path: &Path) -> bool {
     )
 }
 
-/// Read a `.ttl` or `.nt` file into a deterministic [`TripleIndex`].
+/// Read a `.ttl` or `.nt` file (case-insensitive extension) into a deterministic [`TripleIndex`].
 pub fn load_rdf_index(
     path: &Path,
     blanks: &mut BlankAllocator,
 ) -> Result<TripleIndex, RdfCliError> {
-    let (graph, _) = rdf_file::read(path, Texts::Any, blanks).map_err(RdfCliError::Malformed)?;
+    let (graph, _) =
+        rdf_file::read_any_case(path, Texts::Any, blanks).map_err(RdfCliError::Malformed)?;
     Ok(TripleIndex::from_graph(&graph))
 }
 
@@ -91,25 +96,18 @@ fn u64_to_usize(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-fn collect_child_qvs(
-    graph: &RdfShapeGraph,
-    cid: &Term,
-    self_qvs: &Term,
-    sibs: &mut BTreeSet<Term>,
-) {
+fn collect_child_qvs(graph: &RdfShapeGraph, cid: &Term, sibs: &mut BTreeSet<Term>) {
     let Some(child) = graph.shapes.get(cid) else {
         return;
     };
     for c in &child.constraints {
         if let ParseConstraint::QualifiedValueShape { shape, .. } = c {
-            if shape != self_qvs {
-                sibs.insert(shape.clone());
-            }
+            sibs.insert(shape.clone());
         }
     }
 }
 
-fn qvs_siblings(graph: &RdfShapeGraph, prop_id: &Term, self_qvs: &Term) -> Vec<Term> {
+fn qvs_siblings(graph: &RdfShapeGraph, prop_id: &Term) -> Vec<Term> {
     let mut sibs = BTreeSet::new();
     for parent in graph.shapes.values() {
         let children: Vec<&Term> = parent
@@ -124,14 +122,35 @@ fn qvs_siblings(graph: &RdfShapeGraph, prop_id: &Term, self_qvs: &Term) -> Vec<T
             continue;
         }
         for cid in children.into_iter().filter(|cid| *cid != prop_id) {
-            collect_child_qvs(graph, cid, self_qvs, &mut sibs);
+            collect_child_qvs(graph, cid, &mut sibs);
         }
     }
     sibs.into_iter().collect()
 }
 
-fn map_value_constraint(c: &ParseConstraint) -> Option<EvalConstraint> {
-    Some(match c {
+fn qvs_constraint(
+    graph: &RdfShapeGraph,
+    shape_id: &Term,
+    shape: &Term,
+    min: Option<u64>,
+    max: Option<u64>,
+    disjoint: bool,
+) -> EvalConstraint {
+    EvalConstraint::QualifiedValueShape {
+        shape: shape.clone(),
+        min_count: min.map(u64_to_usize),
+        max_count: max.map(u64_to_usize),
+        disjoint,
+        siblings: if disjoint {
+            qvs_siblings(graph, shape_id)
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn map_constraint(graph: &RdfShapeGraph, shape_id: &Term, c: &ParseConstraint) -> EvalConstraint {
+    match c {
         ParseConstraint::Class(t) => EvalConstraint::Class(t.clone()),
         ParseConstraint::Datatype(d) => EvalConstraint::Datatype(d.clone()),
         ParseConstraint::NodeKind(nk) => EvalConstraint::NodeKind(map_node_kind(*nk)),
@@ -149,15 +168,6 @@ fn map_value_constraint(c: &ParseConstraint) -> Option<EvalConstraint> {
         },
         ParseConstraint::LanguageIn(ls) => EvalConstraint::LanguageIn(ls.clone()),
         ParseConstraint::UniqueLang(b) => EvalConstraint::UniqueLang(*b),
-        _ => return None,
-    })
-}
-
-fn map_constraint(graph: &RdfShapeGraph, shape_id: &Term, c: &ParseConstraint) -> EvalConstraint {
-    if let Some(mapped) = map_value_constraint(c) {
-        return mapped;
-    }
-    match c {
         ParseConstraint::Equals(p) => EvalConstraint::Equals(p.clone()),
         ParseConstraint::Disjoint(p) => EvalConstraint::Disjoint(p.clone()),
         ParseConstraint::LessThan(p) => EvalConstraint::LessThan(p.clone()),
@@ -173,47 +183,56 @@ fn map_constraint(graph: &RdfShapeGraph, shape_id: &Term, c: &ParseConstraint) -
             min,
             max,
             disjoint,
-        } => EvalConstraint::QualifiedValueShape {
-            shape: shape.clone(),
-            min_count: min.map(u64_to_usize),
-            max_count: max.map(u64_to_usize),
-            disjoint: *disjoint,
-            siblings: if *disjoint {
-                qvs_siblings(graph, shape_id, shape)
-            } else {
-                Vec::new()
-            },
-        },
+        } => qvs_constraint(graph, shape_id, shape, *min, *max, *disjoint),
         ParseConstraint::Closed { ignored } => EvalConstraint::Closed {
             ignored_properties: ignored.clone(),
         },
         ParseConstraint::HasValue(t) => EvalConstraint::HasValue(t.clone()),
         ParseConstraint::In(v) => EvalConstraint::In(v.clone()),
-        _ => unreachable!("handled by map_value_constraint"),
     }
 }
 
-/// Convert a parsed [`RdfShapeGraph`] into [`CoreShape`] records for [`validate_core`].
+/// Convert a parsed [`RdfShapeGraph`] into [`CoreShape`] records for [`validate_core`],
+/// preserving `sh:path` RDF terms for `sh:resultPath`.
 #[must_use]
-pub fn to_core_shapes(graph: &RdfShapeGraph) -> Vec<CoreShape> {
+pub fn to_core_shapes(shapes_idx: &TripleIndex, graph: &RdfShapeGraph) -> Vec<CoreShape> {
+    let sh_path = Term::iri(format!("{SH_NS}path"));
     graph
         .shapes
         .values()
-        .map(|s| CoreShape {
-            id: s.id.clone(),
-            targets: s.targets.clone(),
-            path: s.path.clone(),
-            path_term: None,
-            deactivated: s.deactivated,
-            severity: s.severity,
-            message: s.messages.first().cloned(),
-            constraints: s
-                .constraints
-                .iter()
-                .map(|c| map_constraint(graph, &s.id, c))
-                .collect(),
+        .map(|s| {
+            let path_term = shapes_idx
+                .objects_of(&s.id, &sh_path)
+                .first()
+                .copied()
+                .cloned();
+            CoreShape {
+                id: s.id.clone(),
+                targets: s.targets.clone(),
+                path: s.path.clone(),
+                path_term,
+                deactivated: s.deactivated,
+                severity: s.severity,
+                message: s.messages.first().cloned(),
+                constraints: s
+                    .constraints
+                    .iter()
+                    .map(|c| map_constraint(graph, &s.id, c))
+                    .collect(),
+            }
         })
         .collect()
+}
+
+/// Returns `true` if the shapes graph has any active `sh:sparql` constraint or custom `sh:ConstraintComponent`.
+#[must_use]
+pub fn has_active_sparql_or_components(graph: &RdfShapeGraph) -> bool {
+    !graph.components.is_empty()
+        || graph
+            .shapes
+            .values()
+            .filter(|s| !s.deactivated)
+            .any(|s| s.sparql.iter().any(|sp| !sp.deactivated))
 }
 
 /// Extracted `sh:sparql` or custom-component validator query with resolved prefixes and pre-bound variables.
@@ -261,66 +280,107 @@ fn extract_shape_sparql(
     Ok(())
 }
 
-fn extract_validator_query(
+fn push_validator_queries(
     shapes_idx: &TripleIndex,
     owner: &Term,
     validator: &Term,
+    pred: &Term,
     prebound: &BTreeSet<String>,
-) -> Result<Option<ExtractedSparqlQuery>, RdfCliError> {
-    let sh_select = Term::iri(format!("{SH_NS}select"));
-    let sh_ask = Term::iri(format!("{SH_NS}ask"));
+    out: &mut Vec<ExtractedSparqlQuery>,
+) -> Result<(), RdfCliError> {
     let sh_prefixes = Term::iri(format!("{SH_NS}prefixes"));
-    let Some(qt) = shapes_idx
-        .objects_of(validator, &sh_select)
-        .into_iter()
-        .chain(shapes_idx.objects_of(validator, &sh_ask))
-        .next()
-    else {
-        return Ok(None);
-    };
-    let Some((src, XSD_STRING)) = qt.as_literal() else {
-        return Err(RdfCliError::Malformed(format!(
-            "validator {validator} query must be xsd:string"
-        )));
-    };
     let pnodes: Vec<Term> = shapes_idx
         .objects_of(validator, &sh_prefixes)
         .into_iter()
         .cloned()
         .collect();
+    let queries = shapes_idx.objects_of(validator, pred);
+    if queries.is_empty() {
+        return Ok(());
+    }
     let prefixes = resolve_sh_prefixes(shapes_idx, &pnodes).map_err(map_prebind_err)?;
-    Ok(Some(ExtractedSparqlQuery {
-        owner: owner.clone(),
-        source_id: validator.clone(),
-        src: src.to_owned(),
-        prefixes,
-        path: None,
-        prebound: prebound.clone(),
-    }))
+    for qt in queries {
+        let Some((src, XSD_STRING)) = qt.as_literal() else {
+            return Err(RdfCliError::Malformed(format!(
+                "validator {validator} query must be xsd:string"
+            )));
+        };
+        out.push(ExtractedSparqlQuery {
+            owner: owner.clone(),
+            source_id: validator.clone(),
+            src: src.to_owned(),
+            prefixes: prefixes.clone(),
+            path: None,
+            prebound: prebound.clone(),
+        });
+    }
+    Ok(())
 }
 
 /// Extract all `sh:sparql` and custom-component validator queries from an RDF shapes graph.
+///
+/// Per W3C SHACL §6.2.3:
+/// - `sh:select` validators pre-bind `$this` and component parameters (`$value` is an output variable).
+/// - `sh:ask` validators pre-bind `$this`, `$value`, and component parameters.
 pub fn extract_sparql_queries(
     shapes_idx: &TripleIndex,
     graph: &RdfShapeGraph,
 ) -> Result<Vec<ExtractedSparqlQuery>, RdfCliError> {
     let mut out = Vec::new();
     extract_shape_sparql(shapes_idx, graph, &mut out)?;
+    let sh_select = Term::iri(format!("{SH_NS}select"));
+    let sh_ask = Term::iri(format!("{SH_NS}ask"));
     for comp in graph.components.values() {
-        let mut prebound = BTreeSet::from(["this".to_owned(), "value".to_owned()]);
+        let mut select_prebound = BTreeSet::from(["this".to_owned()]);
         for p in &comp.parameters {
-            prebound.insert(param_var_name(&p.path));
+            select_prebound.insert(param_var_name(&p.path));
         }
+        let mut ask_prebound = select_prebound.clone();
+        ask_prebound.insert("value".to_owned());
         let validators = comp
             .validators
             .iter()
             .chain(&comp.node_validators)
             .chain(&comp.property_validators);
         for v in validators {
-            if let Some(q) = extract_validator_query(shapes_idx, &comp.id, v, &prebound)? {
-                out.push(q);
-            }
+            push_validator_queries(
+                shapes_idx,
+                &comp.id,
+                v,
+                &sh_select,
+                &select_prebound,
+                &mut out,
+            )?;
+            push_validator_queries(shapes_idx, &comp.id, v, &sh_ask, &ask_prebound, &mut out)?;
         }
     }
     Ok(out)
+}
+
+/// Check ALL extracted SPARQL queries without short-circuiting so `Refused(3)` always
+/// dominates `Malformed(2)` in the fail-closed exit lattice.
+pub fn check_all_sparql_queries(
+    queries: &[ExtractedSparqlQuery],
+) -> Result<Vec<ParsedQuery>, RdfCliError> {
+    let mut worst_code: u8 = 0;
+    let mut messages = Vec::new();
+    let mut parsed = Vec::with_capacity(queries.len());
+    for q in queries {
+        let buf = q.path.as_ref().map(|p| substitute_path(&q.src, p));
+        let src = buf.as_deref().unwrap_or(&q.src);
+        match check_sparql_source(src, &q.prefixes, &q.prebound) {
+            Ok(pq) => parsed.push(pq),
+            Err(failure) => {
+                worst_code = worst_code.max(failure.exit_code);
+                messages.push(format!("{} ({}): {failure}", q.owner, q.source_id));
+            }
+        }
+    }
+    if worst_code == 3 {
+        return Err(RdfCliError::Refused(messages.join("; ")));
+    }
+    if worst_code == 2 {
+        return Err(RdfCliError::Malformed(messages.join("; ")));
+    }
+    Ok(parsed)
 }

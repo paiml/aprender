@@ -8,11 +8,11 @@ use std::path::Path;
 use provable_contracts::ontology::rdf::BlankAllocator;
 use provable_contracts::ontology::shacl_parse_rdf::CoreConstraint;
 use provable_contracts::ontology::shapes::parse_shapes_str;
-use provable_contracts::ontology::sparql::check::check_sparql_source;
-use provable_contracts::ontology::sparql::prebind::substitute_path;
 use regex::RegexBuilder;
 
-use super::shacl_cli::{extract_sparql_queries, is_rdf_path, load_rdf_shapes, RdfCliError};
+use super::shacl_cli::{
+    check_all_sparql_queries, extract_sparql_queries, is_rdf_path, load_rdf_shapes, RdfCliError,
+};
 
 pub fn run(shapes: &Path) -> Result<(), Box<dyn std::error::Error>> {
     match check(shapes) {
@@ -39,31 +39,21 @@ fn check(shapes: &Path) -> Result<String, RdfCliError> {
             shapes.display()
         )));
     }
+    let mut regex_err: Option<RdfCliError> = None;
     for shape in shape_graph.shapes.values() {
         for c in &shape.constraints {
             if let CoreConstraint::Pattern { pattern, flags } = c {
-                validate_regex(pattern, flags.as_deref())?;
+                if let Err(e) = validate_regex(pattern, flags.as_deref()) {
+                    regex_err.get_or_insert(e);
+                }
             }
         }
     }
     let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
-    let mut worst_code: u8 = 0;
-    let mut messages = Vec::new();
-    for q in &queries {
-        let buf = q.path.as_ref().map(|p| substitute_path(&q.src, p));
-        let src = buf.as_deref().unwrap_or(&q.src);
-        if let Err(failure) = check_sparql_source(src, &q.prefixes, &q.prebound) {
-            worst_code = worst_code.max(failure.exit_code);
-            messages.push(format!("{} ({}): {failure}", q.owner, q.source_id));
-        }
-    }
-    if worst_code != 0 {
-        let detail = messages.join("; ");
-        return Err(if worst_code == 3 {
-            RdfCliError::Refused(detail)
-        } else {
-            RdfCliError::Malformed(detail)
-        });
+    // Always check all SPARQL queries before returning a Malformed regex error so Refused(3) dominates Malformed(2).
+    let _ = check_all_sparql_queries(&queries)?;
+    if let Some(err) = regex_err {
+        return Err(err);
     }
     Ok(format!(
         "pv shape-check: OK ({} shape(s), {} SPARQL query(ies) verified)",

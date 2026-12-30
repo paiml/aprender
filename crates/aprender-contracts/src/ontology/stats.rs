@@ -60,7 +60,7 @@ fn component_name(c: &CoreConstraint) -> &'static str {
         CoreConstraint::Xone(_) => "sh:XoneConstraintComponent",
         CoreConstraint::Node(_) => "sh:NodeConstraintComponent",
         CoreConstraint::Property(_) => "sh:PropertyConstraintComponent",
-        CoreConstraint::QualifiedValueShape { .. } => "sh:QualifiedValueShapeConstraintComponent",
+        CoreConstraint::QualifiedValueShape { .. } => "sh:QualifiedMinCountConstraintComponent",
         CoreConstraint::Closed { .. } => "sh:ClosedConstraintComponent",
         CoreConstraint::HasValue(_) => "sh:HasValueConstraintComponent",
         CoreConstraint::In(_) => "sh:InConstraintComponent",
@@ -70,6 +70,51 @@ fn component_name(c: &CoreConstraint) -> &'static str {
 fn short_component(iri: &str) -> String {
     iri.strip_prefix(SH_NS)
         .map_or_else(|| iri.to_owned(), |local| format!("sh:{local}"))
+}
+
+fn count_constraint(
+    shapes: &RdfShapeGraph,
+    c: &CoreConstraint,
+    focus_count: usize,
+    visited: &mut BTreeSet<Term>,
+    counts: &mut BTreeMap<String, usize>,
+) {
+    if let CoreConstraint::QualifiedValueShape {
+        shape: child,
+        min,
+        max,
+        ..
+    } = c
+    {
+        if min.is_some() {
+            *counts
+                .entry("sh:QualifiedMinCountConstraintComponent".to_owned())
+                .or_insert(0) += focus_count;
+        }
+        if max.is_some() {
+            *counts
+                .entry("sh:QualifiedMaxCountConstraintComponent".to_owned())
+                .or_insert(0) += focus_count;
+        }
+        count_shape_components(shapes, child, focus_count, visited, counts);
+        return;
+    }
+    *counts.entry(component_name(c).to_owned()).or_insert(0) += focus_count;
+    match c {
+        CoreConstraint::Property(child)
+        | CoreConstraint::Node(child)
+        | CoreConstraint::Not(child) => {
+            count_shape_components(shapes, child, focus_count, visited, counts);
+        }
+        CoreConstraint::And(children)
+        | CoreConstraint::Or(children)
+        | CoreConstraint::Xone(children) => {
+            for child in children {
+                count_shape_components(shapes, child, focus_count, visited, counts);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn count_shape_components(
@@ -89,23 +134,7 @@ fn count_shape_components(
         return;
     }
     for c in &shape.constraints {
-        *counts.entry(component_name(c).to_owned()).or_insert(0) += focus_count;
-        match c {
-            CoreConstraint::Property(child)
-            | CoreConstraint::Node(child)
-            | CoreConstraint::Not(child)
-            | CoreConstraint::QualifiedValueShape { shape: child, .. } => {
-                count_shape_components(shapes, child, focus_count, visited, counts);
-            }
-            CoreConstraint::And(children)
-            | CoreConstraint::Or(children)
-            | CoreConstraint::Xone(children) => {
-                for child in children {
-                    count_shape_components(shapes, child, focus_count, visited, counts);
-                }
-            }
-            _ => {}
-        }
+        count_constraint(shapes, c, focus_count, visited, counts);
     }
     let active_sparql = shape.sparql.iter().filter(|s| !s.deactivated).count();
     if active_sparql > 0 {
@@ -144,6 +173,7 @@ pub fn collect_stats(
         count_shape_components(shapes, id, n, &mut visited, &mut evaluations_by_component);
     }
 
+    let precounted: BTreeSet<String> = evaluations_by_component.keys().cloned().collect();
     let mut violation_count = 0usize;
     let mut warning_count = 0usize;
     let mut info_count = 0usize;
@@ -153,9 +183,10 @@ pub fn collect_stats(
             Severity::Warning => warning_count += 1,
             Severity::Info => info_count += 1,
         }
-        evaluations_by_component
-            .entry(short_component(&r.source_constraint_component))
-            .or_insert(1);
+        let comp = short_component(&r.source_constraint_component);
+        if !precounted.contains(&comp) {
+            *evaluations_by_component.entry(comp).or_insert(0) += 1;
+        }
     }
 
     ValidationStats {
