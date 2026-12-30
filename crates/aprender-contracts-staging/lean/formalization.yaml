@@ -710,3 +710,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
       evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
+  - module: ProvableContracts/Theorems/MatMul/TiledFlip.lean
+    model_of: entrenar::autograd::ops::matmul::transpose
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/autograd/ops/matmul.rs::transpose_shared_table_and_fault_mutants
+      evidence: FALSIFY-MTF-001..003 (contracts/matmul-tiled-flip-v1.yaml), Rust tests transpose_matches_scalar_blocks_bit_for_bit, transpose_ignores_values_past_the_matrix, transpose_shared_table_and_fault_mutants

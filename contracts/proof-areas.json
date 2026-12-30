@@ -569,6 +569,7 @@
       "lora-merge-peft-layout-v1.yaml",
       "lora-target-selection-v1.yaml",
       "loss-functions-v1.yaml",
+      "matmul-tiled-flip-v1.yaml",
       "metrics-classification-v1.yaml",
       "metrics-ranking-v1.yaml",
       "metrics-regression-v1.yaml",
