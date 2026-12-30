@@ -2922,6 +2922,38 @@ fn parse_adapter_specs(
     Ok(specs)
 }
 
+/// Deterministically shuffle `samples` and split into `(train, val)`.
+///
+/// Uses a cross-platform splitmix64 Fisher-Yates shuffle so ordered multi-domain
+/// JSONL corpora do not starve the trailing domain from training or validation.
+fn split_adapter_corpus(
+    mut samples: Vec<entrenar::finetune::instruct_corpus::InstructSample>,
+    seed: u64,
+) -> (
+    Vec<entrenar::finetune::instruct_corpus::InstructSample>,
+    Vec<entrenar::finetune::instruct_corpus::InstructSample>,
+) {
+    let total = samples.len();
+    let val_split = (total / 10).max(1);
+    if total <= val_split {
+        return (samples, Vec::new());
+    }
+
+    let mut state = seed;
+    for i in (1..total).rev() {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        let j = (z % (i as u64 + 1)) as usize;
+        samples.swap(i, j);
+    }
+
+    let val = samples.split_off(total - val_split);
+    (samples, val)
+}
+
 /// Load adapter corpora and register slots on the multi-adapter pipeline.
 fn load_adapter_slots(
     multi: &mut entrenar::finetune::multi_adapter_pipeline::MultiAdapterPipeline,
@@ -2932,20 +2964,14 @@ fn load_adapter_slots(
     use entrenar::finetune::instruct_corpus::load_instruct_corpus;
     use entrenar::finetune::multi_adapter_pipeline::AdapterConfig;
 
+    let base_seed = super::finetune_recipe_run::run_seed();
     for (i, (data_path, checkpoint_dir)) in adapter_specs.iter().enumerate() {
         let samples = load_instruct_corpus(data_path).map_err(|e| {
             CliError::ValidationFailed(format!("Adapter {i}: failed to load corpus: {e}"))
         })?;
 
-        let total = samples.len();
-        let val_split = (total / 10).max(1);
-        let (val_samples, train_samples) = if total > val_split {
-            let mut all = samples;
-            let val = all.split_off(all.len() - val_split);
-            (val, all)
-        } else {
-            (Vec::new(), samples)
-        };
+        let (train_samples, val_samples) =
+            split_adapter_corpus(samples, base_seed.wrapping_add(i as u64));
 
         if !json_output {
             output::kv(
