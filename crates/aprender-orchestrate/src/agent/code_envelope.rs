@@ -27,6 +27,30 @@
 use super::code_prompts::exit_code;
 use super::driver::served_backend::BackendReport;
 use super::result::{AgentError, AgentLoopResult, DriverError};
+use super::sovereign::{is_valid_sha256_hex, NetworkPolicy, PromptReceipt};
+
+/// Optional additive sovereign accounting fields (`APR-CODE-SOVEREIGN-001`, Wave 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SovereignEnvelopeFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_accounting: Option<PromptReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<NetworkPolicy>,
+}
+
+impl SovereignEnvelopeFields {
+    #[must_use]
+    pub fn is_model_hash_consistent(&self) -> bool {
+        match (&self.model_sha256, &self.prompt_accounting) {
+            (Some(t), Some(p)) => is_valid_sha256_hex(t) && t == &p.actual_model_sha256,
+            (Some(t), None) => is_valid_sha256_hex(t),
+            (None, Some(p)) => is_valid_sha256_hex(&p.actual_model_sha256),
+            (None, None) => true,
+        }
+    }
+}
 
 /// How a non-interactive run ended, in the #3720 vocabulary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +153,17 @@ pub fn envelope(
     backend: Option<&BackendReport>,
     elapsed: std::time::Duration,
 ) -> String {
+    envelope_with_sovereign(result, outcome, backend, elapsed, None)
+}
+
+/// Emit canonical `-p --output-format json` with optional [`SovereignEnvelopeFields`].
+pub fn envelope_with_sovereign(
+    result: Option<&AgentLoopResult>,
+    outcome: Option<&CodeOutcome>,
+    backend: Option<&BackendReport>,
+    elapsed: std::time::Duration,
+    sovereign: Option<&SovereignEnvelopeFields>,
+) -> String {
     let mut doc = serde_json::json!({
         "type": "result",
         "subtype": if outcome.is_some() { "error" } else { "success" },
@@ -150,6 +185,17 @@ pub fn envelope(
             "message": o.message,
             "exit_code": o.exit_code,
         });
+    }
+    if let Some(s) = sovereign {
+        if let Some(ref pa) = s.prompt_accounting {
+            doc["prompt_accounting"] = serde_json::json!(pa);
+        }
+        if let Some(ref hash) = s.model_sha256 {
+            doc["model_sha256"] = serde_json::json!(hash);
+        }
+        if let Some(policy) = s.network_policy {
+            doc["network_policy"] = serde_json::json!(policy);
+        }
     }
     doc.to_string()
 }
