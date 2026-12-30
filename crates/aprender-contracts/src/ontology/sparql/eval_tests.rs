@@ -196,3 +196,156 @@ fn empty_group_and_count_distinct_star_semantics() {
     assert_eq!(rd[0].get("c"), Some(&Term::integer(2)));
     assert_eq!(rd[0].get("cd"), Some(&Term::integer(1)));
 }
+
+#[test]
+fn conformance_sort_order_casts_nan_and_empty_in() {
+    let idx = TripleIndex::from_graph(&Graph::new());
+    let mk = |t: Term| BindingRow::from([("v".into(), t)]);
+    // 3-cycle falsifier: 2 < 10 < "15"^^xsd:string (no panic, strict total order).
+    let rows = vec![
+        mk(Term::string("15")),
+        mk(Term::integer(10)),
+        mk(Term::integer(2)),
+    ];
+    let mods = SolutionModifiers {
+        order_by: vec![OrderCondition {
+            expr: Expr::Var("v".into()),
+            direction: OrderDirection::Asc,
+        }],
+        ..SolutionModifiers::default()
+    };
+    let sorted = apply_modifiers(&idx, rows, &mods, BUDGET).expect("sort");
+    let got: Vec<_> = sorted.iter().map(|r| r.get("v").cloned()).collect();
+    assert_eq!(
+        got,
+        vec![
+            Some(Term::integer(2)),
+            Some(Term::integer(10)),
+            Some(Term::string("15")),
+        ]
+    );
+
+    let q = parse_query(
+        "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> \
+         SELECT $this \
+         (xsd:boolean(\"hello\") AS ?b_bad) (xsd:boolean(\"1\") AS ?b_one) \
+         (xsd:integer(\"1.5\") AS ?i_str) (xsd:integer(\"-.5\"^^xsd:decimal) AS ?i_neg) \
+         (xsd:integer(\"1.5e2\"^^xsd:double) AS ?i_sci) (xsd:integer(true) AS ?i_bool) \
+         (xsd:decimal(\"1.5e2\"^^xsd:double) AS ?d_sci) \
+         (!(\"NaN\"^^xsd:double < 1.0) AS ?nan_not_lt) \
+         (?u IN () AS ?in_empty) (?u NOT IN () AS ?not_in_empty) \
+         WHERE { }",
+    )
+    .expect("parse casts");
+    let r = &eval_select(&idx, &q, &pre("a"), BUDGET).expect("eval casts")[0];
+    assert_eq!(r.get("b_bad"), None);
+    assert_eq!(r.get("b_one"), Some(&Term::boolean(true)));
+    assert_eq!(r.get("i_str"), None);
+    assert_eq!(r.get("i_neg"), Some(&Term::integer(0)));
+    assert_eq!(r.get("i_sci"), Some(&Term::integer(150)));
+    assert_eq!(r.get("i_bool"), Some(&Term::integer(1)));
+    assert_eq!(
+        r.get("d_sci"),
+        Some(&Term::Literal {
+            value: "150".into(),
+            datatype: XSD_DECIMAL.into(),
+        })
+    );
+    assert_eq!(r.get("nan_not_lt"), Some(&Term::boolean(true)));
+    assert_eq!(r.get("in_empty"), Some(&Term::boolean(false)));
+    assert_eq!(r.get("not_in_empty"), Some(&Term::boolean(true)));
+}
+
+#[test]
+fn conformance_scoping_unprojected_order_diamond_path_and_builtins() {
+    let mut g = Graph::new();
+    g.insert(format!("{EX}a"), format!("{EX}p1"), iri("b1"));
+    g.insert(format!("{EX}a"), format!("{EX}p1"), iri("b2"));
+    g.insert(format!("{EX}b1"), format!("{EX}p2"), iri("d"));
+    g.insert(format!("{EX}b2"), format!("{EX}p2"), iri("d"));
+    g.insert(format!("{EX}a"), format!("{EX}item"), iri("i1"));
+    g.insert(format!("{EX}a"), format!("{EX}item"), iri("i2"));
+    g.insert(format!("{EX}i1"), format!("{EX}rank"), Term::integer(2));
+    g.insert(format!("{EX}i2"), format!("{EX}rank"), Term::integer(1));
+    g.insert(format!("{EX}a"), format!("{EX}mix"), Term::integer(1));
+    g.insert(format!("{EX}a"), format!("{EX}mix"), Term::string("1"));
+    g.insert_term(Term::blank(0), format!("{EX}k"), Term::blank(5));
+    let idx = TripleIndex::from_graph(&g);
+
+    // Diamond sequence path preserves multiplicity (2 paths a->b1->d and a->b2->d).
+    let dp = run(
+        &idx,
+        "SELECT $this ?d WHERE { $this ex:p1/ex:p2 ?d }",
+        &pre("a"),
+    );
+    assert_eq!(dp.len(), 2);
+
+    // Bottom-up scoping: outer ?r does NOT leak into nested GROUP or OPTIONAL BIND.
+    let sc = run(
+        &idx,
+        "SELECT $this ?leaked_g ?leaked_o WHERE { \
+         $this ex:item ?it . ?it ex:rank ?r . \
+         { BIND(?r AS ?leaked_g) } \
+         OPTIONAL { BIND(?r AS ?leaked_o) } }",
+        &pre("a"),
+    );
+    assert_eq!(sc.len(), 2);
+    assert!(sc
+        .iter()
+        .all(|r| !r.contains_key("leaked_g") && !r.contains_key("leaked_o")));
+
+    // Pre-projection ORDER BY unprojected ?r.
+    let qo = parse_query(
+        "PREFIX ex: <http://ex.org/> SELECT $this ?it WHERE { $this ex:item ?it . ?it ex:rank ?r }",
+    )
+    .expect("parse order");
+    let mods = SolutionModifiers {
+        order_by: vec![OrderCondition {
+            expr: Expr::Var("r".into()),
+            direction: OrderDirection::Asc,
+        }],
+        ..SolutionModifiers::default()
+    };
+    let ro = eval_select_with_modifiers(&idx, &qo, &pre("a"), &mods, BUDGET).expect("order");
+    assert_eq!(ro[0].get("it"), Some(&iri("i2")));
+    assert_eq!(ro[1].get("it"), Some(&iri("i1")));
+
+    // TIMEZONE duration, LANGMATCHES string check, fresh BNODE > Blank(5), GROUP_CONCAT(DISTINCT).
+    let qb = parse_query(
+        "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> \
+         SELECT $this \
+         (TIMEZONE(\"2025-01-01T00:00:00Z\"^^xsd:dateTime) AS ?tz0) \
+         (TIMEZONE(\"2025-01-01T00:00:00-05:30\"^^xsd:dateTime) AS ?tz1) \
+         (LANGMATCHES(42, \"*\") AS ?lm_bad) \
+         (BNODE() AS ?bn) WHERE { }",
+    )
+    .expect("parse builtins");
+    let rb = &eval_select(&idx, &qb, &pre("a"), BUDGET).expect("builtins")[0];
+    let dur_dt = "http://www.w3.org/2001/XMLSchema#dayTimeDuration";
+    assert_eq!(
+        rb.get("tz0"),
+        Some(&Term::Literal {
+            value: "PT0S".into(),
+            datatype: dur_dt.into()
+        })
+    );
+    assert_eq!(
+        rb.get("tz1"),
+        Some(&Term::Literal {
+            value: "-PT5H30M".into(),
+            datatype: dur_dt.into()
+        })
+    );
+    assert_eq!(rb.get("lm_bad"), None);
+    assert!(rb
+        .get("bn")
+        .and_then(Term::as_blank)
+        .is_some_and(|id| id > 5));
+
+    let rgc = run(
+        &idx,
+        "SELECT $this (GROUP_CONCAT(DISTINCT ?m; SEPARATOR=\",\") AS ?gc) WHERE { $this ex:mix ?m } GROUP BY $this",
+        &pre("a"),
+    );
+    assert_eq!(rgc[0].get("gc"), Some(&Term::string("1,1")));
+}
