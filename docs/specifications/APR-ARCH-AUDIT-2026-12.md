@@ -36,7 +36,7 @@ Every figure below is directly measured from `origin/main` (`8689ea41361`) and o
 | **P4 GPU decode vs Ollama** | Claimed 1.371× WON (unwired) | **Honest PARITY (`1.015–1.109×`, `0.90` no-collapse floor)**; 1.371× formally withdrawn per `docs/BEATS.md` Withdrawal Rule | `docs/BEATS.md`; `contracts/beat-ollama-decode-throughput-speed-v1.yaml` |
 | **P4 Fail-closed correctness** | 11 classes enforced | **11 classes enforced per-PR** (`docs/BEATS.md` prose still says `10/10` — minor doc sync item) | `contracts/apr-fail-closed-garbage-beat-v1.yaml` |
 | **P4 CPU Q4_K decode (`PMAT-737`)** | 8.2× slower (9.9 vs 81 tok/s), omitted from §7b | `InterleavedQ4K` structs/unit tests exist in `crates/aprender-serve/src/quantize/`, yet `roadmap.yaml:10781` was marked `status: completed` on `2026-07-05` **without a live fresh-binary `apr bench --no-gpu` parity receipt** proving `>= 1.0×` `llama-cli` — promoted to Rank 1 capability re-verification & closure | `docs/roadmaps/roadmap.yaml:10781-10796`; `crates/aprender-serve/src/quantize/` |
-| **P1 Classical ML speed losses** | Put on `#2292` §7c Do-not-do list | Still `~19×` slower (Lasso), `~18.6×` slower (PCA), `~2×` slower (KMeans), `~1.5×` slower (Ridge) in `docs/BEATS.md:68-69,79,95-98` — revoked from Do-not-do and promoted to active SIMD/BLAS kernel work | `docs/BEATS.md:68-69,79,95-98` |
+| **P1 Classical ML speed losses** | Put on `#2292` §7c Do-not-do list | Documented Lasso, PCA, KMeans, and Ridge speed gaps in `docs/BEATS.md:68-69,79,95-98` — revoked from Do-not-do and promoted to active SIMD/BLAS kernel work | `docs/BEATS.md:68-69,79,95-98` |
 | **July `#2268` (`aprender-train-canary`)** | Excluded on false `[patch.crates-io]` premise | Still excluded for a **real** `libsqlite3-sys` (`0.35` vs `0.30`) conflict (`Cargo.toml:139-143`); `crates/aprender-train-canary/Cargo.toml:10-21` already dropped `[patch.crates-io]`, but **stale false comments remain at `Cargo.toml:69-71,177-181`** | `Cargo.toml:69-71,139-144,177-181` |
 | **July `#2255` (`quick-xml` CVE waivers)** | Global `deny.toml` + `.cargo/audit.toml` waivers | `Cargo.lock` already upgraded to **`quick-xml 0.41.0`** and `deny.toml` cleaned in `#5250`, but **stale exemptions remain at `.cargo/audit.toml:41-46`** | `.cargo/audit.toml:41-46`; `Cargo.lock` |
 
@@ -80,7 +80,7 @@ Exactly inverting `#2292`'s 15/18 (83%) hygiene skew, **15 of 18 items (83%)** d
   epic_or_issue: "#9818, #9820, #9821, #9388, #9770"
   pillar: P4
   capability_class: kernel
-  ev_rationale: "Closes the withdrawn 1.371x Ollama gap and 1.55x llama.cpp c=1 gap by shipping CUDA Graphs + BrickProfiler hot-path fusion, DP4A vs MWV_Q4K verification, 2x multi-turn first-token (F1), and 2x long-diff prefill (L1)."
+  ev_rationale: "Closes the withdrawn Ollama decode gap and single-request llama.cpp c=1 gap (receipt: evidence/parity-http/findings.json) by shipping CUDA Graphs + BrickProfiler hot-path fusion, DP4A vs MWV_Q4K verification, 2x multi-turn first-token (F1), and 2x long-diff prefill (L1)."
   definition_of_done: "RTX 4090 (sm_89) 7B Q4_K_M c=1 decode >= 1.00x llama.cpp (>= 175 tok/s) and 1.5B Q4_K_M >= 1.15x Ollama with 4-gram repetition ratio <= 0.05; GB10 (sm_121) F1 & L1 receipts >= 2.0x baseline under paired A/B measurement."
   red_turning_mutation: "Disable CUDA Graph capture in `aprender-serve` decode loop -> measured tok/s falls >= 20% and `beat_ollama_decode_throughput_speed` fails."
   verification_cmd: "cargo test -p aprender-serve --test beat_ollama_decode_throughput_speed -- --ignored --nocapture"
