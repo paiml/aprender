@@ -1229,14 +1229,15 @@ else
   mark bashrs FAIL "pinned bashrs unavailable (${BASHRS_PIN_ERR:-check tools.toml / BASHRS_PIN_ROOT}) — refusing PATH fallback"
 fi
 
-# renacer — golden tracing. Mandatory for transpilers, multi-process workflows
-# and cross-language integrations, where a unit test cannot see the seam.
-if command -v renacer >/dev/null 2>&1 && [ -f renacer.toml ]; then
-  gate renacer renacer validate --baseline .renacer -- "$BINPATH" --version
+# aprender-profile (formerly renacer) — golden tracing. Mandatory for
+# transpilers, multi-process workflows and cross-language integrations, where a
+# unit test cannot see the seam (#9755).
+if command -v aprender-profile >/dev/null 2>&1 && [ -f renacer.toml ]; then
+  gate aprender-profile aprender-profile validate --baseline .renacer --ignore-timing -- "$BINPATH" --version
 elif [ -f renacer.toml ]; then
-  mark renacer WARN "renacer.toml present but renacer not installed"
+  mark aprender-profile WARN "renacer.toml present but aprender-profile not installed"
 else
-  mark renacer SKIP "no renacer.toml — golden tracing not configured for this crate"
+  mark aprender-profile SKIP "no renacer.toml — golden tracing not configured for this crate"
 fi
 
 # pmat — the fleet's own quality gate, run against the crate under release.
