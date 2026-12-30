@@ -193,7 +193,16 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Shacl {
             command: cli::ShaclCommand::Validate { shapes, data },
         } => commands::shacl::run(&shapes, &data),
-        Commands::ShapeValidate { data, shapes } => commands::shape_validate::run(&data, &shapes),
+        Commands::ShapeValidate {
+            data,
+            shapes,
+            format,
+        } => commands::shape_validate::run(&data, &shapes, format),
+        Commands::ShapeExplain { shapes, data } => {
+            commands::shape_explain::run(&shapes, data.as_deref())
+        }
+        Commands::ShapeCheck { shapes } => commands::shape_check::run(&shapes),
+        Commands::ShapeStats { shapes, data } => commands::shape_stats::run(&shapes, &data),
         Commands::Rdf {
             command: cli::RdfCommand::Nq { files },
         } => commands::rdf_nq::run(&files),
