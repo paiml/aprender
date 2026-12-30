@@ -622,7 +622,7 @@ fn malformed_sparql_budget_exhaustion_and_prebound_param_rebind_refusal() {
         r#"
         ex:BadSyntax a sh:NodeShape ;
             sh:targetNode ex:x ;
-            sh:sparql [ sh:select "SELECT $this WHERE { BROKEN" ] .
+            sh:sparql [ sh:select "SELECT $this WHERE { $this <http://example.org/p>" ] .
         "#,
     );
     let pm = parse_rdf_shapes(&malformed).expect("parse");
