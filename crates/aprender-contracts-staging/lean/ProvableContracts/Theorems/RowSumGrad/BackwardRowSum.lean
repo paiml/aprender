@@ -15,7 +15,7 @@ import Mathlib.Tactic.NormNum
 /-!
 # Softmax Backward Row Sum Hoisting and Exact VJP
 
-Verifies `softmax_backward_row` in `crates/aprender-train/src/autograd/ops/attention.rs`
+Models and proves the real-number (`ℝ`) specification of `softmax_backward_row` in `crates/aprender-train/src/autograd/ops/attention.rs`
 (commit `1dfa82f5cd`, aprender#9879 Row 12).
 
 ## What is proved (over exact real numbers `ℝ`, for all row lengths `n : ℕ`)

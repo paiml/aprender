@@ -69,6 +69,13 @@ end
 section
 namespace ProvableContracts.RowSumGrad
 open Real Finset
+theorem _root_.PvlChallenge.ProvableContracts.RowSumGrad.hoisted_zero_of_masked {n : ℕ} (p g : Fin n → ℝ) (j : Fin n) (hp : p j = 0) : hoistedBackwardRow p g j = 0 := sorry
+end ProvableContracts.RowSumGrad
+end
+
+section
+namespace ProvableContracts.RowSumGrad
+open Real Finset
 theorem _root_.PvlChallenge.ProvableContracts.RowSumGrad.masked_rowProb_vjp_partial_hasDerivAt {n : ℕ} (active : Finset (Fin n)) (z g : Fin n → ℝ) (j : Fin n) : HasDerivAt (fun t => ∑ k : Fin n, g k * maskedSoftmaxRow active (perturbCoord z j t) k) (hoistedBackwardRow (maskedSoftmaxRow active z) g j) 0 := sorry
 end ProvableContracts.RowSumGrad
 end
@@ -83,6 +90,6 @@ end
 section
 namespace ProvableContracts.RowSumGrad
 open Real Finset
-theorem _root_.PvlChallenge.ProvableContracts.RowSumGrad.rowProb_vjp_partial_deriv {n : ℕ} (z g : Fin n → ℝ) (j : Fin n) : deriv (fun t => ∑ k : Fin n, g k * softmaxRow (perturbCoord z j t) k) 0 = hoistedBackwardRow (softmaxRow z) g j := sorry
+theorem _root_.PvlChallenge.ProvableContracts.RowSumGrad.rowProb_vjp_partial_hasDerivAt {n : ℕ} (z g : Fin n → ℝ) (j : Fin n) : HasDerivAt (fun t => ∑ k : Fin n, g k * softmaxRow (perturbCoord z j t) k) (hoistedBackwardRow (softmaxRow z) g j) 0 := sorry
 end ProvableContracts.RowSumGrad
 end

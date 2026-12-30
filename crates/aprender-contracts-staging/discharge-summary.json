@@ -1,5 +1,5 @@
 {
-  "tree_sha": "e2ae44d6e519599bf2b8edd81b4a2ea353deb35b",
+  "tree_sha": "1637ff62b6f6da0a4edbad4aeebfa5949f5e99a3",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,7 +7,7 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "632/632",
+  "challenges_closed": "633/633",
   "modules": [
     {
       "path": "ProvableContracts.lean",
@@ -1739,7 +1739,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/RowSumGrad/BackwardRowSum.lean",
-      "blake3": "f4655eadfd793a58701158c337b12b80372775d257beea95cfb1d6865324607d",
+      "blake3": "a11dfea5751567c912455dd052d8a75de7c3bea2c3c9f6fb5ec187d565c2168f",
       "theorems": [
         "ProvableContracts.RowSumGrad.rowDotLoop_eq_sum",
         "ProvableContracts.RowSumGrad.hoisted_eq_per_column",
