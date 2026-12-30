@@ -866,7 +866,7 @@ measurement, never from the prediction.
 | Ceilings 215 / 58 tok/s; 74 % / 48 %; 3.4 ms; 9,476 MiB; 0.13×; KV 448 MiB/slot; 2.83× comparator bar; 5,700 = 0.55× | `[C]` | arithmetic in §1 F-11, F-14; S-2 note; measured inputs: evidence/parity-http/findings.json (comparator prefill median = 10,399 in that receipt); the 0.13× inputs (2,101 / 16,118) (UNRECEIPTED [C] — provenance only: evidence/reports/0.66-parity-report-provenance.json) |
 | Master is v3.1 and §12 has row 22 (line 364) | `[V]` (S0-1, 2026-09-05) | `docs/specifications/PP-LLAMA-001-MASTER.md` — the tracked file; v1.5 read an untracked `-v3.md` copy and said "no row 22" |
 | Master expiries rows 19/20/21 = 10-16 / 10-23 / 11-06 | `[V]` | same |
-| Unsloth throughput race conceded 2026-07-05 | `[V]` | `fable-architectural-review.md` §7c; `aprender-pillar-vision-v2.md` §P3 |
+| Unsloth throughput race conceded 2026-07-05 *(formally REVOKED 2026-12-30 by `docs/specifications/APR-ARCH-AUDIT-2026-12.md` §2, `#10111`)* | `[V]` | `fable-architectural-review.md` §7c; `aprender-pillar-vision-v2.md` §P3; superseded by `APR-ARCH-AUDIT-2026-12.md` §2 |
 | `intel` = Xeon W-3245, 283 GB, clean-room runner, Linux (systemd/ufw/Docker) | `[V]` | guide §3 host table, §4.4 |
 | `intel` carries a discrete AMD GPU | `[U]` | S0-3 |
 | lambda is/is not a self-hosted runner | `[U]` (skill says retired 2026-05-10; report says `cuda-nightly.yml` runs there) | S0-5 |
@@ -931,7 +931,7 @@ a Step-0 command). Only the explorer segment had tree access; segment reviewers'
 **Five findings no reviewer raised** (standard deliverable) — a sixth, found 2026-09-05 by five whys after the 0.65.2 post-publish measurement: the GPU defect is a design gap (no runtime backend registry), not a default-feature setting; every reviewer, the report, and v1.0/v1.1 of this spec treated it as configuration (F-25, R-0) — and two from the same day's inputs: #2869 shows there is no release artifact for a gate to bind to (F-27), and PV-IMPROVE-001 shows the contract-per-card requirement in v1.0–v1.2 was checked by a tool that cannot fail (F-26). Both are the "producer is the gate" class wearing different clothes.
 
 **Five findings no reviewer raised** (v1.1):
-1. The training parity *target* contradicts a standing concession (`fable-architectural-review.md` §7c) — D-2. Six reports treated T-7 as a schedule problem; it is a doctrine problem.
+1. The training parity *target* contradicts a standing concession (`fable-architectural-review.md` §7c) — D-2. Six reports treated T-7 as a schedule problem; it is a doctrine problem. *(Note: D-2 concession formally REVOKED 2026-12-30 by `docs/specifications/APR-ARCH-AUDIT-2026-12.md` §2, `#10111`.)*
 2. Row 17's blocker set contains no instrument row from the master (0a–0e, 6, 7, 12, 15) — the reference cell cannot exist until six speed rows land, and no `AbRecord` can reconcile (F-3). MAJ-03 argued for *adding* a seventh speed row to that set.
 3. Three master expiries were moved earlier without an amendment (F-3b / D-4).
 4. `intel` is the Mac Pro 2019 chassis; "no AMD host in the fleet" is a memory-derived claim, not an `lspci` fact (F-18 / S0-3). The review repeated "no AMD device" from `perf-matrix.yaml` — a file that lists hosts, not silicon.
