@@ -16,9 +16,7 @@ showing apr ≥ the incumbent on the incumbent's own canonical task (PMAT-741).
 > "speed conceded" claim — apr wins speed in many measured, CI-gated cases (see the
 > Speed scoreboard below). Where apr structurally loses, we name the **specific,
 > narrow case** (e.g. *llama.cpp single-request c=1 decode*, *LAPACK/BLAS-bound
-> sklearn*) rather than conceding speed wholesale. See
-> [`docs/specifications/APR-ARCH-AUDIT-2026-12.md`](specifications/APR-ARCH-AUDIT-2026-12.md)
-> for the authoritative architectural audit and capability-first roadmap.
+> sklearn*) rather than conceding speed wholesale (see [`docs/specifications/APR-ARCH-AUDIT-2026-12.md`](specifications/APR-ARCH-AUDIT-2026-12.md) for the authoritative architectural audit and capability-first roadmap).
 >
 > **Falsifier rule:** every beat is adversarially mutation-verified — injecting a
 > regression into its property must make the gate FAIL (a beat that can't fail is
