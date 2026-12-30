@@ -14,7 +14,7 @@ pub struct ResponsesMessage {
 }
 
 /// A parsed `/v1/responses` request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResponsesRequest {
     /// Model id as sent, if any.
     pub model: Option<String>,
@@ -24,6 +24,10 @@ pub struct ResponsesRequest {
     pub messages: Vec<ResponsesMessage>,
     /// Requested output cap, if any.
     pub max_output_tokens: Option<u32>,
+    /// Optional sampling temperature (non-negative finite).
+    pub temperature: Option<f32>,
+    /// Optional random seed for deterministic sampling.
+    pub seed: Option<u64>,
 }
 
 /// Why a Responses request was refused.
@@ -73,11 +77,28 @@ pub fn parse_responses_request(body: &Value) -> Result<ResponsesRequest, Respons
             ResponsesError::Malformed("max_output_tokens must be a non-negative integer"),
         )?),
     };
+    let temperature = match obj.get("temperature") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let t = v.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or(
+                ResponsesError::Malformed("temperature must be a non-negative finite number"),
+            )?;
+            Some(t as f32)
+        },
+    };
+    let seed = match obj.get("seed") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or(ResponsesError::Malformed(
+            "seed must be a non-negative integer",
+        ))?),
+    };
     Ok(ResponsesRequest {
         model: optional_string(obj.get("model"), "model must be a string")?,
         instructions: optional_string(obj.get("instructions"), "instructions must be a string")?,
         messages,
         max_output_tokens,
+        temperature,
+        seed,
     })
 }
 

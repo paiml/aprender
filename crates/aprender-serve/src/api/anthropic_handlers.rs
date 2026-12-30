@@ -63,6 +63,8 @@ pub async fn anthropic_messages_handler(
         model: req.model.clone(),
         messages,
         max_tokens: Some(req.max_tokens as usize),
+        temperature: req.temperature,
+        seed: req.seed,
         ..Default::default()
     };
     let inner =

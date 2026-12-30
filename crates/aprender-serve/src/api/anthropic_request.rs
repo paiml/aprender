@@ -5,13 +5,13 @@
 //! Handlers and routes are deliberately not touched here.
 //!
 //! Every top-level field is in one of three classes:
-//! - read: `model`, `max_tokens`, `messages`, `system`, `stream`;
+//! - read: `model`, `max_tokens`, `messages`, `system`, `stream`, `temperature`, `seed`;
 //! - ignored, because it does not change the answer: `metadata`,
 //!   `service_tier`, `cache_control`;
 //! - refused by name: everything else. That covers capabilities (`tools`,
-//!   `tool_choice`, `thinking`), sampling and stopping controls
-//!   (`temperature`, `top_p`, `top_k`, `stop_sequences`), which
-//!   [`MessagesRequest`] has no field to carry, and unknown names.
+//!   `tool_choice`, `thinking`), other sampling and stopping controls
+//!   (`top_p`, `top_k`, `stop_sequences`), which [`MessagesRequest`] has no
+//!   field to carry, and unknown names.
 //!
 //! An ignored or refused field whose value is `null` counts as absent. These
 //! classes cover top-level fields only: in a message only `role` and `content`
@@ -21,7 +21,7 @@
 use serde_json::{json, Value};
 
 /// A parsed Messages request: only the fields the text path needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MessagesRequest {
     /// Model identifier as sent by the client.
     pub model: String,
@@ -33,6 +33,10 @@ pub struct MessagesRequest {
     pub max_tokens: u32,
     /// Whether the client asked for a streamed response (default `false`).
     pub stream: bool,
+    /// Optional sampling temperature (non-negative finite).
+    pub temperature: Option<f32>,
+    /// Optional random seed for deterministic sampling.
+    pub seed: Option<u64>,
 }
 
 /// A refused request, carrying the message shown to the client.
@@ -49,7 +53,15 @@ fn refuse(message: impl Into<String>) -> MessagesError {
 }
 
 /// Top-level fields the parser reads.
-const READ_FIELDS: [&str; 5] = ["model", "max_tokens", "messages", "system", "stream"];
+const READ_FIELDS: [&str; 7] = [
+    "model",
+    "max_tokens",
+    "messages",
+    "system",
+    "stream",
+    "temperature",
+    "seed",
+];
 
 /// Top-level fields accepted and dropped: none of them changes the answer.
 const IGNORED_FIELDS: [&str; 3] = ["metadata", "service_tier", "cache_control"];
@@ -127,6 +139,23 @@ pub fn parse_messages_request(body: &Value) -> Result<MessagesRequest, MessagesE
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(refuse("`stream` must be a boolean when present")),
     };
+    let temperature = match body.get("temperature") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let t = v
+                .as_f64()
+                .filter(|t| t.is_finite() && *t >= 0.0)
+                .ok_or_else(|| refuse("`temperature` must be a non-negative finite number"))?;
+            Some(t as f32)
+        },
+    };
+    let seed = match body.get("seed") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| refuse("`seed` must be a non-negative integer"))?,
+        ),
+    };
 
     Ok(MessagesRequest {
         model: model.to_string(),
@@ -134,6 +163,8 @@ pub fn parse_messages_request(body: &Value) -> Result<MessagesRequest, MessagesE
         messages,
         max_tokens,
         stream,
+        temperature,
+        seed,
     })
 }
 
@@ -349,7 +380,6 @@ mod tests {
     #[test]
     fn sampling_and_stop_fields_are_refused_and_named() {
         for (field, value) in [
-            ("temperature", json!(0.2)),
             ("top_p", json!(0.9)),
             ("top_k", json!(40)),
             ("stop_sequences", json!(["END"])),
@@ -358,6 +388,24 @@ mod tests {
             body[field] = value;
             assert_eq!(refused(&body), format!("`{field}` is not supported"));
         }
+    }
+
+    #[test]
+    fn temperature_and_seed_are_parsed_and_validated() {
+        let mut body = base();
+        body["temperature"] = json!(0.0);
+        body["seed"] = json!(42);
+        let req = parse_messages_request(&body).expect("valid body");
+        assert_eq!(req.temperature, Some(0.0));
+        assert_eq!(req.seed, Some(42));
+
+        let mut bad_temp = base();
+        bad_temp["temperature"] = json!(-0.5);
+        assert!(refused(&bad_temp).contains("temperature"));
+
+        let mut bad_seed = base();
+        bad_seed["seed"] = json!(-1);
+        assert!(refused(&bad_seed).contains("seed"));
     }
 
     #[test]

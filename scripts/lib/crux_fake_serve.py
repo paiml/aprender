@@ -26,14 +26,19 @@ ROUTES = ["GET /", "GET /health", "POST /v1/chat/completions", "POST /v1/chat/co
 ANSWER = "<answer>4</answer>"
 
 
-def _check_post_rejections(p, body):
+def _check_sampling_rejection(p, body):
     if A.reject_completions_seed and p == "/v1/completions" and "seed" in body:
         return json.dumps({"error": 'unknown or unsupported field "seed" is not supported'})
-    if p != "/v1/messages":
+    if not (A.require_sampling and p in ("/v1/completions", "/v1/responses", "/v1/messages")):
         return None
-    for bad_k in ("temperature", "seed"):
-        if body.get(bad_k) is not None:
-            return json.dumps({"error": {"type": "invalid_request_error", "message": f"`{bad_k}` is not supported"}})
+    missing = next((k for k in ("temperature", "seed") if body.get(k) is None), None)
+    return json.dumps({"error": f"missing required sampling field `{missing}`"}) if missing else None
+
+
+def _check_post_rejections(p, body):
+    err = _check_sampling_rejection(p, body)
+    if err is not None or p != "/v1/messages":
+        return err
     if any(m.get("role") == "system" for m in (body.get("messages") or [])):
         return json.dumps({"error": {"type": "invalid_request_error", "message": "system role belongs in top-level `system`"}})
     return None
@@ -174,5 +179,6 @@ ap.add_argument("--port", type=int, required=True)
 ap.add_argument("--index", default="normal", choices=["normal", "extra", "none"])
 ap.add_argument("--fault", default="ok")
 ap.add_argument("--reject-completions-seed", action="store_true")
+ap.add_argument("--require-sampling", action="store_true")
 A = ap.parse_args(sys.argv[1:])
 ThreadingHTTPServer(("127.0.0.1", A.port), H).serve_forever()

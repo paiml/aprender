@@ -67,6 +67,8 @@ fn to_chat_request(
         model: model.clone(),
         messages: sys.into_iter().chain(turns).collect(),
         max_tokens: Some(req.max_output_tokens.map_or(256, |n| n as usize)),
+        temperature: req.temperature,
+        seed: req.seed,
         ..Default::default()
     };
     Ok((model, chat, stream))
@@ -205,11 +207,30 @@ mod tests {
                 r#"{"model":"m","input":"Hi","tool_choice":"auto"}"#,
                 "tool_choice",
             ),
+            (
+                r#"{"model":"m","input":"Hi","temperature":-1.0}"#,
+                "temperature",
+            ),
+            (r#"{"model":"m","input":"Hi","seed":-1}"#, "seed"),
         ] {
             let (status, b) = post(mock.clone(), req).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{k}: {b}");
             assert!(b["error"].as_str().is_some_and(|e| e.contains(k)));
         }
+    }
+
+    #[tokio::test]
+    async fn post_v1_responses_accepts_temperature_and_seed() {
+        // Issue #9983: greedy sampling control (temperature=0.0, seed) on POST /v1/responses.
+        let req = r#"{"model":"m","input":"What is 2+2?","max_output_tokens":8,"temperature":0.0,"seed":42}"#;
+        let (s1, b1) = post(demo(), req).await;
+        let (s2, b2) = post(demo(), req).await;
+        assert_eq!(s1, StatusCode::OK, "body: {b1}");
+        assert_eq!(s2, StatusCode::OK, "body: {b2}");
+        assert_eq!(
+            b1["output"][0]["content"][0]["text"],
+            b2["output"][0]["content"][0]["text"]
+        );
     }
 
     /// Split an SSE body into `(event, data)` pairs, in order.

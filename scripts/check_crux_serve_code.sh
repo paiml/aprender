@@ -157,21 +157,14 @@ start normal ok --reject-completions-seed
 row "S24 MUST-RED /v1/completions with seed gives HTTP 400 naming seed" "$ROUTES_PY" "POST /v1/completions" nonstream p1 3 http_400 --render-url "$URL"
 if [ "$(field "$TMP/out.json" '"seed" in (d.get("protocol_fault") or "")')" = True ]; then ok "S24b HTTP 400 names seed"
 else bad "S24b HTTP 400 names seed"; fi
-row "S25 /v1/completions --no-completions-seed at temp 0 answers" "$ROUTES_PY" "POST /v1/completions" nonstream p1 0 - --render-url "$URL" --no-completions-seed --temperature 0
-if [ "$(field "$TMP/out.json" 'd["reported"].get("seed_control")')" = "seed not sent, greedy" ]; then ok "S25b receipt records seed not sent, greedy"
-else bad "S25b receipt records seed not sent, greedy"; fi
-row "S26 MUST-RED /v1/completions --no-completions-seed at temp 0.7 is REFUSED" "$ROUTES_PY" "POST /v1/completions" nonstream p1 4 - --render-url "$URL" --no-completions-seed --temperature 0.7
-s27_case() { # <routes py>: /v1/responses and /v1/messages stamp sampling_control (and other routes do not)
-  start normal ok
-  drive_case x "$1" "POST /v1/responses" nonstream p1 0 - || return 1
-  [ "$(field "$TMP/out.json" 'd["reported"].get("sampling_control")')" = "temperature and seed not sent: the route refuses them, apr uses its defaults" ] || return 1
-  drive_case x "$1" "POST /v1/messages" nonstream p1 0 - || return 1
-  [ "$(field "$TMP/out.json" 'd["reported"].get("sampling_control")')" = "temperature and seed not sent: the route refuses them, apr uses its defaults" ] || return 1
-  drive_case x "$1" "POST /v1/chat/completions" nonstream p1 0 - || return 1
-  [ "$(field "$TMP/out.json" 'd["reported"].get("sampling_control")')" = None ]
+s25_case() { # <routes py>: /v1/completions, /v1/responses, and /v1/messages all send temperature and seed
+  start normal ok --require-sampling
+  drive_case x "$1" "POST /v1/completions" nonstream p1 0 - --render-url "$URL" --temperature 0 --seed 42 || return 1
+  drive_case x "$1" "POST /v1/responses" nonstream p1 0 - --temperature 0 --seed 42 || return 1
+  drive_case x "$1" "POST /v1/messages" nonstream p1 0 - --temperature 0 --seed 42 || return 1
 }
-if s27_case "$ROUTES_PY"; then ok "S27 /v1/responses and /v1/messages receipts record sampling_control"
-else bad "S27 /v1/responses and /v1/messages receipts record sampling_control"; fi
+if s25_case "$ROUTES_PY"; then ok "S25 /v1/completions, /v1/responses, and /v1/messages send temperature and seed"
+else bad "S25 /v1/completions, /v1/responses, and /v1/messages send temperature and seed"; fi
 
 printf -- '--- %s: the route universe (plan / sweep / rows) ---\n' "$PROG"
 printf '%s\n' '["p1", ["serve run", "serve stream"]]' > "$TMP/list.jsonl"
@@ -674,12 +667,15 @@ m_o3() { oracle_assert "$1" "$O3"; }
 mutant "M15 O3 vs an unmapped kind silently judged as chat" "$ROUTES_PY" 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"]) if spec else None' 'return ORACLE_ROUTE_BY_KIND.get(spec["kind"], "POST /v1/chat/completions") if spec else None' m_o3
 m_s7c() { start normal ok; drive_case x "$1" "POST /api/generate" nonstream p2 4 -; }
 mutant "M16 S7c vs a multi-turn prompt sent last-turn-only" "$ROUTES_PY" '    if spec and spec["kind"] in SINGLE_PROMPT_KINDS and turns > 1:' '    if False:' m_s7c
-m_s26() { start normal ok --reject-completions-seed; drive_case x "$1" "POST /v1/completions" nonstream p1 4 - --render-url "$URL" --no-completions-seed --temperature 0.7; }
-mutant "M25 S26 vs unseeded /v1/completions allowed at non-zero temperature" "$ROUTES_PY" '    if a.temperature != 0:' '    if False:' m_s26
+mutant "M25 S25 vs /v1/responses missing temperature/seed" "$ROUTES_PY" 'resp_body = {"model": model, "input": non_sys, "max_output_tokens": a.max_tokens,
+                 "temperature": a.temperature, "seed": a.seed, "stream": stream}' 'resp_body = {"model": model, "input": non_sys, "max_output_tokens": a.max_tokens,
+                 "stream": stream}' s25_case
+mutant "M27 S25 vs /v1/messages missing temperature/seed" "$ROUTES_PY" 'anth_body = {"model": model, "max_tokens": a.max_tokens, "messages": non_sys,
+                 "temperature": a.temperature, "seed": a.seed, "stream": stream}' 'anth_body = {"model": model, "max_tokens": a.max_tokens, "messages": non_sys,
+                 "stream": stream}' s25_case
 m_o4() { parity_check "$ROUTES_PY" "$1"; }
 mutant "M26 O4 vs Rust serve_routes missing POST /v1/messages" "$RUST_ROUTES" '    ("POST /v1/messages", "anthropic_messages"),
 ' '' m_o4
-mutant "M27 S27 vs /v1/responses and /v1/messages sampling_control not stamped" "$ROUTES_PY" '    elif spec["kind"] in ("openai_responses", "anthropic_messages"):' '    elif False:' s27_case
 mutant "M24 N1 vs the served name not passed to the sweep" "$CELLS" 'exec "$@" --model="$m"' 'exec "$@"' m_n1
 m_x1() { pty_case "$1" "$PX1"; }
 mutant "M13 X1 vs no backspace processing" "$PTY_PY" '        prev, t = t, BACKSPACE.sub("", t)' '        prev = t' m_x1

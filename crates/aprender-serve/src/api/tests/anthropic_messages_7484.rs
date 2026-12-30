@@ -132,7 +132,8 @@ async fn post_v1_messages_non_streaming_and_streaming() {
 #[tokio::test]
 async fn post_v1_messages_success_body_through_router_without_gpu() {
     let state = AppState::demo().expect("demo state");
-    let req = r#"{"model":"m","max_tokens":4,"messages":[{"role":"user","content":"What is 2+2?"}]}"#;
+    let req =
+        r#"{"model":"m","max_tokens":4,"messages":[{"role":"user","content":"What is 2+2?"}]}"#;
     let (st, raw) = post(state.clone(), "/v1/messages", req).await;
     assert_eq!(st, StatusCode::OK, "{raw}");
     let p: Value = serde_json::from_str(&raw).expect("json");
@@ -260,7 +261,8 @@ async fn anthropic_messages_body_key_set_matches_vendored_schema() {
     validate_schema_provenance(&schema);
 
     let state = AppState::demo().expect("demo state");
-    let req = r#"{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"What is 2+2?"}]}"#;
+    let req =
+        r#"{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"What is 2+2?"}]}"#;
     let (status, raw) = post(state, "/v1/messages", req).await;
     assert_eq!(status, StatusCode::OK, "body: {raw}");
 
@@ -308,4 +310,33 @@ async fn anthropic_messages_body_key_set_matches_vendored_schema() {
     let err = validate_anthropic_response(&extra_key, &schema)
         .expect_err("unexpected key must fail schema check");
     assert!(err.contains("unexpected_field"), "{err}");
+}
+
+#[tokio::test]
+async fn post_v1_messages_accepts_temperature_and_seed_and_rejects_invalid() {
+    // Issue #9983: greedy sampling control (temperature=0.0, seed) on POST /v1/messages.
+    let state = AppState::demo().expect("demo");
+    let req = r#"{"model":"m","max_tokens":8,"temperature":0.0,"seed":42,"messages":[{"role":"user","content":"What is 2+2?"}]}"#;
+    let (s1, raw1) = post(state.clone(), "/v1/messages", req).await;
+    let (s2, raw2) = post(state.clone(), "/v1/messages", req).await;
+    assert_eq!(s1, StatusCode::OK, "body: {raw1}");
+    assert_eq!(s2, StatusCode::OK, "body: {raw2}");
+    let v1: Value = serde_json::from_str(&raw1).expect("json");
+    let v2: Value = serde_json::from_str(&raw2).expect("json");
+    assert_eq!(v1["content"][0]["text"], v2["content"][0]["text"]);
+
+    for (bad, needle) in [
+        (
+            r#"{"model":"m","max_tokens":8,"temperature":-1.0,"messages":[{"role":"user","content":"hi"}]}"#,
+            "temperature",
+        ),
+        (
+            r#"{"model":"m","max_tokens":8,"seed":-1,"messages":[{"role":"user","content":"hi"}]}"#,
+            "seed",
+        ),
+    ] {
+        let (st, raw) = post(state.clone(), "/v1/messages", bad).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{needle}: {raw}");
+        assert!(raw.contains(needle), "{needle}: {raw}");
+    }
 }
