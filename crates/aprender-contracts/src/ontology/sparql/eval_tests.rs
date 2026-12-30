@@ -349,3 +349,51 @@ fn conformance_scoping_unprojected_order_diamond_path_and_builtins() {
     );
     assert_eq!(rgc[0].get("gc"), Some(&Term::string("1,1")));
 }
+
+#[test]
+fn cmp_sparql_term_is_a_strict_total_order_on_mixed_temporal_and_numeric_corpus() {
+    use super::eval_algebra::cmp_sparql_term;
+    use std::cmp::Ordering;
+    let xsd = |v: &str, t: &str| Term::Literal {
+        value: v.into(),
+        datatype: format!("http://www.w3.org/2001/XMLSchema#{t}"),
+    };
+    let corpus = [
+        Term::Blank(0),
+        iri("a"),
+        xsd("NaN", "double"),
+        xsd("-0.0", "double"),
+        xsd("0.0", "double"),
+        xsd("2", "integer"),
+        xsd("9", "integer"),
+        xsd("10.0", "double"),
+        xsd("9007199254740992", "integer"),
+        xsd("9007199254740993", "integer"),
+        xsd("9007199254740992.0", "double"),
+        xsd("10000000000000000000000000000000000000000", "integer"),
+        Term::boolean(false),
+        Term::boolean(true),
+        xsd("2025-01-01T00:00:00+12:00", "dateTime"),
+        xsd("2024-12-31T00:00:00-14:00", "dateTime"),
+        xsd("2025-01-01T00:00:00+01:00 ", "dateTime"),
+        xsd("2025-01-01T00:00:00", "dateTime"),
+        xsd("2025-01-01", "date"),
+        xsd("2025-01-01+12:00", "date"),
+        xsd("2024-12-31-14:00", "date"),
+        Term::string("15"),
+    ];
+    for a in &corpus {
+        assert_eq!(cmp_sparql_term(a, a), Ordering::Equal, "reflexive {a:?}");
+        for b in &corpus {
+            let ab = cmp_sparql_term(a, b);
+            assert_eq!(ab, cmp_sparql_term(b, a).reverse(), "antisym {a:?} {b:?}");
+            for c in &corpus {
+                let bc = cmp_sparql_term(b, c);
+                let ac = cmp_sparql_term(a, c);
+                if ab == Ordering::Less && bc == Ordering::Less {
+                    assert_eq!(ac, Ordering::Less, "3-cycle {a:?} < {b:?} < {c:?}");
+                }
+            }
+        }
+    }
+}

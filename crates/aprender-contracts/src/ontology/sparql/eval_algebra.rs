@@ -9,7 +9,7 @@ use crate::ontology::index::TripleIndex;
 use crate::ontology::rdf::Term;
 use crate::ontology::rdf_datatypes;
 use crate::ontology::shapes::XSD_NS;
-use crate::ontology::sparql::expr::{compare_terms, is_numeric_local, parse_xsd_f64, str_fn};
+use crate::ontology::sparql::expr::{is_numeric_local, parse_xsd_f64, str_fn};
 use crate::ontology::sparql::parse::{
     AggFunc, BinOp, Expr, GroupCondition, Pattern, Query, SelectItem, ValueTerm,
 };
@@ -114,40 +114,73 @@ pub(crate) fn cmp_sparql_opt(a: Option<&Term>, b: Option<&Term>) -> Ordering {
     }
 }
 
-fn lit_family_rank(t: &Term) -> u8 {
-    let Some((v, d)) = t.as_literal() else {
-        return 0;
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OrdF64(u64);
+
+impl OrdF64 {
+    fn new(v: f64) -> Self {
+        Self(if v == 0.0 { 0.0_f64 } else { v }.to_bits())
+    }
+}
+
+impl Ord for OrdF64 {
+    fn cmp(&self, other: &Self) -> Ordering {
+        f64::from_bits(self.0).total_cmp(&f64::from_bits(other.0))
+    }
+}
+
+impl PartialOrd for OrdF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum LitKey {
+    NumNan,
+    Num(OrdF64),
+    Bool(bool),
+    DateTimeZ(i64, String),
+    DateTimeU(i64, String),
+    DateZ(i64, String),
+    DateU(i64, String),
+    Other,
+}
+
+fn lit_sort_key(v: &str, d: &str) -> LitKey {
     let Some(l) = d.strip_prefix(XSD_NS) else {
-        return 7;
+        return LitKey::Other;
     };
     if rdf_datatypes::literal(v, d).is_err() {
-        return 7;
+        return LitKey::Other;
     }
     if is_numeric_local(l) {
-        return u8::from(!parse_xsd_f64(v).is_some_and(f64::is_nan));
+        return match parse_xsd_f64(v) {
+            Some(f) if f.is_nan() => LitKey::NumNan,
+            Some(f) => LitKey::Num(OrdF64::new(f)),
+            None => LitKey::Other,
+        };
     }
-    let has_tz = |s: &str| {
-        let tail = s.split_once('T').map_or(s, |(_, r)| r);
-        tail.ends_with('Z') || tail.rfind(['+', '-']).is_some_and(|i| i > 0)
-    };
     match l {
-        "boolean" => 2,
-        "dateTime" if has_tz(v.trim()) => 3,
-        "dateTime" => 4,
-        "date" if has_tz(v.trim()) => 5,
-        "date" => 6,
-        _ => 7,
+        "boolean" => LitKey::Bool(matches!(v.trim(), "true" | "1")),
+        "dateTime" => match crate::ontology::shapes_strict::temporal_sort_key(true, v) {
+            Some((true, s, f)) => LitKey::DateTimeZ(s, f),
+            Some((false, s, f)) => LitKey::DateTimeU(s, f),
+            None => LitKey::Other,
+        },
+        "date" => match crate::ontology::shapes_strict::temporal_sort_key(false, v) {
+            Some((true, s, f)) => LitKey::DateZ(s, f),
+            Some((false, s, f)) => LitKey::DateU(s, f),
+            None => LitKey::Other,
+        },
+        _ => LitKey::Other,
     }
 }
 
 pub(crate) fn cmp_sparql_term(a: &Term, b: &Term) -> Ordering {
-    if a.as_literal().is_some() && b.as_literal().is_some() {
-        let (ra, rb) = (lit_family_rank(a), lit_family_rank(b));
-        if ra != rb {
-            return ra.cmp(&rb);
-        }
-        if let Some(ord) = compare_terms(a, b) {
+    if let (Some((av, ad)), Some((bv, bd))) = (a.as_literal(), b.as_literal()) {
+        let ord = lit_sort_key(av, ad).cmp(&lit_sort_key(bv, bd));
+        if ord != Ordering::Equal {
             return ord;
         }
     }
