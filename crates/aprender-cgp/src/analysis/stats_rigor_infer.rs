@@ -120,12 +120,12 @@ pub fn paired_bootstrap_ci95(diffs: &[f64], seed: u64) -> (f64, f64) {
     let mut st = seed;
     let mut means: Vec<f64> = (0..BOOTSTRAP_RESAMPLES)
         .map(|_| {
-            let mut sum = 0.0;
-            for _ in 0..n {
+            let mut m = 0.0;
+            for k in 0..n {
                 let idx = (splitmix64_next(&mut st) as usize) % n;
-                sum += diffs[idx];
+                m += (diffs[idx] - m) / (k + 1) as f64;
             }
-            sum / n as f64
+            m
         })
         .collect();
     means.sort_by(f64::total_cmp);

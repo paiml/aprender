@@ -107,10 +107,14 @@ pub fn coupled_throughput_bound(
             check_pos("p2_dram_ceiling", p2_dram_ceiling)?,
         ),
     ];
-    let (bottleneck, coupled_ceiling) = entries
-        .into_iter()
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .expect("non-empty entries");
+    let (bottleneck, coupled_ceiling) =
+        entries[1..].iter().copied().fold(entries[0], |best, cur| {
+            if cur.1.total_cmp(&best.1).is_lt() {
+                cur
+            } else {
+                best
+            }
+        });
     Ok(CoupledRooflineCeilings {
         bw_ceiling,
         compute_ceiling,

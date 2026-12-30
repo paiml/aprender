@@ -85,6 +85,20 @@ pub fn evaluate_ab_ba(
     };
     let wilcoxon_p = wilcoxon_signed_rank_p(&diffs);
     let (ci95_low_pct, ci95_high_pct) = paired_bootstrap_ci95(&diffs, seed);
+    let raw_delta_pct = raw_frac * 100.0;
+    let adjusted_delta_pct = adj_frac * 100.0;
+    if !raw_delta_pct.is_finite()
+        || !adjusted_delta_pct.is_finite()
+        || !ci95_low_pct.is_finite()
+        || !ci95_high_pct.is_finite()
+    {
+        return err_verdict(
+            ConfoundStatus::InvalidInput {
+                reason: "non-finite delta or bootstrap CI".into(),
+            },
+            EXIT_FAIL,
+        );
+    }
     let th = cal.noise_floor_pct.max(cal.min_detectable_effect_pct);
     let (outcome, exit_code) = match (wilcoxon_p < 0.05, ci95_low_pct > th, ci95_high_pct < -th) {
         (true, true, _) => (AbOutcome::StatWin, EXIT_PASS),
@@ -95,8 +109,8 @@ pub fn evaluate_ab_ba(
         outcome,
         confound: ConfoundStatus::Clean,
         exit_code,
-        raw_delta_pct: raw_frac * 100.0,
-        adjusted_delta_pct: adj_frac * 100.0,
+        raw_delta_pct,
+        adjusted_delta_pct,
         clock_elasticity: e,
         ci95_low_pct,
         ci95_high_pct,
@@ -142,7 +156,7 @@ fn validate_cal(cal: &AaCalibration) -> Result<(), String> {
 fn validate_arm(arm: &ArmTelemetry) -> Result<(), String> {
     let ok = arm.sw_power_cap_pct.is_finite()
         && (0.0..=100.0).contains(&arm.sw_power_cap_pct)
-        && arm.samples.iter().all(|s| s.is_finite())
+        && arm.samples.iter().all(|s| s.is_finite() && *s > 0.0)
         && (arm.clocks_mhz.is_empty() || arm.clocks_mhz.len() == arm.samples.len())
         && arm.clocks_mhz.iter().all(|c| c.is_finite() && *c > 0.0);
     ok.then_some(())
@@ -186,8 +200,8 @@ fn mean(xs: &[f64]) -> f64 {
     xs.iter().sum::<f64>() / xs.len().max(1) as f64
 }
 fn rel(a: f64, b: f64) -> f64 {
-    if a.abs() <= 1e-15 {
-        0.0
+    if !a.is_finite() || !b.is_finite() || a <= 0.0 {
+        f64::NAN
     } else {
         (b - a) / a
     }

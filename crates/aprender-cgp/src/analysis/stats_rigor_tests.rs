@@ -186,3 +186,33 @@ fn large_n_ab_ba_and_log_ols_centering_work_accurately() {
     assert_eq!(v.exit_code, EXIT_PASS);
     assert!(v.wilcoxon_p < 1e-6);
 }
+
+#[test]
+fn zero_negative_and_overflow_samples_fail_closed() {
+    let zero_a = arm(&[0.0; 6], 0.0, false);
+    let pos_b = arm(&[100.0; 6], 0.0, false);
+    let v_zero = evaluate_ab_ba(Some(&cal()), &zero_a, &pos_b, 42);
+    assert_eq!(v_zero.exit_code, EXIT_FAIL);
+    assert!(matches!(
+        v_zero.confound,
+        ConfoundStatus::InvalidInput { .. }
+    ));
+
+    let neg_a = arm(&[-100.0; 6], 0.0, false);
+    let neg_b = arm(&[-120.0; 6], 0.0, false);
+    let v_neg = evaluate_ab_ba(Some(&cal()), &neg_a, &neg_b, 42);
+    assert_eq!(v_neg.exit_code, EXIT_FAIL);
+    assert!(matches!(
+        v_neg.confound,
+        ConfoundStatus::InvalidInput { .. }
+    ));
+
+    let tiny_a = arm(&[1e-14; 6], 0.0, false);
+    let huge_b = arm(&[1e295; 6], 0.0, false);
+    let v_ovf = evaluate_ab_ba(Some(&cal()), &tiny_a, &huge_b, 42);
+    assert_eq!(v_ovf.exit_code, EXIT_FAIL);
+    assert!(matches!(
+        v_ovf.confound,
+        ConfoundStatus::InvalidInput { .. }
+    ));
+}
