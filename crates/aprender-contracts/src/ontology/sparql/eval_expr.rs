@@ -25,6 +25,7 @@ pub(crate) struct ExprEnv<'a, 'b> {
     pub(crate) ctx: &'a mut EvalCtx<'b>,
     pub(crate) row: &'a Row,
     pub(crate) sc: &'a mut Scoped,
+    pub(crate) group: Option<&'a [Row]>,
 }
 /// Evaluate a SPARQL expression against a single binding row.
 pub fn eval_expr(idx: &TripleIndex, expr: &Expr, row: &Row, max: usize) -> Res<Option<Term>> {
@@ -36,7 +37,27 @@ pub(crate) fn eval_row(
     sc: &mut Scoped,
     e: &Expr,
 ) -> Res<Option<Term>> {
-    let mut env = ExprEnv { ctx, row: r, sc };
+    let mut env = ExprEnv {
+        ctx,
+        row: r,
+        sc,
+        group: None,
+    };
+    eval_env(&mut env, e)
+}
+pub(crate) fn eval_row_group(
+    ctx: &mut EvalCtx<'_>,
+    r: &Row,
+    sc: &mut Scoped,
+    g: &[Row],
+    e: &Expr,
+) -> Res<Option<Term>> {
+    let mut env = ExprEnv {
+        ctx,
+        row: r,
+        sc,
+        group: Some(g),
+    };
     eval_env(&mut env, e)
 }
 pub(crate) fn ebv_opt(val: Option<Term>) -> TriBool {
@@ -93,7 +114,22 @@ pub(crate) fn eval_env(env: &mut ExprEnv<'_, '_>, expr: &Expr) -> Res<Option<Ter
         Expr::Cast { target, arg } => {
             Ok(eval_env(env, arg)?.and_then(|v| eval_builtins::eval_cast(*target, &v)))
         }
-        Expr::Aggregate { .. } => Ok(None),
+        Expr::Aggregate {
+            func,
+            distinct,
+            arg,
+            separator,
+        } => match env.group {
+            Some(g) => super::eval_algebra::eval_aggregate(
+                env.ctx,
+                *func,
+                *distinct,
+                arg.as_deref(),
+                separator.as_deref(),
+                g,
+            ),
+            None => Ok(None),
+        },
     }
 }
 

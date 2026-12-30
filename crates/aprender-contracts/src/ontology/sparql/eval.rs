@@ -6,7 +6,7 @@ use crate::ontology::index::TripleIndex;
 use crate::ontology::path::{self, PathError, PropertyPath};
 use crate::ontology::rdf::{BlankAllocator, Term};
 use crate::ontology::sparql::parse::{
-    AskQuery, Expr, Pattern, Predicate, Query, SelectItem, TermOrVar, TriplePattern, ValueTerm,
+    AskQuery, Expr, Pattern, Predicate, Query, TermOrVar, TriplePattern, ValueTerm,
 };
 use crate::ontology::sparql::plan;
 
@@ -187,24 +187,7 @@ fn bind_so(base: &Row, tp: &TriplePattern, s: &Term, o: &Term) -> Option<Row> {
 pub fn eval_select(idx: &TripleIndex, q: &Query, pre: &Row, max: usize) -> Res<Vec<Row>> {
     let mut ctx = EvalCtx::new(idx, max);
     let rows = ctx.eval_patterns(&q.body, vec![pre.clone()])?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in &rows {
-        ctx.tick()?;
-        let mut p = Row::new();
-        let mut sc = BTreeMap::new();
-        for item in &q.projection {
-            match item {
-                SelectItem::Var(v) => p.extend(row.get(v).map(|t| (v.clone(), t.clone()))),
-                SelectItem::Expr { expr, alias } => {
-                    if let Some(t) = eval_expr::eval_row(&mut ctx, row, &mut sc, expr)? {
-                        p.insert(alias.clone(), t);
-                    }
-                }
-            }
-        }
-        out.push(p);
-    }
-    Ok(out)
+    eval_algebra::project_or_group(&mut ctx, q, rows)
 }
 
 /// Evaluate a SPARQL `ASK` query with initial `prebound` variable bindings.
