@@ -81,12 +81,12 @@ fn numeric_unary(
 }
 
 macro_rules! def_builtins {
-    (pred: $($pn:ident($pt:ident) => $pe:expr;)*
-     str1: $($u1:ident => $m1:ident;)*
-     str2_bool: $($b2:ident => $mb2:ident;)*
-     str2_split: $($sp:ident($sa:ident, $sb:ident) => $se:expr;)*
-     num1: $($nn:ident => ($ni:expr, $nf:expr);)*
-     opt1: $($o1:ident($ot:ident) => $oe:expr;)*) => {
+    (pred { $($pn:ident($pt:ident) => $pe:expr;)* }
+     str1 { $($u1:ident => $m1:ident;)* }
+     str2_bool { $($b2:ident => $mb2:ident;)* }
+     str2_split { $($sp:ident($sa:ident, $sb:ident) => $se:expr;)* }
+     num1 { $($nn:ident => ($ni:expr, $nf:expr);)* }
+     opt1 { $($o1:ident($ot:ident) => $oe:expr;)* }) => {
         $(#[must_use] pub fn $pn($pt: &Term) -> Term { Term::boolean($pe) })*
         $(#[must_use] pub fn $u1(t: &Term) -> Option<Term> { Some(Term::string(as_str(t)?.$m1())) })*
         $(#[must_use] pub fn $b2(s: &Term, a: &Term) -> Option<Term> { Some(Term::boolean(as_str(s)?.$mb2(as_str(a)?))) })*
@@ -99,27 +99,32 @@ macro_rules! def_builtins {
 }
 
 def_builtins!(
-    pred:
+    pred {
         is_iri(t) => t.as_iri().is_some();
         is_blank(t) => t.is_blank();
         is_literal(t) => t.as_literal().is_some();
         is_numeric(t) => valid_numeric(t).is_some();
-    str1:
+    }
+    str1 {
         ucase => to_uppercase;
         lcase => to_lowercase;
-    str2_bool:
+    }
+    str2_bool {
         strstarts => starts_with;
         strends => ends_with;
         contains => contains;
-    str2_split:
+    }
+    str2_split {
         strbefore(b, _a) => b;
         strafter(_b, a) => a;
-    num1:
+    }
+    num1 {
         abs_fn => (i128::checked_abs, f64::abs);
         round_fn => (Some, sparql_round);
         ceil_fn => (Some, f64::ceil);
         floor_fn => (Some, f64::floor);
-    opt1:
+    }
+    opt1 {
         str_fn(t) => match t {
             Term::Iri(s) => Some(Term::string(s.as_str())),
             Term::Literal { value, .. } => Some(Term::string(value.as_str())),
@@ -129,6 +134,7 @@ def_builtins!(
         iri_fn(t) => match t { Term::Iri(_) => Some(t.clone()), _ => as_str(t).map(Term::iri) };
         strlen(t) => Some(Term::integer(u64::try_from(as_str(t)?.chars().count()).ok()?));
         sha256_hex(t) => Some(Term::string(format!("{:x}", Sha256::digest(as_str(t)?.as_bytes()))));
+    }
 );
 
 #[must_use]

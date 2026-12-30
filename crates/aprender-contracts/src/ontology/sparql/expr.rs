@@ -26,6 +26,7 @@ const NUMERIC_TYPES: &[&str] = &[
     "positiveInteger",
 ];
 
+#[path = "expr_builtins.rs"]
 mod expr_builtins;
 pub use expr_builtins::*;
 
