@@ -16,12 +16,14 @@
 //! - Popper (1959) "The Logic of Scientific Discovery"
 
 mod backward_graph;
+pub mod block_packing;
 pub mod classification;
 pub mod classify_eval_report;
 pub mod classify_pipeline;
 pub mod classify_trainer;
 pub mod classify_tuner;
 mod corpus;
+pub mod cu_seqlens_packer;
 pub mod data_parallel;
 mod device;
 pub mod distributed;
@@ -35,6 +37,7 @@ pub mod instruct_corpus;
 pub mod instruct_pipeline;
 pub mod instruct_trainer;
 pub mod linear_probe;
+pub mod longalign_loss;
 pub mod multi_adapter_pipeline;
 pub mod packing;
 mod popperian;
@@ -47,12 +50,21 @@ pub mod wgpu_pipeline;
 pub mod worker_client;
 
 #[cfg(test)]
+mod block_packing_tests;
+#[cfg(test)]
+mod cu_seqlens_packer_tests;
+#[cfg(test)]
+mod longalign_loss_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_classification_contract_falsify;
 #[cfg(test)]
 mod tests_ssc_contract_falsify;
 
+pub use block_packing::{
+    BlockPackedSequence, BlockPackingError, PackableSequence, MAX_DENSE_MASK_TOKENS,
+};
 pub use classification::{
     bce_with_logits_loss, compute_class_weights, corpus_stats, cross_entropy_loss,
     load_multi_label_corpus, load_safety_corpus, ClassWeightStrategy, ClassificationHead,
@@ -69,6 +81,7 @@ pub use classify_tuner::{
     TrialSummary, TuneConfig, TuneResult, TuneScheduler, TuneSearcher, TuneStrategy,
 };
 pub use corpus::{CorpusStats, SampleMetadata, TestGenCorpus, TestGenSample};
+pub use cu_seqlens_packer::{CuSeqlensPacker, OverflowPolicy};
 pub use data_parallel::{
     average_gradients, has_non_finite, shard_samples, DataParallelCoordinator,
 };
@@ -97,6 +110,7 @@ pub use linear_probe::{
     BootstrapCI, ClassificationMetrics, ConfidenceScore, EscalationLevel, GeneralizationResult,
     LinearProbe, MlpProbe, ShipGateResult,
 };
+pub use longalign_loss::{LongAlignError, LongAlignLossWeights};
 pub use multi_adapter_pipeline::{
     AdapterConfig, AdapterSchedule, AdapterSlot, MultiAdapterPipeline,
 };

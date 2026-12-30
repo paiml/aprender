@@ -662,3 +662,15 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/layers/tests/scaled_rope.rs::test_scaled_rope_ntk_scaling
       evidence: FALSIFY-REXT-001 (contracts/rope-extrapolation-v1.yaml), verifies ScaledRoPE NTK/DynamicNTK/Linear/YaRN frequency scaling and rotation invariants
+  - module: ProvableContracts/Theorems/Training/CruxF09GradientNormTelemetry.lean
+    model_of: aprender::metrics::grad_norm::compute_grad_norm_l2
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/grad_norm.rs::l2_norm_of_3_4_is_5
+      evidence: FALSIFY-CRUX-F-09-001 (contracts/crux-F-09-v1.yaml), verifies L2 gradient norm, non-expansive clipping, rolling-median spike detection, and history report invariants
+  - module: ProvableContracts/Theorems/Inference/CruxE07LatencyPercentiles.lean
+    model_of: aprender::metrics::percentile::compute_percentile
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/percentile.rs::ladder_50_95_99_monotone_on_positive
+      evidence: FALSIFY-CRUX-E-07-002..005 (contracts/crux-E-07-v1.yaml), verifies nearest-rank percentile monotonicity, positivity, distinct ill-formed outcomes, p100=max, and percentile ladder invariants
