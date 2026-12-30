@@ -710,3 +710,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
       evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
+  - module: ProvableContracts/Theorems/DecisionTree/StackBuild.lean
+    model_of: aprender::tree::helpers::build_tree
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/tree/tests_build_stack.rs::shared_table_matches_and_catches_faults
+      evidence: FALSIFY-DTS-001 (contracts/decision-tree-stack-v1.yaml), tree::helpers::tests_build_stack::trees_match_the_recursive_builders and shared_table_matches_and_catches_faults
