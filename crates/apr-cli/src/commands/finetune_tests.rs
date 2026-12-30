@@ -2930,3 +2930,82 @@ fn plan_jetson_seq_len_2048_refused() {
         DEFAULT_INSTRUCT_MAX_SEQ_LEN
     );
 }
+
+fn make_adapter_sample(
+    tag: &str,
+    idx: usize,
+) -> entrenar::finetune::instruct_corpus::InstructSample {
+    entrenar::finetune::instruct_corpus::InstructSample {
+        instruction: format!("{tag}:{idx}"),
+        response: format!("resp:{tag}:{idx}"),
+        system: None,
+        metadata: None,
+    }
+}
+
+fn adapter_sample_ids(xs: &[entrenar::finetune::instruct_corpus::InstructSample]) -> Vec<&str> {
+    xs.iter().map(|s| s.instruction.as_str()).collect()
+}
+
+#[test]
+fn test_split_adapter_corpus_deterministic_same_seed() {
+    let corpus: Vec<_> = (0..40).map(|i| make_adapter_sample("s", i)).collect();
+    let (train_a, val_a) = split_adapter_corpus(corpus.clone(), 42);
+    let (train_b, val_b) = split_adapter_corpus(corpus, 42);
+
+    assert_eq!(train_a.len(), 36);
+    assert_eq!(val_a.len(), 4);
+    assert_eq!(adapter_sample_ids(&train_a), adapter_sample_ids(&train_b));
+    assert_eq!(adapter_sample_ids(&val_a), adapter_sample_ids(&val_b));
+
+    let (tiny_train, tiny_val) = split_adapter_corpus(vec![make_adapter_sample("only", 0)], 42);
+    assert_eq!(tiny_train.len(), 1);
+    assert!(tiny_val.is_empty());
+}
+
+#[test]
+fn test_split_adapter_corpus_different_seeds_differ() {
+    let corpus: Vec<_> = (0..100).map(|i| make_adapter_sample("s", i)).collect();
+    let (train_a, val_a) = split_adapter_corpus(corpus.clone(), 42);
+    let (train_b, val_b) = split_adapter_corpus(corpus, 99);
+
+    assert_eq!(train_a.len() + val_a.len(), 100);
+    assert_eq!(train_b.len() + val_b.len(), 100);
+    assert_ne!(adapter_sample_ids(&train_a), adapter_sample_ids(&train_b));
+    assert_ne!(adapter_sample_ids(&val_a), adapter_sample_ids(&val_b));
+}
+
+#[test]
+fn test_split_adapter_corpus_multidomain_ordered_not_starved() {
+    let mut corpus: Vec<_> = (0..50)
+        .map(|i| make_adapter_sample("domain_a", i))
+        .collect();
+    corpus.extend((0..50).map(|i| make_adapter_sample("domain_b", i)));
+
+    let (train, val) = split_adapter_corpus(corpus, 42);
+    assert_eq!(train.len(), 90);
+    assert_eq!(val.len(), 10);
+
+    let count_domain = |xs: &[entrenar::finetune::instruct_corpus::InstructSample],
+                        prefix: &str| {
+        xs.iter()
+            .filter(|s| s.instruction.starts_with(prefix))
+            .count()
+    };
+    assert!(
+        count_domain(&train, "domain_a:") > 0,
+        "train must contain domain A"
+    );
+    assert!(
+        count_domain(&train, "domain_b:") > 0,
+        "train must contain domain B"
+    );
+    assert!(
+        count_domain(&val, "domain_a:") > 0,
+        "val must contain domain A"
+    );
+    assert!(
+        count_domain(&val, "domain_b:") > 0,
+        "val must contain domain B"
+    );
+}
