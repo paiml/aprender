@@ -2,7 +2,7 @@ metadata:
   kind: pattern
   version: "1.0.0"
   created: "2026-12-25"
-  author: "PAIML Engineering (gemini-4-neon-xhigh)"
+  author: "PAIML Engineering"
   description: >-
     LoRA frozen-base backward pass and optimizer equivalence (aprender#9879 Row 4, commit 51e0a43dfd).
     Lean 4 proofs hold over exact real numbers ℝ; f32 rounding and Rust correspondence are test_witnessed.
