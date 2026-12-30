@@ -59,16 +59,22 @@ pinned_version() { # pinned_version TOOL TOMLFILE
     ' "$f" 2>/dev/null
 }
 
-# installed_version TOOL -- runs `TOOL --version`, takes the first line, and
-# prints its second whitespace-separated field ("pmat 3.37.0" -> "3.37.0").
-# Prints nothing if the tool is not on PATH.
-installed_version() { # installed_version TOOL
-    local tool=$1
-    if ! command -v "$tool" > /dev/null 2>&1; then
+# installed_version TOOL [PINNED] -- resolves the pinned versioned root first
+# for `pmat` (`${HOME}/.local/pmat/${PINNED}/bin/pmat`, matching scripts/pmat_bin.sh
+# so a stray ~/.cargo/bin/pmat on PATH cannot shadow the fleet pin, #9720), then
+# falls back to `command -v "$tool"`. Prints its second whitespace-separated field
+# ("pmat 3.37.0" -> "3.37.0"), or empty if absent.
+installed_version() { # installed_version TOOL [PINNED]
+    local tool=$1 pinned=${2:-} bin=""
+    if [ "$tool" = "pmat" ] && [ -n "$pinned" ] && [ -x "${HOME}/.local/pmat/${pinned}/bin/pmat" ]; then
+        bin="${HOME}/.local/pmat/${pinned}/bin/pmat"
+    elif command -v "$tool" > /dev/null 2>&1; then
+        bin=$(command -v "$tool")
+    else
         printf ''
         return 0
     fi
-    "$tool" --version 2>/dev/null | head -1 | awk '{print $2}'
+    "$bin" --version 2>/dev/null | head -1 | awk '{print $2}'
 }
 
 # check_one TOOL TOMLFILE -- prints one table row and returns 1 on a missing
@@ -80,7 +86,7 @@ check_one() { # check_one TOOL TOMLFILE
         printf 'FAIL  %-8s no pin in %s\n' "$tool" "$f"
         return 1
     fi
-    found=$(installed_version "$tool")
+    found=$(installed_version "$tool" "$pinned")
     if [ -z "$found" ]; then
         printf 'FAIL  %-8s pinned %-10s found <absent>\n' "$tool" "$pinned"
         printf 'pinned \xe2\x89\xa0 found: %s %s <absent>\n' "$tool" "$pinned"
@@ -248,7 +254,8 @@ TOML
         # check_one's own plumbing (awk, head) is an external binary too, and
         # must resolve even while the shim dir shadows the real pmat/bashrs --
         # so /usr/bin:/bin rides along; it carries no pmat/bashrs of its own.
-        ( PATH="$pathval:/usr/bin:/bin" check_one "$tool" "$TD/tools.toml" > /dev/null 2>&1 )
+        # Isolate HOME so a real ~/.local/pmat does not leak into PATH rows.
+        ( HOME="$TD/empty-home" PATH="$pathval:/usr/bin:/bin" check_one "$tool" "$TD/tools.toml" > /dev/null 2>&1 )
         rc=$?
         if [ "$rc" = "$want" ]; then
             printf 'ok    row %-2s rc=%s  %s\n' "$n" "$rc" "$label"
@@ -264,6 +271,40 @@ TOML
     row 1 "bashrs: wrong version on PATH -> RED"   "$TD/bin-wrong" bashrs
     row 1 "pmat: absent from PATH -> RED"          "$TD/bin-empty" pmat
     row 1 "bashrs: absent from PATH -> RED"        "$TD/bin-empty" bashrs
+    # --- #9720: versioned root beats a stray mismatched pmat on PATH --------
+    mkdir -p "$TD/pinned-home/.local/pmat/1.2.3/bin" "$TD/badroot-home/.local/pmat/1.2.3/bin"
+    cp "$TD/bin-right/pmat" "$TD/pinned-home/.local/pmat/1.2.3/bin/pmat"
+    cp "$TD/bin-wrong/pmat" "$TD/badroot-home/.local/pmat/1.2.3/bin/pmat"
+    row_home() { # row_home WANT_RC LABEL HOMEVAL PATHVAL TOOL
+        local want=$1 label=$2 homeval=$3 pathval=$4 tool=$5 rc
+        n=$((n + 1))
+        HOME="$homeval" PATH="$pathval:/usr/bin:/bin" check_one "$tool" "$TD/tools.toml" > /dev/null 2>&1
+        rc=$?
+        if [ "$rc" = "$want" ]; then
+            printf 'ok    row %-2s rc=%s  %s\n' "$n" "$rc" "$label"
+        else
+            printf 'FAIL  row %-2s rc=%s (wanted %s)  %s\n' "$n" "$rc" "$want" "$label"
+            fails=1
+        fi
+    }
+    row_home 0 "pmat: versioned root beats stray PATH mismatch (#9720) -> GREEN" "$TD/pinned-home" "$TD/bin-wrong" pmat
+    row_home 1 "pmat: mismatched versioned root -> RED (#9720)" "$TD/badroot-home" "$TD/bin-right" pmat
+    n=$((n + 1))
+    env HOME="$TD/pinned-home" PATH="$TD/bin-wrong:/usr/bin:/bin" PMAT_TOOLS_TOML="$TD/tools.toml" \
+        bash -c '. "$1/scripts/pmat_bin.sh" && [ "$PMAT" = "$2/pinned-home/.local/pmat/1.2.3/bin/pmat" ] && [ "$PMAT_VERSION" = "1.2.3" ]' _ "$REPO_ROOT" "$TD" > /dev/null 2>&1
+    if [ $? -eq 0 ]; then
+        printf 'ok    row %-2s rc=0  pmat_bin.sh: versioned root beats stray PATH mismatch (#9720) -> GREEN\n' "$n"
+    else
+        printf 'FAIL  row %-2s  pmat_bin.sh should resolve versioned root over stray PATH (#9720)\n' "$n"; fails=1
+    fi
+    n=$((n + 1))
+    env HOME="$TD/empty-home" PATH="$TD/bin-wrong:/usr/bin:/bin" PMAT_TOOLS_TOML="$TD/tools.toml" \
+        bash -c '. "$1/scripts/pmat_bin.sh"' _ "$REPO_ROOT" > /dev/null 2>&1
+    if [ $? -ne 0 ]; then
+        printf 'ok    row %-2s rc=1  pmat_bin.sh: refuses stray PATH pmat at wrong version (#9720) -> RED\n' "$n"
+    else
+        printf 'FAIL  row %-2s  pmat_bin.sh must refuse stray PATH pmat at wrong version (#9720)\n' "$n"; fails=1
+    fi
     # header rows run from a scratch tree whose scripts/ holds only fixtures.
     mkdir -p "$TD/tree/scripts"
     printf '# tool_version=pmat 1.2.3\n1\n' > "$TD/tree/scripts/a_baseline.txt"
