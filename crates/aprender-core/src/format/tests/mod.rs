@@ -10,6 +10,9 @@ mod x25519_proptests;
 #[cfg(feature = "format-signing")]
 mod signing_proptests;
 
+#[cfg(feature = "format-signing")]
+mod signing_trust_tests;
+
 mod distillation_proptests;
 mod error_proptests;
 mod integration_proptests;

@@ -414,11 +414,13 @@ async fn main() -> Result<(), Error> {
 │   AES-256-GCM ciphertext                                    │
 │   (Metadata + Model weights)                                │
 ├─────────────────────────────────────────────────────────────┤
-│ Signature Block (when SIGNED flag set)                       │
+│ Signature Block (96 bytes, when SIGNED flag set)            │
 │   Ed25519 signature (64 bytes)                              │
-│   Signs: Header || Encrypted Payload                        │
+│   Ed25519 public key (32 bytes)                             │
+│   Signs: Header || Metadata || Payload                      │
 ├─────────────────────────────────────────────────────────────┤
-│ CRC32 Checksum (4 bytes)                                     │
+│ CRC32 Checksum (4 bytes, little-endian)                     │
+│   Covers all preceding bytes (including Signature Block)    │
 └─────────────────────────────────────────────────────────────┘
 ```
 
