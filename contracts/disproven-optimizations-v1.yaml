@@ -1,5 +1,6 @@
 metadata:
   version: 1.0.0
+  kind: schema
   created: '2026-12-29'
   author: PAIML Engineering
   registry: true
@@ -10,6 +11,14 @@ metadata:
   - 'Kalibera & Jones (2013) Rigorous Benchmarking in Reasonable Time, OOPSLA'
   - 'Mytkowicz et al. (2009) Producing Wrong Data Without Doing Anything Obviously Wrong!, ASPLOS'
   - 'NVIDIA CUDA C++ Programming Guide — CUDA Graphs and NVML P-State behavior'
+
+equations:
+  registry_completeness:
+    formula: '∀ entry ∈ disproven_optimizations, ∀ field ∈ required_fields: !entry[field].is_empty()'
+    domain: 'entry ∈ disproven_optimizations'
+    codomain: 'Bool'
+    invariants:
+    - 'Every disproven optimization entry carries all 7 required non-empty fields and a measurable reopen_condition'
 
 schema:
   required_fields:
