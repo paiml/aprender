@@ -162,7 +162,7 @@ fn verify_softmax_positivity() {
     }
 }
 
-/// KANI-SM-003: All softmax outputs are in (0, 1].
+/// KANI-SM-003: All softmax outputs are in [0.0, 1.0].
 /// Obligation: SM-INV-003
 /// Strategy: stub_float
 /// Bound: 2 elements (minimal for tractable SAT solving with f32)
@@ -179,11 +179,13 @@ fn verify_softmax_bounded() {
     softmax::softmax_scalar(&input, &mut output);
 
     for i in 0..N {
-        // With f32 rounding, output can equal 1.0 exactly when one element
-        // dominates (exp(0)/sum ≈ 1.0). Use closed interval [0, 1].
+        // With f32 arithmetic, output can equal 0.0 when exp(x_i - max) underflows
+        // (e.g., softmax([0, -104]) = [1.0, 0.0]) and can equal 1.0 exactly when
+        // one element dominates (e.g., softmax([0, -17]) = [1.0, 4.1399378e-8]).
+        // Use closed interval [0.0, 1.0].
         assert!(
-            output[i] > 0.0 && output[i] <= 1.0,
-            "KANI-SM-003: output[{}] = {} not in (0, 1]",
+            output[i] >= 0.0 && output[i] <= 1.0,
+            "KANI-SM-003: output[{}] = {} not in [0.0, 1.0]",
             i,
             output[i]
         );
