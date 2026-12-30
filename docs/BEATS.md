@@ -16,7 +16,9 @@ showing apr ≥ the incumbent on the incumbent's own canonical task (PMAT-741).
 > "speed conceded" claim — apr wins speed in many measured, CI-gated cases (see the
 > Speed scoreboard below). Where apr structurally loses, we name the **specific,
 > narrow case** (e.g. *llama.cpp single-request c=1 decode*, *LAPACK/BLAS-bound
-> sklearn*) rather than conceding speed wholesale.
+> sklearn*) rather than conceding speed wholesale. See
+> [`docs/specifications/APR-ARCH-AUDIT-2026-12.md`](specifications/APR-ARCH-AUDIT-2026-12.md)
+> for the authoritative architectural audit and capability-first roadmap.
 >
 > **Falsifier rule:** every beat is adversarially mutation-verified — injecting a
 > regression into its property must make the gate FAIL (a beat that can't fail is
@@ -129,7 +131,7 @@ named** set of losses — not a blanket speed concession. See
 | Beat | Metric | Result | Gate |
 |------|--------|--------|------|
 | **GPU decode throughput vs Ollama** | tok/s ratio (RTX-4090 sm_89) | 🟰 **PARITY (no-collapse floor)** — apr **1.015–1.109×** ollama, same qwen2.5-coder-1.5b Q4_K_M GGUF, same host. Gate = apr median-of-7 ≥ ollama median **× 0.90** (`beat_threshold: 0.9000`). That is a floor against collapse, **not** a win — a green run proves apr did not fall off a cliff, nothing more. ⛔ The prior **1.371× WON claim is WITHDRAWN** (see below) | manual/GPU gate (no NVIDIA CI runner) · `beat_ollama_decode_throughput_speed` · `beat-ollama-decode-throughput-speed-v1` |
-| **Fail-closed correctness** (headline correctness) | broken-artifact classes rejected | ✅ **WON** — apr rejects **10/10** semantically-broken tensor classes (zero/NaN/Inf/L2~0/constant/shape) fail-closed; **llama.cpp accepts** the same (measured: zeroed-ffn GGUF → `apr validate` ✗ FAIL, `llama-cli` 0 errors + ran it) | CI `beat_fail_closed_garbage` · `apr-fail-closed-garbage-beat-v1` |
+| **Fail-closed correctness** (headline correctness) | broken-artifact classes rejected | ✅ **WON** — apr rejects **11/11** semantically-broken tensor classes (7 weight + 4 embedding: zero/NaN/Inf/L2~0/constant/shape) fail-closed; **llama.cpp accepts** the same (measured: zeroed-ffn GGUF → `apr validate` ✗ FAIL, `llama-cli` 0 errors + ran it) | CI `beat_fail_closed_garbage` · `apr-fail-closed-garbage-beat-v1` |
 | **llama.cpp** single-request c=1 decode | tok/s ratio (RTX-4090) | ⚖️ **NARROW LOSS** — llama.cpp ~1.55× *faster* (175.3 vs 113.2 tok/s, 7B Q4_K_M, 2026-08-25; `evidence/parity-http/findings.json`) at concurrency=1; this is *llama.cpp*, not Ollama, against which apr measures at parity (1.015–1.109×) | — |
 | 7B-Q4K decode on GB10 Blackwell | tok/s | ⚖️ **NARROW LOSS** — ~12 tok/s (bandwidth-bound; DP4A path degraded on Blackwell) | — |
 | Short-prompt one-shot wall-clock vs Ollama | end-to-end seconds | ⚖️ **NARROW LOSS** — apr CLI ~2.7–3.9 s fixed startup vs Ollama's resident daemon (separate from the steady-state decode beat above) | — |

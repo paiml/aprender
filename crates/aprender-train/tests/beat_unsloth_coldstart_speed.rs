@@ -22,16 +22,17 @@
 //!
 //! ## Why this is HONEST and host-independent (startup, not algorithm)
 //! This is a STARTUP-COST beat, identical in spirit to the shipped
-//! beat_pytorch_coldstart_speed.rs (~1500x). apr CONCEDES in-loop QLoRA
-//! fine-tune THROUGHPUT on GPU (Unsloth's Triton-fused kernels + bitsandbytes
-//! win the per-step decode/backward race — see docs/BEATS.md Pillar-3 CONCEDED).
+//! beat_pytorch_coldstart_speed.rs (~1500x). In-loop GPU QLoRA throughput vs
+//! Unsloth is an active optimization target (NOT a blanket concession — see
+//! `docs/specifications/APR-ARCH-AUDIT-2026-12.md` §2 and `#9822`/`#10024`),
+//! tracked separately from cold-start latency.
 //! apr's wedge here is the cold-start of a one-shot CLI invocation: the
 //! static-binary advantage is architecture-independent, so it is robust across
 //! CI hosts (unlike bandwidth-bound elementwise beats). It pairs with the two
 //! shipped Pillar-3 CORRECTNESS beats — NF4≡bitsandbytes (PMAT-745) and LoRA
 //! merge forward-equivalence (PMAT-747) — to make the full claim: apr replaces
 //! Unsloth's QLoRA *pipeline* correctly AND starts up 100s-1000s× faster for
-//! one-shot CLI use, conceding only raw GPU in-loop throughput.
+//! one-shot CLI use, while actively closing GPU in-loop throughput parity.
 //!
 //! ## Why a ratio, measured same-host/same-run
 //! Time apr AND the incumbent on the SAME host, SAME run; gate the ratio
