@@ -1,22 +1,29 @@
 # CLI Overview
 
-Entrenar provides two command-line tools for training, research, and benchmarking:
+`aprender-train` (library crate `entrenar`) is a Rust **library** (`autobins = false`) and does not install a standalone `entrenar` binary. CLI training and benchmarking workflows are provided by two crates in the `aprender` workspace:
 
-- **`entrenar`** - Main CLI for training, model operations, and research workflows
-- **`entrenar-bench`** - Specialized tool for distillation benchmarking and cost analysis
+- **`apr`** (`apr-cli`) - Unified CLI for training (`apr train`, `apr finetune`), quantization, merging, inspection, and evaluation
+- **`aprender-train-bench`** (`aprender-train-bench`) - Specialized tool for distillation benchmarking and cost analysis
 
 ## Installation
 
-Both tools are installed when you add entrenar to your project:
+Install the unified `apr` CLI and/or the benchmark tool:
 
 ```bash
-cargo install entrenar
+cargo install apr-cli
+cargo install aprender-train-bench
+```
+
+To invoke the legacy `entrenar::config::cli` subcommands documented below from source:
+
+```bash
+cargo run -p aprender-train --example aprender-train -- <COMMAND> [OPTIONS]
 ```
 
 ## Main CLI Commands
 
 ```bash
-entrenar <COMMAND> [OPTIONS]
+cargo run -p aprender-train --example aprender-train -- <COMMAND> [OPTIONS]
 
 Commands:
   train      Train a model from YAML configuration
@@ -151,7 +158,7 @@ entrenar completion fish > ~/.config/fish/completions/entrenar.fish
 ## Benchmark CLI Commands
 
 ```bash
-entrenar-bench <COMMAND> [OPTIONS]
+aprender-train-bench <COMMAND> [OPTIONS]
 
 Commands:
   temperature       Sweep temperature hyperparameter
@@ -166,16 +173,16 @@ Commands:
 
 ```bash
 # Temperature sweep
-entrenar-bench temperature --start 1.0 --end 8.0 --step 0.5
+aprender-train-bench temperature --start 1.0 --end 8.0 --step 0.5
 
 # Compare strategies
-entrenar-bench compare --strategies kd,progressive,attention
+aprender-train-bench compare --strategies kd,progressive,attention
 
 # Cost-performance analysis
-entrenar-bench cost-performance --gpu a100-80gb
+aprender-train-bench cost-performance --gpu a100-80gb
 
 # Get recommendations
-entrenar-bench recommend --max-cost 50 --min-accuracy 0.85
+aprender-train-bench recommend --max-cost 50 --min-accuracy 0.85
 ```
 
 ## Output Formats

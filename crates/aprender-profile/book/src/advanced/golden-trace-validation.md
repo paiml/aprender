@@ -1,6 +1,6 @@
 # Golden Trace Validation
 
-The `renacer validate` subcommand enables regression detection through golden trace comparison. Based on the APR Runtime Model Tracing Support specification (Sprint 50).
+The `aprender-profile validate` subcommand enables regression detection through golden trace comparison. Based on the APR Runtime Model Tracing Support specification (Sprint 50).
 
 ## Toyota Way: Jidoka
 
@@ -16,7 +16,7 @@ The `renacer validate` subcommand enables regression detection through golden tr
 
 ```bash
 # Create golden trace directory from known-good behavior
-renacer validate --generate ./golden -- echo "hello"
+aprender-profile validate --generate ./golden -- echo "hello"
 ```
 
 This creates:
@@ -31,7 +31,7 @@ golden/
 
 ```bash
 # Compare current behavior against baseline
-renacer validate --baseline ./golden -- echo "hello"
+aprender-profile validate --baseline ./golden -- echo "hello"
 ```
 
 **Exit code 0**: Validation passed
@@ -69,10 +69,10 @@ By default, timing variations up to 10% are allowed:
 
 ```bash
 # Allow 15% timing variance
-renacer validate --baseline ./golden --tolerance 15.0 -- ./myapp
+aprender-profile validate --baseline ./golden --tolerance 15.0 -- ./myapp
 
 # Strict mode: zero tolerance
-renacer validate --baseline ./golden --strict -- ./myapp
+aprender-profile validate --baseline ./golden --strict -- ./myapp
 ```
 
 ### Ignore Timing
@@ -81,20 +81,20 @@ Timing depends on machine load: the mean of one call can move several times over
 
 ```bash
 # Only compare syscall sequences, ignore timing
-renacer validate --baseline ./golden --ignore-timing -- ./myapp
+aprender-profile validate --baseline ./golden --ignore-timing -- ./myapp
 ```
 
 ### Output Formats
 
 ```bash
 # Human-readable text (default)
-renacer validate --baseline ./golden --output text -- ./myapp
+aprender-profile validate --baseline ./golden --output text -- ./myapp
 
 # JSON for machine parsing
-renacer validate --baseline ./golden --output json -- ./myapp
+aprender-profile validate --baseline ./golden --output json -- ./myapp
 
 # JUnit XML for CI integration
-renacer validate --baseline ./golden --output junit -- ./myapp > results.xml
+aprender-profile validate --baseline ./golden --output junit -- ./myapp > results.xml
 ```
 
 ## Output Format Examples
@@ -236,12 +236,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Renacer
-        run: cargo install renacer
+      - name: Install aprender-profile
+        run: cargo install aprender-profile
 
       - name: Validate against golden trace
         run: |
-          renacer validate --baseline tests/golden/ --output junit -- ./target/release/myapp > results.xml
+          aprender-profile validate --baseline tests/golden/ --output junit -- ./target/release/myapp > results.xml
 
       - name: Upload test results
         uses: actions/upload-artifact@v4
@@ -257,7 +257,7 @@ pipeline {
     stages {
         stage('Validate') {
             steps {
-                sh 'renacer validate --baseline golden/ --output junit -- ./myapp > validation.xml'
+                sh 'aprender-profile validate --baseline golden/ --output junit -- ./myapp > validation.xml'
             }
             post {
                 always {
@@ -343,7 +343,7 @@ Generate baselines from multiple runs to capture natural variance:
 
 ```bash
 for i in {1..5}; do
-  renacer validate --generate ./golden-run-$i -- ./myapp
+  aprender-profile validate --generate ./golden-run-$i -- ./myapp
 done
 # Then merge statistics
 ```
@@ -354,8 +354,8 @@ Kernel and hardware differences affect syscall behavior:
 
 ```bash
 # Store baselines per platform
-renacer validate --generate ./golden/linux-x86_64/ -- ./myapp
-renacer validate --generate ./golden/linux-arm64/ -- ./myapp
+aprender-profile validate --generate ./golden/linux-x86_64/ -- ./myapp
+aprender-profile validate --generate ./golden/linux-arm64/ -- ./myapp
 ```
 
 ### 3. Lenient Tolerance for CI
@@ -363,7 +363,7 @@ renacer validate --generate ./golden/linux-arm64/ -- ./myapp
 Use higher tolerance in CI to reduce false positives from runner variance:
 
 ```bash
-renacer validate --baseline ./golden --tolerance 25.0 -- ./myapp
+aprender-profile validate --baseline ./golden --tolerance 25.0 -- ./myapp
 ```
 
 ### 4. Strict Mode for Security
@@ -371,7 +371,7 @@ renacer validate --baseline ./golden --tolerance 25.0 -- ./myapp
 For security-critical validation, use strict mode:
 
 ```bash
-renacer validate --baseline ./golden --strict -- ./security-critical-app
+aprender-profile validate --baseline ./golden --strict -- ./security-critical-app
 ```
 
 ## Related
