@@ -1007,6 +1007,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-physics"
+version = "0.83.1"
+
+[[package]]
 name = "aprender-present-cli"
 version = "0.83.1"
 dependencies = [
