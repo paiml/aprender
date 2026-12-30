@@ -66,6 +66,13 @@ impl HnswRng {
     }
 }
 
+/// Mutable search buffers threaded into [`HNSWIndex::explore_neighbors`].
+struct LayerSearchState<'a> {
+    visited: &'a mut HashSet<usize>,
+    candidates: &'a mut Vec<(usize, f64)>,
+    best: &'a mut Vec<(usize, f64)>,
+}
+
 /// HNSW index for approximate nearest neighbor search.
 ///
 /// # Configuration
@@ -414,15 +421,12 @@ impl HNSWIndex {
 
             // Explore neighbors
             if let Some(neighbors) = self.nodes[curr].connections.get(layer) {
-                self.explore_neighbors(
-                    query,
-                    neighbors,
-                    ef,
-                    worst_best_dist,
-                    &mut visited,
-                    &mut candidates,
-                    &mut best,
-                );
+                let mut state = LayerSearchState {
+                    visited: &mut visited,
+                    candidates: &mut candidates,
+                    best: &mut best,
+                };
+                self.explore_neighbors(query, neighbors, ef, worst_best_dist, &mut state);
             }
         }
 
@@ -436,29 +440,29 @@ impl HNSWIndex {
         neighbors: &[usize],
         ef: usize,
         worst_best_dist: f64,
-        visited: &mut HashSet<usize>,
-        candidates: &mut Vec<(usize, f64)>,
-        best: &mut Vec<(usize, f64)>,
+        state: &mut LayerSearchState<'_>,
     ) {
         for &neighbor in neighbors {
-            if !visited.insert(neighbor) {
+            if !state.visited.insert(neighbor) {
                 continue;
             }
             let neighbor_dist = Self::distance(query, &self.nodes[neighbor].vector);
-            if !(neighbor_dist < worst_best_dist || best.len() < ef) {
-                continue;
-            }
+            if neighbor_dist < worst_best_dist || state.best.len() < ef {
+                state.candidates.push((neighbor, neighbor_dist));
+                state.best.push((neighbor, neighbor_dist));
 
-            candidates.push((neighbor, neighbor_dist));
-            best.push((neighbor, neighbor_dist));
+                // Sort by distance (ascending)
+                state
+                    .candidates
+                    .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                state
+                    .best
+                    .sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
-            // Sort by distance (ascending)
-            candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            best.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-
-            // Keep only ef best
-            if best.len() > ef {
-                best.truncate(ef);
+                // Keep only ef best
+                if state.best.len() > ef {
+                    state.best.truncate(ef);
+                }
             }
         }
     }
