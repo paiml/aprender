@@ -170,25 +170,41 @@ impl ValidationReport {
     /// Serialize as deterministic JSON with `conforms`, `exit_code`, and sorted `results`.
     #[must_use]
     pub fn to_json(&self) -> String {
-        let rows: Vec<_> = self
+        #[derive(serde::Serialize)]
+        struct JsonResult {
+            focus_node: String,
+            result_path: Option<String>,
+            value: Option<String>,
+            source_shape: String,
+            source_constraint_component: String,
+            severity: &'static str,
+            message: Option<String>,
+        }
+        #[derive(serde::Serialize)]
+        struct JsonReport {
+            conforms: bool,
+            exit_code: u8,
+            results: Vec<JsonResult>,
+        }
+        let results = self
             .canonical_results()
             .into_iter()
-            .map(|r| {
-                serde_json::json!({
-                    "focus_node": r.focus_node.to_string(),
-                    "result_path": r.result_path.as_ref().map(ToString::to_string),
-                    "value": r.value.as_ref().map(ToString::to_string),
-                    "source_shape": r.source_shape.to_string(),
-                    "source_constraint_component": r.source_constraint_component,
-                    "severity": r.severity.iri(),
-                    "message": r.message,
-                })
+            .map(|r| JsonResult {
+                focus_node: r.focus_node.to_string(),
+                result_path: r.result_path.as_ref().map(ToString::to_string),
+                value: r.value.as_ref().map(ToString::to_string),
+                source_shape: r.source_shape.to_string(),
+                source_constraint_component: r.source_constraint_component.clone(),
+                severity: r.severity.iri(),
+                message: r.message.clone(),
             })
             .collect();
-        let val = serde_json::json!({
-            "conforms": self.conforms(), "exit_code": self.exit_code(false), "results": rows,
-        });
-        serde_json::to_string_pretty(&val).unwrap_or_default()
+        let report = JsonReport {
+            conforms: self.conforms(),
+            exit_code: self.exit_code(false),
+            results,
+        };
+        serde_json::to_string_pretty(&report).unwrap_or_default()
     }
 }
 
