@@ -161,6 +161,12 @@ fn opt_bool(idx: &TripleIndex, s: &Term, p: &str) -> Res<bool> {
         .transpose()?
         .unwrap_or(false))
 }
+fn opt_u64(idx: &TripleIndex, s: &Term, p: &str) -> Res<Option<u64>> {
+    one_opt(idx, s, p)?.map(|t| req_u64(t, p)).transpose()
+}
+fn terms_of(idx: &TripleIndex, s: &Term, p: &str) -> Vec<Term> {
+    idx.objects_of(s, &sh(p)).into_iter().cloned().collect()
+}
 fn strings_of(idx: &TripleIndex, s: &Term, p: &str) -> Res<Vec<String>> {
     idx.objects_of(s, &sh(p))
         .into_iter()
@@ -208,16 +214,19 @@ pub fn parse_rdf_shapes(index: &TripleIndex) -> Res<RdfShapeGraph> {
         if shapes.contains_key(&id) {
             continue;
         }
-        let shape = parse_shape(index, &id)?;
+        let mut refs = Vec::new();
+        let shape = parse_shape(index, &id, &mut refs)?;
         shapes.insert(id, shape);
+        pending.extend(refs.into_iter().filter(|r| !shapes.contains_key(r)));
     }
-    Ok(RdfShapeGraph {
-        shapes,
-        components: BTreeMap::new(),
-    })
+    let mut components = BTreeMap::new();
+    for c in index.subjects_of(&rdf_type, &sh("ConstraintComponent")) {
+        components.insert(c.clone(), parse_component(index, c)?);
+    }
+    Ok(RdfShapeGraph { shapes, components })
 }
 
-fn parse_shape(idx: &TripleIndex, id: &Term) -> Res<RdfShape> {
+fn parse_shape(idx: &TripleIndex, id: &Term, refs: &mut Vec<Term>) -> Res<RdfShape> {
     let path = one_opt(idx, id, "path")?
         .map(|n| parse_property_path(idx, n))
         .transpose()?;
@@ -235,6 +244,7 @@ fn parse_shape(idx: &TripleIndex, id: &Term) -> Res<RdfShape> {
     };
     let mut constraints = Vec::new();
     parse_value_constraints(idx, id, &mut constraints)?;
+    parse_shape_constraints(idx, id, &mut constraints, refs)?;
     Ok(RdfShape {
         id: id.clone(),
         is_property: path.is_some() || is_prop_type,
@@ -244,7 +254,7 @@ fn parse_shape(idx: &TripleIndex, id: &Term) -> Res<RdfShape> {
         severity,
         messages: strings_of(idx, id, "message")?,
         constraints,
-        sparql: Vec::new(),
+        sparql: parse_sparql(idx, id)?,
     })
 }
 
@@ -292,4 +302,129 @@ fn parse_value_constraints(idx: &TripleIndex, id: &Term, out: &mut Vec<CoreConst
         out.push(C::UniqueLang(req_bool(o, "uniqueLang")?));
     }
     Ok(())
+}
+
+fn parse_shape_constraints(
+    idx: &TripleIndex,
+    id: &Term,
+    out: &mut Vec<CoreConstraint>,
+    refs: &mut Vec<Term>,
+) -> Res<()> {
+    use CoreConstraint as C;
+    for h in idx.objects_of(id, &sh("languageIn")) {
+        let langs = idx
+            .rdf_list(h)?
+            .iter()
+            .map(|t| req_str(t, "languageIn"))
+            .collect::<Res<_>>()?;
+        out.push(C::LanguageIn(langs));
+    }
+    for h in idx.objects_of(id, &sh("in")) {
+        out.push(C::In(idx.rdf_list(h)?));
+    }
+    for (p, f) in [
+        ("equals", C::Equals as fn(String) -> C),
+        ("disjoint", C::Disjoint),
+        ("lessThan", C::LessThan),
+        ("lessThanOrEquals", C::LessThanOrEquals),
+    ] {
+        for o in idx.objects_of(id, &sh(p)) {
+            out.push(f(req_iri(o, p)?));
+        }
+    }
+    for (p, f) in [
+        ("not", C::Not as fn(Term) -> C),
+        ("node", C::Node),
+        ("property", C::Property),
+    ] {
+        for o in idx.objects_of(id, &sh(p)) {
+            refs.push(o.clone());
+            out.push(f(o.clone()));
+        }
+    }
+    for (p, f) in [
+        ("and", C::And as fn(Vec<Term>) -> C),
+        ("or", C::Or),
+        ("xone", C::Xone),
+    ] {
+        for h in idx.objects_of(id, &sh(p)) {
+            let ms = idx.rdf_list(h)?;
+            refs.extend(ms.iter().cloned());
+            out.push(f(ms));
+        }
+    }
+    parse_qvs_and_closed(idx, id, out, refs)
+}
+
+fn parse_qvs_and_closed(
+    idx: &TripleIndex,
+    id: &Term,
+    out: &mut Vec<CoreConstraint>,
+    refs: &mut Vec<Term>,
+) -> Res<()> {
+    let q_shapes = idx.objects_of(id, &sh("qualifiedValueShape"));
+    if !q_shapes.is_empty() {
+        let min = opt_u64(idx, id, "qualifiedMinCount")?;
+        let max = opt_u64(idx, id, "qualifiedMaxCount")?;
+        let disjoint = opt_bool(idx, id, "qualifiedValueShapesDisjoint")?;
+        for s in q_shapes {
+            refs.push(s.clone());
+            out.push(CoreConstraint::QualifiedValueShape {
+                shape: s.clone(),
+                min,
+                max,
+                disjoint,
+            });
+        }
+    }
+    if opt_bool(idx, id, "closed")? {
+        let mut ignored = Vec::new();
+        for h in idx.objects_of(id, &sh("ignoredProperties")) {
+            for item in idx.rdf_list(h)? {
+                ignored.push(req_iri(&item, "ignoredProperties")?);
+            }
+        }
+        out.push(CoreConstraint::Closed { ignored });
+    }
+    Ok(())
+}
+
+fn parse_sparql(idx: &TripleIndex, id: &Term) -> Res<Vec<SparqlConstraintSpec>> {
+    idx.objects_of(id, &sh("sparql"))
+        .into_iter()
+        .map(|s| {
+            let sel = one_opt(idx, s, "select")?
+                .ok_or_else(|| bad(format!("sh:sparql {s} missing sh:select")))?;
+            Ok(SparqlConstraintSpec {
+                id: s.clone(),
+                select: req_str(sel, "select")?,
+                prefixes: terms_of(idx, s, "prefixes"),
+                messages: strings_of(idx, s, "message")?,
+                deactivated: opt_bool(idx, s, "deactivated")?,
+            })
+        })
+        .collect()
+}
+
+fn parse_component(idx: &TripleIndex, id: &Term) -> Res<CustomComponent> {
+    let parameters = idx
+        .objects_of(id, &sh("parameter"))
+        .into_iter()
+        .map(|p| {
+            let pt = one_opt(idx, p, "path")?
+                .ok_or_else(|| bad(format!("sh:parameter {p} missing sh:path")))?;
+            Ok(ComponentParam {
+                id: p.clone(),
+                path: req_iri(pt, "path")?,
+                optional: opt_bool(idx, p, "optional")?,
+            })
+        })
+        .collect::<Res<_>>()?;
+    Ok(CustomComponent {
+        id: id.clone(),
+        parameters,
+        validators: terms_of(idx, id, "validator"),
+        node_validators: terms_of(idx, id, "nodeValidator"),
+        property_validators: terms_of(idx, id, "propertyValidator"),
+    })
 }
