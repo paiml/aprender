@@ -131,49 +131,49 @@ proof_obligations:
 - id: NQ-INV-001
   type: invariant
   property: GlobalNoPE attention tensors never receive low-bit !has_dmin() schemes (Law #17)
-  formal: 'forall t: t.attn_kind == GlobalNoPE && is_attn(t.role) => scheme(t) not in {Iq4Xs, Iq3Xxs, Iq2Xxs}'
+  formal: '∀ t: t.attn_kind == GlobalNoPE ∧ is_attn(t.role) ⟹ scheme(t) ∉ {Iq4Xs, Iq3Xxs, Iq2Xxs}'
   applies_to: allocator
   lean_theorem: AprenderLean.Quant.NoPEDminGuard.nope_dmin_dc_bias_elimination
 - id: NQ-INV-002
   type: invariant
   property: 256-element super-block formats refuse non-divisible inner dimensions (Law #2)
-  formal: 'forall t: scheme(t).block_size() == 256 => t.in_dim % 256 == 0'
+  formal: '∀ t: scheme(t).block_size() == 256 ⟹ t.in_dim % 256 == 0'
   applies_to: allocator
   lean_theorem: AprenderLean.Quant.SuperBlockDivisibility.qkk_256_divisibility_soundness
 - id: NQ-EQ-003
   type: equivalence
   property: Ecosystem-safe bilinear gauges preserve forward outputs and refuse Law #1 W2A16 fold
-  formal: 'norm(f_gauge(x) - f_orig(x)) <= eps && validate(fold_rmsnorm_into_2bit=true).is_err()'
+  formal: 'norm(f_gauge(x) - f_orig(x)) ≤ eps ∧ validate(fold_rmsnorm_into_2bit=true).is_err()'
   applies_to: gauge
   lean_theorem: AprenderLean.Quant.BilinearGaugeInvariance.swiglu_gqa_wreath_gauge_exact_invariance
 - id: NQ-INV-004
   type: invariant
   property: Ledoit-Wolf shrinkage preserves symmetric positive semidefiniteness
-  formal: 'forall x in R^d, eta in [0, 1]: H >= 0 => x^T S_eta(H) x >= 0'
+  formal: '∀ x ∈ R^d, eta ∈ [0, 1]: H ≥ 0 ⟹ x^T S_eta(H) x ≥ 0'
   applies_to: schur_cdq
   lean_theorem: AprenderLean.Quant.LedoitWolfPSD.ledoit_wolf_shrinkage_preserves_psd
 - id: NQ-DOM-005
   type: ordering
   property: 1D Hessian-Ray & 2D (d, dmin) 4-corner FP16 KKT dominates naive rounding
-  formal: 'L_H(q_kkt) <= L_H(q_naive)'
+  formal: 'L_H(q_kkt) ≤ L_H(q_naive)'
   applies_to: schur_cdq
   lean_theorem: AprenderLean.Quant.HessianRayKKT.kkt_4corner_dominates_naive_rounding
 - id: NQ-INV-006
   type: invariant
   property: Deployed-stream hv_q 5-domain Pareto gate rejects any single-domain regression
-  formal: 'exists d in {1..5}: L_d(W_cand, hv_q) > tol_d * L_d(W_base, hv_q) => !accept(W_cand)'
+  formal: '∃ d ∈ {1..5}: L_d(W_cand, hv_q) > tol_d * L_d(W_base, hv_q) ⟹ ¬accept(W_cand)'
   applies_to: schur_cdq
   lean_theorem: AprenderLean.Quant.DeployedParetoGate.deployed_stream_pareto_dominance
 - id: NQ-INV-007
   type: invariant
   property: Pillar XVIII margin-weighted risk sandwich holds and 4-tier gate enforces screening
-  formal: 'R_lo <= R_true <= R_hi && any_tier_fail => gate_reject'
+  formal: 'R_lo ≤ R_true ≤ R_hi ∧ any_tier_fail ⟹ gate_reject'
   applies_to: predictive_bridge
   lean_theorem: AprenderLean.Quant.PredictiveBridgeRisk.margin_weighted_risk_sandwich_and_cascade
 - id: NQ-INV-008
   type: invariant
   property: 3-channel loop detector flags all 3 attractor classes and zero-leak audit enforces disjointness
-  formal: 'detects(16gram, motif, spiral) && overlap_masked_8_12gram > 0 => audit_fail'
+  formal: 'detects(16gram, motif, spiral) ∧ overlap_masked_8_12gram > 0 ⟹ audit_fail'
   applies_to: predictive_bridge
   lean_theorem: AprenderLean.Quant.AttractorAndZeroLeak.kstep_attractor_amplification_and_disjointness
 
