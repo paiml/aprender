@@ -404,3 +404,47 @@ fn s48_closed_has_value_in_and_shape_metadata() {
     assert_eq!(rep.results[0].severity, Severity::Warning);
     assert_eq!(rep.results[0].message.as_deref(), Some("missing p"));
 }
+
+#[test]
+fn s45_equals_and_disjoint_use_exact_term_identity() {
+    use CoreConstraint as C;
+    const XSD_DEC: &str = "http://www.w3.org/2001/XMLSchema#decimal";
+    const XSD_DBL: &str = "http://www.w3.org/2001/XMLSchema#double";
+    let (a, p, q) = (iri("a"), ex("p"), ex("q"));
+    let lit = |v: &str, dt: &str| Term::Literal {
+        value: v.into(),
+        datatype: dt.into(),
+    };
+    let int_vs_dec = idx(&[
+        (a.clone(), &p, lit("1", XSD_INTEGER)),
+        (a.clone(), &q, lit("1.0", XSD_DEC)),
+    ]);
+    fail_p(&int_vs_dec, &p, C::Equals(q.clone()), "Equals");
+    ok_p(&int_vs_dec, &p, C::Disjoint(q.clone()));
+
+    let nan_vs_nan = idx(&[
+        (a.clone(), &p, lit("NaN", XSD_DBL)),
+        (a, &q, lit("NaN", XSD_DBL)),
+    ]);
+    ok_p(&nan_vs_nan, &p, C::Equals(q.clone()));
+    fail_p(&nan_vs_nan, &p, C::Disjoint(q), "Disjoint");
+}
+
+#[test]
+fn s48_has_value_sets_value_only_on_node_shape() {
+    use CoreConstraint as C;
+    let (a, p) = (iri("a"), ex("p"));
+    let ns = nshape("NHV", Some(a.clone()), vec![C::HasValue(Term::string("x"))]);
+    let nr = validate_core(&idx(&[]), &[ns]).expect("eval");
+    assert_eq!(nr.results.len(), 1);
+    assert_eq!(
+        nr.results[0].source_constraint_component,
+        format!("{SH_NS}HasValueConstraintComponent")
+    );
+    assert_eq!(nr.results[0].value, Some(a.clone()));
+
+    let ps = pshape("PHV", Some(a), &p, vec![C::HasValue(Term::string("x"))]);
+    let pr = validate_core(&idx(&[]), &[ps]).expect("eval");
+    assert_eq!(pr.results.len(), 1);
+    assert_eq!(pr.results[0].value, None);
+}

@@ -12,7 +12,7 @@ use crate::ontology::rdf_datatypes;
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_report::{Severity, ValidationReport, ValidationResult};
 use crate::ontology::shacl_targets::{resolve_targets, TargetSpec};
-use crate::ontology::sparql::expr::{compare_terms, rdf_equal, TriBool};
+use crate::ontology::sparql::expr::compare_terms;
 
 const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
 const RDF_LANG_PREFIX: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString@";
@@ -427,25 +427,16 @@ fn eval_c5_and_c8(
     match c {
         CoreConstraint::Equals(p) => {
             let other = data.objects_of(focus, &Term::iri(p.as_str()));
-            for v in values
-                .iter()
-                .filter(|v| !other.iter().any(|o| rdf_equal(v, o) == TriBool::True))
-            {
+            for v in values.iter().filter(|v| !other.contains(v)) {
                 emit(Some(v.clone()), "Equals");
             }
-            for o in other
-                .iter()
-                .filter(|o| !values.iter().any(|v| rdf_equal(v, o) == TriBool::True))
-            {
-                emit(Some((*o).clone()), "Equals");
+            for o in other.iter().copied().filter(|o| !values.contains(*o)) {
+                emit(Some(o.clone()), "Equals");
             }
         }
         CoreConstraint::Disjoint(p) => {
             let other = data.objects_of(focus, &Term::iri(p.as_str()));
-            for v in values
-                .iter()
-                .filter(|v| other.iter().any(|o| rdf_equal(v, o) == TriBool::True))
-            {
+            for v in values.iter().filter(|v| other.contains(v)) {
                 emit(Some(v.clone()), "Disjoint");
             }
         }
@@ -475,7 +466,7 @@ fn eval_c5_and_c8(
             eval_closed(data, shapes, shape, focus, values, ignored_properties, out);
         }
         CoreConstraint::HasValue(expected) if !values.iter().any(|v| v == expected) => {
-            emit(None, "HasValue");
+            emit(shape.path.is_none().then(|| focus.clone()), "HasValue");
         }
         CoreConstraint::HasValue(_) => {}
         CoreConstraint::In(allowed) => {
