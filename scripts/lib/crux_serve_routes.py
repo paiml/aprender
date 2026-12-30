@@ -401,8 +401,6 @@ def request_body(kind, stream, messages, rendered, a):
 
 def _base_body(kind, stream, messages, rendered, a):
     samp = {"max_tokens": a.max_tokens, "temperature": a.temperature, "seed": a.seed}
-    samp_tp = ({"max_tokens": a.max_tokens, "temperature": a.temperature}
-               if getattr(a, "no_completions_seed", False) and a.temperature == 0 else samp)
     opts = {"temperature": a.temperature, "seed": a.seed, "num_predict": a.max_tokens}
     model = getattr(a, "model", "default") or "default"
     sys_text, non_sys = _split_system(messages)
@@ -414,7 +412,7 @@ def _base_body(kind, stream, messages, rendered, a):
         anth_body["system"] = sys_text
     return {
         "chat_messages": lambda: {"model": model, "messages": messages, "stream": stream, **samp},
-        "text_prompt": lambda: {"model": model, "prompt": rendered, "stream": stream, **samp_tp},
+        "text_prompt": lambda: {"model": model, "prompt": rendered, "stream": stream, **samp},
         "raw_generate": lambda: {"prompt": rendered, "strategy": "greedy", **samp},
         "raw_sse": lambda: {"prompt": rendered, "strategy": "greedy", **samp},
         "raw_batch": lambda: {"prompts": [rendered], "strategy": "greedy", **samp},
@@ -510,24 +508,12 @@ def render(render_url, messages, thinking, timeout):
     return doc["prompt"]
 
 
-def _completions_seed_refusal(a):
-    if not (getattr(a, "no_completions_seed", False) and a.route == "POST /v1/completions"):
-        return None
-    if a.temperature != 0:
-        return ("route POST /v1/completions cannot omit seed at temperature=%s "
-                "(only greedy temperature=0 is allowed without seed)" % a.temperature)
-    extra = json.loads(getattr(a, "extra", "") or "{}")
-    if "seed" in extra:
-        return "route POST /v1/completions cannot pass seed via --extra when --no-completions-seed is set"
-    return None
-
-
 def _drive_refusal(a, spec, prompt):
     if spec is None:
         return "route %s is not classified as a generation route" % a.route
     if a.mode not in spec["modes"]:
         return "route %s does not support mode %s (its wire: %s)" % (a.route, a.mode, "/".join(spec["modes"]))
-    why = history_refusal(a.route, prompt) or _completions_seed_refusal(a)
+    why = history_refusal(a.route, prompt)
     if why:
         return why
     raw = spec["kind"] in RAW_KINDS
@@ -571,9 +557,7 @@ def _apply_fault(out, rep, f, turns):
 
 
 def _stamp_sampling_control(a, spec, rep):
-    if getattr(a, "no_completions_seed", False) and a.route == "POST /v1/completions":
-        rep["seed_control"] = "seed not sent, greedy"
-    elif spec["kind"] in ("openai_responses", "anthropic_messages"):
+    if spec["kind"] in ("openai_responses", "anthropic_messages"):
         rep["sampling_control"] = "temperature and seed not sent: the route refuses them, apr uses its defaults"
 
 
@@ -671,8 +655,7 @@ def _drive_sweep_cell(a, g, mode, pid):
                             max_tokens=int(open("%s/maxtok-%s.txt" % (a.prompt_dir, pid)).read()),
                             temperature=a.temperature, seed=a.seed, thinking=a.thinking,
                             render_url=a.render_url, device=a.device, timeout=a.timeout, out=out,
-                            extra=a.extra, model=a.model,
-                            no_completions_seed=a.no_completions_seed)
+                            extra=a.extra, model=a.model)
     try:
         rc = drive(ns)
     except Exception as exc:  # a driver bug must still leave a row, never a gap
@@ -826,8 +809,6 @@ def add_sampling(sp):
     sp.add_argument("--timeout", type=float, default=600)
     sp.add_argument("--model", default="default", help="the request's `model` field (ollama needs its import name)")
     sp.add_argument("--extra", default="{}", help="JSON merged into every request body (keep_alive, chat_template_kwargs)")
-    sp.add_argument("--no-completions-seed", action="store_true",
-                    help="omit seed on POST /v1/completions at temperature 0 (greedy) only; refuses non-zero temperature")
 
 
 def main(argv):
