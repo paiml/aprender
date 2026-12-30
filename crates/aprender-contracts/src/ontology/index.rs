@@ -190,3 +190,7 @@ impl TripleIndex {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[path = "index_tests.rs"]
+mod tests;
