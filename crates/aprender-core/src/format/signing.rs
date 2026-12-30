@@ -1,4 +1,5 @@
-//! APR format digital signatures (Ed25519, spec §4.2)
+//! APR v1 format digital signatures (Ed25519; see `book/src/examples/apr-format-deep-dive.md`
+//! and `book/src/tools/apr-spec.md`).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -16,10 +17,40 @@ use super::crc32;
 use super::{Header, ModelType, SaveOptions, HEADER_SIZE, PUBLIC_KEY_SIZE, SIGNATURE_SIZE};
 use crate::error::{AprenderError, Result};
 
-/// Save a model with Ed25519 digital signature (spec §4.2)
+/// Trust level of a verified Ed25519 signature on a loaded APR v1 model.
+///
+/// Distinguishes signatures verified against a caller-supplied trusted public key
+/// from signatures verified only against the public key embedded in the file itself
+/// (which proves internal consistency against accidental corruption, not provenance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureTrust {
+    /// Verified against a caller-supplied trusted public key (`trusted_key: Some(_)`).
+    TrustedKey,
+    /// Verified only against the public key embedded in the file (`trusted_key: None`).
+    ///
+    /// An attacker who can modify the file can also replace both the signature and
+    /// embedded public key; callers requiring provenance MUST supply a trusted key.
+    SelfAssertedUntrusted,
+}
+
+/// Result of [`load_verified_with_trust`], pairing the deserialized model with
+/// the trust classification and the 32-byte Ed25519 public key used for verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedModel<M> {
+    /// Deserialized model payload.
+    pub model: M,
+    /// Whether verification used a caller-supplied trusted key or the self-asserted embedded key.
+    pub trust: SignatureTrust,
+    /// 32-byte Ed25519 public key that verified the signature.
+    pub signer_key: [u8; PUBLIC_KEY_SIZE],
+}
+
+/// Save a model with an Ed25519 digital signature.
 ///
 /// Signs the model content (header + metadata + payload) for provenance verification.
-/// The signature block (96 bytes) is appended before the checksum.
+/// The signature block (96 bytes: 64-byte signature + 32-byte public key) is appended
+/// before the 4-byte CRC32 checksum. See `book/src/examples/apr-format-deep-dive.md`
+/// and `book/src/tools/apr-spec.md`.
 ///
 /// # Arguments
 /// * `model` - The model to save (must implement Serialize)
@@ -91,10 +122,15 @@ pub fn save_signed<M: Serialize>(
     Ok(())
 }
 
-/// Load a model with signature verification (spec §4.2, Jidoka)
+/// Load a model with Ed25519 signature verification (Jidoka).
 ///
 /// Verifies the Ed25519 signature before deserializing the model.
 /// If verification fails, loading halts immediately (Jidoka principle).
+///
+/// Callers that need to distinguish verification against a caller-supplied trusted
+/// public key from self-asserted embedded-key verification should use
+/// [`load_verified_with_trust`]. See `book/src/examples/apr-format-deep-dive.md`
+/// and `book/src/tools/apr-spec.md`.
 ///
 /// # Arguments
 /// * `path` - Input file path
@@ -108,6 +144,34 @@ pub fn load_verified<M: DeserializeOwned>(
     expected_type: ModelType,
     trusted_key: Option<&VerifyingKey>,
 ) -> Result<M> {
+    load_verified_with_trust(path, expected_type, trusted_key).map(|verified| verified.model)
+}
+
+/// Load a model with Ed25519 signature verification and explicit trust classification (Jidoka).
+///
+/// Verifies the Ed25519 signature before deserializing the model and returns a
+/// [`VerifiedModel`] carrying the deserialized model, its [`SignatureTrust`]
+/// classification, and the 32-byte Ed25519 public key that verified the signature.
+///
+/// - When `trusted_key` is `Some(key)`, verification uses `key` and returns
+///   [`SignatureTrust::TrustedKey`].
+/// - When `trusted_key` is `None`, verification uses the embedded public key and
+///   returns [`SignatureTrust::SelfAssertedUntrusted`].
+///
+/// See `book/src/examples/apr-format-deep-dive.md` and `book/src/tools/apr-spec.md`.
+///
+/// # Arguments
+/// * `path` - Input file path
+/// * `expected_type` - Expected model type (for type safety)
+/// * `trusted_key` - Optional trusted public key for verification (if None, uses embedded key)
+///
+/// # Errors
+/// Returns error on I/O failure, format error, type mismatch, or signature verification failure
+pub fn load_verified_with_trust<M: DeserializeOwned>(
+    path: impl AsRef<Path>,
+    expected_type: ModelType,
+    trusted_key: Option<&VerifyingKey>,
+) -> Result<VerifiedModel<M>> {
     let path = path.as_ref();
 
     // Read and validate file
@@ -131,12 +195,22 @@ pub fn load_verified<M: DeserializeOwned>(
     // Extract and verify signature
     let (signature, embedded_key) =
         extract_signature_and_key(&content, signature_start, pubkey_start, pubkey_end)?;
-    let verifying_key = trusted_key.unwrap_or(&embedded_key);
+    let (verifying_key, trust) = match trusted_key {
+        Some(key) => (key, SignatureTrust::TrustedKey),
+        None => (&embedded_key, SignatureTrust::SelfAssertedUntrusted),
+    };
     let signable_content = &content[..payload_end];
     verify_signature(verifying_key, signable_content, &signature)?;
 
     // Extract and deserialize payload
-    decompress_and_deserialize(&content[metadata_end..payload_end], header.compression)
+    let model =
+        decompress_and_deserialize(&content[metadata_end..payload_end], header.compression)?;
+
+    Ok(VerifiedModel {
+        model,
+        trust,
+        signer_key: *verifying_key.as_bytes(),
+    })
 }
 
 /// Verify minimum file size for signed files.
