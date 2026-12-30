@@ -153,6 +153,7 @@ fn explain_select_and_ask_text_and_json_deterministic() {
     assert!(sel_text.contains("[SPO cost=20] #0"));
     assert!(sel_text.contains("UNION"));
     assert!(sel_text.contains("OPTIONAL"));
+    assert!(sel_text.contains("[SPO cost=5] #0 bind=[w]"));
     assert!(sel_text.contains("FILTER"));
 
     let sel_json = explain_query_json(&sel, &pre);
@@ -163,6 +164,17 @@ fn explain_select_and_ask_text_and_json_deterministic() {
     assert_eq!(val["steps"][0]["op"], "BGP");
     assert_eq!(val["steps"][0]["triples"][0]["original_index"], 1);
     assert_eq!(val["steps"][0]["triples"][0]["access"], "SPO");
+
+    // Partial UNION binding (?only_left) must NOT propagate; BIND(EXISTS ...) must plan EXISTS.
+    let partial = parse_sparql(
+        "SELECT $this WHERE { { $this <urn:a> ?only_left } UNION { $this <urn:b> ?other } \
+         OPTIONAL { ?only_left <urn:c> ?w } BIND(EXISTS { $this <urn:d> ?e } AS ?flag) }",
+    )
+    .unwrap();
+    let partial_text = explain_query(&partial, &pre);
+    assert!(partial_text.contains("[POS cost=40] #0 bind=[only_left, w]"));
+    assert!(partial_text.contains("BIND"));
+    assert!(partial_text.contains("EXISTS"));
 
     let ask = parse_sparql("ASK WHERE { $this <urn:a> ?x . FILTER EXISTS { ?x <urn:b> <urn:c> } }")
         .unwrap();
