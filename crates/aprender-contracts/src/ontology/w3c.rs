@@ -293,10 +293,11 @@ fn object_term(o: &str, prefix: &str) -> Result<Term, CaseError> {
         };
         let value = rest[..end].to_string();
         let tail = &rest[end + 1..];
+        if let Some(tag) = tail.strip_prefix('@') {
+            return Ok(Term::lang_string(value, tag));
+        }
         let datatype = if let Some(dt) = tail.strip_prefix("^^") {
             iri_term(dt, prefix)
-        } else if tail.starts_with('@') {
-            format!("{RDF_NS}langString")
         } else {
             XSD_STRING.to_string()
         };
@@ -534,6 +535,7 @@ mod tests {
             o.as_literal().map(|(_, d)| d),
             Some(format!("{RDF_NS}langString").as_str())
         );
+        assert_eq!(o.lang(), Some("en"));
         let (_, _, o) = parse_line("ex:a ex:p 11.1 .", p).expect("ok").expect("t");
         assert_eq!(
             o.as_literal(),

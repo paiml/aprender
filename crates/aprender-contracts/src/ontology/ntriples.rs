@@ -1,6 +1,6 @@
 //! aprender#7561 — read an N-Triples data graph, for `pv shape-validate`. Strict, because a line read wrongly
-//! can turn a refusal into a pass: absolute IRIs and literals only, and anything else names its line. Blank nodes
-//! and language tags are refused, as the writer emits neither ([`crate::ontology::rdf`]).
+//! can turn a refusal into a pass: absolute IRIs and literals (typed or language-tagged) only, and anything
+//! else names its line. Blank nodes are refused, as the writer emits none ([`crate::ontology::rdf`]).
 
 use crate::ontology::rdf::{Graph, Term, XSD_STRING};
 
@@ -54,15 +54,45 @@ fn object(s: &str) -> Result<(Term, &str), String> {
         return iri(s).map(|(i, rest)| (Term::iri(i), rest));
     };
     let (value, rest) = quoted(body)?;
-    if rest.starts_with('@') {
-        // `Term` has no language field, so `"a"@en` and `"a"@fr` would count as one value.
-        return Err("a language-tagged literal is not supported".into());
+    if let Some(after_at) = rest.strip_prefix('@') {
+        let (tag, rest) = lang_tag(after_at)?;
+        return Ok((Term::lang_string(value, tag), rest));
     }
     let (datatype, rest) = match rest.strip_prefix("^^") {
         Some(typed) => iri(typed)?,
         None => (XSD_STRING.to_string(), rest),
     };
     Ok((Term::typed(value, datatype), rest))
+}
+
+/// An N-Triples 1.1 language tag after `@`: `[a-zA-Z]+ ('-' [a-zA-Z0-9]+)*`.
+fn lang_tag(s: &str) -> Result<(&str, &str), String> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+        i += 1;
+    }
+    if i == 0 {
+        return Err("invalid language tag".into());
+    }
+    while i < bytes.len() && bytes[i] == b'-' {
+        i += 1;
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        if i == start {
+            return Err("invalid language tag".into());
+        }
+    }
+    if s[i..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    {
+        return Err("invalid language tag".into());
+    }
+    Ok((&s[..i], &s[i..]))
 }
 
 /// The unescaped literal after its opening quote, and what follows the closing one.
@@ -103,7 +133,7 @@ fn escape(chars: &mut std::str::CharIndices<'_>) -> Result<char, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ontology::rdf::escape_literal;
+    use crate::ontology::rdf::{escape_literal, RDF_LANG_STRING};
 
     const S: &str = "<urn:s> <urn:p> ";
 
@@ -119,9 +149,26 @@ mod tests {
         graph.insert("urn:s", "urn:p", Term::string("a \"b\"\n\r\t\\ é . > <"));
         graph.insert("urn:s", "urn:q", Term::integer(7));
         graph.insert("urn:s", "urn:r", Term::iri("urn:o"));
+        graph.insert("urn:s", "urn:l1", Term::lang_string("chat", "fr"));
+        graph.insert("urn:s", "urn:l2", Term::lang_string("color", "en-US"));
         let read = parse(&graph.to_ntriples()).expect("parsed");
         assert_eq!(read.to_ntriples(), graph.to_ntriples());
         assert!(escape_literal("\n").starts_with('\\'));
+    }
+
+    #[test]
+    fn language_tagged_literals_parse_and_preserve_tag() {
+        let fr = only(&format!("{S}\"chat\"@fr ."));
+        assert_eq!(fr.lang(), Some("fr"));
+        assert_eq!(fr.as_literal(), Some(("chat", RDF_LANG_STRING)));
+        assert_eq!(fr.to_string(), "\"chat\"@fr");
+
+        let us = only(&format!("{S}\"hello\"@en-US."));
+        assert_eq!(us.lang(), Some("en-US"));
+        assert_eq!(us.as_literal(), Some(("hello", RDF_LANG_STRING)));
+
+        let g = parse(&format!("{S}\"a\"@en .\n{S}\"a\"@fr .\n")).expect("parsed");
+        assert_eq!(g.len(), 2);
     }
 
     #[test]
@@ -152,7 +199,10 @@ mod tests {
             ("\"\\u+0e9\" .", "bad escape"),
             ("\"\\uD800\" .", "bad escape"),
             ("\"\\u12", "bad escape"),
-            ("\"x\"@en .", "language-tagged"),
+            ("\"x\"@ .", "invalid language tag"),
+            ("\"x\"@123 .", "invalid language tag"),
+            ("\"x\"@en- .", "invalid language tag"),
+            ("\"x\"@en_US .", "invalid language tag"),
             ("\"x\"^^xsd:int .", "expected an <IRI>"),
         ] {
             let error = parse(&format!("# first\n{S}{object}\n")).expect_err(object);

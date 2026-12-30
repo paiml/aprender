@@ -109,14 +109,13 @@ impl<'t> Parser<'t, '_> {
         }
     }
 
-    /// A quoted string with its optional `^^datatype`.
+    /// A quoted string with its optional `@lang` tag or `^^datatype`.
     pub(super) fn string(&mut self, value: &str) -> Result<Term, Fail> {
         self.next += 1;
-        if matches!(self.peek(), Some(TokenKind::LangTag(_))) {
-            return Err((
-                self.next,
-                "a language-tagged literal is not supported".into(),
-            ));
+        if let Some(TokenKind::LangTag(tag)) = self.peek() {
+            let tag = tag.clone();
+            self.next += 1;
+            return Ok(Term::lang_string(value, tag));
         }
         if !self.eat(Punct::CaretCaret) {
             return Ok(literal(value, XSD_STRING));
