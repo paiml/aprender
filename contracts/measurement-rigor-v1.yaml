@@ -1,5 +1,6 @@
 metadata:
   version: 1.0.0
+  kind: schema
   created: '2026-12-29'
   author: PAIML Engineering
   description: Measurement Rigor v2 — counterbalanced A/B statistical gates, confound precedence, paired non-inferiority, speculative decomposition, and folded Plackett-Burman screening
@@ -83,33 +84,33 @@ proof_obligations:
 - id: MR-INV-001
   type: invariant
   property: Mandatory A/A calibration gate (precedence 1)
-  formal: aa.is_none() ==> verdict.confound == NeedsAaCalibration && verdict.exit_code == 2
+  formal: aa.is_none() ⟹ verdict.confound == NeedsAaCalibration ∧ verdict.exit_code == 2
   applies_to: all
 - id: MR-BND-002
   type: bound
   property: Clock elasticity bounded in [0, 1]
-  formal: ∀ slope ∈ ℝ, 0.0 <= clock_elasticity_adjust(d, r, slope).1 <= 1.0
+  formal: ∀ slope ∈ ℝ, 0.0 ≤ clock_elasticity_adjust(d, r, slope).1 ≤ 1.0
   applies_to: all
 - id: MR-INV-003
   type: invariant
   property: Power-cap residency imbalance gate (precedence 4)
-  formal: 'aa.is_some() && inputs_valid && !(thermal_a || thermal_b) && |cap_a - cap_b| >= 15.0 ==> verdict.confound == PowerCapConfound && verdict.exit_code == 1'
+  formal: 'aa.is_some() ∧ inputs_valid ∧ ¬(thermal_a ∨ thermal_b) ∧ |cap_a - cap_b| ≥ 15.0 ⟹ verdict.confound == PowerCapConfound ∧ verdict.exit_code == 1'
   applies_to: all
 - id: MR-INV-004
   type: invariant
   property: Thermal throttle void (precedence 3)
-  formal: 'aa.is_some() && inputs_valid && (thermal_a || thermal_b) ==> verdict.confound == VoidThermal && verdict.exit_code == 1'
+  formal: 'aa.is_some() ∧ inputs_valid ∧ (thermal_a ∨ thermal_b) ⟹ verdict.confound == VoidThermal ∧ verdict.exit_code == 1'
   applies_to: all
 - id: MR-EQ-005
   type: equivalence
   property: Miller (2024) discordant-pair SE closed form
-  formal: '|se - sqrt((b + c) - (b - c)^2 / n) / n| <= 1e-12'
+  formal: '|se - sqrt((b + c) - (b - c)^2 / n) / n| ≤ 1e-12'
   tolerance: 1.0e-12
   applies_to: all
 - id: MR-EQ-006
   type: equivalence
   property: Speculative throughput identity and domain guard
-  formal: tps == 1000.0 * tau / t_step_ms for finite tau > 0, t_step_ms > 0; Err otherwise
+  formal: '∀ tau > 0, t_step_ms > 0: tps == 1000.0 * tau / t_step_ms; Err otherwise'
   tolerance: 1.0e-12
   applies_to: all
 - id: MR-INV-007

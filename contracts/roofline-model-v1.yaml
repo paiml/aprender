@@ -124,7 +124,7 @@ proof_obligations:
 - id: RM71BC-INV-008
   type: invariant
   property: GDN recurrent state traffic counts both read and write
-  formal: gdn_state_bytes == 2 * num_gdn_layers * state_bytes_per_layer
+  formal: '∀ num_gdn_layers ≥ 0: gdn_state_bytes == 2 × num_gdn_layers × state_bytes_per_layer'
   applies_to: all
 falsification_tests:
 - id: FALSIFY-RM-001
