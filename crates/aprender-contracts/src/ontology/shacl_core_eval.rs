@@ -680,3 +680,7 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "shacl_core_eval_tests.rs"]
+mod tests;
