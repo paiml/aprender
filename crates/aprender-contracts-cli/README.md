@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-contracts-cli = "0.29"
+aprender-contracts-cli = "0.83"
 ```
 
 ## Links

@@ -462,6 +462,20 @@ impl AprTransformer {
         Ok(token_embedding)
     }
 
+    fn is_tied_lm_head_placeholder(
+        tensors: &std::collections::BTreeMap<String, (usize, usize, Vec<usize>, u8)>,
+        vocab_size: usize,
+        hidden_dim: usize,
+    ) -> bool {
+        vocab_size > 0
+            && hidden_dim > 0
+            && ["lm_head.weight", "output.weight"].iter().any(|name| {
+                tensors.get(*name).is_some_and(|(_, size, dims, _)| {
+                    *size == 0 && dims.as_slice() == [vocab_size, hidden_dim]
+                })
+            })
+    }
+
     /// Load LM head tensor with tied-weights fallback and quantized variants.
     ///
     /// Tries `lm_head.weight`, `output.weight`, then falls back to embedding weights (tied).
@@ -504,8 +518,14 @@ impl AprTransformer {
         // When a fused quantized LM head (Q4K/Q6K) is present we conservatively
         // preserve the prior behavior of also materializing the f32 weight, so
         // the `force_f32` projection path keeps an f32 buffer to fall back to.
-        let has_own_f32_lm_head = lookup.get_f32("lm_head.weight").is_some()
-            || lookup.get_f32("output.weight").is_some();
+        //
+        // `raw_bytes`, not `get_f32`: same answer (a tensor that is listed and in
+        // bounds), without decoding a full vocab x hidden matrix to throw it away.
+        let is_tied_placeholder =
+            Self::is_tied_lm_head_placeholder(tensors, vocab_size, hidden_dim);
+        let has_own_f32_lm_head = !is_tied_placeholder
+            && (lookup.raw_bytes("lm_head.weight").is_some()
+                || lookup.raw_bytes("output.weight").is_some());
         let has_quant_lm_head = lm_head_weight_q4k.is_some() || lm_head_weight_q6k.is_some();
 
         if has_own_f32_lm_head || has_quant_lm_head {
@@ -684,10 +704,14 @@ impl AprTransformer {
             Self::load_apr_lm_head(
                 &lookup, &tensors, config.vocab_size, config.hidden_dim, debug_enabled,
             )?;
-        Self::validate_vocab_tensor_shape(
-            &tensors, &["lm_head.weight", "output.weight"], lm_head_weight.len(),
-            (config.vocab_size, config.hidden_dim), "LM head", true,
-        )?;
+        if !lm_head_tied
+            || !Self::is_tied_lm_head_placeholder(&tensors, config.vocab_size, config.hidden_dim)
+        {
+            Self::validate_vocab_tensor_shape(
+                &tensors, &["lm_head.weight", "output.weight"], lm_head_weight.len(),
+                (config.vocab_size, config.hidden_dim), "LM head", true,
+            )?;
+        }
 
         // ALB-094: Use explicit head_dim when available (MoE models like Qwen3.5)
         let head_dim = config.explicit_head_dim.unwrap_or(config.hidden_dim / config.num_heads);

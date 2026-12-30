@@ -15,6 +15,14 @@ equations:
   example_block_present:
     formula: "file_contains_fenced(book/src/lib/mining.md, language='rust')"
 
+proof_obligations:
+  - id: MINING-EQ-001
+    type: equivalence
+    property: Single-item Apriori skip matches full pipeline, clears stale state, and binary search is sound/complete/unique
+    formal: l1.length < 2 → genPairs l1 = [] ∧ fitFastPath l1 prior = fitFullPipeline l1 prior ∧ bsearch arr x = some j
+    applies_to: all
+    lean_theorem: ProvableContracts.Theorems.Mining.AprioriSingleItemSkip.apriori_single_item_skip_sound
+
 falsification_tests:
   - id: FALSIFY-PAGE-LIB-MINING-001
     name: stub_exists
@@ -36,3 +44,8 @@ falsification_tests:
     test_harness: "grep -c '^```rust' book/src/lib/mining.md"
     expected_output: "stdout >= 1"
     if_fails: "Add a rust code block with a runnable example."
+  - id: FALSIFY-PAGE-LIB-MINING-004
+    name: apriori_single_item_skip
+    prediction: "refitting with 0 or 1 frequent items clears prior rules and yields empty rule set"
+    test: "cargo test -p aprender-core --lib refit_with_one_or_no_frequent_item_drops_old_results"
+    if_fails: "stale association rules persist or fast-path diverges from full pipeline"

@@ -59,7 +59,7 @@ Add to your `Cargo.toml`. The package is `aprender-distribute`; the library crat
 
 ```toml
 [dependencies]
-aprender-distribute = "0.76"
+aprender-distribute = "0.83"
 tokio = { version = "1.35", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -264,25 +264,25 @@ Repartir supports multiple execution backends via feature flags:
 ```toml
 [dependencies]
 # CPU only (default)
-aprender-distribute = "0.76"
+aprender-distribute = "0.83"
 
 # With GPU support (v1.1+)
-aprender-distribute = { version = "0.76", features = ["gpu"] }
+aprender-distribute = { version = "0.83", features = ["gpu"] }
 
 # With remote execution (v1.1+)
-aprender-distribute = { version = "0.76", features = ["remote"] }
+aprender-distribute = { version = "0.83", features = ["remote"] }
 
 # With TLS encryption (v1.1+)
-aprender-distribute = { version = "0.76", features = ["remote-tls"] }
+aprender-distribute = { version = "0.83", features = ["remote-tls"] }
 
 # With Parquet checkpointing (v2.0+)
-aprender-distribute = { version = "0.76", features = ["checkpoint"] }
+aprender-distribute = { version = "0.83", features = ["checkpoint"] }
 
 # With SIMD tensor operations (v2.0+)
-aprender-distribute = { version = "0.76", features = ["tensor"] }
+aprender-distribute = { version = "0.83", features = ["tensor"] }
 
 # All features
-aprender-distribute = { version = "0.76", features = ["full"] }
+aprender-distribute = { version = "0.83", features = ["full"] }
 ```
 
 ### GPU Executor (v1.1+)

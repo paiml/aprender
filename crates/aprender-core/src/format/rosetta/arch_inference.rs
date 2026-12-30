@@ -278,6 +278,9 @@ impl RosettaStone {
     ///
     /// Handles dequantization for quantized formats (Q4_K, Q6_K, etc.)
     ///
+    /// Opens the file and parses its header on every call. To read several tensors of one
+    /// file, use [`TensorLoader`], which does that once.
+    ///
     /// # Errors
     ///
     /// Returns error if file cannot be read, format is unknown, or tensor not found
@@ -293,54 +296,15 @@ impl RosettaStone {
     }
 
     fn load_tensor_f32_gguf(&self, path: &Path, tensor_name: &str) -> Result<Vec<f32>> {
-        use crate::format::gguf::GgufReader;
-
-        let reader = GgufReader::from_file(path)?;
-        let (data, _shape) =
-            reader
-                .get_tensor_f32(tensor_name)
-                .map_err(|e| AprenderError::FormatError {
-                    message: format!("Failed to load GGUF tensor '{}': {}", tensor_name, e),
-                })?;
-        Ok(data)
+        OpenModel::open_gguf(path)?.read_f32(tensor_name)
     }
 
     fn load_tensor_f32_safetensors(&self, path: &Path, tensor_name: &str) -> Result<Vec<f32>> {
-        use crate::serialization::safetensors::MappedSafeTensors;
-
-        let mapped = MappedSafeTensors::open(path).map_err(|e| AprenderError::FormatError {
-            message: format!("SafeTensors open failed: {e}"),
-        })?;
-        mapped
-            .get_tensor(tensor_name)
-            .map_err(|e| AprenderError::FormatError {
-                message: format!("Failed to load SafeTensors tensor '{}': {}", tensor_name, e),
-            })
+        OpenModel::open_safetensors(path)?.read_f32(tensor_name)
     }
 
     fn load_tensor_f32_apr(&self, path: &Path, tensor_name: &str) -> Result<Vec<f32>> {
-        use crate::bundle::MappedFile;
-        use crate::format::v2::AprV2ReaderRef;
-        use crate::format::AprV2DequantExt; // issue #2231 re-attached accessor
-
-        // PERF (PMAT-APR-DIFF-MMAP): use mmap instead of std::fs::read so callers
-        // that invoke this fn N times (e.g. `apr diff --values --limit N` walking
-        // every tensor in a 7B/8GB model) don't pay an N×file_size read cost.
-        // The peer load_tensor_f32_safetensors path already uses MappedSafeTensors;
-        // this brings APR to parity. AprV2ReaderRef borrows the mapped slice,
-        // mirroring the zero-copy contract docstring at writer.rs:393.
-        let mapped = MappedFile::open(path).map_err(|e| AprenderError::FormatError {
-            message: format!("Cannot mmap APR file: {e}"),
-        })?;
-        let reader =
-            AprV2ReaderRef::from_bytes(mapped.as_slice()).map_err(|e| AprenderError::FormatError {
-                message: format!("APR parse failed: {e}"),
-            })?;
-        reader
-            .get_tensor_as_f32(tensor_name)
-            .ok_or_else(|| AprenderError::FormatError {
-                message: format!("Tensor '{}' not found in APR file", tensor_name),
-            })
+        OpenModel::open_apr(path)?.read_f32(tensor_name)
     }
 
     // ========================================================================
@@ -457,13 +421,10 @@ impl RosettaStone {
     }
 
     fn validate_gguf(&self, path: &Path) -> Result<ValidationReport> {
-        use crate::format::gguf::GgufReader;
+        use crate::format::gguf::MappedGguf;
 
-        let reader = GgufReader::from_file(path)?;
-        let mut tensors = Vec::new();
-        let mut total_nan = 0;
-        let mut total_inf = 0;
-        let mut all_zero_tensors = Vec::new();
+        let file = MappedGguf::open(path)?;
+        let reader = file.reader();
 
         // GH-707: Check declared tensor count vs actually parsed tensors
         // A truncated GGUF will have fewer tensors than the header declares
@@ -504,45 +465,86 @@ impl RosettaStone {
             }
         }
 
-        // Get tensor names from metadata
-        let tensor_names: Vec<String> = reader.tensors.iter().map(|t| t.name.clone()).collect();
-
-        for name in &tensor_names {
-            // Use GgufReader's dequantization (handles Q4K, Q6K, etc.)
-            match reader.get_tensor_f32(name) {
-                Ok((f32_data, _shape)) => {
-                    let tv = self.compute_tensor_validation(name, &f32_data);
-
-                    total_nan += tv.nan_count;
-                    total_inf += tv.inf_count;
-                    if tv.is_all_zeros() {
-                        all_zero_tensors.push(name.clone());
-                    }
-                    tensors.push(tv);
-                }
+        let sizes = reader.tensors.iter().map(|t| {
+            t.dims
+                .iter()
+                .fold(1, |n: usize, &d| n.saturating_mul(d as usize))
+        });
+        let tensors = Self::validate_each(sizes, |i| {
+            let name = &reader.tensors[i].name;
+            // Uses the reader's dequantization (handles Q4K, Q6K, etc.)
+            match file.get_tensor_f32(name) {
+                Ok((f32_data, _shape)) => self.compute_tensor_validation(name, &f32_data),
                 // A tensor the reader cannot decode is a validation FAILURE, not a
                 // tensor to omit from the count. The two guards above catch a
                 // truncated FILE; this catches a single tensor whose declared extent
                 // overruns it. See `unreadable_tensor_validation`.
-                Err(e) => tensors.push(Self::unreadable_tensor_validation(name, &e.to_string())),
+                Err(e) => Self::unreadable_tensor_validation(name, &e.to_string()),
             }
+        });
+        Ok(Self::report_of_tensors(FormatType::Gguf, path, tensors))
+    }
+
+    /// Validate tensors `0..sizes.len()` with `validate`, results in that order.
+    ///
+    /// `sizes` are the element counts. Tensors run in parallel, but only as many at a time
+    /// as decode to [`Self::ELEMENTS_IN_FLIGHT`] values (always at least one), so memory
+    /// does not grow with the number of cores.
+    fn validate_each(
+        sizes: impl Iterator<Item = usize>,
+        validate: impl Fn(usize) -> TensorValidation + Sync,
+    ) -> Vec<TensorValidation> {
+        #[cfg(feature = "parallel")]
+        use rayon::prelude::*;
+
+        let sizes: Vec<usize> = sizes.collect();
+        let mut results = Vec::with_capacity(sizes.len());
+        while results.len() < sizes.len() {
+            let start = results.len();
+            let mut end = start + 1;
+            let mut elements = sizes[start];
+            while end < sizes.len() {
+                elements = elements.saturating_add(sizes[end]);
+                if elements > Self::ELEMENTS_IN_FLIGHT {
+                    break;
+                }
+                end += 1;
+            }
+            #[cfg(feature = "parallel")]
+            results.par_extend((start..end).into_par_iter().map(&validate));
+            #[cfg(not(feature = "parallel"))]
+            results.extend((start..end).map(&validate));
         }
+        results
+    }
 
-        let failed_count = tensors.iter().filter(|t| !t.is_valid).count();
-        let is_valid = failed_count == 0;
+    /// 1 GiB of f32 values.
+    const ELEMENTS_IN_FLIGHT: usize = 1 << 28;
 
-        Ok(ValidationReport {
-            format: FormatType::Gguf,
+    /// The report over per-tensor results. An unreadable tensor has no elements, so it
+    /// adds to the failures and to nothing else.
+    fn report_of_tensors(
+        format: FormatType,
+        path: &Path,
+        tensors: Vec<TensorValidation>,
+    ) -> ValidationReport {
+        let failed_tensor_count = tensors.iter().filter(|t| !t.is_valid).count();
+        ValidationReport {
+            format,
             file_path: path.display().to_string(),
-            is_valid,
+            is_valid: failed_tensor_count == 0,
             tensor_count: tensors.len(),
-            failed_tensor_count: failed_count,
-            total_nan_count: total_nan,
-            total_inf_count: total_inf,
-            all_zero_tensors,
+            failed_tensor_count,
+            total_nan_count: tensors.iter().map(|t| t.nan_count).sum(),
+            total_inf_count: tensors.iter().map(|t| t.inf_count).sum(),
+            all_zero_tensors: tensors
+                .iter()
+                .filter(|t| t.is_all_zeros())
+                .map(|t| t.name.clone())
+                .collect(),
             tensors,
             duration_ms: 0, // Set by caller
-        })
+        }
     }
 
     fn validate_safetensors(&self, path: &Path) -> Result<ValidationReport> {
@@ -552,44 +554,25 @@ impl RosettaStone {
             message: format!("SafeTensors open failed: {e}"),
         })?;
 
-        let mut tensors = Vec::new();
-        let mut total_nan = 0;
-        let mut total_inf = 0;
-        let mut all_zero_tensors = Vec::new();
-
-        for name in mapped.tensor_names() {
+        let names = mapped.tensor_names();
+        let sizes = names.iter().map(|name| {
+            mapped.get_metadata(name).map_or(0, |t| {
+                t.shape.iter().fold(1, |n: usize, &d| n.saturating_mul(d))
+            })
+        });
+        let tensors = Self::validate_each(sizes, |i| {
             // get_tensor returns Result<Vec<f32>, String>
-            match mapped.get_tensor(name) {
-                Ok(f32_data) => {
-                    let tv = self.compute_tensor_validation(name, &f32_data);
-
-                    total_nan += tv.nan_count;
-                    total_inf += tv.inf_count;
-                    if tv.is_all_zeros() {
-                        all_zero_tensors.push(name.to_string());
-                    }
-                    tensors.push(tv);
-                }
+            match mapped.get_tensor(names[i]) {
+                Ok(f32_data) => self.compute_tensor_validation(names[i], &f32_data),
                 // Same rule as the GGUF and APR paths: unreadable is a failure,
                 // not an omission. See `unreadable_tensor_validation`.
-                Err(e) => tensors.push(Self::unreadable_tensor_validation(name, &e.to_string())),
+                Err(e) => Self::unreadable_tensor_validation(names[i], &e),
             }
-        }
-
-        let failed_count = tensors.iter().filter(|t| !t.is_valid).count();
-        let is_valid = failed_count == 0;
-
-        Ok(ValidationReport {
-            format: FormatType::SafeTensors,
-            file_path: path.display().to_string(),
-            is_valid,
-            tensor_count: tensors.len(),
-            failed_tensor_count: failed_count,
-            total_nan_count: total_nan,
-            total_inf_count: total_inf,
-            all_zero_tensors,
+        });
+        Ok(Self::report_of_tensors(
+            FormatType::SafeTensors,
+            path,
             tensors,
-            duration_ms: 0,
-        })
+        ))
     }
 }

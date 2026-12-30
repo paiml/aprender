@@ -16,12 +16,13 @@ const PROMPT_TOKENS: &[u32] = &[464, 3139, 286, 4881, 318];
 const EXPECTED_FIRST_TOKEN: u32 = 262; // " the"
 
 #[test]
+#[ignore = "requires local GPT-2 GGUF fixture"]
 fn gh278_gpt2_gguf_forward_numerical() {
     let model_path = "/home/noah/src/tiny-model-ground-truth/models/gpt2-124m-int4.gguf";
-    if !Path::new(model_path).exists() {
-        eprintln!("SKIP: GPT-2 GGUF not found at {model_path}");
-        return;
-    }
+    assert!(
+        Path::new(model_path).exists(),
+        "GPT-2 GGUF fixture missing at {model_path}"
+    );
 
     // Load model
     let mapped =

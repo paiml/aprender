@@ -213,6 +213,10 @@ fn all_groups_match(names: &[&str], groups: &[&[&str]]) -> bool {
     groups.iter().all(|group| any_name_contains(names, group))
 }
 
+fn logits_are_all_zero(logits: &[f32]) -> bool {
+    !logits.is_empty() && logits.iter().all(|&x| x == 0.0)
+}
+
 /// APR forward-pass logits check.
 #[cfg(feature = "inference")]
 fn check_apr_logits(model: &AprV2Model) -> StageResult {
@@ -220,11 +224,14 @@ fn check_apr_logits(model: &AprV2Model) -> StageResult {
         Ok(logits) => {
             let has_nan = logits.iter().any(|x| x.is_nan());
             let has_inf = logits.iter().any(|x| x.is_infinite());
-            let valid = !has_nan && !has_inf && !logits.is_empty();
+            let all_zero = logits_are_all_zero(&logits);
+            let valid = !has_nan && !has_inf && !logits.is_empty() && !all_zero;
             let details = if has_nan {
                 "NaN detected".to_string()
             } else if has_inf {
                 "Inf detected".to_string()
+            } else if all_zero {
+                "FAIL: all logits are zero".to_string()
             } else {
                 format!("logits[{}]", logits.len())
             };
@@ -252,7 +259,9 @@ fn check_apr_sampler(model: &AprV2Model) -> StageResult {
             let max_logit = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let exp_sum: f32 = logits.iter().map(|x| (x - max_logit).exp()).sum();
             let prob_sum: f32 = logits.iter().map(|x| (x - max_logit).exp() / exp_sum).sum();
-            let valid = (prob_sum - 1.0).abs() < 0.001;
+            let valid = !logits.is_empty()
+                && !logits_are_all_zero(&logits)
+                && (prob_sum - 1.0).abs() < 0.001;
             StageResult {
                 name: "Sampler/Decode",
                 eli5: "Pick word, return",
@@ -647,7 +656,8 @@ fn run_real_checks_safetensors(path: &Path) -> Result<Vec<StageResult>, CliError
                 Ok(logits) => {
                     let has_nan = logits.iter().any(|x| x.is_nan());
                     let has_inf = logits.iter().any(|x| x.is_infinite());
-                    let valid = !has_nan && !has_inf && !logits.is_empty();
+                    let all_zero = logits_are_all_zero(&logits);
+                    let valid = !has_nan && !has_inf && !logits.is_empty() && !all_zero;
                     StageResult {
                         name: "Logits → Probs",
                         eli5: "Scores → percentages",
@@ -656,6 +666,8 @@ fn run_real_checks_safetensors(path: &Path) -> Result<Vec<StageResult>, CliError
                             "NaN detected".to_string()
                         } else if has_inf {
                             "Inf detected".to_string()
+                        } else if all_zero {
+                            "FAIL: all logits are zero".to_string()
                         } else {
                             format!("logits[{}]", logits.len())
                         }),
@@ -677,7 +689,9 @@ fn run_real_checks_safetensors(path: &Path) -> Result<Vec<StageResult>, CliError
                     let exp_sum: f32 = logits.iter().map(|x| (x - max_logit).exp()).sum();
                     let prob_sum: f32 =
                         logits.iter().map(|x| (x - max_logit).exp() / exp_sum).sum();
-                    let valid = (prob_sum - 1.0).abs() < 0.001;
+                    let valid = !logits.is_empty()
+                        && !logits_are_all_zero(&logits)
+                        && (prob_sum - 1.0).abs() < 0.001;
                     StageResult {
                         name: "Sampler/Decode",
                         eli5: "Pick word, return",
@@ -753,5 +767,12 @@ mod check_tests {
         let names = &["model.layers.0.weight"];
         let groups: &[&[&str]] = &[];
         assert!(all_groups_match(names, groups)); // vacuously true
+    }
+
+    #[test]
+    fn test_logits_are_all_zero_guard() {
+        assert!(logits_are_all_zero(&[0.0, 0.0, 0.0]));
+        assert!(!logits_are_all_zero(&[0.0, 0.1, 0.0]));
+        assert!(!logits_are_all_zero(&[]));
     }
 }

@@ -1216,3 +1216,68 @@ fn test_oracle_format_code_nl_query() {
 fn test_oracle_format_code_no_code_exits_1() {
     batuta_cmd().arg("oracle").arg("--list").arg("--format").arg("code").assert().code(1);
 }
+
+/// Regression test for #9760: unimplemented `pacha` subcommands must fail non-zero
+/// with an honest "not implemented" error on an empty HOME (never reporting fake
+/// cached models, removals, downloads, or stats), and `pacha prune --days 30` must
+/// not panic in debug builds from a `-d`/`--debug` short-flag clash.
+#[test]
+fn test_pacha_unimplemented_commands_fail_honestly_with_empty_home() {
+    let empty_home = TempDir::new().unwrap();
+    let cases: &[&[&str]] = &[
+        &["pacha", "list"],
+        &["pacha", "stats"],
+        &["pacha", "rm", "nosuchmodel", "--yes"],
+        &["pacha", "prune", "--days", "30"],
+        &["pacha", "search", "llama"],
+        &["pacha", "pull", "nosuchmodel:zzz"],
+        &["pacha", "show", "llama3"],
+        &["pacha", "alias", "foo", "hf://org/model"],
+        &["pacha", "pin", "llama3"],
+        &["pacha", "unpin", "llama3"],
+        &["pacha", "run", "llama3"],
+    ];
+
+    for args in cases {
+        let output = batuta_cmd().env("HOME", empty_home.path()).args(*args).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "expected non-zero exit for {:?}, got status {:?}\nstdout: {}\nstderr: {}",
+            args,
+            output.status,
+            stdout,
+            stderr
+        );
+        assert!(
+            stderr.contains("not implemented"),
+            "expected 'not implemented' on stderr for {:?}, got:\nstdout: {}\nstderr: {}",
+            args,
+            stdout,
+            stderr
+        );
+        for forbidden in [
+            "llama3:8b-q4_k_m",
+            "Model removed:",
+            "Pruned ",
+            "Model downloaded successfully",
+            "23.5 GB",
+            "91.4%",
+            "Model pinned",
+            "Alias added:",
+        ] {
+            assert!(
+                !stdout.contains(forbidden) && !stderr.contains(forbidden),
+                "command {:?} emitted fake output {:?}",
+                args,
+                forbidden
+            );
+        }
+    }
+    assert_eq!(
+        fs::read_dir(empty_home.path()).unwrap().count(),
+        0,
+        "unimplemented pacha commands must not create files in HOME"
+    );
+}

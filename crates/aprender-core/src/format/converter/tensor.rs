@@ -199,7 +199,7 @@ fn infer_tokenizer_json(input_path: &Path) -> String {
 
 /// Try to extract tokenizer hint from APR metadata section.
 fn extract_apr_tokenizer_hint(input_path: &Path) -> Option<String> {
-    let data = fs::read(input_path).ok()?;
+    let data = crate::bundle::FileBytes::open(input_path).ok()?;
     if data.len() <= 44 {
         return None;
     }
@@ -223,8 +223,8 @@ fn read_apr_metadata(apr_path: &Path) -> Option<crate::format::v2::AprV2Metadata
     if apr_path.extension().and_then(|e| e.to_str()) != Some("apr") {
         return None;
     }
-    let data = fs::read(apr_path).ok()?;
-    let reader = crate::format::v2::AprV2Reader::from_bytes(&data).ok()?;
+    let data = crate::bundle::FileBytes::open(apr_path).ok()?;
+    let reader = crate::format::v2::AprV2ReaderRef::from_bytes(&data).ok()?;
     Some(reader.metadata().clone())
 }
 
@@ -379,7 +379,7 @@ fn remove_tied_lm_head(
 /// Reads the APR metadata JSON and looks for the `"source_metadata"` key
 /// that was preserved during import from SafeTensors.
 fn extract_user_metadata(apr_path: &Path) -> UserMetadata {
-    let data = match fs::read(apr_path) {
+    let data = match crate::bundle::FileBytes::open(apr_path) {
         Ok(d) => d,
         Err(_) => return UserMetadata::new(),
     };
@@ -434,10 +434,10 @@ fn extract_user_metadata(apr_path: &Path) -> UserMetadata {
 /// Returns the `QuantizationType` if the majority of weights use a
 /// quantized format (Q4K, Q6K), or `None` for F32/F16 files.
 pub(crate) fn detect_apr_quantization(apr_path: &Path) -> Option<QuantizationType> {
-    use crate::format::v2::{AprV2Reader, TensorDType};
+    use crate::format::v2::{AprV2ReaderRef, TensorDType};
 
-    let data = fs::read(apr_path).ok()?;
-    let reader = AprV2Reader::from_bytes(&data).ok()?;
+    let data = crate::bundle::FileBytes::open(apr_path).ok()?;
+    let reader = AprV2ReaderRef::from_bytes(&data).ok()?;
 
     // Count dtypes across 2D weight tensors (skip 1D biases/norms)
     let mut q4k_count = 0usize;

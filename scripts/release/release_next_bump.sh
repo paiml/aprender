@@ -30,6 +30,7 @@ if [ "${1:-}" = --self-test ]; then
 [ "${RNB_T_MODE:-}" = fail ] && exit 1
 [ "${RNB_T_MODE:-}" = null ] && { printf '{"data":{"rateLimit":{"remaining":4000},"repository":null}}'; exit 0; }
 ms=$(for m in ${RNB_T_MS:-}; do printf '{"title":"%s"},' "$m"; done); ms="[${ms%,}]"
+[ -n "${RNB_T_MS_JSON:-}" ] && ms="$RNB_T_MS_JSON"
 [ "${RNB_T_MODE:-}" = mstitle ] && ms='[{"title":null},{"title":"0.75.0"}]'
 more=false; [ "${RNB_T_MODE:-}" = more ] && more=true
 errs='[]'; [ "${RNB_T_MODE:-}" = errors ] && errs='[{"type":"FORBIDDEN"}]'
@@ -48,6 +49,10 @@ STUB
     chk "version order: 0.74.2 before 0.74.10" "$rc:$out" "0:0.74.2"
     RNB_T_MS="0.74.01 0.74 v0.75.0 0.75.0-rc.1 0.74.3" run --current 0.74.0
     chk "non-canonical titles are ignored" "$rc:$out" "0:0.74.3"
+    RNB_T_MS_JSON='[{"title":"v0.83.1 — Arm Rescue"},{"title":"v0.83.2 — Next Theme"}]' run --current 0.83.0
+    chk "v3 named milestone extracts canonical X.Y.Z" "$rc:$out" "0:0.83.1"
+    RNB_T_MS_JSON='[{"title":"backlog"},{"title":"misc"},{"title":"v0.83.1 — One"},{"title":"v0.83.1 — One Two Three"},{"title":"v0.83.1 — misc work"}]' run --current 0.83.0
+    chk "invalid v3 titles fail closed" "$rc:${out%% *}" "1:NEXT-BUMP-BLOCKED"
     run --current 0.80.0;      chk "no milestone above -> blocked, nothing printed but the verdict" "$rc:${out%% *}" "1:NEXT-BUMP-BLOCKED"
     RNB_T_MS="" run;           chk "no milestones at all -> blocked" "$rc:${out%% *}" "1:NEXT-BUMP-BLOCKED"
     RNB_T_MODE=fail run;       chk "gh fails -> blocked at the read, not later" "$rc:$(grep -c 'cannot read paiml' <<< "$out")" "1:1"
@@ -109,7 +114,13 @@ rem=$(jq -r '.data.rateLimit.remaining // empty' "$w/r.json" 2> /dev/null)
 jq -e '.data.repository.milestones | type == "object" and (.pageInfo.hasNextPage == false) and (.nodes | all(.title | type == "string"))' "$w/r.json" > /dev/null 2>&1 \
     || blocked "the open milestones are unreadable or past the first 100 (not_measured)"
 next=$(jq -r --arg v "$cur" 'def key: split(".") | map(tonumber);
-    [.data.repository.milestones.nodes[].title | select(test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")) | select(key > ($v | key))]
+    def ver:
+      if test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$") then .
+      elif test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*) — [^ ]+ [^ ]+$")
+           and (test(" — .*\\b(misc|backlog)\\b"; "i") | not)
+      then sub("^v"; "") | split(" — ")[0]
+      else empty end;
+    [.data.repository.milestones.nodes[].title | ver | select(key > ($v | key))]
     | sort_by(key) | first // empty' "$w/r.json" 2> /dev/null) || blocked "the open milestones are unreadable (not_measured)"
-[ -n "$next" ] || blocked "no open milestone titled X.Y.Z above $cur: will not guess a version"
+[ -n "$next" ] || blocked "no open milestone titled X.Y.Z or vX.Y.Z — <Two Words> above $cur: will not guess a version"
 printf '%s\n' "$next"

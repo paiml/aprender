@@ -137,6 +137,27 @@ fn run_cpu_server(
     serve_router(state, config)
 }
 
+#[cfg(feature = "inference")]
+fn run_cpu_server_with_bpe(
+    quantized_model: realizar::gguf::OwnedQuantizedModel,
+    vocab: Vec<String>,
+    merges: Option<Vec<(String, String)>>,
+    unk_token: Option<&str>,
+    config: &ServerConfig,
+) -> Result<()> {
+    let model_source = measured_model_source(&quantized_model, None, config);
+    let state = realizar::api::AppState::with_quantized_model_and_bpe_unk(
+        quantized_model,
+        vocab,
+        merges,
+        unk_token,
+    )
+    .map_err(|e| CliError::InferenceFailed(format!("Failed to create app state: {e}")))?
+    .with_model_source(model_source)
+    .with_verbose(config.verbose);
+    serve_router(state, config)
+}
+
 /// The CPU serving state: the owned model, its measured source and the loader's
 /// resolution — everything [`run_cpu_server`] serves, short of the socket.
 #[cfg(feature = "inference")]
@@ -437,7 +458,8 @@ mod qwen35_serve_route_tests {
             ..ServerConfig::default()
         };
         let state = build_qwen35_state(mapped, &config).expect("qwen35 state");
-        let router = build_gguf_router(state, &config, super::super::auth::AuthGate::disabled());
+        let router = build_gguf_router(state, &config, super::super::auth::AuthGate::disabled())
+            .into_router();
         let get = |uri: &'static str| {
             let router = router.clone();
             async move {
@@ -528,7 +550,8 @@ mod gguf_router_auth_tests {
             ..Default::default()
         };
         let app = build_gguf_router_from_config(state, &cfg)
-            .expect("valid api_key builds GGUF router");
+            .expect("valid api_key builds GGUF router")
+            .into_router();
 
         // Refusal path: empty config.api_key fails closed before server bind.
         let bad_cfg = ServerConfig {
@@ -569,7 +592,7 @@ mod gguf_router_auth_tests {
 
     fn router(gate: AuthGate) -> axum::Router {
         let state = realizar::api::AppState::demo_mock().expect("model-free state");
-        build_gguf_router(state, &ServerConfig::default(), gate)
+        build_gguf_router(state, &ServerConfig::default(), gate).into_router()
     }
 
     async fn fire(
@@ -704,7 +727,7 @@ fn build_gguf_router(
     mut state: realizar::api::AppState,
     config: &ServerConfig,
     auth_gate: super::auth::AuthGate,
-) -> axum::Router {
+) -> super::auth::Gated {
     let has_model_name = config
         .model_name
         .as_deref()
@@ -715,7 +738,7 @@ fn build_gguf_router(
             state = state.with_served_model_name(name);
         }
     }
-    super::auth::layer(
+    super::auth::gated(
         auth_gate,
         realizar::api::create_router_with_config(state, config.router_config()),
     )
@@ -729,7 +752,7 @@ fn build_gguf_router(
 fn build_gguf_router_from_config(
     state: realizar::api::AppState,
     config: &ServerConfig,
-) -> Result<axum::Router> {
+) -> Result<super::auth::Gated> {
     let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
         .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))?;
     Ok(build_gguf_router(state, config, auth_gate))
@@ -784,8 +807,7 @@ fn serve_router(state: realizar::api::AppState, config: &ServerConfig) -> Result
         );
         println!("{}", "Press Ctrl+C to stop".dimmed());
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+        super::auth::serve(listener, app, shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 
@@ -896,8 +918,7 @@ fn start_gguf_server_gpu_batched(
         );
         println!("{}", "Press Ctrl+C to stop".dimmed());
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+        super::auth::serve(listener, app, shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 
@@ -965,8 +986,8 @@ pub(super) fn gguf_parity_routers_for_test(gate: &super::auth::AuthGate) -> Pari
         file_len: std::fs::metadata(path).expect("stat").len(),
         context_length: f.config.context_length,
         routers: vec![
-            ("cpu", build_gguf_router(cpu, &f.config, gate.clone())),
-            ("batched", build_gguf_router(batched, &f.config, gate.clone())),
+            ("cpu", build_gguf_router(cpu, &f.config, gate.clone()).into_router()),
+            ("batched", build_gguf_router(batched, &f.config, gate.clone()).into_router()),
         ],
         _fixture: f,
     }

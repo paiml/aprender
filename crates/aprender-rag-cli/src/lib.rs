@@ -557,12 +557,29 @@ pub struct PersistedIndex {
     #[serde(default)]
     model_name: Option<String>,
 }
+impl AssetRow {
+    /// Reject rows with an empty `sha256` or `kind`, or an absolute source.
+    pub(crate) fn validate(&self) -> Result<()> {
+        let ok = !self.sha256.trim().is_empty() && !self.kind.trim().is_empty();
+        anyhow::ensure!(ok, "empty");
+        validate_asset_source(&self.source)
+    }
+}
+impl CiteRow {
+    /// The edge `citing` -> `cited`, or `None` for a document citing itself.
+    pub(crate) fn new(citing: &str, cited: &str) -> Result<Option<Self>> {
+        let ok = !citing.trim().is_empty() && !cited.trim().is_empty();
+        anyhow::ensure!(ok, "empty");
+        Ok((citing != cited).then(|| Self {
+            citing_sha256: citing.into(),
+            cited_sha256: cited.into(),
+        }))
+    }
+}
 impl PersistedIndex {
     /// Upsert an asset row, rejecting absolute sources and deduplicating by `sha256`.
     pub fn upsert_asset(&mut self, a: AssetRow) -> Result<()> {
-        let ok = !a.sha256.trim().is_empty() && !a.kind.trim().is_empty();
-        anyhow::ensure!(ok, "empty");
-        validate_asset_source(&a.source)?;
+        a.validate()?;
         if !self.assets.iter().any(|x| x.sha256 == a.sha256) {
             self.assets.push(a);
         }
@@ -570,17 +587,10 @@ impl PersistedIndex {
     }
     /// Record a citation edge without re-indexing the cited asset's text.
     pub fn add_cite(&mut self, citing: &str, cited: &str) -> Result<()> {
-        let ok = !citing.trim().is_empty() && !cited.trim().is_empty();
-        anyhow::ensure!(ok, "empty");
-        if citing == cited {
-            return Ok(()); // a document citing itself is not an edge
-        }
-        let e = CiteRow {
-            citing_sha256: citing.into(),
-            cited_sha256: cited.into(),
-        };
-        if !self.cites.contains(&e) {
-            self.cites.push(e);
+        if let Some(e) = CiteRow::new(citing, cited)? {
+            if !self.cites.contains(&e) {
+                self.cites.push(e);
+            }
         }
         Ok(())
     }

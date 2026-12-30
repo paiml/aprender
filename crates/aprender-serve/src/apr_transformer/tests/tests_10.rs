@@ -442,3 +442,78 @@ fn test_from_apr_bytes_q6k_flat_weights() {
 include!("apr_03.rs");
 include!("apr_02_02.rs");
 include!("forward_02.rs");
+
+// ============================================================================
+// LM head presence check: by bounds, not by decoding the matrix
+// ============================================================================
+
+/// The loader used to ask `get_f32(name).is_some()`. `raw_bytes(name).is_some()` must give
+/// the same answer for every dtype, for an entry that ends at, or runs past, the end of the
+/// file, for an empty one, and for a name that is not listed.
+#[test]
+fn listed_and_in_bounds_is_the_same_answer_as_decoded() {
+    let data = vec![1u8; 512 * 4];
+    let mut tensors = std::collections::BTreeMap::new();
+    for dtype in 0..=31u8 {
+        let mut add = |what: &str, offset: usize, size: usize, dims: Vec<usize>| {
+            tensors.insert(format!("{what}.{dtype}"), (offset, size, dims, dtype));
+        };
+        add("whole", 0, data.len(), vec![2, 256]);
+        add("ends at the end", 1024, 1024, vec![1, 256]);
+        add("one byte past", 1025, 1024, vec![1, 256]);
+        add("starts past", data.len() + 1, 0, vec![0, 256]);
+        add("empty", 0, 0, vec![0, 256]);
+        add("shorter than its dims", 0, 100, vec![2, 256]);
+        add("ragged width", 0, data.len(), vec![2, 40]);
+    }
+    let mut present = 0;
+    for transpose_cublas_weights in [false, true] {
+        let lookup = crate::apr_transformer::AprTensorLookup {
+            data: &data,
+            tensors: &tensors,
+            transpose_cublas_weights,
+        };
+        for name in tensors.keys().map(String::as_str).chain(["missing"]) {
+            let decoded = lookup.get_f32(name).is_some();
+            assert_eq!(lookup.raw_bytes(name).is_some(), decoded, "{name}");
+            present += usize::from(decoded);
+        }
+    }
+    assert_eq!(present, 2 * 32 * 5, "in-bounds entries");
+}
+
+/// Which head a file loads with: its own under either name, else the tied embedding.
+#[test]
+fn the_loaded_lm_head_is_the_decoded_tensor_or_the_tied_embedding() {
+    let (hidden, vocab) = (8, 16);
+    let meta = minimal_metadata(hidden, 1, 4, 4, vocab, 32);
+    let build = |edit: &dyn Fn(&mut Vec<TensorDef>)| {
+        let mut tensors = make_hf_tensors(hidden, 32, 4, 4, vocab, 0, 0, DTYPE_F16);
+        let head = tensors.last_mut().expect("lm head");
+        head.data = (0..vocab * hidden)
+            .flat_map(|i| half::f16::from_f32(i as f32 * 0.25 - 7.0).to_le_bytes())
+            .collect();
+        edit(&mut tensors);
+        build_apr_v2(&meta, &tensors)
+    };
+    let want: Vec<f32> = (0..vocab * hidden).map(|i| i as f32 * 0.25 - 7.0).collect();
+
+    let own = build(&|_| {});
+    let renamed = build(&|t| t.last_mut().expect("lm head").name = "output.weight".into());
+    for file in [&own, &renamed] {
+        let apr = AprTransformer::from_apr_bytes(file).expect("own head");
+        assert!(!apr.lm_head_tied);
+        assert_eq!(apr.lm_head_weight, want);
+    }
+
+    let without = build(&|t| {
+        t.pop();
+    });
+    let apr = AprTransformer::from_apr_bytes(&without).expect("tied head");
+    assert!(apr.lm_head_tied && apr.lm_head_weight.is_empty());
+
+    // The head is the last tensor: one byte less and it runs past the end. It loads as
+    // absent, and the shape check that follows refuses the file.
+    let err = AprTransformer::from_apr_bytes(&own[..own.len() - 1]).expect_err("cut head");
+    assert!(err.to_string().contains("LM head len 0 != 128"), "{err}");
+}

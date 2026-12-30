@@ -1254,3 +1254,52 @@ fn test_check_with_unreadable_file_continues() {
     let result = rule.check(temp.path()).unwrap();
     assert!(result.passed);
 }
+
+/// `compute_minhash` said plainly: every token, repeated or not, one hash at a time.
+fn minhash_of_every_token(rule: &DuplicationRule, fragment: &CodeFragment) -> Vec<u64> {
+    let tokens = rule.tokenize(&fragment.content);
+    (0..rule.num_permutations as u64)
+        .map(|perm| tokens.iter().map(|t| rule.hash_token(t, perm)).min().unwrap_or(u64::MAX))
+        .collect()
+}
+
+#[test]
+fn test_signatures_equal_the_minimum_over_every_token() {
+    let rule = DuplicationRule::new();
+    let source = include_str!("duplication.rs");
+    let lines: Vec<&str> = source.lines().collect();
+    // Fewer fragments than cores, more, and none; one of them without a token.
+    for count in [0, 1, 2, 3, 7, 40] {
+        let fragments: Vec<CodeFragment> = (0..count)
+            .map(|i| CodeFragment {
+                path: std::path::PathBuf::from(format!("f{i}.rs")),
+                start_line: i,
+                end_line: i + 60,
+                content: if i == 2 { String::new() } else { lines[i * 7..i * 7 + 60].join("\n") },
+            })
+            .collect();
+        let got: Vec<Vec<u64>> =
+            rule.compute_signatures(&fragments).into_iter().map(|s| s.values).collect();
+        let expected: Vec<Vec<u64>> =
+            fragments.iter().map(|f| minhash_of_every_token(&rule, f)).collect();
+        assert_eq!(got, expected, "{count} fragments");
+    }
+}
+
+/// Not entering an excluded directory loses no file that is included.
+#[test]
+fn test_no_included_file_is_below_an_excluded_directory() {
+    let rule = DuplicationRule::new();
+    let dirs = ["", "a", "a/target", "target", "tests/x", "targets", "benches", "a/tests.rs"];
+    let mut excluded = 0;
+    for dir in dirs {
+        let dir = Path::new("/w").join(dir);
+        for file in ["lib.rs", "b/lib.rs", "target.rs", "b/c/d.rs"] {
+            if rule.is_excluded(&dir) {
+                excluded += 1;
+                assert!(!rule.should_include(&dir.join(file)), "{}", dir.display());
+            }
+        }
+    }
+    assert_eq!(excluded, 4 * 4);
+}

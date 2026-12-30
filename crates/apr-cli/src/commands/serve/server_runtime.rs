@@ -2,7 +2,7 @@
 /// GH-172-FIX: 16MB thread stack for worker threads — GPU forward pass with
 /// large-vocab models (151K × 4B = 608KB logits) overflows the default 2MB stack.
 #[cfg(feature = "inference")]
-fn run_server_async(app: axum::Router, bind_addr: &str, label: &str) -> Result<()> {
+fn run_server_async(app: super::auth::Gated, bind_addr: &str, label: &str) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(64 * 1024 * 1024) // 64 MB — GPU handler async state machines are huge
@@ -27,15 +27,17 @@ fn run_server_async(app: axum::Router, bind_addr: &str, label: &str) -> Result<(
         println!();
         println!("{}", "Endpoints:".cyan());
         println!("  GET  /health              - Health check");
-        println!("  GET  /metrics             - Prometheus metrics");
-        println!("  POST /generate            - Text generation");
+        // #8079: the Qwen4 server has neither of these two routes.
+        if !label.starts_with("Qwen4") {
+            println!("  GET  /metrics             - Prometheus metrics");
+            println!("  POST /generate            - Text generation");
+        }
         println!("  POST /v1/completions      - OpenAI-compatible");
         println!("  POST /v1/chat/completions - Chat completions");
         println!();
         println!("{}", "Press Ctrl+C to stop".dimmed());
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+        super::auth::serve(listener, app, shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 

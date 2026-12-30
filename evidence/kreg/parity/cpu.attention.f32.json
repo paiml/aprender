@@ -1,16 +1,16 @@
 {
-  "build_identity": "ad82594d66",
-  "host": "mac-server",
+  "build_identity": "bf5bd0fb2840ee0aee0f5429979f4a090005924d",
+  "host": "vm",
   "host_arch": "x86_64",
   "input_set": {
     "device": "x86_64+sse4.2+avx+avx2+fma+avx512f+avx512bw+avx512vnni",
     "driver": "none",
     "oracle": "f64_definition:attention_gqa:softmax(q.k/sqrt(d))v,kv=h/(H/KV),H=14,KV=2,d=64,cache<512",
     "row_sha256": "ce4f1afb17a02964bc6c9484c9d498790e3571caf8f938a51fcfad6618db692d",
-    "source_sha256": "73536e63bfcf983e4f572dbfa23c6419d25200adff294d13a7361512bad4bc88",
+    "source_sha256": "2d3844e321c68781f2d313b9cd883a3906ef78089ab04d556166c885be98c52d",
     "toolchain": "1.93.0"
   },
-  "input_set_hash": "11c5cab45088484949e800d83e0acb8f538276cf4cc39f149130b911a3d58083",
+  "input_set_hash": "a007cc4a080bf4d0d0bc428cae8d980d3610fa19d5100663da52c18bc760d9db",
   "isa_detected": [
     "sse4.2",
     "avx",
@@ -20,6 +20,7 @@
     "avx512bw",
     "avx512vnni"
   ],
+  "isa_forced": "native",
   "kernel_id": "cpu.attention.f32",
   "margin": {
     "error_model": "EM-ATT",
@@ -37,7 +38,7 @@
   },
   "source_fn": "attention_with_cache_gqa_into",
   "tolerance_rel": 2e-6,
-  "ts": "2026-09-29T06:21:33Z",
+  "ts": "2026-12-25T04:34:12Z",
   "workload": {
     "n": 896,
     "seed": 1161367296,

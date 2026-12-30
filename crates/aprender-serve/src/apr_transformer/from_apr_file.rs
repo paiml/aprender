@@ -1,3 +1,10 @@
+/// Map a file that is read once and dropped. `None` when it cannot be mapped.
+fn map_for_one_read(file: &File) -> Option<memmap2::Mmap> {
+    // SAFETY: the mapping is private and read-only and lives only while the caller decodes it. As
+    // for every mapped model, the file must not be truncated meanwhile.
+    unsafe { memmap2::Mmap::map(file) }.ok()
+}
+
 impl AprTransformer {
     /// Load APR transformer from an APR v2 file
     ///
@@ -27,6 +34,12 @@ impl AprTransformer {
         let mut file = File::open(path.as_ref()).map_err(|e| RealizarError::IoError {
             message: format!("Failed to open APR file: {e}"),
         })?;
+
+        // The weights are decoded into their own buffers, so the file is only read once and
+        // need not be copied to the heap first. What cannot be mapped (a pipe) is read.
+        if let Some(map) = map_for_one_read(&file) {
+            return Self::from_apr_bytes(&map);
+        }
 
         let mut data = Vec::new();
         file.read_to_end(&mut data)

@@ -42,6 +42,30 @@ pub trait SimulationModel: Send + Sync {
     }
 }
 
+/// Paths generated so far, with each path's total return computed once.
+///
+/// The engine updates its diagnostics every 100 iterations over all paths so
+/// far; without the kept returns every update would visit every path again.
+struct PathLog {
+    paths: Vec<SimulationPath>,
+    /// Total returns in path order, without the paths that have none.
+    returns: Vec<f64>,
+}
+
+impl PathLog {
+    fn with_capacity(n: usize) -> Self {
+        Self {
+            paths: Vec::with_capacity(n),
+            returns: Vec::with_capacity(n),
+        }
+    }
+
+    fn push(&mut self, path: SimulationPath) {
+        self.returns.extend(path.total_return());
+        self.paths.push(path);
+    }
+}
+
 /// Monte Carlo simulation engine
 #[derive(Debug, Clone)]
 pub struct MonteCarloEngine {
@@ -123,23 +147,23 @@ impl MonteCarloEngine {
             self.n_simulations
         };
 
-        let mut paths = Vec::with_capacity(self.n_simulations);
+        let mut log = PathLog::with_capacity(self.n_simulations);
         let mut diagnostics = ConvergenceDiagnostics::new();
 
         for i in 0..effective_n {
             // Generate primary path
             let path = model.generate_path(&mut rng, time_horizon, i);
-            paths.push(path);
+            log.push(path);
 
             // Generate antithetic path if enabled
             if use_antithetic {
                 let antithetic = model.generate_antithetic_path(&mut rng, time_horizon, i);
-                paths.push(antithetic);
+                log.push(antithetic);
             }
 
             // Update diagnostics periodically
             if (i + 1) % 100 == 0 || i == effective_n - 1 {
-                diagnostics.update(&paths);
+                diagnostics.update_from_returns(&log.returns);
 
                 // Check for early convergence
                 if diagnostics.is_converged(self.target_precision) && i >= 100 {
@@ -149,7 +173,7 @@ impl MonteCarloEngine {
         }
 
         SimulationResult {
-            paths,
+            paths: log.paths,
             diagnostics,
             model_name: model.name().to_string(),
             seed: self.seed,
@@ -169,17 +193,17 @@ impl MonteCarloEngine {
         let max_n = budget.max_simulations();
         let effective_n = if use_antithetic { max_n / 2 } else { max_n };
 
-        let mut paths = Vec::with_capacity(max_n);
+        let mut log = PathLog::with_capacity(max_n);
         let mut diagnostics = ConvergenceDiagnostics::new();
         let mut converged = false;
 
         for i in 0..effective_n {
             let path = model.generate_path(&mut rng, time_horizon, i);
-            paths.push(path);
+            log.push(path);
 
             if use_antithetic {
                 let antithetic = model.generate_antithetic_path(&mut rng, time_horizon, i);
-                paths.push(antithetic);
+                log.push(antithetic);
             }
 
             // Check budget-specific stopping criteria
@@ -190,7 +214,7 @@ impl MonteCarloEngine {
             } = &budget
             {
                 if (i + 1) % 100 == 0 {
-                    diagnostics.update(&paths);
+                    diagnostics.update_from_returns(&log.returns);
 
                     // Check convergence with patience
                     if diagnostics.running_mean_history.len() >= *patience {
@@ -210,11 +234,11 @@ impl MonteCarloEngine {
         }
 
         if !converged {
-            diagnostics.update(&paths);
+            diagnostics.update_from_returns(&log.returns);
         }
 
         SimulationResult {
-            paths,
+            paths: log.paths,
             diagnostics,
             model_name: model.name().to_string(),
             seed: self.seed,

@@ -27,13 +27,13 @@
 # ─────────────────────────────────────────────────────────────
 
 contract_id: C-BPE-TRAIN-PERF
-version: 1.2.0
+version: 1.4.0
 status: PROPOSED
 
 metadata:
-  version: "1.2.0"
+  version: "1.4.0"
   created: "2026-04-20"
-  updated: "2026-04-20"
+  updated: "2026-12-25"
   changelog:
     - "1.0.0 (2026-04-20): Initial. Introduced alongside task #118 BPE
        algorithm rewrite after the naïve implementation failed to
@@ -63,6 +63,21 @@ metadata:
        rule (GATE-005) remains the core correctness-of-replacement
        gate and PASSES (5.99× on synthetic). Heap-rebuild-on-stale
        is noted as future optimization, not a ship blocker."
+    - "1.3.0 (2026-12-25): A merge whose string is already a token keeps
+       that token's id (FND-20261224-train-bpe-id-collision). Before, it
+       took `vocab.len()`, which a HashMap insert of an existing key does
+       not grow, so the next new token got the same id. Adds BTP-INV-007,
+       proved in Lean (ProvableContracts.Theorems.Tokenizer.MergeIds), and
+       FALSIFY-BPE-TRAIN-PERF-006. BTP-MON-005 now says that the vocabulary
+       grows by one exactly when the merged string is new."
+    - "1.4.0 (2026-12-25): aprender-core's BpeTokenizer::train (the trainer
+       of `apr tokenize apply`) recounted every pair of the corpus for each
+       merge (FND-20261224-core-bpe-train-full-recount-per-merge). It now
+       uses the method of train_step: symbol ids, counts kept up to date, a
+       pair-to-words index and a lazy max-heap, with the lex-min tie-breaker
+       (before, HashMap order chose among equal counts). Adds BTP-INV-008,
+       proved in Lean (ProvableContracts.Theorems.Tokenizer.MergeHeap), and
+       FALSIFY-BPE-TRAIN-PERF-007."
   author: PAIML Engineering
   description: >
     Performance + determinism contract for the aprender-train BPE
@@ -120,8 +135,8 @@ equations:
            if c < min_frequency   : break
            if |V| >= vocab_size   : break
 
-           new_id = |V|
-           V.insert(concat(p))
+           new_id = V[concat(p)] if concat(p) ∈ V else |V|
+           V.insert(concat(p), new_id)       (BTP-INV-007)
            merges.push(p)
 
            for word_ix in pair_words[p]:
@@ -171,8 +186,8 @@ proof_obligations:
     applies_to: all
   - id: BTP-MON-005
     type: monotonicity
-    property: "Vocabulary grows strictly monotonically per merge"
-    formal: "∀i: |vocab| after merge i > |vocab| before merge i"
+    property: "Vocabulary grows by one per merge whose string is new, and keeps its size otherwise"
+    formal: "∀i: |vocab| after merge i = |vocab| before merge i + [concat(merge i) ∉ vocab before merge i]"
     applies_to: all
   - id: BTP-BND-006
     type: bound
@@ -185,6 +200,64 @@ proof_obligations:
       2de45469f, preserved verbatim as `train_naive_reference` for
       parity + speedup measurement.
     applies_to: all
+
+  - id: BTP-INV-007
+    type: invariant
+    property: "Every token has its own id: a merge whose string is already a token keeps that token's id"
+    formal: "new_id(s) = vocab[s] if s ∈ vocab else |vocab|; ∀ a ≠ b ∈ vocab: vocab[a] ≠ vocab[b] after every merge"
+    applies_to: all
+    lean_theorem: ProvableContracts.Tokenizer.MergeIds.newSteps_inv
+    lean:
+      theorem: ProvableContracts.Tokenizer.MergeIds.newSteps_inv
+      module: ProvableContracts.Theorems.Tokenizer.MergeIds
+      status: proved
+      depends_on:
+        - ProvableContracts.Tokenizer.MergeIds.newStep_inv
+        - ProvableContracts.Tokenizer.MergeIds.newStep_keeps_id
+        - ProvableContracts.Tokenizer.MergeIds.newStep_fresh
+        - ProvableContracts.Tokenizer.MergeIds.oldStep_breaks_inv
+      mathlib_imports:
+        - Mathlib.Logic.Function.Basic
+        - Mathlib.Data.List.Basic
+      notes: >-
+        Models the vocabulary as a map from token to id plus its length. newSteps_inv:
+        with the fixed rule (an existing string keeps its id, a new one gets the length)
+        all ids stay below the length and no two tokens share one, after any sequence of
+        merges. oldStep_breaks_inv: with the old rule (always the length), a merge of an
+        existing string followed by any other merge gives two tokens the same id. Not
+        proved: that the Rust code follows the model. Tied to the code by
+        FALSIFY-BPE-TRAIN-PERF-006.
+
+  - id: BTP-INV-008
+    type: invariant
+    property: "The kept counts and the lazy heap choose the merge a full recount of the corpus would choose"
+    formal: "Covers(cnt, heap) ∧ top(heap) fresh ⇒ pair(top) = argmax_lexmin cnt; cnt after merge = cnt + Σ_{w ∋ p} mult(w)·(pairs(merge w) − pairs(w))"
+    applies_to: "aprender-core BpeTokenizer::train (bpe_merge_loop); the same method as train_step"
+    lean_theorem: ProvableContracts.Tokenizer.MergeHeap.fresh_top_is_recount_choice
+    lean:
+      theorem: ProvableContracts.Tokenizer.MergeHeap.fresh_top_is_recount_choice
+      module: ProvableContracts.Theorems.Tokenizer.MergeHeap
+      status: proved
+      depends_on:
+        - ProvableContracts.Tokenizer.MergeHeap.recount_choice_unique
+        - ProvableContracts.Tokenizer.MergeHeap.drop_stale_covers
+        - ProvableContracts.Tokenizer.MergeHeap.refresh_covers
+        - ProvableContracts.Tokenizer.MergeHeap.no_refresh_breaks_covers
+        - ProvableContracts.Tokenizer.MergeHeap.mergeWord_eq_self
+        - ProvableContracts.Tokenizer.MergeHeap.mergeWord_changes
+        - ProvableContracts.Tokenizer.MergeHeap.total_after_merge
+      mathlib_imports:
+        - Mathlib.Data.List.Basic
+        - Mathlib.Data.Int.Basic
+        - Mathlib.Tactic.Ring
+      notes: >-
+        A heap that holds the current count of every pair still present, with a
+        fresh top, yields the pair a full recount picks (largest count, smaller
+        pair on ties); dropping stale tops and pushing every touched pair keep
+        that; without the push it fails. A merge leaves words without the pair
+        unchanged, and old-minus-new pairs of the visited words give the counts
+        of the merged corpus. Not proved: that the Rust code follows the model,
+        and i64 overflow. Tied to the code by FALSIFY-BPE-TRAIN-PERF-007.
 
 kernel_structure:
   phases:
@@ -289,6 +362,29 @@ falsification_tests:
       Replacement is rejected outright. Org policy: any replacement
       must clear 1.5× or it is not worth the code churn — we do NOT
       merge sub-1.5× replacements regardless of asymptotic arguments.
+
+  - id: FALSIFY-BPE-TRAIN-PERF-006
+    rule: "Every token has its own id (BTP-INV-007)"
+    prediction: >
+      Training twice, so that the second run's merges rebuild strings the
+      first run made, leaves every token with an id no other token has, and
+      id_to_token inverts token_to_id. Fast and naive training agree.
+    test: cargo test -p aprender-train --lib bpe_training_gives_every_token_its_own_id
+    if_fails: >
+      A merge of an existing string took the fresh id `vocab.len()`, which
+      does not grow, so the next new token reused it.
+
+  - id: FALSIFY-BPE-TRAIN-PERF-007
+    rule: "Kept counts choose what a full recount chooses (BTP-INV-008)"
+    prediction: >
+      On 240 random corpora BpeTokenizer::train gives the vocabulary and the
+      merges of a plain recount of every pair before every merge (lex-min on
+      ties), and those of the old code wherever no two pairs tie; every
+      document decodes back to itself.
+    test: cargo test -p aprender-core --lib bpe_training_matches_a_full_recount_per_merge
+    if_fails: >
+      A count was not updated for a visited word, a word holding the pair was
+      not visited, or a stale heap entry was taken as current.
 
 # ─────────────────────────────────────────────────────────────
 # Acceptance gates

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Golden Trace Capture Script for repartir
 #
-# Captures syscall traces for repartir (distributed computing primitives) examples using Renacer.
+# Captures syscall traces for repartir (distributed computing primitives) examples using aprender-profile.
 # Generates 3 formats: JSON, summary statistics, and source-correlated traces.
 #
 # Usage: ./scripts/capture_golden_traces.sh
@@ -23,10 +23,10 @@ if [[ "$TRACES_DIR" == *..* ]] || [[ "$TRACES_DIR" == /* ]]; then
     exit 1
 fi
 
-# Ensure renacer is installed
-if ! command -v renacer &> /dev/null; then
-    echo -e "${YELLOW}Renacer not found. Installing from crates.io...${NC}"
-    cargo install renacer --version 0.6.2
+# Ensure aprender-profile is installed
+if ! command -v aprender-profile &> /dev/null; then
+    echo -e "${YELLOW}aprender-profile not found. Installing from crates.io...${NC}"
+    cargo install aprender-profile --locked
 fi
 
 # Build examples
@@ -48,15 +48,15 @@ echo ""
 echo -e "${GREEN}[1/3]${NC} Capturing: hello_repartir"
 BINARY_PATH="./target/release/examples/hello_repartir"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🎯\|^Pool\|^Task\|^  \|^Output\|^✅\|^━" | \
     head -1 > "$TRACES_DIR/hello_repartir.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/hello_repartir.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/hello_repartir_summary.txt"
 
-renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile -s --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🎯\|^Pool\|^Task\|^  \|^Output\|^✅\|^━" | \
     head -1 > "$TRACES_DIR/hello_repartir_source.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/hello_repartir_source.json"
@@ -67,12 +67,12 @@ renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[2/3]${NC} Capturing: pubsub_example"
 BINARY_PATH="./target/release/examples/pubsub_example"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^📡\|^Creating\|^Subscriber\|^Publisher\|^Received\|^  \|^✅\|^━" | \
     head -1 > "$TRACES_DIR/pubsub_example.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/pubsub_example.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/pubsub_example_summary.txt"
 
 # ==============================================================================
@@ -81,12 +81,12 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[3/3]${NC} Capturing: v1_1_showcase"
 BINARY_PATH="./target/release/examples/v1_1_showcase"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^🚀\|^═\|^CPU\|^GPU\|^TLS\|^Priority\|^Parallel\|^  \|^✅\|^❌\|^━\|^Repartir\|^──\|^Workers\|^Backend" | \
     head -1 > "$TRACES_DIR/v1_1_showcase.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/v1_1_showcase.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/v1_1_showcase_summary.txt"
 
 # ==============================================================================
@@ -123,7 +123,7 @@ Compare new builds against golden traces:
 
 ```bash
 # Capture new trace
-renacer --format json -- ./target/release/examples/hello_repartir > new_trace.json
+aprender-profile --format json -- ./target/release/examples/hello_repartir > new_trace.json
 
 # Compare with golden
 diff golden_traces/hello_repartir.json new_trace.json
@@ -151,7 +151,7 @@ Add to `.github/workflows/ci.yml`:
 ```yaml
 - name: Validate Distributed Computing Performance
   run: |
-    renacer --format json -- ./target/release/examples/hello_repartir > trace.json
+    aprender-profile --format json -- ./target/release/examples/hello_repartir > trace.json
     # Compare against golden trace or run assertions
     cargo test --test golden_trace_validation
 ```
@@ -242,9 +242,9 @@ Renacer can detect:
 4. **Compare work-stealing** efficiency across different pool sizes
 5. **Monitor async runtime** overhead (tokio)
 
-Renacer Version: 0.6.2
 repartir Version: 1.0.0
 EOF
+echo "Recorded with: $(aprender-profile --version)" >> golden_traces/ANALYSIS.md
 
 # ==============================================================================
 # Summary

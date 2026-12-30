@@ -107,7 +107,7 @@ pub(crate) fn verify_measured(
     assertions: &[BrickAssertion],
     render: impl FnOnce(),
 ) -> BrickVerification {
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     render();
     let elapsed = start.elapsed();
     let mut passed = Vec::new();

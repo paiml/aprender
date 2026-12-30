@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # FALSIFY-BOOK-LIB-EXAMPLE-001 — every lib chapter has at least one
 # fenced rust code block. Per BOOK-CLOSEOUT-001 § Phase 3.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

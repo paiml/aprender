@@ -106,6 +106,16 @@ pub struct DeadCode {
     pub reason: String,
 }
 
+/// Can `c` be part of a name?
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The name a symbol is used by: `pick` for a function indexed as `pick<T>`.
+fn identifier(symbol: &str) -> &str {
+    symbol.split(|c| !is_word_char(c)).next().unwrap_or(symbol)
+}
+
 /// PARF analyzer for cross-codebase analysis
 pub struct ParfAnalyzer {
     /// Cached file contents
@@ -352,23 +362,11 @@ impl ParfAnalyzer {
     /// Find potentially dead code
     pub fn find_dead_code(&self) -> Vec<DeadCode> {
         let mut dead_code = Vec::new();
-        let mut referenced_symbols = HashSet::new();
-
-        // Collect all referenced symbols
-        for lines in self.file_cache.values() {
-            for line in lines {
-                // Simple heuristic: any identifier used in code
-                for def in self.symbol_definitions.keys() {
-                    if line.contains(def) {
-                        referenced_symbols.insert(def.clone());
-                    }
-                }
-            }
-        }
+        let unreferenced = self.unreferenced_symbols();
 
         // Find definitions that are never referenced
         for (symbol, defs) in &self.symbol_definitions {
-            if !referenced_symbols.contains(symbol) {
+            if unreferenced.contains(symbol.as_str()) {
                 for def in defs {
                     // Skip test functions
                     if def.context.contains("#[test]") || def.context.contains("test_") {
@@ -377,6 +375,10 @@ impl ParfAnalyzer {
 
                     // Skip main functions
                     if symbol == "main" {
+                        continue;
+                    }
+
+                    if self.is_called_implicitly(def) {
                         continue;
                     }
 
@@ -392,6 +394,84 @@ impl ParfAnalyzer {
         }
 
         dead_code
+    }
+
+    /// Symbols whose name occurs nowhere but where they are defined.
+    ///
+    /// Simple heuristic: the name as a whole word counts as a reference wherever it
+    /// stands, in a comment or a string too, and also when it names another symbol.
+    fn unreferenced_symbols(&self) -> HashSet<&str> {
+        let mut uses: HashMap<&str, usize> = self
+            .symbol_definitions
+            .keys()
+            .map(|symbol| (identifier(symbol), 0))
+            .filter(|(name, _)| !name.is_empty())
+            .collect();
+        for line in self.file_cache.values().flatten() {
+            for word in line.split(|c| !is_word_char(c)) {
+                if let Some(count) = uses.get_mut(word) {
+                    *count += 1;
+                }
+            }
+        }
+
+        // A line that defines a symbol names it once without using it.
+        let mut defining_lines = HashSet::new();
+        for (symbol, defs) in &self.symbol_definitions {
+            let name = identifier(symbol);
+            for def in defs.iter().filter(|def| self.is_current(def)) {
+                if defining_lines.insert((name, &def.file, def.line)) {
+                    if let Some(count) = uses.get_mut(name) {
+                        *count = count.saturating_sub(1);
+                    }
+                }
+            }
+        }
+
+        self.symbol_definitions
+            .keys()
+            .map(String::as_str)
+            .filter(|symbol| uses.get(identifier(symbol)) == Some(&0))
+            .collect()
+    }
+
+    /// Does the cache still hold `def` where it was found? A file indexed twice keeps
+    /// its old definitions but only its new text.
+    fn is_current(&self, def: &SymbolReference) -> bool {
+        self.lines_before(def)
+            .and_then(<[String]>::split_last)
+            .is_some_and(|(line, _)| line.trim() == def.context)
+    }
+
+    /// The cached lines up to and including the one that `def` points at.
+    fn lines_before(&self, def: &SymbolReference) -> Option<&[String]> {
+        self.file_cache.get(&def.file)?.get(..def.line)
+    }
+
+    /// Is `def` called by something other than its name: by the test harness, or through
+    /// the trait its `impl` block is for?
+    fn is_called_implicitly(&self, def: &SymbolReference) -> bool {
+        let Some((line, above)) = self.lines_before(def).and_then(<[String]>::split_last) else {
+            return false;
+        };
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let has_test_attribute = above
+            .iter()
+            .rev()
+            .map(|line| line.trim_start())
+            .take_while(|line| line.starts_with("#[") || line.starts_with("//"))
+            .any(|line| line.starts_with("#[") && line.contains("test"));
+        let in_trait_impl = above
+            .iter()
+            .rev()
+            .filter(|above| indent(above) < indent(line))
+            .map(|above| above.trim_start())
+            .find(|text| text.starts_with(char::is_alphabetic) && !text.starts_with("where"))
+            .is_some_and(|text| {
+                (text.starts_with("impl") || text.starts_with("unsafe impl"))
+                    && text.contains(" for ")
+            });
+        has_test_attribute || in_trait_impl
     }
 
     /// Generate analysis report

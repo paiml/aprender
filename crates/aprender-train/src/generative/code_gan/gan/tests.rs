@@ -38,7 +38,8 @@ fn test_interpolation_endpoints() {
             max_seq_len: 8,
             ..Default::default()
         },
-        ..Default::default()
+        // The default discriminator is 4.3M random weights this test never reads.
+        ..small_test_config()
     };
     let gan = CodeGan::with_seed(config, 42);
 
@@ -85,7 +86,8 @@ fn test_code_gan_generate() {
             max_seq_len: 8,
             ..Default::default()
         },
-        ..Default::default()
+        // The default discriminator is 4.3M random weights this test never reads.
+        ..small_test_config()
     };
     let mut gan = CodeGan::with_seed(config, 42);
 
@@ -224,7 +226,8 @@ fn test_generate_one() {
             max_seq_len: 8,
             ..Default::default()
         },
-        ..Default::default()
+        // The default discriminator is 4.3M random weights this test never reads.
+        ..small_test_config()
     };
     let mut gan = CodeGan::with_seed(config, 42);
 

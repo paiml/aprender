@@ -37,6 +37,7 @@
 #
 #   bash scripts/check_workflow_path_filters.sh            # check
 #   bash scripts/check_workflow_path_filters.sh --self-test # 4-case table
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 
 set -uo pipefail
 

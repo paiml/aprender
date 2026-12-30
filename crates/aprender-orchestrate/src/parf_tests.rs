@@ -451,7 +451,7 @@ fn test_find_dead_code_with_unused_function() -> Result<()> {
     analyzer.index_codebase(temp_dir.path())?;
 
     let dead = analyzer.find_dead_code();
-    assert!(dead.is_empty() || dead.iter().any(|d| d.symbol == "unused_func"));
+    assert!(dead.iter().any(|d| d.symbol == "unused_func"));
 
     Ok(())
 }
@@ -736,10 +736,9 @@ fn test_dead_code_unreferenced_function() -> Result<()> {
     analyzer.index_codebase(temp_dir.path())?;
 
     let dead = analyzer.find_dead_code();
-    // The function name appears in its own definition line, so it IS referenced
-    // This is a known limitation of the simple heuristic
-    // Just verify it doesn't crash
-    assert!(dead.is_empty() || !dead.is_empty()); // runs without error
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0].symbol, "xyzzy_unique_unreferenced_func");
+    assert_eq!(dead[0].line, 1);
 
     Ok(())
 }
@@ -1222,4 +1221,180 @@ fn test_generate_report_with_dependencies_and_patterns() {
     assert!(report.contains("Dependencies:"));
     assert!(report.contains("Patterns detected:"));
     assert!(report.contains("Potentially dead code:"));
+}
+
+// ============================================================================
+// find_dead_code against a plain search
+// ============================================================================
+
+/// `find_dead_code` said plainly: every symbol against every line, where a line that
+/// defines the symbol may name it once.
+fn dead_code_by_full_search(analyzer: &ParfAnalyzer) -> Vec<String> {
+    let name_of = |symbol: &str| -> String {
+        symbol.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
+    };
+    let is_dead = |symbol: &str| {
+        let name = name_of(symbol);
+        let same_name =
+            analyzer.symbol_definitions.iter().filter(|(other, _)| name_of(other) == name);
+        let defs: Vec<&SymbolReference> = same_name.flat_map(|(_, defs)| defs).collect();
+        !name.is_empty()
+            && analyzer.file_cache.iter().all(|(file, lines)| {
+                lines.iter().enumerate().all(|(i, line)| {
+                    let words = line.split(|c: char| !c.is_alphanumeric() && c != '_');
+                    let defined_here = defs
+                        .iter()
+                        .any(|d| d.file == *file && d.line == i + 1 && d.context == line.trim());
+                    words.filter(|word| *word == name).count() <= usize::from(defined_here)
+                })
+            })
+    };
+    let mut dead = Vec::new();
+    for (symbol, defs) in &analyzer.symbol_definitions {
+        for def in defs {
+            let test = def.context.contains("#[test]") || def.context.contains("test_");
+            if is_dead(symbol) && !test && symbol != "main" {
+                dead.push(format!("{symbol} {:?} {}:{}", def.kind, def.file.display(), def.line));
+            }
+        }
+    }
+    dead
+}
+
+#[test]
+fn test_find_dead_code_equals_full_search() {
+    const NAMES: [&str; 12] = [
+        "a",
+        "ab",
+        "abc",
+        "",
+        "main",
+        "test_x",
+        "Q",
+        "run",
+        "runner",
+        "zz",
+        "\u{e9}t\u{e9}",
+        "x y",
+    ];
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut dead_seen = 0;
+    for _ in 0..400 {
+        let mut analyzer = ParfAnalyzer::new();
+        for file in 0..next(4) {
+            let lines = (0..next(5))
+                .map(|_| format!("{} = {};", NAMES[next(NAMES.len())], NAMES[next(NAMES.len())]))
+                .collect();
+            analyzer.file_cache.insert(PathBuf::from(format!("f{file}.rs")), lines);
+        }
+        // Definitions point anywhere: at a line with the name, at one without it,
+        // past the end, at line 0, into a file that is not cached. Some are of the
+        // text the cache holds now, the others of an earlier one.
+        for _ in 0..next(9) {
+            let name = NAMES[next(NAMES.len())];
+            let file = PathBuf::from(format!("f{}.rs", next(5)));
+            let line = next(7);
+            let text = line.checked_sub(1).and_then(|i| analyzer.file_cache.get(&file)?.get(i));
+            let context = match (next(3), text) {
+                (0, _) => "#[test] fn f()".to_string(),
+                (1, Some(text))
+                    if text.split(|c| !is_word_char(c)).any(|w| w == identifier(name)) =>
+                {
+                    text.trim().to_string()
+                }
+                _ => "fn f()".to_string(),
+            };
+            analyzer.add_definition(name.to_string(), SymbolKind::Function, &file, line, &context);
+        }
+        let got: Vec<String> = analyzer
+            .find_dead_code()
+            .iter()
+            .map(|d| format!("{} {:?} {}:{}", d.symbol, d.kind, d.file.display(), d.line))
+            .collect();
+        assert_eq!(got, dead_code_by_full_search(&analyzer));
+        dead_seen += got.len();
+    }
+    assert!(dead_seen > 100, "only {dead_seen} dead symbols were compared");
+}
+
+#[test]
+fn test_find_dead_code_reads_the_current_text_of_a_reindexed_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("a.rs");
+    let mut analyzer = ParfAnalyzer::new();
+    std::fs::write(&file, "fn gone() {}\n")?;
+    analyzer.index_file(&file)?;
+    std::fs::write(&file, "fn kept() {}\n")?;
+    analyzer.index_file(&file)?;
+    std::fs::write(&file, "fn kept() { gone() }\n")?;
+    let mut dead: Vec<String> = analyzer.find_dead_code().into_iter().map(|d| d.symbol).collect();
+    dead.sort();
+    assert_eq!(dead, ["gone", "kept"]);
+    analyzer.index_file(&file)?;
+    let dead: Vec<String> = analyzer.find_dead_code().into_iter().map(|d| d.symbol).collect();
+    assert_eq!(dead, ["kept", "kept"], "line 1 now uses `gone`, and defines `kept` twice over");
+    Ok(())
+}
+
+/// Names of the dead symbols of `files`, indexed the way `parf` indexes a codebase.
+fn dead_names(files: &[(&str, &str)]) -> Result<Vec<String>> {
+    let dir = tempfile::tempdir()?;
+    for (name, text) in files {
+        std::fs::write(dir.path().join(name), text)?;
+    }
+    let mut analyzer = ParfAnalyzer::new();
+    analyzer.index_codebase(dir.path())?;
+    let mut names: Vec<String> = analyzer.find_dead_code().into_iter().map(|d| d.symbol).collect();
+    names.sort();
+    Ok(names)
+}
+
+#[test]
+fn test_dead_code_the_definition_is_no_reference() -> Result<()> {
+    let rust = "fn main() { used(); }\nfn used() {}\nfn unused() {}\nstruct Idle {}\n";
+    let python = "def helper():\n    pass\n\nclass Lonely:\n    pass\n\nhelper()\n";
+    assert_eq!(dead_names(&[("a.rs", rust), ("b.py", python)])?, ["Idle", "Lonely", "unused"]);
+    Ok(())
+}
+
+#[test]
+fn test_dead_code_counts_whole_names() -> Result<()> {
+    // `run` is part of `runner` and `rerun`, and neither is a use of it.
+    let text = "fn main() { runner(); rerun(); }\nfn runner() {}\nfn rerun() {}\nfn run() {}\n";
+    assert_eq!(dead_names(&[("a.rs", text)])?, ["run"]);
+    // A generic function is indexed as `pick<T>` and called as `pick`.
+    let text = "fn main() { pick(1); }\nfn pick<T>(t: T) {}\nfn drop_it<T>(t: T) {}\n";
+    assert_eq!(dead_names(&[("a.rs", text)])?, ["drop_it<T>"]);
+    Ok(())
+}
+
+#[test]
+fn test_dead_code_skips_functions_with_a_test_attribute() -> Result<()> {
+    let text = "#[test]\nfn checks() {}\n\n#[tokio::test]\n#[ignore]\nasync fn waits() {}\n\n\
+                #[inline]\nfn idle() {}\n";
+    assert_eq!(dead_names(&[("a.rs", text)])?, ["idle"]);
+    Ok(())
+}
+
+#[test]
+fn test_dead_code_skips_methods_called_through_a_trait() -> Result<()> {
+    let text = "\
+impl<T> std::fmt::Display for Wrap<T>
+where
+    T: Copy,
+{
+    fn fmt(&self) {}
+}
+impl Wrap<u8> {
+    fn lost(&self) {}
+}
+";
+    assert_eq!(dead_names(&[("a.rs", text)])?, ["lost"]);
+    Ok(())
 }

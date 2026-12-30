@@ -67,7 +67,9 @@ impl Centroid {
 /// T-Digest for streaming quantile estimation
 ///
 /// Provides accurate quantile estimates with bounded memory usage.
-/// Based on the algorithm by Ted Dunning.
+/// Based on the merging digest by Ted Dunning with the scale function `k1`:
+/// a centroid may cover many values near the median and few near the ends.
+/// The number of centroids depends on the compression, not on the data size.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TDigest {
     /// Centroids sorted by mean
@@ -111,25 +113,8 @@ impl TDigest {
         self.max = self.max.max(value);
         self.total_weight += weight;
 
-        // Find insertion point
+        // Every value gets a centroid of its own until the next compression
         let idx = self.find_insertion_point(value);
-
-        // Try to merge with existing centroid
-        if !self.centroids.is_empty() {
-            let max_weight = self.max_weight_at(idx);
-            let nearest = if idx < self.centroids.len() {
-                idx
-            } else {
-                self.centroids.len() - 1
-            };
-
-            if self.centroids[nearest].weight + weight <= max_weight {
-                self.centroids[nearest].merge(&Centroid::new(value, weight));
-                return;
-            }
-        }
-
-        // Insert new centroid
         self.centroids.insert(idx, Centroid::new(value, weight));
 
         // Compress if needed
@@ -142,6 +127,9 @@ impl TDigest {
     pub fn add_batch(&mut self, values: &[f64]) {
         for &v in values {
             self.add(v);
+        }
+        if self.centroids.len() > self.compression as usize {
+            self.compress();
         }
     }
 
@@ -160,42 +148,24 @@ impl TDigest {
             return self.max;
         }
 
+        // Take each mean to sit at the middle of the weight of its centroid, and
+        // interpolate between neighbors. The ends are the minimum and maximum.
         let target_weight = q * self.total_weight;
         let mut cumulative = 0.0;
+        let (mut from_weight, mut from_value) = (0.0, self.min);
 
-        for (i, centroid) in self.centroids.iter().enumerate() {
-            let next_cumulative = cumulative + centroid.weight;
-
-            if next_cumulative >= target_weight {
-                // Interpolate within this centroid
-                let prev_mean = if i > 0 {
-                    self.centroids[i - 1].mean
-                } else {
-                    self.min
-                };
-                let next_mean = if i < self.centroids.len() - 1 {
-                    self.centroids[i + 1].mean
-                } else {
-                    self.max
-                };
-
-                let ratio = if centroid.weight > 0.0 {
-                    (target_weight - cumulative) / centroid.weight
-                } else {
-                    0.5
-                };
-
-                // Linear interpolation
-                let low = f64::midpoint(prev_mean, centroid.mean);
-                let high = f64::midpoint(centroid.mean, next_mean);
-
-                return low + ratio * (high - low);
+        for centroid in &self.centroids {
+            let middle = cumulative + centroid.weight / 2.0;
+            if middle >= target_weight {
+                let ratio = (target_weight - from_weight) / (middle - from_weight);
+                return from_value + ratio * (centroid.mean - from_value);
             }
-
-            cumulative = next_cumulative;
+            (from_weight, from_value) = (middle, centroid.mean);
+            cumulative += centroid.weight;
         }
 
-        self.max
+        let ratio = (target_weight - from_weight) / (self.total_weight - from_weight);
+        (from_value + ratio * (self.max - from_value)).min(self.max)
     }
 
     /// Get the CDF value for a given x (proportion of values <= x)
@@ -211,17 +181,31 @@ impl TDigest {
             return 1.0;
         }
 
-        let mut cumulative = 0.0;
+        // A single value is a point. Half of the weight of a larger centroid is
+        // spread towards each neighbor, or towards the minimum or maximum.
+        let spread = |centroid: &Centroid| {
+            if centroid.weight > 1.0 {
+                centroid.weight / 2.0
+            } else {
+                0.0
+            }
+        };
+        let mut below = 0.0;
+        let (mut from_value, mut from_spread) = (self.min, 0.0);
+        let mut to = (self.max, 0.0);
 
         for centroid in &self.centroids {
             if x < centroid.mean {
-                // Interpolate
-                return cumulative / self.total_weight;
+                to = (centroid.mean, spread(centroid));
+                break;
             }
-            cumulative += centroid.weight;
+            below += centroid.weight;
+            (from_value, from_spread) = (centroid.mean, spread(centroid));
         }
 
-        cumulative / self.total_weight
+        let ratio = (x - from_value) / (to.0 - from_value);
+        let weight = below - from_spread + ratio * (from_spread + to.1);
+        weight / self.total_weight
     }
 
     /// Merge multiple T-Digests into one
@@ -314,18 +298,18 @@ impl TDigest {
             .unwrap_or_else(|i| i)
     }
 
-    fn max_weight_at(&self, index: usize) -> f64 {
-        // Scale function for T-Digest
-        let q = if self.total_weight > 0.0 {
-            let cumulative: f64 = self.centroids.iter().take(index).map(|c| c.weight).sum();
-            cumulative / self.total_weight
-        } else {
-            0.5
-        };
+    /// Where a centroid that starts at quantile `q` has to end: one unit further
+    /// on the scale `k1(q) = compression / (2 pi) * asin(2q - 1)`. The scale is
+    /// `compression / 2` units long, which bounds the number of centroids.
+    fn quantile_limit(&self, q: f64) -> f64 {
+        use std::f64::consts::{FRAC_PI_2, TAU};
 
-        // k1 scale function
-        let k = 4.0 * self.compression * q * (1.0 - q);
-        k.max(1.0)
+        let angle = (2.0 * q - 1.0).clamp(-1.0, 1.0).asin() + TAU / self.compression;
+        if angle < FRAC_PI_2 {
+            f64::midpoint(angle.sin(), 1.0)
+        } else {
+            1.0
+        }
     }
 
     fn compress(&mut self) {
@@ -340,18 +324,18 @@ impl TDigest {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        let mut new_centroids = Vec::with_capacity(self.compression as usize);
+        let mut new_centroids = Vec::new();
         let mut current = self.centroids[0].clone();
         let mut cumulative = 0.0;
+        let mut weight_limit = self.quantile_limit(0.0) * self.total_weight;
 
         for centroid in self.centroids.iter().skip(1) {
-            let q = cumulative / self.total_weight;
-            let max_weight = 4.0 * self.compression * q * (1.0 - q);
-
-            if current.weight + centroid.weight <= max_weight.max(1.0) {
+            if cumulative + current.weight + centroid.weight <= weight_limit {
                 current.merge(centroid);
             } else {
                 cumulative += current.weight;
+                weight_limit =
+                    self.quantile_limit(cumulative / self.total_weight) * self.total_weight;
                 new_centroids.push(current);
                 current = centroid.clone();
             }
@@ -958,6 +942,119 @@ mod tests {
     use super::*;
 
     // ========== TDigest tests ==========
+
+    /// Values with a heavy tail on each side, without repeats, in mixed order.
+    fn skewed_values(n: u64) -> Vec<f64> {
+        (0..n)
+            .map(|i| {
+                let u = ((i * 7_919) % n) as f64 / n as f64 + 0.5 / n as f64;
+                (u / (1.0 - u)).ln() + u
+            })
+            .collect()
+    }
+
+    /// Largest distance between a quantile asked for and the one returned, or
+    /// between the share of values up to a quantile and the CDF there.
+    fn worst_rank_error(digest: &TDigest, values: &[f64]) -> f64 {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        [0.001, 0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99, 0.999]
+            .iter()
+            .map(|&q| {
+                let share = |value: f64| {
+                    sorted.partition_point(|&v| v <= value) as f64 / sorted.len() as f64
+                };
+                let value = digest.quantile(q);
+                let by_quantile = (share(value) - q).abs();
+                by_quantile.max((share(value) - digest.cdf(value)).abs())
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// The number of centroids used to grow with the data (one per 100 values
+    /// or more), and each value past the limit compressed the whole digest.
+    #[test]
+    fn test_tdigest_size_does_not_depend_on_the_number_of_values() {
+        for n in [1_000, 10_000, 100_000] {
+            let values = skewed_values(n);
+            let mut digest = TDigest::new(100.0);
+            digest.add_batch(&values);
+            assert!(
+                digest.num_centroids() <= 101,
+                "{n} values: {} centroids",
+                digest.num_centroids()
+            );
+            assert_eq!(digest.count(), n as f64);
+            let error = worst_rank_error(&digest, &values);
+            assert!(error < 0.005, "{n} values: rank error {error}");
+
+            // The same on data that comes in sorted
+            let mut sorted = values.clone();
+            sorted.sort_by(f64::total_cmp);
+            let mut digest = TDigest::new(100.0);
+            digest.add_batch(&sorted);
+            assert!(digest.num_centroids() <= 101);
+            let error = worst_rank_error(&digest, &values);
+            assert!(error < 0.005, "{n} sorted values: rank error {error}");
+        }
+    }
+
+    #[test]
+    fn test_tdigest_of_few_values_is_exact() {
+        let mut digest = TDigest::new(100.0);
+        digest.add_batch(&[4.0, 1.0, 3.0, 2.0]);
+        assert_eq!(digest.num_centroids(), 4);
+        for (x, share) in [
+            (1.5, 0.25),
+            (2.0, 0.5),
+            (3.0, 0.75),
+            (3.9, 0.75),
+            (4.0, 1.0),
+        ] {
+            assert_eq!(digest.cdf(x), share, "{x}");
+        }
+        for (q, value) in [
+            (0.0, 1.0),
+            (0.125, 1.0),
+            (0.5, 2.5),
+            (0.875, 4.0),
+            (1.0, 4.0),
+        ] {
+            assert_eq!(digest.quantile(q), value, "{q}");
+        }
+
+        // One value many times, and a value of weight 1000
+        let mut digest = TDigest::new(100.0);
+        digest.add_batch(&[7.0; 5_000]);
+        digest.add_weighted(7.0, 1_000.0);
+        assert_eq!(digest.quantile(0.3), 7.0);
+        digest.add(9.0);
+        assert_eq!(digest.quantile(0.9), 7.0);
+        assert_eq!(digest.count(), 6_001.0);
+    }
+
+    #[test]
+    fn test_tdigest_merge_keeps_the_bound_and_the_accuracy() {
+        let values = skewed_values(50_000);
+        let parts: Vec<TDigest> = values
+            .chunks(5_000)
+            .map(|part| {
+                let mut digest = TDigest::new(100.0);
+                digest.add_batch(part);
+                digest
+            })
+            .collect();
+        let merged = TDigest::merge(&parts);
+        assert!(
+            merged.num_centroids() <= 101,
+            "{} centroids",
+            merged.num_centroids()
+        );
+        let weight: f64 = merged.centroids.iter().map(|c| c.weight).sum();
+        assert_eq!(weight, 50_000.0);
+        let error = worst_rank_error(&merged, &values);
+        assert!(error < 0.005, "rank error {error}");
+    }
 
     #[test]
     fn test_tdigest_new() {

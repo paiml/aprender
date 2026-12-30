@@ -15,6 +15,10 @@ description: |
   Mixture of Experts router. Computes expert selection via softmax over router logits, selects top-k experts per token, renormalizes weights.
 
 equations:
+  router_logits:
+    description: "logits[e] is the dot product of row e of the router with the hidden state, summed from the first column to the last"
+    formula: "logits[e] = (..((0 + w[e][0]*h[0]) + w[e][1]*h[1]) + ..) + w[e][n-1]*h[n-1]"
+
   softmax_normalization:
     description: "∀ token: Σ router_probs[token] = 1.0"
     formula: "∀ token: Σ router_probs[token] = 1.0"
@@ -26,6 +30,23 @@ equations:
   weight_renormalization:
     description: "∀ token: Σ selected_weights[token] = 1.0 after renorm"
     formula: "∀ token: Σ selected_weights[token] = 1.0 after renorm"
+
+proof_obligations:
+- id: MOER-EQ-001
+  type: equivalence
+  property: Router rows summed side by side give the logits of the rows alone
+  formal: '∀ step ∀ e: group_sums(e / 8)[e % 8] = row_sum(e)'
+  applies_to: router_logits
+  lean_theorem: ProvableContracts.Quantization.RowGroups.squared_matvec_eq
+  lean:
+    theorem: ProvableContracts.Quantization.RowGroups.squared_matvec_eq
+    module: ProvableContracts.Theorems.Quantization.RowGroups
+    status: proved
+    mathlib_imports: []
+    notes: >-
+      Core-only, shared with IQMV-EQ-001: both use add_row_dots in
+      crates/aprender-serve/src/quantize/row_dot.rs. The step that multiplies and adds is arbitrary, so
+      rounding is covered. split_columns_is_wrong: several sums over the columns of one row do change the result.
 
 falsification:
   - id: FALSIFY-MOE_ROUTER_V1_001
@@ -62,3 +83,8 @@ falsification_tests:
     rule: "[condition FALSIFY-MOE_ROUTER_V1_001] softmax_normalization, topk_selection and weight_renormalization: router_probs sums to 1 within 1e-5 on 5 logit sets (uniform, mixed sign, +/-80, near-tie, 16 equal); moe_route returns exactly k distinct experts whose weights sum to 1 within 1e-5, for (E,k) in (4,1) (6,2) (8,3) (16,16)"
     prediction: "falsify_moe_router_v1_sums_and_topk passes; it fails when the softmax is not divided by its sum, when the renorm is skipped, or when other than k experts are returned"
     test: "cargo test -p aprender-serve --lib falsify_moe_router_v1_sums_and_topk"
+  - id: FALSIFY-MOE-ROUTER-005
+    rule: "MOER-EQ-001 router_logits: the CPU router sums eight experts side by side, each from the first column to the last"
+    prediction: "for 1, 7, 8, 9, 60 and 128 experts every logit has the bits of a loop over that expert alone; it fails when a group reads the row of another expert or the additions of a row change their order"
+    test: "cargo test -p aprender-serve --lib grouped_router_rows_equal_rows_computed_one_by_one"
+    if_fails: "a group reads the wrong row of the router, or sums the columns of a row in another order"

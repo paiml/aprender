@@ -24,6 +24,7 @@
 #          manifest fails the beat instead of passing silently, and coverage
 #          gaps not measured on this commit fail it too (#4715).
 # Exit 1 = at least one assertion failed.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 
 set -uo pipefail
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The three arch-neutral required jobs must carry X64 in runs-on: gx10 aarch64 runners die at job
 # start (0 steps) and a dead required job marks the whole merge-queue group UNMERGEABLE (#6200).
+# On a pull_request without the spot opt-in, ci-gate and gate ask for [self-hosted, gate-light], which carries no X64:
+# this check reads the whole runs-on line, so it covers their other branches only.
 # Usage: check_ci_required_x64.sh [ci.yml]   |   check_ci_required_x64.sh --self-test
 set -euo pipefail
 cd "$(dirname "$0")/.."

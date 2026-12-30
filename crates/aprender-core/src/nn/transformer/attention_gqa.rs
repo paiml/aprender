@@ -2,7 +2,8 @@ use super::attention_helpers::{
     divide_with_eps, elu_feature_map, matmul_with_broadcast, repeat_kv_heads, sum_last_dim,
 };
 use super::positional_encoding::{
-    matmul_batched, reshape_for_attention, reshape_from_attention, transpose_last_two,
+    matmul_batched, record_add_constant, reshape_for_attention, reshape_from_attention,
+    transpose_last_two,
 };
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -31,7 +32,9 @@ pub(super) fn add_positional_encoding(x: &Tensor, pe: &Tensor) -> Tensor {
         }
     }
 
-    Tensor::new(&output, x.shape())
+    let mut result = Tensor::new(&output, x.shape());
+    record_add_constant(x, &mut result);
+    result
 }
 
 /// Generate causal (triangular) attention mask.
@@ -138,14 +141,14 @@ impl LinearAttention {
 
         // Linear attention: φ(Q) @ (φ(K)^T @ V) / (φ(Q) @ Σφ(K)^T)
         // Compute K^T @ V first: [batch, heads, head_dim, head_dim]
-        let k_prime_t = transpose_last_two(&k_prime);
+        let k_prime_t = transpose_last_two(&k_prime); // [batch, heads, head_dim, src_len]
         let kv = matmul_batched(&k_prime_t, &v); // [batch, heads, head_dim, head_dim]
 
         // Compute Q @ KV
         let output = matmul_batched(&q_prime, &kv); // [batch, heads, tgt_len, head_dim]
 
         // Compute normalizer: Q @ sum(K^T, dim=-1)
-        let k_sum = sum_last_dim(&k_prime); // [batch, heads, head_dim]
+        let k_sum = sum_last_dim(&k_prime_t); // [batch, heads, head_dim]
         let normalizer = matmul_with_broadcast(&q_prime, &k_sum); // [batch, heads, tgt_len, 1]
 
         // Normalize output

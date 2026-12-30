@@ -10,6 +10,7 @@
 #
 #   check_mutants_pool.sh [workflow]   the case table, then the real workflow (default mutants-nightly.yml)
 #   check_mutants_pool.sh --self-test  planted workflows: intel, the gpu pools and the dead `mutants` label go RED, yoga GREEN
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
 JOB="${MUTANTS_POOL_JOB:-mutants}"

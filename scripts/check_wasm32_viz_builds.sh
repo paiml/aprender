@@ -7,7 +7,8 @@
 # browser page is made from, then pins what they weigh.
 #
 # Packages built for wasm32-unknown-unknown (release profile):
-#   aprender-viz            --features geo,wasm,bundle
+#   aprender-viz            --example trueno_viz_web --features geo,wasm,bundle
+#     its library is an rlib only, so that no native build stalls on a cdylib; the example is the .wasm.
 #   aprender-present-core   (default features)
 #   aprender-present-layout (default features)
 #   aprender-present-widgets (default features)
@@ -16,7 +17,7 @@
 #     aprender-db's default feature set (tokio, rayon, parquet-io, server) is native-only; its
 #     wasm32 surface is the `wasm` feature, which gates `pub mod wasm` in src/lib.rs.
 #
-# Size pins. Only the cdylib crates produce a .wasm file: aprender_viz (lib name trueno_viz)
+# Size pins. Only the cdylib targets produce a .wasm file: trueno_viz_web (an example of aprender-viz)
 # and aprender_present_lib. Each artifact is measured as `gzip -9n` byte count. `-n` drops the
 # gzip header timestamp and file name, so the count depends only on the artifact bytes.
 #
@@ -106,7 +107,7 @@ set_wasm_rustflags() {
     fi
     unset CARGO_ENCODED_RUSTFLAGS
     # const-random (pulled in by ahash via arrow-array, with the bundle feature) bakes random constants into
-    # each wasm32 build unless seeded, so trueno_viz.wasm size flaps run to run. A fixed seed pins them. Kept so a later bundle smoke stays reproducible.
+    # each wasm32 build unless seeded, so trueno_viz_web.wasm size flaps run to run. A fixed seed pins them. Kept so a later bundle smoke stays reproducible.
     # The seed is public, so it fixes ahash's keys. It is only for the size guard and the smoke;
     # a shipped wasm build must not reuse it.
     export CONST_RANDOM_SEED="apr-map-wasm32"
@@ -227,8 +228,8 @@ build_all() {
     # A .wasm left by an earlier build must not stand in for one this build no longer emits.
     local tdir
     tdir="$(target_directory)"
-    rm -f "${tdir:?}/${TARGET:?}/release/aprender_present_lib.wasm" "${tdir:?}/${TARGET:?}/release/trueno_viz.wasm"
-    build_pkg aprender-viz --features geo,wasm,bundle || return 1
+    rm -f "${tdir:?}/${TARGET:?}/release/aprender_present_lib.wasm" "${tdir:?}/${TARGET:?}/release/examples/trueno_viz_web.wasm"
+    build_pkg aprender-viz --example trueno_viz_web --features geo,wasm,bundle || return 1
     build_pkg aprender-present-core || return 1
     build_pkg aprender-present-layout || return 1
     build_pkg aprender-present-widgets || return 1
@@ -259,7 +260,7 @@ render_sizes() {
     echo "# ${SIZE_FILE_REL} - gzip -9n byte count of each release .wasm artifact, and the toolchain that built it."
     echo "# Regenerate after an intended size change: bash scripts/check_wasm32_viz_builds.sh --write"
     toolchain_line || return 1
-    for artifact in aprender_present_lib.wasm trueno_viz.wasm; do
+    for artifact in aprender_present_lib.wasm examples/trueno_viz_web.wasm; do
         path="${tdir}/${TARGET}/release/${artifact}"
         if [ ! -f "${path}" ]; then
             echo "FAIL: expected artifact missing: ${path}" >&2
@@ -269,7 +270,7 @@ render_sizes() {
             echo "FAIL: gzip failed on ${path}" >&2
             return 1
         fi
-        echo "${artifact} ${size// /}"
+        echo "${artifact##*/} ${size// /}"
     done
     return 0
 }
@@ -462,7 +463,7 @@ STUB
     fi
     # build_pkg puts the per-package extra args AFTER --target, so these are ordered patterns.
     for fragment in \
-        "-p aprender-viz .*--features geo,wasm,bundle" \
+        "-p aprender-viz .*--example trueno_viz_web --features geo,wasm,bundle" \
         "-p aprender-present-core " \
         "-p aprender-present-layout " \
         "-p aprender-present-widgets " \

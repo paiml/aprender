@@ -9,60 +9,19 @@ mod generated_contracts;
 #[macro_use]
 #[allow(unused_macros)]
 mod batuta_contracts;
+// The library already holds these modules. Name them here instead of declaring them again with
+// `mod`: a second declaration compiles every one of them twice and runs every one of their unit
+// tests twice, once per target.
 #[cfg(feature = "native")]
-mod analyzer;
-#[cfg(feature = "native")]
-mod ansi_colors;
-#[cfg(feature = "native")]
-mod backend;
-#[cfg(feature = "native")]
-mod bug_hunter;
+use batuta::{
+    analyzer, ansi_colors, backend, bug_hunter, comply, config, content, data, experiment, hf,
+    oracle, parf, pipeline, playbook, report, stack, tools, types, viz,
+};
+
 #[cfg(feature = "native")]
 mod cli;
 #[cfg(feature = "native")]
-mod comply;
-#[cfg(feature = "native")]
-mod config;
-#[cfg(feature = "native")]
-mod content;
-#[cfg(feature = "native")]
-mod data;
-#[cfg(feature = "native")]
-mod experiment;
-#[cfg(feature = "native")]
-mod hf;
-#[cfg(feature = "native")]
-mod numpy_converter;
-#[cfg(feature = "native")]
-mod oracle;
-#[cfg(feature = "native")]
 mod pacha;
-#[cfg(feature = "native")]
-mod parf;
-#[cfg(feature = "native")]
-mod pipeline;
-#[cfg(feature = "native")]
-mod pipeline_analysis;
-#[cfg(feature = "native")]
-mod playbook;
-#[cfg(feature = "native")]
-mod pytorch_converter;
-#[cfg(feature = "native")]
-mod report;
-#[cfg(feature = "native")]
-mod sklearn_converter;
-#[cfg(feature = "native")]
-mod stack;
-#[cfg(feature = "native")]
-mod timing;
-#[cfg(feature = "native")]
-mod tools;
-#[cfg(feature = "native")]
-mod types;
-#[cfg(feature = "native")]
-mod viz;
-#[cfg(feature = "native")]
-mod yaml;
 
 // Split modules for QA-002 compliance (<=500 lines per file)
 #[cfg(feature = "native")]

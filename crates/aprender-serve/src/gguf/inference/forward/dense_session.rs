@@ -271,11 +271,7 @@ impl DenseForward {
         let logits = match &mut self.backend {
             Backend::Cpu { model, cache } => {
                 let cache = cache.as_mut().ok_or_else(|| never_reserved("CPU"))?;
-                let mut logits = Vec::new();
-                for (pos, &token) in tokens.iter().enumerate().skip(start) {
-                    logits = model.forward_single_with_cache(token, cache, pos)?;
-                }
-                logits
+                model.forward_tokens_with_cache(tokens, cache, start)?
             },
             #[cfg(feature = "cuda")]
             Backend::Cuda { model, cache } => {

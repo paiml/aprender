@@ -232,10 +232,13 @@ mod tests {
     /// The builder, fed two deltas, emits the vendored order with the delta run collapsed.
     #[test]
     fn stream_events_follow_vendored_fixture_order() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/schemas/responses-stream-events.json"
-        ))
-        .expect("fixture json");
+        let Some(raw) = crate::lean_cases::workspace_file_or_skip(
+            "stream_events_follow_vendored_fixture_order",
+            "tests/fixtures/schemas/responses-stream-events.json",
+        ) else {
+            return;
+        };
+        let fixture: Value = serde_json::from_str(&raw).expect("fixture json");
         let documented: Vec<&str> = fixture["event_names_documented"]
             .as_array()
             .expect("array")

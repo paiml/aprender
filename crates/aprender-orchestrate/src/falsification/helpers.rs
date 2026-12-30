@@ -2,16 +2,99 @@
 //!
 //! Eliminates duplicated pattern-matching logic across falsification modules.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use memchr::memmem;
 
 use super::types::CheckItem;
 
+/// Files found by one glob pattern, in glob order.
+pub(crate) type ScanFiles = Rc<[Rc<ScanFile>]>;
+
+/// One file found by a scan. Its text is read on first use and kept as long as the file is held.
+pub(crate) struct ScanFile {
+    path: PathBuf,
+    text: OnceCell<Option<String>>,
+    lower: OnceCell<Option<String>>,
+}
+
+impl ScanFile {
+    fn new(path: PathBuf) -> Self {
+        Self { path, text: OnceCell::new(), lower: OnceCell::new() }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file's content, or `None` when it is not readable UTF-8.
+    pub(crate) fn text(&self) -> Option<&str> {
+        self.text.get_or_init(|| std::fs::read_to_string(&self.path).ok()).as_deref()
+    }
+
+    /// The lowercased content, computed once however many case-insensitive checks ask for it.
+    pub(crate) fn lower(&self) -> Option<&str> {
+        self.lower.get_or_init(|| self.text().map(str::to_lowercase)).as_deref()
+    }
+
+    /// True when the file is readable and contains `needle`.
+    pub(crate) fn contains(&self, needle: &str) -> bool {
+        self.text().is_some_and(|text| has(text, needle))
+    }
+
+    /// True when the lowercased content contains `lower_needle`, which must be lowercase already.
+    pub(crate) fn contains_ci(&self, lower_needle: &str) -> bool {
+        self.lower().is_some_and(|text| has(text, lower_needle))
+    }
+}
+
+/// `text.contains(needle)` through `memchr`.
+///
+/// The checks search every source file for hundreds of patterns. The searcher in `std` is compiled
+/// into this crate, so a debug build runs it unoptimized; the one in `memchr` lives in its own
+/// crate, which the workspace optimizes in every profile.
+pub(crate) fn has(text: &str, needle: &str) -> bool {
+    memmem::find(text.as_bytes(), needle.as_bytes()).is_some()
+}
+
+/// True when `text` contains any of `needles`.
+pub(crate) fn has_any(text: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| has(text, needle))
+}
+
+/// `text.matches(needle).count()` through `memchr`: non-overlapping matches, left to right.
+pub(crate) fn count_matches(text: &str, needle: &str) -> usize {
+    memmem::find_iter(text.as_bytes(), needle).count()
+}
+
+/// One searcher per pattern, so a scan sets each up once instead of once per file.
+fn finders<S: AsRef<[u8]>>(patterns: &[S]) -> Vec<memmem::Finder<'_>> {
+    patterns.iter().map(memmem::Finder::new).collect()
+}
+
+fn any_found(text: &str, finders: &[memmem::Finder<'_>]) -> bool {
+    finders.iter().any(|finder| finder.find(text.as_bytes()).is_some())
+}
+
 #[derive(Default)]
 struct ScanCache {
-    globs: HashMap<String, Vec<PathBuf>>,
-    files: HashMap<PathBuf, Option<String>>,
+    globs: HashMap<String, ScanFiles>,
+    files: HashMap<PathBuf, Rc<ScanFile>>,
+}
+
+impl ScanCache {
+    /// The shared entry for `path`, so two patterns that match one file read it once.
+    fn file(&mut self, path: PathBuf) -> Rc<ScanFile> {
+        if let Some(file) = self.files.get(&path) {
+            return Rc::clone(file);
+        }
+        let file = Rc::new(ScanFile::new(path.clone()));
+        self.files.insert(path, Rc::clone(&file));
+        file
+    }
 }
 
 thread_local! {
@@ -44,34 +127,33 @@ pub(crate) fn enter_scan_cache() -> ScanCacheGuard {
     ScanCacheGuard { active }
 }
 
-fn cached_glob(pattern: &str) -> Vec<PathBuf> {
-    SCAN_CACHE.with(|c| {
+/// Files matching a glob pattern. An invalid pattern matches nothing.
+///
+/// Inside an [`enter_scan_cache`] scope the list and the file contents are shared by every check;
+/// outside one, each call walks the disk again. The cache is not borrowed once this returns, so a
+/// caller may scan again while it goes through the list.
+pub(crate) fn scan_files(pattern: &str) -> ScanFiles {
+    let known = SCAN_CACHE
+        .with(|c| c.borrow().as_ref().and_then(|cache| cache.globs.get(pattern).cloned()));
+    if let Some(files) = known {
+        return files;
+    }
+    let paths: Vec<PathBuf> =
+        glob::glob(pattern).map(|entries| entries.flatten().collect()).unwrap_or_default();
+    SCAN_CACHE.with(|c| -> ScanFiles {
         let mut slot = c.borrow_mut();
-        if let Some(cache) = slot.as_mut() {
-            return cache
-                .globs
-                .entry(pattern.to_string())
-                .or_insert_with(|| {
-                    glob::glob(pattern).map(|e| e.flatten().collect()).unwrap_or_default()
-                })
-                .clone();
-        }
-        glob::glob(pattern).map(|e| e.flatten().collect()).unwrap_or_default()
+        let Some(cache) = slot.as_mut() else {
+            return paths.into_iter().map(|path| Rc::new(ScanFile::new(path))).collect();
+        };
+        let files: ScanFiles = paths.into_iter().map(|path| cache.file(path)).collect();
+        cache.globs.insert(pattern.to_string(), Rc::clone(&files));
+        files
     })
 }
 
-fn with_cached_file(path: &Path, f: impl FnOnce(&str) -> bool) -> bool {
-    SCAN_CACHE.with(|c| {
-        let mut slot = c.borrow_mut();
-        if let Some(cache) = slot.as_mut() {
-            let entry = cache
-                .files
-                .entry(path.to_path_buf())
-                .or_insert_with(|| std::fs::read_to_string(path).ok());
-            return entry.as_deref().is_some_and(f);
-        }
-        std::fs::read_to_string(path).ok().as_deref().is_some_and(f)
-    })
+/// The project's Rust sources, `src/**/*.rs`.
+pub(crate) fn scan_src(project_path: &Path) -> ScanFiles {
+    scan_files(&format!("{}/src/**/*.rs", project_path.display()))
 }
 
 /// Represents the outcome to apply to a [`CheckItem`].
@@ -115,17 +197,12 @@ pub(crate) fn files_contain_pattern(
     glob_patterns: &[&str],
     search_patterns: &[&str],
 ) -> bool {
-    for glob_pat in glob_patterns {
-        let full = format!("{}/{}", project_path.display(), glob_pat);
-        for entry in cached_glob(&full) {
-            if with_cached_file(&entry, |content| {
-                search_patterns.iter().any(|p| content.contains(p))
-            }) {
-                return true;
-            }
-        }
-    }
-    false
+    let finders = finders(search_patterns);
+    glob_patterns.iter().any(|glob_pat| {
+        scan_files(&format!("{}/{}", project_path.display(), glob_pat))
+            .iter()
+            .any(|file| file.text().is_some_and(|text| any_found(text, &finders)))
+    })
 }
 
 /// Check if any file matching the glob patterns contains any search pattern (case-insensitive).
@@ -135,18 +212,12 @@ pub(crate) fn files_contain_pattern_ci(
     search_patterns: &[&str],
 ) -> bool {
     let lower_pats: Vec<String> = search_patterns.iter().map(|p| p.to_lowercase()).collect();
-    for glob_pat in glob_patterns {
-        let full = format!("{}/{}", project_path.display(), glob_pat);
-        for entry in cached_glob(&full) {
-            if with_cached_file(&entry, |content| {
-                let lower = content.to_lowercase();
-                lower_pats.iter().any(|p| lower.contains(p.as_str()))
-            }) {
-                return true;
-            }
-        }
-    }
-    false
+    let finders = finders(&lower_pats);
+    glob_patterns.iter().any(|glob_pat| {
+        scan_files(&format!("{}/{}", project_path.display(), glob_pat))
+            .iter()
+            .any(|file| file.lower().is_some_and(|text| any_found(text, &finders)))
+    })
 }
 
 /// Check if any Rust source file contains any of the given patterns.
@@ -181,15 +252,10 @@ pub(crate) fn test_contains_pattern(project_path: &Path, patterns: &[&str]) -> b
     }
 
     // Also check #[cfg(test)] modules in source files
-    let glob_str = format!("{}/src/**/*.rs", project_path.display());
-    for entry in cached_glob(&glob_str) {
-        if with_cached_file(&entry, |content| {
-            content.contains("#[cfg(test)]") && patterns.iter().any(|p| content.contains(p))
-        }) {
-            return true;
-        }
-    }
-    false
+    let finders = finders(patterns);
+    scan_src(project_path).iter().any(|file| {
+        file.text().is_some_and(|text| has(text, "#[cfg(test)]") && any_found(text, &finders))
+    })
 }
 
 /// Count how many platforms from the list appear in CI workflow files.
@@ -200,14 +266,11 @@ pub(crate) fn ci_platform_count(project_path: &Path, platforms: &[&str]) -> usiz
     ];
 
     for glob_pattern in &ci_globs {
-        let Ok(entries) = glob::glob(glob_pattern) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(content) = std::fs::read_to_string(&entry) else {
+        for file in scan_files(glob_pattern).iter() {
+            let Some(content) = file.text() else {
                 continue;
             };
-            let count = platforms.iter().filter(|p| content.contains(*p)).count();
+            let count = platforms.iter().filter(|p| has(content, p)).count();
             if count >= 2 {
                 return count;
             }
@@ -310,17 +373,7 @@ fn has_validation_in_build_files(project_path: &Path) -> bool {
 }
 
 fn has_validation_in_ci(project_path: &Path) -> bool {
-    let pattern = format!("{}/.github/workflows/*.y*ml", project_path.display());
-    let Ok(entries) = glob::glob(&pattern) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let content = std::fs::read_to_string(&entry).unwrap_or_default();
-        if VALIDATION_COMMANDS.iter().any(|cmd| content.contains(cmd)) {
-            return true;
-        }
-    }
-    false
+    files_contain_pattern(project_path, &[".github/workflows/*.y*ml"], VALIDATION_COMMANDS)
 }
 
 fn detect_python_schema_deps(project_path: &Path) -> SchemaInfo {
@@ -351,41 +404,20 @@ pub(crate) fn has_deserialize_config_struct(project_path: &Path) -> bool {
 }
 
 fn has_rust_config_struct(project_path: &Path) -> bool {
-    let glob_str = format!("{}/src/**/*.rs", project_path.display());
-    let entries = match glob::glob(&glob_str) {
-        Ok(e) => e,
-        Err(_) => return false,
-    };
-    for entry in entries.flatten() {
-        let content = match std::fs::read_to_string(&entry) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        let is_config = content.contains("#[derive")
-            && content.contains("Deserialize")
-            && content.contains("struct")
-            && content.to_lowercase().contains("config");
-        if is_config {
-            return true;
-        }
-    }
-    false
+    scan_src(project_path).iter().any(|file| {
+        file.contains("#[derive")
+            && file.contains("Deserialize")
+            && file.contains("struct")
+            && file.contains_ci("config")
+    })
 }
 
 fn has_pv_contracts(project_path: &Path) -> bool {
-    for dir in ["contracts", "contract"] {
-        let pattern = format!("{}/{}/**/*.yaml", project_path.display(), dir);
-        let Ok(entries) = glob::glob(&pattern) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let content = std::fs::read_to_string(&entry).unwrap_or_default();
-            if content.contains("proof_obligations:") || content.contains("metadata:") {
-                return true;
-            }
-        }
-    }
-    false
+    files_contain_pattern(
+        project_path,
+        &["contracts/**/*.yaml", "contract/**/*.yaml"],
+        &["proof_obligations:", "metadata:"],
+    )
 }
 
 fn has_json_schema_files(project_path: &Path) -> bool {
@@ -816,5 +848,84 @@ mod tests {
         // After outer guard drops, fresh disk read observes updated content.
         assert!(!source_contains_pattern(dir.path(), &["alpha"]));
         assert!(source_contains_pattern(dir.path(), &["beta"]));
+    }
+
+    // =========================================================================
+    // The memchr search must give the verdicts the std search gave
+    // =========================================================================
+
+    #[test]
+    fn test_memchr_search_equals_std_search() {
+        // Lengths on both sides of 64 bytes, where memmem changes algorithm, and multi-byte text.
+        let long = "aaab".repeat(40) + "needle \u{e9}t\u{e9} -> Result<" + &"ab".repeat(50);
+        let texts =
+            ["", "a", "aaaa", "aaaaa needle", "Caf\u{e9} \u{65e5}\u{672c} fn ", long.as_str()];
+        let needles = [
+            "",
+            "a",
+            "aa",
+            "aaab",
+            "needle",
+            "\u{e9}",
+            "\u{672c} fn ",
+            "-> Result<",
+            "absent",
+            "ab",
+        ];
+        for text in texts {
+            for needle in needles {
+                assert_eq!(has(text, needle), text.contains(needle), "{needle:?} in {text:?}");
+                if !needle.is_empty() {
+                    let expected = text.matches(needle).count();
+                    assert_eq!(count_matches(text, needle), expected, "{needle:?} in {text:?}");
+                }
+            }
+            let expected = needles[4..].iter().any(|needle| text.contains(needle));
+            assert_eq!(has_any(text, &needles[4..]), expected, "{text:?}");
+            assert_eq!(any_found(text, &finders(&needles[4..])), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn test_scan_file_reads_text_and_lowercase_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "struct AppConfig;\n").expect("write");
+        let file = ScanFile::new(path.clone());
+        assert!(file.contains("AppConfig") && !file.contains("appconfig"));
+        assert!(file.contains_ci("appconfig") && !file.contains_ci("AppConfig"));
+
+        // Both texts are kept: a later change on disk is not seen through the same handle.
+        std::fs::write(&path, "gone\n").expect("overwrite");
+        assert_eq!(file.text(), Some("struct AppConfig;\n"));
+        assert_eq!(file.lower(), Some("struct appconfig;\n"));
+        assert_eq!(file.path(), path.as_path());
+    }
+
+    #[test]
+    fn test_scan_file_unreadable_matches_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("binary.rs");
+        std::fs::write(&path, [0xff, 0xfe, b'f', b'n']).expect("write");
+        let file = ScanFile::new(path);
+        assert_eq!(file.text(), None);
+        assert!(!file.contains("fn") && !file.contains_ci("fn") && !file.contains(""));
+    }
+
+    #[test]
+    fn test_scan_files_shares_entries_between_patterns_in_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+        std::fs::write(dir.path().join("src/a_test.rs"), "fn a() {}\n").expect("write");
+        let narrow = format!("{}/src/**/*test*.rs", dir.path().display());
+
+        let _scope = enter_scan_cache();
+        let all = scan_src(dir.path());
+        let tests_only = scan_files(&narrow);
+        assert_eq!((all.len(), tests_only.len()), (1, 1));
+        assert!(Rc::ptr_eq(&all[0], &tests_only[0]), "one file, one read");
+        assert!(Rc::ptr_eq(&all, &scan_src(dir.path())), "one pattern, one walk");
+        // The cache is free while a list is walked, so a check may scan inside its loop.
+        assert!(all.iter().all(|_| source_contains_pattern(dir.path(), &["fn a"])));
     }
 }

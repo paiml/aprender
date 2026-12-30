@@ -500,3 +500,151 @@ mod gpu_tests {
         );
     }
 }
+
+/// The solver before its rotations were changed to run along rows: the same scalar
+/// expressions, read and written down columns. `None` if it does not converge.
+fn jacobi_by_columns_reference(input: &[f32], n: usize) -> Option<(Vec<f32>, Vec<f32>)> {
+    let mut a = input.to_vec();
+    let frobenius_sq: f32 = a.iter().map(|x| x * x).sum();
+    let tolerance = CONVERGENCE_THRESHOLD * frobenius_sq.sqrt().max(1.0);
+    let mut v = vec![0.0f32; n * n];
+    for i in 0..n {
+        v[i * n + i] = 1.0;
+    }
+    for _sweep in 0..MAX_JACOBI_SWEEPS {
+        let mut converged = true;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                if a[i * n + j].abs() < tolerance {
+                    continue;
+                }
+                converged = false;
+                rotate_by_columns_reference(&mut a, &mut v, n, i, j);
+            }
+        }
+        if converged {
+            let values = (0..n).map(|i| a[i * n + i]).collect();
+            return Some(largest_first_reference(values, &v, n));
+        }
+    }
+    None
+}
+
+/// Eigenvalues in descending order, each with its column of `v`.
+fn largest_first_reference(values: Vec<f32>, v: &[f32], n: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&i, &j| values[j].partial_cmp(&values[i]).unwrap_or(std::cmp::Ordering::Equal));
+    let mut vectors = vec![0.0f32; n * n];
+    for (new_col, &old_col) in order.iter().enumerate() {
+        for row in 0..n {
+            vectors[row * n + new_col] = v[row * n + old_col];
+        }
+    }
+    (order.iter().map(|&i| values[i]).collect(), vectors)
+}
+
+fn rotate_by_columns_reference(a: &mut [f32], v: &mut [f32], n: usize, p: usize, q: usize) {
+    let app = a[p * n + p];
+    let aqq = a[q * n + q];
+    let apq = a[p * n + q];
+    if apq.abs() < 1e-15 {
+        return;
+    }
+    let tau = (aqq - app) / (2.0 * apq);
+    let t = if tau >= 0.0 {
+        1.0 / (tau + (1.0 + tau * tau).sqrt())
+    } else {
+        -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+    };
+    let c = 1.0 / (1.0 + t * t).sqrt();
+    let s = t * c;
+    a[p * n + p] = app - t * apq;
+    a[q * n + q] = aqq + t * apq;
+    a[p * n + q] = 0.0;
+    a[q * n + p] = 0.0;
+    for k in 0..n {
+        if k != p && k != q {
+            let akp = a[k * n + p];
+            let akq = a[k * n + q];
+            a[k * n + p] = c * akp - s * akq;
+            a[p * n + k] = a[k * n + p];
+            a[k * n + q] = s * akp + c * akq;
+            a[q * n + k] = a[k * n + q];
+        }
+    }
+    for k in 0..n {
+        let vkp = v[k * n + p];
+        let vkq = v[k * n + q];
+        v[k * n + p] = c * vkp - s * vkq;
+        v[k * n + q] = s * vkp + c * vkq;
+    }
+}
+
+fn assert_same_as_columns_reference(data: Vec<f32>, n: usize, what: &str) {
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+    let want = jacobi_by_columns_reference(&data, n);
+    let matrix = Matrix::from_vec(n, n, data).expect("valid matrix");
+    let got = SymmetricEigen::compute_jacobi(&matrix, Backend::Scalar);
+    match (got, want) {
+        (Ok(got), Some((values, vectors))) => {
+            assert!(bits(&got.eigenvalues) == bits(&values), "{what} n={n}: eigenvalues");
+            assert!(
+                bits(got.eigenvectors.as_slice()) == bits(&vectors),
+                "{what} n={n}: eigenvectors"
+            );
+        }
+        (Err(_), None) => {}
+        (got, want) => panic!("{what} n={n}: got ok={}, want ok={}", got.is_ok(), want.is_some()),
+    }
+}
+
+#[test]
+fn test_jacobi_rows_match_columns_bit_for_bit() {
+    let mut state = 0x2545_F491_u32;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+    };
+    for n in (1..=17).chain([31, 32, 33, 48]) {
+        let random: Vec<f32> = (0..n * n).map(|_| next() * 10.0).collect();
+        let mut symmetric = random.clone();
+        for i in 0..n {
+            for j in 0..i {
+                symmetric[i * n + j] = symmetric[j * n + i];
+            }
+        }
+        // One element off by one bit: the row and the column no longer agree.
+        let mut nearly = symmetric.clone();
+        let at = (n - 1) * n;
+        nearly[at] = f32::from_bits(nearly[at].to_bits() ^ 1);
+        // Zero blocks and equal diagonals: skipped pairs, ties, negative zeros.
+        let sparse = symmetric.iter().map(|x| if *x > 2.0 { *x } else { -0.0 }).collect();
+        let graph = symmetric.iter().map(|x| if *x > 0.0 { 1.0 } else { 0.0 }).collect();
+
+        // No rotation at all, and a single one late in the sweep.
+        let mut diagonal = vec![0.0; n * n];
+        for i in 0..n {
+            diagonal[i * n + i] = random[i];
+        }
+        let mut one_pair = diagonal.clone();
+        if n > 1 {
+            one_pair[(n - 1) * n - 1] = 0.5;
+            one_pair[n * n - 2] = 0.5;
+        }
+
+        assert_same_as_columns_reference(diagonal, n, "diagonal");
+        assert_same_as_columns_reference(one_pair, n, "one pair");
+        assert_same_as_columns_reference(random, n, "not symmetric");
+        assert_same_as_columns_reference(symmetric, n, "symmetric");
+        assert_same_as_columns_reference(nearly, n, "one bit off");
+        assert_same_as_columns_reference(sparse, n, "sparse");
+        assert_same_as_columns_reference(graph, n, "0/1");
+        assert_same_as_columns_reference(vec![0.0; n * n], n, "zero");
+        assert_same_as_columns_reference(vec![1.0; n * n], n, "all ones");
+    }
+    let with_nan = vec![1.0, f32::NAN, 0.5, f32::NAN, 2.0, 0.25, 0.5, 0.25, 3.0];
+    assert_same_as_columns_reference(with_nan, 3, "NaN");
+    assert_same_as_columns_reference(vec![1.0e30, 2.0e30, 2.0e30, 1.0], 2, "overflow");
+}

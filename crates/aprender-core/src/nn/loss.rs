@@ -29,7 +29,12 @@
 
 use crate::autograd::grad_fn::CrossEntropyBackward;
 use crate::autograd::{is_grad_enabled, with_graph, Tensor};
+use crate::nn::functional::backward::record;
 use std::sync::Arc;
+
+#[path = "loss_backward.rs"]
+mod backward;
+use backward::{minus_smoothing, record_bce, NllBackward, SmoothL1Backward};
 
 /// Reduction mode for loss functions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -185,7 +190,11 @@ impl SmoothL1Loss {
             })
             .collect();
 
-        let loss = Tensor::new(&loss_data, pred.shape());
+        let mut loss = Tensor::new(&loss_data, pred.shape());
+        record(&diff, &mut loss, |_| SmoothL1Backward {
+            diff: diff.clone(),
+            beta: self.beta,
+        });
 
         match self.reduction {
             Reduction::None => loss,
@@ -268,11 +277,10 @@ impl CrossEntropyLoss {
         let batch_size = logits.shape()[0];
         let num_classes = logits.shape()[1];
 
-        // Compute softmax for gradient computation
-        let softmax_output = softmax_2d(logits);
-
-        // Compute log_softmax for numerical stability in loss calculation
-        let log_probs = log_softmax(logits);
+        // Softmax for the gradient, log_softmax for a stable loss value. The loss
+        // records its own backward step, so record (and copy) nothing for these.
+        let (softmax_output, log_probs) =
+            crate::autograd::no_grad(|| (softmax_2d(logits), log_softmax(logits)));
 
         // Extract target indices for gradient computation
         let target_indices: Vec<usize> = targets
@@ -333,10 +341,14 @@ impl CrossEntropyLoss {
         };
 
         // Record autograd if enabled
-        if is_grad_enabled() && logits.requires_grad_enabled() && self.label_smoothing == 0.0 {
+        if is_grad_enabled() && logits.requires_grad_enabled() {
             loss.requires_grad_(true);
             let grad_fn = Arc::new(CrossEntropyBackward {
-                softmax_output: softmax_output.clone(),
+                softmax_output: minus_smoothing(
+                    &softmax_output,
+                    &target_indices,
+                    self.label_smoothing,
+                ),
                 targets: target_indices,
                 reduction: self.reduction,
             });
@@ -426,7 +438,9 @@ impl BCEWithLogitsLoss {
             })
             .collect();
 
-        let loss = Tensor::new(&loss_data, logits.shape());
+        let mut loss = Tensor::new(&loss_data, logits.shape());
+        let pos_weight = self.pos_weight.unwrap_or(1.0);
+        record_bce(logits, targets, &mut loss, pos_weight);
 
         match self.reduction {
             Reduction::None => loss,
@@ -450,6 +464,9 @@ mod ucbd;
 use ucbd::*;
 #[path = "loss_tests.rs"]
 mod loss_tests;
+#[cfg(test)]
+#[path = "loss_tests_backward.rs"]
+mod loss_tests_backward;
 #[path = "loss_tests_ce_contract.rs"]
 mod loss_tests_ce_contract;
 #[path = "loss_tests_lf_contract.rs"]

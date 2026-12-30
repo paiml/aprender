@@ -12,7 +12,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-train-bench = "0.29"
+aprender-train-bench = "0.83"
 ```
 
 ## Links

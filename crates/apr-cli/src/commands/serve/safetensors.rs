@@ -40,8 +40,8 @@ pub(crate) struct SafeTensorsState {
 pub(crate) struct SafeTensorsTokenizerInfo {
     /// BPE tokenizer with vocab and merge rules
     pub tokenizer: std::sync::Arc<realizar::tokenizer::BPETokenizer>,
-    /// Vocab for decode fallback
-    pub vocab: Vec<String>,
+    /// Vocab for decode fallback. Shared: each request clones the state that holds it.
+    pub vocab: std::sync::Arc<[String]>,
     pub bos_token_id: Option<u32>,
     pub eos_token_id: Option<u32>,
 }
@@ -191,8 +191,7 @@ pub(crate) fn start_safetensors_server(model_path: &Path, config: &ServerConfig)
         }
         println!("{}", "Press Ctrl+C to stop".dimmed());
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(super::handlers::shutdown_signal())
+        super::auth::serve(listener, app, super::handlers::shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 
@@ -359,8 +358,7 @@ pub(crate) fn start_sharded_safetensors_server(
         }
         println!("{}", "Press Ctrl+C to stop".dimmed());
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(super::handlers::shutdown_signal())
+        super::auth::serve(listener, app, super::handlers::shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 
@@ -395,6 +393,10 @@ include!("chat.rs");
 include!("simple.rs");
 
 #[cfg(all(test, feature = "inference"))]
+#[path = "tests/tests_9749_unk_token.rs"]
+mod tests_9749_unk_token;
+
+#[cfg(all(test, feature = "inference"))]
 #[path = "tests_safetensors_stop_4334.rs"]
 mod tests_safetensors_stop_4334;
 /// #4269 (workstream M of #4263): the ONE SafeTensors CPU generate both serve
@@ -424,6 +426,10 @@ fn st_cpu_generate(
 #[path = "tests_st_serve_session_4269.rs"]
 mod tests_st_serve_session_4269;
 
+#[cfg(all(test, feature = "inference"))]
+#[path = "tests/tests_9749_empty_decode.rs"]
+mod tests_9749_empty_decode;
+
 /// FX-14: SafeTensors router assembly wrapped in `auth::layer` from `config.api_key` / env.
 /// Shared by both single-file and sharded SafeTensors startups and unit tests.
 #[cfg(feature = "inference")]
@@ -433,13 +439,13 @@ pub(crate) fn gated_safetensors_app<I>(
     state: SafeTensorsState,
     tags_model: String,
     config: &ServerConfig,
-) -> Result<axum::Router>
+) -> Result<super::auth::Gated>
 where
     I: serde::Serialize + Clone + Send + Sync + 'static,
 {
     let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
         .map_err(|reason| CliError::InferenceFailed(format!("{reason}; refusing to start")))?;
-    Ok(super::auth::layer(
+    Ok(super::auth::gated(
         auth_gate,
         safetensors_app(info, inference_enabled, state, tags_model),
     ))

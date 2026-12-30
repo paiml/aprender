@@ -1413,6 +1413,12 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             ollama,
             no_gpu,
             compare,
+            #[cfg(feature = "inference")]
+            web,
+            #[cfg(feature = "inference")]
+            port,
+            #[cfg(feature = "inference")]
+            compare_llamacpp,
         } => crate::error::resolve_model_path(file).and_then(|r| {
             dispatch_profile(
                 &r,
@@ -1437,6 +1443,12 @@ fn dispatch_profiling_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 *ollama,
                 *no_gpu,
                 compare.as_deref(),
+                #[cfg(feature = "inference")]
+                *web,
+                #[cfg(feature = "inference")]
+                *port,
+                #[cfg(feature = "inference")]
+                *compare_llamacpp,
                 cli.json,
             )
         }),
@@ -1780,6 +1792,7 @@ fn dispatch_extended_command(cli: &Cli) -> Result<(), CliError> {
                 *inspect,
                 effective_no_gpu,
                 run_accelerator_forced(*gpu, *no_gpu, backend.as_deref()),
+                backend.as_deref(),
                 *trace,
                 trace_steps
                     .as_deref()

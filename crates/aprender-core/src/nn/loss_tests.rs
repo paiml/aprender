@@ -709,28 +709,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cross_entropy_forward_autograd_skipped_with_label_smoothing() {
-        // When label_smoothing > 0, autograd is NOT recorded (line 330 condition)
-        clear_graph();
-
-        let logits = Tensor::new(&[1.0, 2.0, 0.5], &[1, 3]).requires_grad();
-        let logits_id = logits.id();
-        let targets = Tensor::from_slice(&[1.0]);
-
-        let criterion = CrossEntropyLoss::with_label_smoothing(0.1);
-        let loss = criterion.forward(&logits, &targets);
-
-        // With label smoothing, backward should not produce gradients
-        // (autograd path is skipped)
-        loss.backward();
-        let grad = crate::autograd::get_grad(logits_id);
-        assert!(
-            grad.is_none(),
-            "Label smoothing path should skip autograd recording"
-        );
-    }
-
-    #[test]
     fn test_cross_entropy_forward_target_class_boundary() {
         // Test with target at the last class index (boundary condition)
         let logits = Tensor::new(&[1.0, 2.0, 3.0, 4.0, 5.0], &[1, 5]);

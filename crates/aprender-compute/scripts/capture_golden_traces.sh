@@ -1,7 +1,7 @@
 #!/bin/bash
 # Golden Trace Capture Script for Trueno
 #
-# Captures syscall traces for Trueno SIMD/GPU compute examples using Renacer.
+# Captures syscall traces for Trueno SIMD/GPU compute examples using aprender-profile.
 # Generates 3 formats: JSON, summary statistics, and source-correlated traces.
 #
 # Usage: ./scripts/capture_golden_traces.sh
@@ -17,10 +17,10 @@ NC='\033[0m' # No Color
 # Configuration
 TRACES_DIR="golden_traces"
 
-# Ensure renacer is installed
-if ! command -v renacer &> /dev/null; then
-    echo -e "${YELLOW}Renacer not found. Installing from crates.io...${NC}"
-    cargo install renacer --version 0.6.2
+# Ensure aprender-profile is installed
+if ! command -v aprender-profile &> /dev/null; then
+    echo -e "${YELLOW}aprender-profile not found. Installing from crates.io...${NC}"
+    cargo install aprender-profile --locked
 fi
 
 # Build examples
@@ -41,15 +41,15 @@ echo ""
 echo -e "${GREEN}[1/5]${NC} Capturing: backend_detection"
 BINARY_PATH="./target/release/examples/backend_detection"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^Trueno\|^Backend\|^CPU\|^SIMD\|^-\|^  " | \
     head -1 > "$TRACES_DIR/backend_detection.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/backend_detection.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/backend_detection_summary.txt"
 
-renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile -s --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^Trueno\|^Backend\|^CPU\|^SIMD\|^-\|^  " | \
     head -1 > "$TRACES_DIR/backend_detection_source.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/backend_detection_source.json"
@@ -60,12 +60,12 @@ renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[2/5]${NC} Capturing: matrix_operations"
 BINARY_PATH="./target/release/examples/matrix_operations"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^Matrix\|^Result\|^Transpose\|^Multiply\|^  \|^-\|^\[" | \
     head -1 > "$TRACES_DIR/matrix_operations.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/matrix_operations.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/matrix_operations_summary.txt"
 
 # ==============================================================================
@@ -74,12 +74,12 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[3/5]${NC} Capturing: activation_functions"
 BINARY_PATH="./target/release/examples/activation_functions"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^Activation\|^Input\|^ReLU\|^Sigmoid\|^Tanh\|^  \|^-\|^\[" | \
     head -1 > "$TRACES_DIR/activation_functions.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/activation_functions.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/activation_functions_summary.txt"
 
 # ==============================================================================
@@ -88,12 +88,12 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[4/5]${NC} Capturing: performance_demo"
 BINARY_PATH="./target/release/examples/performance_demo"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^Trueno\|^Testing\|^Vector\|^Matrix\|^Performance\|^Backend\|^  \|^-\|^×" | \
     head -1 > "$TRACES_DIR/performance_demo.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/performance_demo.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/performance_demo_summary.txt"
 
 # ==============================================================================
@@ -102,12 +102,12 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[5/5]${NC} Capturing: ml_similarity"
 BINARY_PATH="./target/release/examples/ml_similarity"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^ML\|^Vector\|^Cosine\|^Euclidean\|^Manhattan\|^  \|^-\|^✓" | \
     head -1 > "$TRACES_DIR/ml_similarity.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/ml_similarity.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/ml_similarity_summary.txt"
 
 # ==============================================================================
@@ -147,7 +147,7 @@ Compare new builds against golden traces:
 
 ```bash
 # Capture new trace
-renacer --format json -- ./target/release/examples/backend_detection > new_trace.json
+aprender-profile --format json -- ./target/release/examples/backend_detection > new_trace.json
 
 # Compare with golden
 diff golden_traces/backend_detection.json new_trace.json
@@ -175,7 +175,7 @@ Add to `.github/workflows/ci.yml`:
 ```yaml
 - name: Validate Performance
   run: |
-    renacer --format json -- ./target/release/examples/backend_detection > trace.json
+    aprender-profile --format json -- ./target/release/examples/backend_detection > trace.json
     # Compare against golden trace or run assertions
     cargo test --test golden_trace_validation
 ```
@@ -256,9 +256,9 @@ Renacer can detect **PCIe Bottleneck** anti-pattern:
 5. **Monitor GPU workloads** for PCIe bottlenecks
 
 Generated: $(date)
-Renacer Version: 0.6.2
 Trueno Version: 0.7.0
 EOF
+echo "Recorded with: $(aprender-profile --version)" >> "$TRACES_DIR/ANALYSIS.md"
 
 # ==============================================================================
 # Summary

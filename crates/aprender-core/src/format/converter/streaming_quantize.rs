@@ -36,7 +36,11 @@ pub(crate) const STREAMING_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// # Errors
 /// Returns a `FormatError` if mmap, APR v2 parse, per-tensor dequantize, or
 /// finalize fails.
-pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Result<usize> {
+pub(crate) fn streaming_quantize_apr_to_q4k(
+    input: &Path,
+    output: &Path,
+    config: Option<&GgufModelConfig>,
+) -> Result<usize> {
     use crate::bundle::MappedFile;
 
     let mapped = MappedFile::open(input).map_err(|e| AprenderError::FormatError {
@@ -53,6 +57,7 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
         AprV2ReaderRef::from_bytes(mapped.as_slice()).map_err(|e| AprenderError::FormatError {
             message: format!("APR v2 parse of '{}' failed: {e:?}", input.display()),
         })?;
+    check_apr_tensor_sizes(&reader)?;
 
     let names: Vec<String> = reader
         .tensor_names()
@@ -66,7 +71,26 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
         .map(|e| e.element_count() as u64)
         .sum();
 
-    let metadata = build_streaming_q4k_metadata(reader.metadata(), param_count);
+    let mut metadata = build_streaming_q4k_metadata(reader.metadata(), param_count, config);
+    let embed_name = names.iter().find(|n| is_embed_table_name(n)).cloned();
+    let tied_lm_head_name = names
+        .iter()
+        .find(|name| {
+            (*name == "lm_head.weight" || *name == "output.weight")
+                && reader.get_tensor(name).is_some_and(|e| {
+                    e.size == 0
+                        || embed_name.as_deref().is_some_and(|en| {
+                            reader.get_tensor(en).is_some_and(|ee| ee.shape == e.shape)
+                                && reader.get_tensor_as_f32(name) == reader.get_tensor_as_f32(en)
+                        })
+                })
+        })
+        .cloned();
+    if tied_lm_head_name.is_some() {
+        metadata
+            .custom
+            .insert("tied_embeddings".to_string(), serde_json::Value::Bool(true));
+    }
 
     let mut writer =
         AprV2StreamingWriter::new(metadata).map_err(|e| AprenderError::FormatError {
@@ -80,6 +104,19 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
                 message: format!("tensor '{name}' missing from index"),
             })?;
         let shape = entry.shape.clone();
+        if tied_lm_head_name.as_deref() == Some(name.as_str()) {
+            writer
+                .add_tensor(
+                    name.clone(),
+                    crate::format::v2::TensorDType::F32,
+                    shape,
+                    &[],
+                )
+                .map_err(|e| AprenderError::FormatError {
+                    message: format!("write tied placeholder '{name}' failed: {e:?}"),
+                })?;
+            continue;
+        }
 
         // Dequantize to f32 (one tensor at a time — dropped before the next
         // iteration borrows new data).
@@ -103,6 +140,12 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
                 .add_q4k_raw_tensor(name.clone(), shape, &q4k_bytes)
                 .map_err(|e| AprenderError::FormatError {
                     message: format!("write q4k '{name}' failed: {e:?}"),
+                })?;
+        } else if should_quantize_embedding_q8(name, &shape, f32_data.len()) {
+            writer
+                .add_q8_tensor(name.clone(), shape, &f32_data)
+                .map_err(|e| AprenderError::FormatError {
+                    message: format!("write q8 '{name}' failed: {e:?}"),
                 })?;
         } else {
             writer
@@ -129,8 +172,13 @@ pub(crate) fn streaming_quantize_apr_to_q4k(input: &Path, output: &Path) -> Resu
 fn build_streaming_q4k_metadata(
     source: &crate::format::v2::AprV2Metadata,
     param_count: u64,
+    config: Option<&GgufModelConfig>,
 ) -> crate::format::v2::AprV2Metadata {
     let mut meta = source.clone();
+    meta.canonicalize_hf_aliases();
+    if let Some(cfg) = config {
+        overlay_config_onto_metadata(&mut meta, cfg);
+    }
     meta.quantization = Some(QuantizationMetadata {
         quant_type: "q4_k".to_string(),
         bits: 4,
@@ -148,21 +196,67 @@ fn build_streaming_q4k_metadata(
 }
 
 /// Row/superblock-parallel Q4_K quantization via Rayon (byte-identical to `quantize_q4_k_matrix`
-/// for both 2D projections and 3D MoE expert tensors `[experts, out, in]`).
-#[rustfmt::skip]
+/// for every shape, 3D MoE expert tensors `[experts, out, in]` included).
 pub(crate) fn quantize_q4_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
+    quantize_k_matrix_parallel(f32_data, shape, 144, quantize_q4_k_matrix)
+}
+
+/// [`quantize_q4_k_matrix_parallel`] for Q5_K, byte-identical to `quantize_q5_k_matrix`.
+pub(crate) fn quantize_q5_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
+    quantize_k_matrix_parallel(f32_data, shape, 176, trueno_quant::quantize_q5_k_matrix)
+}
+
+/// [`quantize_q4_k_matrix_parallel`] for Q6_K, byte-identical to `quantize_q6_k_matrix`.
+pub(crate) fn quantize_q6_k_matrix_parallel(f32_data: &[f32], shape: &[usize]) -> Vec<u8> {
+    quantize_k_matrix_parallel(f32_data, shape, 210, trueno_quant::quantize_q6_k_matrix)
+}
+
+/// Tensors smaller than this are quantized on the calling thread.
+#[cfg(feature = "parallel")]
+const PARALLEL_QUANTIZE_MIN_ELEMENTS: usize = 65_536;
+/// Elements handed to one task, rounded down to whole rows where rows are padded (at least
+/// one row).
+#[cfg(feature = "parallel")]
+const PARALLEL_QUANTIZE_TASK_ELEMENTS: usize = 16_384;
+
+/// Run `quantize`, a `quantize_q*_k_matrix` that emits `block_bytes` per 256 elements, on
+/// groups of rows in parallel.
+///
+/// A 2D tensor is padded per row, so its rows are independent. Without padding, and for any
+/// other shape, the data is one flat run of 256-element blocks, so those blocks are the rows.
+fn quantize_k_matrix_parallel(
+    f32_data: &[f32],
+    shape: &[usize],
+    block_bytes: usize,
+    quantize: fn(&[f32], &[usize]) -> Vec<u8>,
+) -> Vec<u8> {
     #[cfg(feature = "parallel")]
-    if shape.len() >= 2 && f32_data.len() >= 65_536 {
+    {
         use rayon::prelude::*;
-        let cols = shape[shape.len() - 1];
-        if cols > 0 && cols % 256 == 0 && f32_data.len() % 256 == 0 {
-            return f32_data.par_chunks_exact(256 * 16).flat_map(quantize_q4_k).chain(f32_data[f32_data.len() - (f32_data.len() % (256 * 16))..].par_chunks_exact(256).flat_map(quantize_q4_k)).collect();
-        }
-        if shape.len() == 2 && cols > 0 && f32_data.len() % cols == 0 {
-            return f32_data.par_chunks(cols).flat_map(|row| quantize_q4_k_matrix(row, &[1, cols])).collect();
+        // A matrix whose shape disagrees with its data keeps the serial zero-row handling.
+        let consistent = shape.len() != 2 || shape[0].checked_mul(shape[1]) == Some(f32_data.len());
+        if f32_data.len() >= PARALLEL_QUANTIZE_MIN_ELEMENTS && consistent {
+            let pads_rows = shape.len() == 2 && shape[1] % 256 != 0;
+            let row = if pads_rows { shape[1] } else { 256 };
+            let row_bytes = row.div_ceil(256) * block_bytes;
+            let rows_per_task = (PARALLEL_QUANTIZE_TASK_ELEMENTS / row).max(1);
+            let mut out = vec![0u8; f32_data.len().div_ceil(row) * row_bytes];
+            out.par_chunks_mut(rows_per_task * row_bytes)
+                .zip(f32_data.par_chunks(rows_per_task * row))
+                .for_each(|(dst, src)| {
+                    let bytes = if pads_rows {
+                        quantize(src, &[src.len() / row, row])
+                    } else {
+                        quantize(src, &[src.len()])
+                    };
+                    dst.copy_from_slice(&bytes);
+                });
+            return out;
         }
     }
-    quantize_q4_k_matrix(f32_data, shape)
+    #[cfg(not(feature = "parallel"))]
+    let _ = block_bytes;
+    quantize(f32_data, shape)
 }
 
 #[rustfmt::skip]
@@ -357,7 +451,7 @@ fn write_gguf_tensor(reader: &crate::format::gguf::GgufReader, t: &crate::format
             let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?; validate_tensor_values(canonical, &d)?; quantize_q4_k_matrix_parallel(&d, shape)
         }
     } else {
-        let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?; validate_tensor_values(canonical, &d)?; d.iter().flat_map(|v| v.to_le_bytes()).collect()
+        let (d, _) = reader.get_tensor_f32_from_slice(&t.name, raw)?; validate_tensor_values(canonical, &d)?; apr_format::f32s_to_le_bytes(&d)
     };
     if bytes.len() != expected { return Err(AprenderError::FormatError { message: format!("tensor '{canonical}' size mismatch: got {}, planned {expected}", bytes.len()) }); }
     let pad = (align_64_u64(bytes.len() as u64) as usize) - bytes.len();
@@ -440,8 +534,8 @@ pub(crate) fn qualifies_for_streaming_q4k(path: &Path) -> bool {
 fn effective_streaming_threshold() -> u64 {
     #[cfg(test)]
     {
-        let t = STREAMING_THRESHOLD_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
-        if t != u64::MAX {
+        let t = STREAMING_THRESHOLD_TEST_OVERRIDE.with(std::cell::Cell::get);
+        if t != 0 {
             return t;
         }
     }
@@ -451,16 +545,14 @@ fn effective_streaming_threshold() -> u64 {
         .unwrap_or(STREAMING_THRESHOLD_BYTES)
 }
 
-/// Test-only threshold override. `u64::MAX` means "no override, use env/default".
-/// Tests that mutate this MUST serialize via `STREAMING_THRESHOLD_TEST_MUTEX`
-/// to avoid races with any concurrently-running test.
 #[cfg(test)]
-pub(crate) static STREAMING_THRESHOLD_TEST_OVERRIDE: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(u64::MAX);
-
-/// Serializes tests that set `STREAMING_THRESHOLD_TEST_OVERRIDE`.
-#[cfg(test)]
-pub(crate) static STREAMING_THRESHOLD_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+thread_local! {
+    /// Thread-local test-only threshold override. `0` means "no override, use env/default".
+    /// Scoped to the calling test thread so concurrent tests in the same process
+    /// cannot hijack each other into the streaming Q4K path.
+    pub(crate) static STREAMING_THRESHOLD_TEST_OVERRIDE: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
 
 /// Estimate the peak RAM the streaming Q4K path would require, scanning only
 /// the APR v2 tensor index (no tensor data loaded).
@@ -505,6 +597,9 @@ fn q4k_tensor_bytes(name: &str, shape: &[usize]) -> u64 {
     const SUPER_BLOCK_BYTES: u64 = 144;
 
     let elements: usize = shape.iter().product();
+    if should_quantize_embedding_q8(name, shape, elements) {
+        return (elements as u64).saturating_add(4);
+    }
     if !should_quantize_tensor(name, shape, elements) {
         // Not eligible → written verbatim as F32.
         return (elements as u64).saturating_mul(4);
@@ -557,7 +652,13 @@ fn q4k_estimate_from_apr(path: &Path) -> Option<u64> {
         names
             .iter()
             .filter_map(|n| reader.get_tensor(n).map(|e| (n, e)))
-            .map(|(n, e)| q4k_tensor_bytes(n, &e.shape))
+            .map(|(n, e)| {
+                if e.size == 0 && (*n == "lm_head.weight" || *n == "output.weight") {
+                    0
+                } else {
+                    q4k_tensor_bytes(n, &e.shape)
+                }
+            })
             .fold(0u64, u64::saturating_add),
     )
 }

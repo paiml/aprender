@@ -560,6 +560,12 @@
             ollama: false,
             no_gpu: true,
             compare: None,
+            #[cfg(feature = "inference")]
+            web: false,
+            #[cfg(feature = "inference")]
+            port: 8787,
+            #[cfg(feature = "inference")]
+            compare_llamacpp: false,
         }));
         let result = dispatch_profiling_commands(&cli);
         assert!(result.is_some(), "Profile should be handled by profiling dispatcher");

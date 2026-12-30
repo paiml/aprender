@@ -165,9 +165,19 @@ impl crate::session::ArchForward for Qwen3MoeForward<'_> {
             self.held = 0;
         }
         let data = self.mapped.data();
+        // Only the last token's logits are returned, so only it needs the LM head, a
+        // hidden x vocabulary matvec (INF-EQ-008 in contracts/inference-pipeline-v1.yaml).
+        let observed = OwnedQuantizedModel::every_head_is_observed();
         let mut logits = Vec::new();
         for (pos, &token) in tokens.iter().enumerate().skip(start) {
-            logits = self.model.forward_single_qwen3_moe_with_cache(
+            let last = pos + 1 == tokens.len();
+            let run = if observed || last {
+                OwnedQuantizedModel::forward_single_qwen3_moe_with_cache
+            } else {
+                OwnedQuantizedModel::forward_layers_qwen3_moe_with_cache
+            };
+            let out = run(
+                self.model,
                 token,
                 cache,
                 pos,
@@ -177,6 +187,9 @@ impl crate::session::ArchForward for Qwen3MoeForward<'_> {
                 self.moe_intermediate,
                 data,
             )?;
+            if last {
+                logits = out;
+            }
             self.held = pos + 1;
         }
         if logits.is_empty() {

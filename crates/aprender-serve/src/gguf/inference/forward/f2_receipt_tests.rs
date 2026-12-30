@@ -9,8 +9,8 @@
 //! device.
 
 use super::{
-    apr_version, build_identity, decide, model_sha256, read_receipt, receipt_path, write_receipt,
-    F2Decision, F2Receipt, F2ReceiptKey, F2ValidateReason, F2_RECEIPT_SCHEMA,
+    apr_version, build_identity, decide, known_build, model_sha256, read_receipt, receipt_path,
+    write_receipt, F2Decision, F2Receipt, F2ReceiptKey, F2ValidateReason, F2_RECEIPT_SCHEMA,
 };
 
 fn key() -> F2ReceiptKey {
@@ -235,6 +235,19 @@ fn apr_version_names_this_crates_version_and_this_executable() {
         v,
         apr_version(),
         "the same executable must key the same way twice"
+    );
+}
+
+#[test]
+fn apr_version_carries_the_first_16_hex_of_the_executables_sha256() {
+    let sha = crate::exe_digest::current_exe_sha256().expect("the test binary is readable");
+    let want = format!("{} exe:{}", env!("CARGO_PKG_VERSION"), &sha[..16]);
+    assert_eq!(apr_version(), want);
+    // The same rule as hashing the bytes in one piece.
+    let digest = model_sha256(b"abc");
+    assert_eq!(
+        known_build("1.2.3", &digest),
+        build_identity("1.2.3", Some(b"abc"))
     );
 }
 

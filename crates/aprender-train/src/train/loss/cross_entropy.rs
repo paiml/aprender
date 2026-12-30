@@ -59,31 +59,7 @@ impl LossFn for CrossEntropyLoss {
         // Set up gradient: d(CE)/d(logits) = probs - targets
         let grad = &probs - targets.data();
 
-        use crate::autograd::BackwardOp;
-        use std::rc::Rc;
-
-        struct CEBackward {
-            pred_grad_cell: Rc<std::cell::RefCell<Option<Array1<f32>>>>,
-            grad: Array1<f32>,
-        }
-
-        impl BackwardOp for CEBackward {
-            fn backward(&self) {
-                let mut pred_grad = self.pred_grad_cell.borrow_mut();
-                if let Some(existing) = pred_grad.as_mut() {
-                    *existing = &*existing + &self.grad;
-                } else {
-                    *pred_grad = Some(self.grad.clone());
-                }
-            }
-        }
-
-        if predictions.requires_grad() {
-            loss.set_backward_op(Rc::new(CEBackward {
-                pred_grad_cell: predictions.grad_cell(),
-                grad,
-            }));
-        }
+        crate::train::loss::set_loss_grad(&mut loss, predictions, grad);
 
         loss
     }

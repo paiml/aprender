@@ -3,7 +3,7 @@
 fn collect_raw_fusion_sources(
     rule: &FusionExportRule,
     layer: usize,
-    reader: &crate::format::v2::AprV2Reader,
+    reader: &crate::format::v2::AprV2ReaderRef<'_>,
 ) -> Option<(Vec<u8>, Vec<Vec<usize>>, crate::format::gguf::GgmlType)> {
     let mut all_bytes: Vec<u8> = Vec::new();
     let mut all_shapes: Vec<Vec<usize>> = Vec::new();
@@ -23,7 +23,7 @@ fn collect_raw_fusion_sources(
 
 fn build_fused_tensors_raw(
     mapper: &GgufNameMapper,
-    reader: &crate::format::v2::AprV2Reader,
+    reader: &crate::format::v2::AprV2ReaderRef<'_>,
 ) -> Vec<crate::format::gguf::GgufTensor> {
     use crate::format::gguf::GgufTensor;
 

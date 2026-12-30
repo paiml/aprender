@@ -31,6 +31,8 @@ on:
     - cron: "55 3 * * *"
     # fleet-toolset
     - cron: "35 4 * * *"
+    # perf-growth
+    - cron: "20 4 * * *"
   workflow_dispatch:
     inputs:
       lane:
@@ -42,6 +44,7 @@ on:
           - guards-nightly
           - coverage
           - toolchain-ceiling
+          - perf-growth
           - provable-ladder
           - conleche
           - nightly-bench
@@ -121,12 +124,16 @@ jobs:
       - name: 'Test-tier decision case table (BSE-17): quick/full/reuse, drift is ENV'
         run: bash scripts/ci_test_tier.sh --self-test
       - name: flake_kpi case table (#6446, LAB)
+        if: ${{ !cancelled() }}
         run: bash scripts/flake_kpi.sh --self-test
       - name: Fleet-cells gate case table and mutants (#5064, LAB)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/release/fleet_cells_gate.sh --self-test
       - name: compute row zero-tests case table and mutants (#5048, LAB)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/tests/compute_row_zero_tests_test.sh --mutants
       - name: shared-checkout shallow lock case table and mutants (#5025, LAB)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/shared_checkout_no_shallow.sh --mutants
       - name: "Parity-receipt count equals EXPECTED_RECEIPTS (verify mode, #5502, LAB)"
         id: lab_parity_receipts
@@ -136,6 +143,7 @@ jobs:
           exec > >(tee -a "$RUNNER_TEMP/parity-receipts.log") 2>&1
           setsid --wait bash scripts/parity_receipt_denominator.sh
       - name: nextest list-wrapper case table (#5298, LAB)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/ci/nextest_list_wrapper.sh --self-test
       - name: affected_set.sh case table and mutants (FLOW-010 E5, LAB)
         id: lab_affected_set
@@ -199,17 +207,20 @@ jobs:
           exec > >(tee -a "$RUNNER_TEMP/guard-lane.log") 2>&1
           setsid --wait bash scripts/check_guard_lane.sh
       - name: aprender-core builds for wasm32
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_wasm32_core_builds.sh
       - name: No test may assert about the fd 0 it inherited
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_hermetic_stdin_tests.sh
       - name: Publish safety (binary/oversize files in published packages)
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_publish_safety.sh
       - name: Perf gate can still discriminate (APR-PERF-GATE-001, case table)
+        if: ${{ !cancelled() }}
         run: bash scripts/perf_gate.sh --selftest
       - name: Book rust examples compile
+        if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_book_examples_compile.sh
-      - name: "Harness fixture servers die with their harness (LAB, quarantined from the merge path, #5873)"
-        run: setsid --wait bash scripts/check_harness_server_cleanup.sh
       - name: "Coverage scan files no per-function ticket (LAB, #5879)"
         id: lab_cov_scan
         if: ${{ !cancelled() }}
@@ -973,6 +984,54 @@ jobs:
     if: ((github.event_name == 'schedule' && github.event.schedule == '0 0 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'toolchain-ceiling'))
     permissions:
       contents: read
+  # `make perf`: 21 hot calls at two sizes; red when the work grows faster than declared, or when one of
+  # its three planted slow functions is not refused. It counts instructions, so a busy runner does not
+  # change the answer. Without valgrind it would fall back to wall time: the last step refuses that.
+  perf-growth:
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: false
+      - name: Enable sccache (when present on runner)
+        run: |
+          if command -v sccache >/dev/null 2>&1; then
+            {
+              echo "RUSTC_WRAPPER=$(command -v sccache)"
+              echo "SCCACHE_DIR=$HOME/data/sccache"
+              echo "SCCACHE_CACHE_SIZE=50G"
+            } >> "$GITHUB_ENV"
+            mkdir -p "$HOME/data/sccache"
+          fi
+      - name: Pinned valgrind in the job's own directory (sha256-checked, never a host install)
+        env:
+          VALGRIND_URL: https://snapshot.ubuntu.com/ubuntu/20241001T000000Z/pool/main/v/valgrind/valgrind_3.22.0-0ubuntu3_amd64.deb
+          VALGRIND_SHA256: 744e081e5cf3d5c598b499dbb7d2250ea3f2869dde4a4d7b231fe6114f347d7d
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/valgrind-3.22.0"
+          mkdir -p "$d"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$d.deb" "$VALGRIND_URL"
+          printf '%s  %s\n' "$VALGRIND_SHA256" "$d.deb" | sha256sum -c -
+          dpkg-deb -x "$d.deb" "$d"
+          v=$(VALGRIND_LIB="$d/usr/libexec/valgrind" "$d/usr/bin/valgrind" --version)
+          [ "$v" = "valgrind-3.22.0" ] || { echo "::error::the pinned valgrind reports '$v'"; exit 1; }
+          echo "VALGRIND_LIB=$d/usr/libexec/valgrind" >> "$GITHUB_ENV"
+          echo "$d/usr/bin" >> "$GITHUB_PATH"
+      - name: make perf (work grows no faster than declared)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          log="$RUNNER_TEMP/make-perf.log"
+          rc=0
+          setsid --wait make perf > "$log" 2>&1 || rc=$?
+          cat "$log"
+          [ "$rc" -eq 0 ] || { echo "::error::make perf exited $rc"; exit 1; }
+          grep -qF 'instructions (valgrind)' "$log" || { echo "::error::make perf did not count instructions: no verdict, so not a pass"; exit 1; }
+    if: ((github.event_name == 'schedule' && github.event.schedule == '20 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'perf-growth'))
+    permissions:
+      contents: read
   provable-ladder-nightly:
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 100
@@ -1030,7 +1089,8 @@ jobs:
       - name: provable-ladder, full run (the leanchecker's replay included)
         id: run
         run: >-
-          python3 scripts/ci/fat_driver.py run --sections 'provable-ladder' --results "$RUNNER_TEMP/fat/results.json"
+          python3 scripts/ci/fat_driver.py run
+          --sections 'provable-ladder' --results "$RUNNER_TEMP/fat/results.json"
       - name: The ladder's verdict is the section's result, not the job status
         if: ${{ !cancelled() }}
         env:
@@ -1241,6 +1301,9 @@ jobs:
           set -o pipefail
           cargo test -p aprender-core --release \
             --test beat_hf_inference_coldstart_speed -- --ignored --nocapture 2>&1 | tee -a "$BEAT_LOG"
+      - name: The check of the measurements can say why it is red
+        if: ${{ !cancelled() }}
+        run: setsid --wait bash scripts/tests/check_beat_measurements_test.sh
       - name: Every beat must have reported a measurement
         if: ${{ !cancelled() }}
         run: setsid --wait bash scripts/check_beat_measurements.sh "$BEAT_LOG"

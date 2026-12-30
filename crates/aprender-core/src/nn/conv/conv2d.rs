@@ -338,11 +338,20 @@ impl Module for Conv2d {
             self.in_channels, in_channels
         );
 
-        let result = if self.use_im2col {
+        let mut result = if self.use_im2col {
             self.forward_im2col(&nchw_input)
         } else {
             self.forward_naive(&nchw_input)
         };
+
+        backward::record(
+            &mut result,
+            &nchw_input,
+            &self.weight,
+            self.bias.as_ref(),
+            (self.stride_h, self.stride_w),
+            (self.padding_h, self.padding_w),
+        );
 
         // Convert output back to original layout if needed
         if self.layout == ConvLayout::NHWC {

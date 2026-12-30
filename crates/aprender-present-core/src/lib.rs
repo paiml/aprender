@@ -95,6 +95,7 @@ pub mod parity_soak;
 pub mod perf_harness;
 mod runtime;
 pub mod scene3d;
+#[cfg(feature = "scene3d")]
 pub use presentar_scene3d;
 pub mod selection;
 pub mod shortcut;
@@ -113,6 +114,11 @@ pub mod state_hash;
 pub mod streaming;
 pub mod subscription;
 pub mod theme;
+pub mod trace_cockpit;
+pub use trace_cockpit::{
+    render_trace_cockpit, CockpitConfig, CompareSummary, RenderTier, COCKPIT_LEFT_PAD,
+    COCKPIT_MIN_HEIGHT, COCKPIT_MIN_WIDTH, MAX_VISIBLE_BARS,
+};
 pub mod trace_monitor;
 pub use trace_monitor::{BrickTraceFrame, TraceMonitorApp, TraceMsg, MAX_TRACE_FRAMES};
 pub mod validation;

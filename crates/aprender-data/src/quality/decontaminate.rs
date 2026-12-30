@@ -16,7 +16,7 @@
 //! - AC-016: <1% n-gram overlap between training and eval data
 //! - GH-9: `apr validate --decontaminate`
 
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 /// Result of decontamination check on a single sample.
 #[derive(Debug, Clone)]
@@ -72,27 +72,31 @@ impl DecontaminationReport {
     }
 }
 
-/// Extract character-level n-grams from text.
-///
-/// Returns an empty set when `n` is 0 or larger than the whitespace-stripped
-/// text — a zero-width window has no meaning, and this function must remain
-/// total: `n` reaches here from a user-supplied `--ngram` flag.
-fn extract_ngrams(text: &str, n: usize) -> HashSet<Vec<char>> {
-    if n == 0 {
-        return HashSet::new();
-    }
-
-    let chars: Vec<char> = text
-        .chars()
+/// The characters n-grams are cut from: whitespace dropped, lowercased.
+fn normalized_chars(text: &str) -> Vec<char> {
+    text.chars()
         .filter(|c| !c.is_whitespace())
         .flat_map(|c| c.to_lowercase())
-        .collect();
+        .collect()
+}
 
-    if chars.len() < n {
-        return HashSet::new();
+/// The n-grams of already normalized characters, repeats included.
+///
+/// None at all when `n` is 0 or larger than the text — a zero-width window has
+/// no meaning, and this function must remain total: `n` reaches here from a
+/// user-supplied `--ngram` flag.
+fn ngrams(chars: &[char], n: usize) -> std::slice::Windows<'_, char> {
+    if n == 0 {
+        return [].windows(1);
     }
+    chars.windows(n)
+}
 
-    chars.windows(n).map(|w| w.to_vec()).collect()
+/// Extract the distinct character-level n-grams from text.
+fn extract_ngrams(text: &str, n: usize) -> HashSet<Vec<char>> {
+    ngrams(&normalized_chars(text), n)
+        .map(<[char]>::to_vec)
+        .collect()
 }
 
 /// Compute n-gram overlap ratio between two texts.
@@ -109,6 +113,170 @@ pub fn ngram_overlap(candidate: &str, reference: &str, n: usize) -> f64 {
     let intersection = cand_ngrams.intersection(&ref_ngrams).count();
 
     intersection as f64 / cand_ngrams.len() as f64
+}
+
+/// The texts of an index that hold one n-gram, in order. Most n-grams have a
+/// single holder, which needs no allocation of its own.
+struct Holders {
+    first: usize,
+    others: Vec<usize>,
+}
+
+/// N-gram -> texts that contain it, so a text only visits those it shares
+/// something with instead of all of them.
+struct NgramIndex<'a> {
+    postings: HashMap<&'a [char], Holders>,
+    /// Distinct n-grams of each text.
+    distinct: Vec<usize>,
+    /// Shared n-grams per text for the text at hand; all 0 in between.
+    shared: Vec<usize>,
+}
+
+impl<'a> NgramIndex<'a> {
+    fn new(texts: &'a [Vec<char>], n: usize) -> Self {
+        let total = texts.iter().map(|chars| ngrams(chars, n).len()).sum();
+        let mut postings: HashMap<&'a [char], Holders> = HashMap::with_capacity(total);
+        let mut distinct = vec![0; texts.len()];
+        for (id, chars) in texts.iter().enumerate() {
+            for ngram in ngrams(chars, n) {
+                match postings.entry(ngram) {
+                    Entry::Vacant(slot) => {
+                        let (first, others) = (id, Vec::new());
+                        slot.insert(Holders { first, others });
+                    }
+                    Entry::Occupied(slot) => {
+                        let holders = slot.into_mut();
+                        // Ids arrive in order, so a repeat inside one text is last.
+                        if *holders.others.last().unwrap_or(&holders.first) == id {
+                            continue;
+                        }
+                        holders.others.push(id);
+                    }
+                }
+                distinct[id] += 1;
+            }
+        }
+        Self {
+            postings,
+            distinct,
+            shared: vec![0; texts.len()],
+        }
+    }
+
+    /// The indexed texts that share n-grams with `ngrams`, each with how many
+    /// it shares, in no particular order.
+    fn shared_with(&mut self, ngrams: &HashSet<&[char]>) -> Vec<(usize, usize)> {
+        let mut touched = Vec::new();
+        let mut count = |holders: &Holders| {
+            for &id in std::iter::once(&holders.first).chain(&holders.others) {
+                if self.shared[id] == 0 {
+                    touched.push(id);
+                }
+                self.shared[id] += 1;
+            }
+        };
+        // Look up the smaller side in the larger one: hashing a long n-gram is
+        // the main cost. A walk over the index also passes its unused slots, 16
+        // at a time.
+        if self.postings.len() + self.postings.capacity() / 16 < ngrams.len() {
+            for (ngram, holders) in &self.postings {
+                if ngrams.contains(ngram) {
+                    count(holders);
+                }
+            }
+        } else {
+            for ngram in ngrams {
+                if let Some(holders) = self.postings.get(ngram) {
+                    count(holders);
+                }
+            }
+        }
+        touched
+            .into_iter()
+            .map(|id| (id, std::mem::take(&mut self.shared[id])))
+            .collect()
+    }
+}
+
+/// How a training sample compares with the references.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SampleMatch {
+    /// Distinct n-grams of the sample.
+    ngrams: usize,
+    /// How many of them the best matching reference holds as well.
+    shared: usize,
+    /// That reference; 0 when none shares an n-gram.
+    reference: usize,
+}
+
+impl SampleMatch {
+    fn new(ngrams: usize) -> Self {
+        Self {
+            ngrams,
+            ..Self::default()
+        }
+    }
+
+    /// Keep `reference` if it shares more, or as much and has a lower index.
+    fn consider(&mut self, reference: usize, shared: usize) {
+        if shared > self.shared || (shared == self.shared && reference < self.reference) {
+            (self.reference, self.shared) = (reference, shared);
+        }
+    }
+}
+
+/// Match every sample through an index of the references. Also returns the
+/// number of references with at least one n-gram.
+fn match_through_references(
+    samples: &[&str],
+    references: &[&str],
+    n: usize,
+) -> (Vec<SampleMatch>, usize) {
+    let ref_chars: Vec<_> = references
+        .iter()
+        .map(|text| normalized_chars(text))
+        .collect();
+    let mut index = NgramIndex::new(&ref_chars, n);
+    let evaluated_references = index.distinct.iter().filter(|&&count| count > 0).count();
+
+    let mut matches = Vec::with_capacity(samples.len());
+    for sample in samples {
+        let chars = normalized_chars(sample);
+        let sample_ngrams: HashSet<&[char]> = ngrams(&chars, n).collect();
+        let mut best = SampleMatch::new(sample_ngrams.len());
+        for (reference, shared) in index.shared_with(&sample_ngrams) {
+            best.consider(reference, shared);
+        }
+        matches.push(best);
+    }
+    (matches, evaluated_references)
+}
+
+/// The same result as [`match_through_references`], through an index of the
+/// samples.
+fn match_through_samples(
+    samples: &[&str],
+    references: &[&str],
+    n: usize,
+) -> (Vec<SampleMatch>, usize) {
+    let sample_chars: Vec<_> = samples.iter().map(|text| normalized_chars(text)).collect();
+    let mut index = NgramIndex::new(&sample_chars, n);
+    let mut matches: Vec<_> = index
+        .distinct
+        .iter()
+        .map(|&count| SampleMatch::new(count))
+        .collect();
+
+    let mut evaluated_references = 0;
+    for (j, reference) in references.iter().enumerate() {
+        let chars = normalized_chars(reference);
+        let ref_ngrams: HashSet<&[char]> = ngrams(&chars, n).collect();
+        evaluated_references += usize::from(!ref_ngrams.is_empty());
+        for (sample, shared) in index.shared_with(&ref_ngrams) {
+            matches[sample].consider(j, shared);
+        }
+    }
+    (matches, evaluated_references)
 }
 
 /// Check training data against reference benchmarks for contamination.
@@ -129,42 +297,36 @@ pub fn check_contamination(
     ngram_size: usize,
     threshold: f64,
 ) -> DecontaminationReport {
-    // Pre-compute reference n-gram sets
-    let ref_ngram_sets: Vec<HashSet<Vec<char>>> = reference_samples
-        .iter()
-        .map(|s| extract_ngrams(s, ngram_size))
-        .collect();
-
-    let evaluated_references = ref_ngram_sets.iter().filter(|s| !s.is_empty()).count();
+    // Building the index costs more per n-gram than looking one up, in time and
+    // in memory, so the side with fewer n-grams is indexed.
+    let size = |texts: &[&str]| -> usize {
+        let ngrams = texts.iter().map(|text| {
+            let chars = text.chars().filter(|c| !c.is_whitespace()).count();
+            (chars + 1).saturating_sub(ngram_size)
+        });
+        ngrams.sum()
+    };
+    let (matches, evaluated_references) = if size(training_samples) < size(reference_samples) {
+        match_through_samples(training_samples, reference_samples, ngram_size)
+    } else {
+        match_through_references(training_samples, reference_samples, ngram_size)
+    };
 
     let mut flagged = Vec::new();
     let mut evaluated_samples = 0usize;
 
-    for (i, sample) in training_samples.iter().enumerate() {
-        let cand_ngrams = extract_ngrams(sample, ngram_size);
-        if cand_ngrams.is_empty() {
+    for (i, best) in matches.iter().enumerate() {
+        if best.ngrams == 0 {
             continue;
         }
         evaluated_samples += 1;
 
-        let mut max_overlap = 0.0_f64;
-        let mut matched_ref = 0;
-
-        for (j, ref_set) in ref_ngram_sets.iter().enumerate() {
-            let intersection = cand_ngrams.intersection(ref_set).count();
-            let overlap = intersection as f64 / cand_ngrams.len() as f64;
-
-            if overlap > max_overlap {
-                max_overlap = overlap;
-                matched_ref = j;
-            }
-        }
-
+        let max_overlap = best.shared as f64 / best.ngrams as f64;
         if max_overlap > threshold {
             flagged.push(ContaminationResult {
                 sample_index: i,
                 max_overlap,
-                matched_reference: matched_ref,
+                matched_reference: best.reference,
                 contaminated: true,
             });
         }
@@ -351,5 +513,130 @@ mod tests {
 
         let report2 = check_contamination(&["some training"], &[], 10, 0.5);
         assert_eq!(report2.contaminated_count, 0);
+    }
+
+    /// Every training sample against every reference, one set intersection each:
+    /// evaluated samples, evaluated references and flagged samples.
+    fn check_contamination_all_pairs(
+        training_samples: &[&str],
+        reference_samples: &[&str],
+        ngram_size: usize,
+        threshold: f64,
+    ) -> (usize, usize, Vec<(usize, u64, usize)>) {
+        let ref_sets: Vec<_> = reference_samples
+            .iter()
+            .map(|s| extract_ngrams(s, ngram_size))
+            .collect();
+        let evaluated_references = ref_sets.iter().filter(|s| !s.is_empty()).count();
+        let mut evaluated_samples = 0;
+        let mut flagged = Vec::new();
+        for (i, sample) in training_samples.iter().enumerate() {
+            let cand = extract_ngrams(sample, ngram_size);
+            if cand.is_empty() {
+                continue;
+            }
+            evaluated_samples += 1;
+            let (mut max_overlap, mut matched) = (0.0_f64, 0);
+            for (j, ref_set) in ref_sets.iter().enumerate() {
+                let overlap = cand.intersection(ref_set).count() as f64 / cand.len() as f64;
+                if overlap > max_overlap {
+                    (max_overlap, matched) = (overlap, j);
+                }
+            }
+            if max_overlap > threshold {
+                flagged.push((i, max_overlap.to_bits(), matched));
+            }
+        }
+        (evaluated_samples, evaluated_references, flagged)
+    }
+
+    /// Whichever side is indexed, the report must hold the same overlaps, bit for
+    /// bit, and break ties between references the same way as comparing every pair.
+    #[test]
+    fn test_reference_index_matches_all_pairs() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        // A small vocabulary makes partial overlaps and ties common. The last
+        // words cover case folding that changes the length, and non-ASCII.
+        let words = ["foo", "Bar", "fo", "ob", "a", "", " ", "İx", "ß", "日本"];
+        let mut flagged_total = 0;
+        for round in 0..150 {
+            let mut text = |max_words: usize| {
+                let len = next(max_words);
+                let picked: Vec<&str> = (0..len).map(|_| words[next(words.len())]).collect();
+                picked.join(" ")
+            };
+            let mut references: Vec<String> = (0..round % 7).map(|_| text(12)).collect();
+            if let Some(first) = references.first().cloned() {
+                references.push(first); // exact duplicate: the lower index must win
+            }
+            let mut training: Vec<String> = (0..8).map(|_| text(15)).collect();
+            training.extend(references.iter().cloned());
+
+            let training: Vec<&str> = training.iter().map(String::as_str).collect();
+            let references: Vec<&str> = references.iter().map(String::as_str).collect();
+            for ngram_size in [0, 1, 2, 3, 5, 100] {
+                assert_eq!(
+                    match_through_samples(&training, &references, ngram_size),
+                    match_through_references(&training, &references, ngram_size),
+                    "n={ngram_size}"
+                );
+                for threshold in [-1.0, 0.0, 0.3, 0.5, 1.0, f64::NAN] {
+                    // The training side is the larger one here, so swap them as well.
+                    for (samples, refs) in [(&training, &references), (&references, &training)] {
+                        let report = check_contamination(samples, refs, ngram_size, threshold);
+                        let flagged: Vec<_> = report
+                            .flagged
+                            .iter()
+                            .map(|f| (f.sample_index, f.max_overlap.to_bits(), f.matched_reference))
+                            .collect();
+                        flagged_total += flagged.len();
+                        assert_eq!(
+                            (
+                                report.evaluated_samples,
+                                report.evaluated_references,
+                                flagged
+                            ),
+                            check_contamination_all_pairs(samples, refs, ngram_size, threshold),
+                            "n={ngram_size} threshold={threshold}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(flagged_total > 1000, "only {flagged_total} samples flagged");
+    }
+
+    /// A text much larger than the index makes the lookup walk the index.
+    #[test]
+    fn test_short_text_against_long_text_matches_all_pairs() {
+        let words: Vec<String> = (0..60).map(|i| format!("word{i}")).collect();
+        let long = words.join(" ");
+        let short = ["word7 word8", "Word58 word59 word60", "none of these"];
+        for ngram_size in [1, 4, 9] {
+            for (samples, refs) in [(&[&*long][..], &short[..]), (&short[..], &[&*long][..])] {
+                let report = check_contamination(samples, refs, ngram_size, -1.0);
+                let flagged: Vec<_> = report
+                    .flagged
+                    .iter()
+                    .map(|f| (f.sample_index, f.max_overlap.to_bits(), f.matched_reference))
+                    .collect();
+                assert_eq!(flagged.len(), samples.len());
+                assert_eq!(
+                    (
+                        report.evaluated_samples,
+                        report.evaluated_references,
+                        flagged
+                    ),
+                    check_contamination_all_pairs(samples, refs, ngram_size, -1.0),
+                    "n={ngram_size}"
+                );
+            }
+        }
     }
 }

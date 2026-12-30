@@ -15,6 +15,7 @@ use std::path::Path;
 use crate::ontology::rdf::{iri, Graph, Term, ONT_BASE, RDF_TYPE};
 
 use super::claims::{self, DocStats};
+use super::pv_contract::Document;
 
 /// The `readme:` vocabulary: `https://ont.paiml.dev/v1alpha1/readme/<name>`.
 #[must_use]
@@ -133,6 +134,21 @@ pub fn emit(g: &mut Graph, stem: &str, rel: &str, text: &str, ctx: &Ctx<'_>) -> 
 
 /// Every `entity: {type: readme}` contract under `contract_dir`.
 pub fn extract(contract_dir: &Path, g: &mut Graph, ci: &BTreeSet<String>) -> DocStats {
+    extract_docs(
+        &super::pv_contract::documents(contract_dir),
+        contract_dir,
+        g,
+        ci,
+    )
+}
+
+/// [`extract`] over a corpus already read.
+pub(crate) fn extract_docs(
+    docs: &[Document],
+    contract_dir: &Path,
+    g: &mut Graph,
+    ci: &BTreeSet<String>,
+) -> DocStats {
     let root = super::repo_root(contract_dir);
     let ctx = Ctx {
         root: &root,
@@ -140,10 +156,10 @@ pub fn extract(contract_dir: &Path, g: &mut Graph, ci: &BTreeSet<String>) -> Doc
         census_n: census_n(contract_dir),
     };
     let mut stats = DocStats::default();
-    for (stem, r, _doc) in claims::entity_docs(contract_dir, "readme") {
+    for (stem, r, _doc) in claims::entity_docs_in(docs, "readme") {
         match std::fs::read_to_string(root.join(&r)) {
             Ok(text) => {
-                let one = emit(g, &stem, &r, &text, &ctx);
+                let one = emit(g, stem, &r, &text, &ctx);
                 stats.files_read += 1;
                 stats.verified_commands.extend(one.verified_commands);
                 stats.errors.extend(one.errors);

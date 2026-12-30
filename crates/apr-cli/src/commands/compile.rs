@@ -1019,3 +1019,6 @@ mod tests {
         assert!(result.is_err());
     }
 }
+
+#[cfg(test)]
+include!("compile_server_auth_tests.rs");

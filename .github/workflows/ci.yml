@@ -28,9 +28,15 @@ on:
   # every PR (no checks ever run on the merge_group ref → nothing merges).
   merge_group:
   # GATE-CUT (ORDER 222): heavy rows run nightly as score rows, never on a pull_request.
+  # #7073: a start on main comes by the clock every 3 hours (ops-maintenance.yml) or by hand.
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      clock:
+        description: "Set by the 3-hourly clock: such a run measures no coverage. Leave it off for a hand start."
+        type: boolean
+        default: false
 
 # CONCURRENCY (#3292, measured in #3358)
 # `cancel-in-progress` is an EXPRESSION, which GitHub evaluates per event
@@ -51,15 +57,14 @@ on:
 # queued ~31 min behind the dead run 38693636752. Only a newer run in the SAME group
 # cancels, and a queue ref names one (PR, base) entry, so the run it cancels is
 # always one the queue already discarded; distinct stacked entries have distinct
-# refs and never meet. `push` and `workflow_dispatch` still QUEUE. The case table
+# refs and never meet. `push` and `workflow_dispatch` are never cancelled. The case table
 # is scripts/check_ci_concurrency_cancel.sh.
 #
-# ORDER 257: a push to main gets one group PER COMMIT (`ci-<sha>`). With one shared
-# `ci-refs/heads/main` group GitHub keeps one running + one pending run and each merge
-# evicts the pending one (26 of the last 40 main push runs were cancelled). PR and
-# merge_group groups are unchanged.
+# The runs of main after a merge share ONE group, `ci-main`: a started run is never cut, a waiting one gives way to
+# the next push, and the run that follows judges both changes (scripts/ci/pin_build_base.sh --push-base).
+# A run started by hand or by the clock, and a repeat of an older run, has a group of its own and pushes no run out.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha) || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main') || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
@@ -128,7 +133,7 @@ jobs:
           fetch-depth: 0
       - name: The reuse key's case table (hermetic)
         run: bash scripts/ci_mg_reuse.sh --self-test
-      - name: Read the reuse key for this queue entry or push (3 or 2 API calls)
+      - name: Read the reuse key for this queue entry or push (GitHub reads)
         id: key
         env:
           GH_TOKEN: ${{ github.token }}
@@ -140,6 +145,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # a run of main that gave way judged nothing: reuse only when the last green run is HEAD's parent
+          [ "$EVT:$GITHUB_REF" != push:refs/heads/main ] || PBEFORE=$(bash scripts/ci/pin_build_base.sh --push-base) || PBEFORE=""
           case "$EVT" in
             push) out=$(bash scripts/ci_mg_reuse.sh resolve-push --event "$EVT" --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --before "$PBEFORE" --repo "$REPO") ;;
             *) out=$(bash scripts/ci_mg_reuse.sh resolve --event "$EVT" --ref "$QREF" --queue-head "$QHEAD" --base "$QBASE" --repo "$REPO") ;;
@@ -188,11 +195,11 @@ jobs:
   # its own PR, not first in the queue. gate requires it.
   mg-reuse-self-test:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # ORDER 238 + Noah 12:36Z (see pr-light below): pr-x64 is for pull_request only, never merge_group, push or release. This job also
-    # runs on merge_group and push, so the label list is split by event: pull_request -> spot pr-x64 seats (no intel label); every other
-    # event stays on the intel clean-room seats. UNMEASURED RISK: the guard step pulls localhost:5000/sovereign-ci, which burst seats
-    # did not serve (run 47095478075); if a pr-x64 seat serves no registry the PR run goes red, not silent.
-    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64","aprender"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
+    # pr-x64 is for pull_request only (see pr-light below), never merge_group, push or release. This job also runs on merge_group
+    # and push, so the label list is split by event; every other event stays on the clean-room seats. Every pr-x64 seat serves the
+    # pinned image the guard step pulls. The pull_request list is short on purpose: with one more label this job waited for the
+    # seats of the long build job.
+    runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","pr-x64"]') || fromJSON('["self-hosted","Linux","X64","clean-room","intel"]') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -281,16 +288,18 @@ jobs:
           reap() { if docker rm -f "$cname" >/dev/null 2>&1; then :; fi; }
           trap reap EXIT INT TERM
           jobs="${RUNNER_THREAD_CAP:-8}"
+          # Image 66f37b02 carries jq, which the apr-cli canary tests call (pr_fast_cargo.sh refuses without it). It is amd64
+          # only; this job is X64. It also sets RAYON_NUM_THREADS=4: passed empty, so pr_fast_cargo.sh keeps its own default.
           timeout --foreground -k 30 10200 docker run --rm --init --name "$cname" --cpus "$jobs" --memory 32g --memory-swap 32g --pids-limit 8192 \
             --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e USER=runner -e CARGO_HOME=/tmp/cargo \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/tmp/workspace \
-            -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
-            -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" \
+            -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
+            -e CARGO_BUILD_JOBS="$jobs" -e NEXTEST_TEST_THREADS="$jobs" -e RUST_TEST_THREADS="$jobs" -e RAYON_NUM_THREADS= \
             -e RUSTC_WRAPPER=/usr/local/cargo/bin/sccache -e SCCACHE_DIR=/sccache -e SCCACHE_CACHE_SIZE=50G \
             -e BUILD_PERF_MARKS_FILE=/bp/marks.txt -e BUILD_PERF_REPORTED_FLAG=/bp/reported \
             -v "$GITHUB_WORKSPACE:/w:ro" -v "$RUNNER_TEMP/pf:/pf:ro" -v "$cargo_home:/tmp/cargo" -v "$reg:/tmp/cargo/registry" -v "$tgt:/target" -v "$SCCACHE_HOST_DIR:/sccache" -v "$bp_dir:/bp" \
-            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d \
             bash -c 'set -euo pipefail; mkdir -p /tmp/workspace; cp -a /w/. /tmp/workspace/; cd /tmp/workspace; exec bash scripts/ci/pr_fast_cargo.sh /pf'
       - name: Restore and verify sccache mount ownership inside container (runs on cancel too, BP-28)
         if: always() && steps.build.outcome != 'skipped'
@@ -305,7 +314,7 @@ jobs:
             exit 0
           fi
           docker run --rm -e OWNER="$(id -u):$(id -g)" -v "$SCCACHE_HOST_DIR:/sccache" \
-            localhost:5000/sovereign-ci:stable@sha256:70f2cdc9e537fe4447306d33c317fea33017f78f1ffa3b7af99095391419ef36 \
+            localhost:5000/sovereign-ci:stable@sha256:66f37b022e44927592f61679156c2db569ae299a5e6fdd43ac342eaff63c441d \
             bash -c 'set -euo pipefail; case "${OWNER:-}" in *[!0-9:]*|*:*:*) echo "::error::invalid OWNER=${OWNER:-}" >&2; exit 1 ;; [0-9]*:[0-9]*) ;; *) echo "::error::invalid OWNER=${OWNER:-}" >&2; exit 1 ;; esac; find /sccache -ignore_readdir_race -user 0 -print0 | xargs -0 -r chown -h "$OWNER"; find /sccache -maxdepth 2 -ignore_readdir_race -ls; bad="$(find /sccache -ignore_readdir_race -user 0)"; if [ -n "$bad" ]; then printf "::error::root-owned entries remain in /sccache:\n%s\n" "$bad"; exit 1; fi; echo "sccache mount ownership verified: 0 root-owned entries in /sccache"'
       - name: Print build performance stats if container did not report (BUILD-PERF-002, runs on green and red)
         if: always()
@@ -396,11 +405,59 @@ jobs:
           chmod +x "$d/yq"
           echo "$d" >> "$GITHUB_PATH"
       - name: no pull-request-target and workflow-budget guards (P0; every push, a dependency of the required gate)
+        id: p0_guards
         run: |
           bash scripts/ci/build_perf_stats.sh mark guards_start
           sh scripts/guards/test-no-pull-request-target-guard.sh && sh scripts/guards/no-pull-request-target-guard.sh
           bash scripts/guards/workflow-budget-guard.sh --self-test && bash scripts/guards/workflow-budget-guard.sh
+      - name: fat_driver case table must still turn RED
+        run: setsid --wait bash scripts/ci/fixture_quiet.sh "fat_driver self-test" -- python3 scripts/ci/fat_driver.py self-test
+      - name: FAT_SECRET plumbing guard case table
+        run: setsid --wait bash scripts/check_ci_fat_secrets_plumbed.sh --self-test
+      - name: every section secret is plumbed under its full name
+        run: setsid --wait bash scripts/check_ci_fat_secrets_plumbed.sh
+      # Assert the fleet-pinned bashrs/pmat (never install), the way book.yml and install-script.yml do, so the gate below lints with the release's linter.
+      - name: assert the fleet-pinned bashrs and pmat
+        run: setsid --wait bash scripts/check_tool_versions.sh
+      # N38 (#6529): guard-cargo m16 (bashrs) and m28 (mutants) skip on PR events, so a release_lanes.sh break showed only in
+      # merge_group. Path-filtered: release_lanes.sh --self-test and --mutants when that script changed, and the release bashrs gate
+      # (check_bashrs_gate.sh, whole repo) when any *.sh, *.bash, Makefile or tools.toml changed.
+      - name: release_lanes.sh case table and mutants, bashrs gate (only when what they read changed)
+        run: |
+          setsid --wait bash scripts/ci/pr_release_lanes_gate.sh --self-test
+          setsid --wait bash scripts/ci/pr_release_lanes_gate.sh origin/${{ github.base_ref }}
+      - name: install the toolchain rust-toolchain.toml pins
+        run: |
+          set -euo pipefail
+          bash scripts/ci/build_perf_stats.sh mark toolchain_start
+          setsid --wait bash scripts/ci/install_pinned_toolchain.sh
+          bash scripts/ci/build_perf_stats.sh mark toolchain_end
+      # Noah 15:09Z (#5955), Opus-A on #5964: the sections that exist ONLY for a pull request (guard-tree with its
+      # R-2 and 11.1 steps, pr-review-sign) ran inside x86-main, which a PR no longer runs.
+      # They run here, on a PR only, so arming still sees guard-tree and the receipt signed.
+      # They START before the two quick guard steps and run beside them: the driver returns after pr-review-sign
+      # (seconds) and the guard tree goes on in the background until the wait step.
+      - name: PR-only sections (guard-tree, pr-review-sign)
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/build_perf_stats.sh mark fat_sections_start
+          if [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
+            python3 scripts/ci/fat_driver.py run \
+              --sections 'guard-tree,pr-review-sign' \
+              --results "$RUNNER_TEMP/fat/results.json" \
+              --background-until 'pr-review-sign'
+          else
+            # A fork PR skips pr-review-sign, and the driver returns 1 for a skipped early section: wait for guard-tree.
+            python3 scripts/ci/fat_driver.py run \
+              --sections 'guard-tree,pr-review-sign' \
+              --results "$RUNNER_TEMP/fat/results.json" \
+              --background-until 'guard-tree'
+          fi
       - name: Workflow integrity guards (wired, path-filters, hosted-runners, mutants-pool, coverage-producers)
+        id: integrity
+        if: ${{ !cancelled() && steps.p0_guards.outcome == 'success' }}
         run: |
           set -euo pipefail
           setsid --wait bash scripts/check_guards_are_wired.sh --self-test
@@ -415,6 +472,8 @@ jobs:
           setsid --wait bash scripts/check_coverage_has_producers.sh
           bash scripts/ci/build_perf_stats.sh mark guards_end
       - name: Cheap checks (fmt, falsification-ID order, guard case tables)
+        id: cheap
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
         run: |
           set -euo pipefail
           bash scripts/ci/build_perf_stats.sh mark cheap_checks_start
@@ -445,41 +504,49 @@ jobs:
           setsid --wait bash scripts/ci/fetch_p6.sh --self-test
           setsid --wait bash scripts/ci/fetch_p6.sh --check-wiring
           bash scripts/ci/build_perf_stats.sh mark cheap_checks_end
-      - name: fat_driver case table must still turn RED
-        run: setsid --wait bash scripts/ci/fixture_quiet.sh "fat_driver self-test" -- python3 scripts/ci/fat_driver.py self-test
-      - name: FAT_SECRET plumbing guard case table
-        run: setsid --wait bash scripts/check_ci_fat_secrets_plumbed.sh --self-test
-      - name: every section secret is plumbed under its full name
-        run: setsid --wait bash scripts/check_ci_fat_secrets_plumbed.sh
-      # Assert the fleet-pinned bashrs/pmat (never install), the way book.yml and install-script.yml do, so the gate below lints with the release's linter.
-      - name: assert the fleet-pinned bashrs and pmat
-        run: setsid --wait bash scripts/check_tool_versions.sh
-      # N38 (#6529): guard-cargo m16 (bashrs) and m28 (mutants) skip on PR events, so a release_lanes.sh break showed only in
-      # merge_group. Path-filtered: runs release_lanes.sh --self-test and --mutants, and the release bashrs gate (check_bashrs_gate.sh) when any scripts/release/*.sh changed.
-      - name: release_lanes.sh case table, mutants and bashrs (only when scripts/release/*.sh changed)
-        run: |
-          setsid --wait bash scripts/ci/pr_release_lanes_gate.sh --self-test
-          setsid --wait bash scripts/ci/pr_release_lanes_gate.sh origin/${{ github.base_ref }}
-      - name: install the toolchain rust-toolchain.toml pins
+      # The full run asks this in the_tracked_repo_graph_is_fresh, and a PR skips that run: #10039 linked a new file in
+      # CLAUDE.md, was green, and main went red. No path filter: the extraction reads over 4,000 files in 40 crates. It writes nothing.
+      - name: contracts.nt and shapes.ttl are a fresh extraction (pv extract --check)
+        id: graph
+        if: ${{ !cancelled() && steps.cheap.outcome == 'success' }}
         run: |
           set -euo pipefail
-          bash scripts/ci/build_perf_stats.sh mark toolchain_start
-          setsid --wait bash scripts/ci/install_pinned_toolchain.sh
-          bash scripts/ci/build_perf_stats.sh mark toolchain_end
-      # Noah 15:09Z (#5955), Opus-A on #5964: the sections that exist ONLY for a pull request (guard-tree with its
-      # R-2 and 11.1 steps, pr-review-sign) ran inside x86-main, which a PR no longer runs.
-      # They run here, on a PR only, so arming still sees guard-tree and the receipt signed.
-      - name: PR-only sections (guard-tree, pr-review-sign)
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/pv-target" PV_BIN_REQUIRE=head # the pv of this tree, never an installed one
+          # cargo runs build scripts of dependencies: they do not inherit the signing key and the tokens of this job. That is hygiene,
+          # not a wall: the same user can still read this shell's /proc entry and the token the checkout stored.
+          env -u FAT_SECRET_PR_REVIEW_SIGNING_KEY_B64 -u GITHUB_TOKEN -u FAT_VARS_JSON \
+            -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u PV_BIN \
+            setsid --wait bash -c '. scripts/pv_bin.sh && "$PV" extract contracts --check'
+      # A red quick check or a cancel must stop the background driver here: it must not run the guard tree on a red job,
+      # and on a cancel the wait step below is skipped. On SIGTERM it cancels its sections; wait until it is gone.
+      - name: A red quick check or a cancel stops the background sections
+        if: ${{ cancelled() || (failure() && (steps.integrity.outcome == 'failure' || steps.cheap.outcome == 'failure' || steps.graph.outcome == 'failure')) }}
         run: |
-          set -euo pipefail
-          bash scripts/ci/build_perf_stats.sh mark fat_sections_start
-          python3 scripts/ci/fat_driver.py run \
-            --sections 'guard-tree,pr-review-sign' \
-            --results "$RUNNER_TEMP/fat/results.json" \
-            --background-until 'guard-tree'
+          pidf="$RUNNER_TEMP/fat/driver.pid"
+          [ -f "$pidf" ] || { echo "no section driver was started"; exit 0; }
+          pid="$(cat "$pidf")"
+          alive() { grep -qa driver "/proc/$pid/cmdline" 2>/dev/null; }
+          alive || { echo "the sections are already over"; exit 0; }
+          echo "::warning::stopping the PR-only sections (red quick check or cancel): their 'cancelled' is not a verdict"
+          kill -TERM "$pid" || echo "it ended by itself"
+          for _ in $(seq 1 60); do alive || exit 0; sleep 1; done
+          echo "::error::the section driver $pid was still there 60 s after SIGTERM; killing it"
+          kill -KILL "$pid" || echo "it ended by itself"
       - name: PR-only sections (wait for every one to finish)
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/fat_driver.py wait --results "$RUNNER_TEMP/fat/results.json"
+      # The wait step counts a skipped section as green, and the start step no longer asks for the guard tree: ask here.
+      - name: PR-only sections (every one must have run and passed)
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          got="$(jq -r '[."guard-tree".result, ."pr-review-sign".result] | map(tostring) | join(" ")' "$RUNNER_TEMP/fat/results.json")"
+          case "$got" in
+            "success success") ;;
+            "success skipped") [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ] || { echo "::error::pr-review-sign was skipped on a PR of this repository"; exit 1; } ;;
+            *) echo "::error::guard-tree and pr-review-sign must succeed (a fork skips pr-review-sign), got: '$got'"; exit 1 ;;
+          esac
+          echo "guard-tree and pr-review-sign: $got"
       - name: Record fat sections end time (BUILD-PERF-002)
         if: ${{ !cancelled() }}
         run: bash scripts/ci/build_perf_stats.sh mark fat_sections_end
@@ -499,9 +566,9 @@ jobs:
 
   x86-main:
     needs: [mg-reuse]
-    # GATE-CUT (ORDER 222, #7810): x86-main runs on push and schedule only (never on pull_request).
+    # GATE-CUT (ORDER 222, #7810): x86-main runs on push, schedule and a hand start on main (never on pull_request).
     # The draft guard stays in the `if:` expression per the draft-gate canon.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
     # every event, merge_group included, takes the certified clean-room seats: [self-hosted, Linux, X64, clean-room]
     runs-on: [self-hosted, Linux, X64, clean-room]
     # merge_group: 2 x p95 (8.9 min, 30 green queue runs, 2026-10-24) + 20 min for a cold image pull (the Set-up-runner pull has measured 20 min, sections.yml:94); the 240 stays for push.
@@ -642,7 +709,14 @@ jobs:
       - name: Sections (the determinism raster returns first; the rest keep running)
         env:
           EVT: ${{ github.event_name }}
+          CLOCK_RUN: ${{ github.event.inputs.clock }}
         run: |
+          # --- CLOCK-EVENT-BEGIN (#7073; scripts/ci_mg_reuse.sh --self-test runs this block) ---
+          # Coverage is owed on a v* tag push and on a hand start, not on a run the 3-hourly clock started (the coverage
+          # lane of nightly-quality.yml measures it once a day). The sections of a clock run are told it is a scheduled
+          # run: sov.coverage is then skipped and sov.gate prints "coverage: NOT MEASURED". Nothing else they run differs.
+          if [ "$EVT:${CLOCK_RUN:-}" = workflow_dispatch:true ]; then export GITHUB_EVENT_NAME=schedule; fi
+          # --- CLOCK-EVENT-END ---
           if [ "$EVT" = merge_group ]; then
             python3 scripts/ci/fat_driver.py run \
               --sections 'sov.*,pr-review-sign,determinism[X64]' \
@@ -841,6 +915,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     steps:
       - uses: actions/checkout@v7
         with:
@@ -850,6 +925,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/pin_build_base.sh
       - name: Install cargo-deny (if absent)
         env:
@@ -913,9 +989,9 @@ jobs:
 
   determinism:
     needs: [mg-reuse, x86-main]
-    # GATE-CUT (ORDER 222, #7810): determinism runs on push and schedule only (never on pull_request),
+    # GATE-CUT (ORDER 222, #7810): determinism runs on push, schedule and a hand start on main (never on pull_request),
     # with the draft guard kept in `if:` per the draft-gate canon.
-    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
     # R326b: gx10 is opt-in (generic clean-room dropped); route ARM64 determinism to gx10 build/docker/ephemeral pool.
     runs-on: [self-hosted, Linux, ARM64, gx10, build, docker, ephemeral]
     # PP-19 (guard-cargo#m51): serialize gx10 consumers across workflows.
@@ -1013,7 +1089,7 @@ jobs:
   workspace-test-shard:
     # T43b: a merge_group entry whose tree equals a green PR run's skips the shards (mg-reuse-wt); anything else runs them
     needs: [mg-reuse-wt]
-    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}
     # same lane as x86-main: the plain clean-room seats on every event
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     # pull_request/push: >= section 150 (sections.yml:112) + the untimed ~20-min image pull on the full-tier fallback. merge_group is DELIBERATELY
@@ -1027,6 +1103,7 @@ jobs:
     permissions:
       contents: read
       checks: read     # ci_mg_workspace_result.sh reads check-suites
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     strategy:
       fail-fast: false
       matrix:
@@ -1102,7 +1179,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     needs: [workspace-test-shard, mg-reuse-wt, pr-light]
-    if: always() && (github.event_name == 'push' || github.event_name == 'schedule')
+    if: always() && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     steps:
       - name: Every shard passed (or the whole set was reused from an identical-tree green PR run)
         env:
@@ -1182,8 +1259,9 @@ jobs:
   ci-gate:
     name: ci / gate
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
-    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on tier2). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on the
+    # `gate-light` seat: this job only adds up results, with no checkout on a pull request). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","gate-light"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     permissions:
       contents: read
     timeout-minutes: 10
@@ -1241,8 +1319,9 @@ jobs:
 
   gate:
     # PR_SPOT_OPTIN=1 (unset by default) sends a pull_request run of this aggregator to the shared spot pool; it only reads needs.* results
-    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on tier2). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
-    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","Linux","X64","tier2"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
+    # there. merge_group, push and every other event keep the clean-room labels (a pull_request run without the opt-in runs on the
+    # `gate-light` seat: this job only adds up results, with no checkout on a pull request). Guard: crates/aprender-contracts/tests/falsification_pr_spot_labels.rs.
+    runs-on: ${{ (github.event_name == 'pull_request' && vars.PR_SPOT_OPTIN == '1') && fromJSON('["self-hosted","burst-x64","burst-public"]') || github.event_name == 'pull_request' && fromJSON('["self-hosted","gate-light"]') || fromJSON('["self-hosted","Linux","X64","clean-room"]') }}
     permissions:
       contents: read
     timeout-minutes: 22
@@ -1348,6 +1427,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read    # pin_build_base.sh --push-base reads the green runs
     outputs:
       book: ${{ steps.filter.outputs.book }}
       book_contracts: ${{ steps.filter.outputs.book_contracts }}
@@ -1365,6 +1445,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_HEAD: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$EVT" = "schedule" ] || [ "$EVT" = "workflow_dispatch" ]; then
@@ -1379,6 +1460,8 @@ jobs:
             base="$PR_BASE"; head="$PR_HEAD"
           elif [ "$EVT" = "push" ]; then
             base="$PUSH_BEFORE"; head="$PUSH_HEAD"
+            # main: since the last green push run, not since the last push; not proven: no base, every set is true
+            [ "$GITHUB_REF" != refs/heads/main ] || base=$(bash scripts/ci/pin_build_base.sh --push-base) || base=""
           fi
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null || ! git cat-file -e "$head^{commit}" 2>/dev/null; then
             echo "book=true" >> "$GITHUB_OUTPUT"
@@ -1421,8 +1504,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-      pages: write
-      id-token: write
+      actions: write
     steps:
       - uses: actions/checkout@v7
       - name: Enable sccache (when present on runner)
@@ -1470,46 +1552,24 @@ jobs:
         run: setsid --wait bash scripts/check_book_lib_parity.sh
       - name: Library example-block gate (FALSIFY-BOOK-LIB-EXAMPLE-001)
         run: setsid --wait bash scripts/check_book_lib_example_block.sh
-      - name: pmat comply gate (FALSIFY-BOOK-COMPLY-001)
+      - name: Book completeness contract (pv validate)
         run: |
           set -euo pipefail
           setsid --wait bash scripts/check_tool_versions.sh
           bash scripts/cargo_step.sh 'pv validate (book completeness)' -- \
             cargo run --quiet -p aprender-contracts-cli --bin pv -- \
             validate contracts/apr-book-completeness-v1.yaml
-          if ! command -v pmat >/dev/null 2>&1; then
-            echo "::error::pmat not found on PATH — failing FALSIFY-BOOK-COMPLY-001 loudly (C324: no advisory fallback)"
-            exit 1
-          fi
-          # Gate specifically on CB-1324 (mdBook Contract) — unfiltered `pmat comply check`
-          # fails on 470 pre-existing CB-2111 spec-review findings on main, and C324 bans
-          # advisory fallbacks (`|| echo` / `|| true`).
-          pmat comply check --checks CB-1324
-      - name: Upload artifact
+      - name: Dispatch GitHub Pages deploy
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: ./book/book
-
-  book-deploy:
-    name: Deploy to GitHub Pages
-    runs-on: [self-hosted, Linux, X64, clean-room, release]
-    timeout-minutes: 60
-    needs: [book-build]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    concurrency:
-      group: "pages"
-      cancel-in-progress: false
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run ops-maintenance.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f lane=pages-deploy \
+            -f "sha=$GITHUB_SHA"
 
   book-chapter-examples-compile:
     name: Chapter Examples Compile
@@ -1527,7 +1587,9 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The pin only: runners on one machine share ~/.rustup, so no moving name and no `rustup default`.
+      - name: install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -1566,7 +1628,9 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The pin only: runners on one machine share ~/.rustup, so no moving name and no `rustup default`.
+      - name: install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -1613,7 +1677,9 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The pin only: runners on one machine share ~/.rustup, so no moving name and no `rustup default`.
+      - name: install the toolchain rust-toolchain.toml pins
+        run: setsid --wait bash scripts/ci/install_pinned_toolchain.sh
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then

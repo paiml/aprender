@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-cgp = "0.29"
+aprender-cgp = "0.83"
 ```
 
 ## Links

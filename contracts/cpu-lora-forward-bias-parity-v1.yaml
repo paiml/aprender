@@ -1,6 +1,6 @@
 metadata:
   id: C-CPU-LORA-FORWARD-BIAS-PARITY
-  version: 1.0.0
+  version: 1.0.1
   created: '2026-07-03'
   author: PAIML Engineering
   kind: pattern
@@ -13,7 +13,7 @@ metadata:
     BACKGROUND. `AttentionLayer::forward_with_lora` (the KAIZEN-010/011 path
     every CPU LoRA train_step and evaluate() forward runs through) computed
     Q = x@W_q + scale·(x@A^T)@B^T, K = x@W_k, V analogous — and never added
-    b_q/b_k/b_v, which `forward()` applies via `add_bias`. On Qwen2-family
+    b_q/b_k/b_v, which `forward()` applies (today via `add_row_bias`). On Qwen2-family
     models (use_bias=true) every CPU LoRA training and evaluation forward
     therefore ran a DIFFERENT (bias-less) model than inference.
 
@@ -28,19 +28,20 @@ metadata:
         signature (same diagnostic class as the #2252 GPU bias drop).
 
     FIX. `forward_with_lora` applies b_q/b_k/b_v after the base+LoRA
-    projections (before qk-norm/RoPE, mirroring forward()'s order). CRITICALLY
-    it must NOT reuse forward()'s `add_bias` helper: that returns
-    `Tensor::from_vec` with no backward op, severing the autograd chain and
-    orphaning the LoRA A/B gradients (PMAT-805 class — loss frozen, adapters
-    never move). The fix broadcasts the bias to (seq × dim) as a non-trainable
+    projections (before qk-norm/RoPE, mirroring forward()'s order). The LoRA
+    gradient must survive that add: an add with no backward step orphans the
+    LoRA A/B gradients (PMAT-805 class — loss frozen, adapters never move).
+    The LoRA path broadcasts the bias to (seq × dim) as a non-trainable
     tensor and uses the autograd-aware `add_scaled`, which passes gradient to
-    its first argument unchanged and recurses its backward chain.
+    its first argument unchanged and recurses its backward chain. `forward()`
+    uses `add_row_bias`, which also records a backward step and gives the bias
+    its own gradient.
 
   references:
-    - 'crates/aprender-train/src/transformer/attention.rs:677 (bias application in forward_with_lora)'
-    - 'crates/aprender-train/src/transformer/attention.rs:486 (forward() bias application being mirrored)'
-    - 'crates/aprender-train/src/transformer/attention.rs:16 (add_bias helper — severs autograd, must not be used on the LoRA path)'
-    - 'crates/aprender-train/src/autograd/ops/basic.rs:144 (add_scaled — autograd-aware add used instead)'
+    - 'crates/aprender-train/src/transformer/attention.rs:712 (bias application in forward_with_lora)'
+    - 'crates/aprender-train/src/transformer/attention.rs:502 (forward() bias application being mirrored)'
+    - 'crates/aprender-train/src/autograd/ops/basic.rs:54 (add_row_bias — the bias add forward() uses)'
+    - 'crates/aprender-train/src/autograd/ops/basic.rs:197 (add_scaled — autograd-aware add used instead)'
     - 'crates/aprender-train/src/finetune/instruct_pipeline/parity_probe.rs:1 (three-oracle probe whose biases-DROPPED oracle fingerprinted the defect)'
 
 equations:
@@ -98,10 +99,10 @@ falsification_tests:
   prediction: |
     Overfit-one-batch (16 steps, lr 1e-2) on a use_bias=true tiny model:
     lora_b max |Δ| > 1e-6 and final loss < first loss - 1e-3. A chain-severing
-    bias add (forward()'s add_bias helper) freezes both.
+    bias add (a raw Tensor::from_vec) freezes both.
   test: cargo test -p aprender-train --lib falsify_cpu_lora_qkv_bias_002_grad_flow_with_biases
   if_fails: |
-    The bias add was switched to a non-autograd op (add_bias / raw
+    The bias add was switched to a non-autograd op (a raw
     Tensor::from_vec). LoRA A/B are orphaned from the graph: loss is frozen
     and adapters never move (PMAT-805 class) — silently, on bias models only.
   ship_blocking: true

@@ -1,0 +1,36 @@
+# Explicit ignore list for --discover-drift in scripts/sync_apr_cookbook.sh.
+# Format: tab-separated 2 columns:
+#   repo	reason
+repo	reason
+paiml/aprender	upstream source repository
+paiml/interactive-paiml-website	legacy group-3 repository
+paiml/noahgift-website	legacy group-3 repository
+paiml/rag-from-zero	legacy group-3 repository
+paiml/intro-rust-ml-framework	legacy group-3 repository
+paiml/eenkah	legacy group-3 repository
+paiml/pforge	legacy group-3 repository
+paiml/pv-cookbook	legacy group-3 repository
+paiml/xpile	legacy group-3 repository
+paiml/depyler	legacy group-3 repository
+paiml/pzsh	legacy group-3 repository
+paiml/jugar	legacy group-3 repository
+paiml/sovereign-ai-stack-book	legacy group-3 repository
+paiml/copia	legacy group-3 repository
+paiml/manzana	legacy group-3 repository
+paiml/trail-status-apr	legacy group-3 repository
+paiml/rust-mdipierro-nlib	legacy group-3 repository
+paiml/microgpt	legacy group-3 repository
+paiml/organizational-intelligence-plugin	legacy group-3 repository
+paiml/tgi-ground-truth-corpus	legacy group-3 repository
+paiml/HF-Production-ML	legacy group-3 repository
+paiml/single-shot-eval	legacy group-3 repository
+paiml/rust-de-specialization	legacy group-3 repository
+paiml/rust-graph-algorithms	legacy group-3 repository
+paiml/compiled-rust-benchmarking	legacy group-3 repository
+paiml/forjar	vendored forjar-contracts
+paiml/aprender-lean	dedicated proof repository
+paiml/infra	host tool pins
+paiml/apr-test-cookbook	cli-only harness
+paiml/apr-trace-cookbook	cli-only harness
+paiml/qwen4-benchmark	cli-only harness
+paiml/claude-code-parity-apr	cli-only harness

@@ -1218,6 +1218,25 @@ fn operator_discrim_fails(cx: &FileCtx, id: &str, items: &[&str]) -> Option<Vec<
     )
 }
 
+/// The light seat pair names no label of `DISCRIM`. It passes for the two ci.yml jobs that only add up results
+/// (`ci-gate`, `gate`), on a pull_request, with exactly these labels, and for nothing else.
+fn light_seat(wf: &str, id: &str, labels: &str) -> bool {
+    wf == "ci.yml" && matches!(id, "ci-gate" | "gate") && labels == "self-hosted gate-light"
+}
+
+/// The refusal for one label set of one event: self-hosted, no discriminating label, and not the light seat.
+fn label_fail(wf: &str, id: &str, ev: &str, o: &[String]) -> Option<String> {
+    let self_hosted = o.iter().any(|l| l == "self-hosted");
+    let discrim = o.iter().any(|l| DISCRIM.contains(&l.as_str()));
+    let labels = o.join(" ");
+    let light = ev == "pull_request" && light_seat(wf, id, &labels);
+    if !self_hosted || discrim || light {
+        return None;
+    }
+    let why = format!("self-hosted runs-on names no discriminating label on {ev}: {labels}");
+    Some(job_fail(wf, id, &why))
+}
+
 /// Every self-hosted runs-on names a discriminating label on every path of every event it is judged on. An
 /// unjudgeable runs-on is refused here too (fail closed). An operator input satisfies discrimination only as a
 /// workflow_dispatch choice whose every option is a discriminating label (ORDER 146 r16); any other one is refused.
@@ -1242,20 +1261,7 @@ fn discrim_fails(cx: &FileCtx, id: &str, if_text: &str, ro: &Value, mx: &Mx) -> 
                 id,
                 &format!("runs-on cannot be judged on {ev}: {why}"),
             )),
-            Ok(outs) => {
-                for o in outs {
-                    let self_hosted = o.iter().any(|l| l == "self-hosted");
-                    let discrim = o.iter().any(|l| DISCRIM.contains(&l.as_str()));
-                    if self_hosted && !discrim {
-                        let labels = o.join(" ");
-                        out.push(job_fail(
-                            cx.wf,
-                            id,
-                            &format!("self-hosted runs-on names no discriminating label on {ev}: {labels}"),
-                        ));
-                    }
-                }
-            }
+            Ok(outs) => out.extend(outs.iter().filter_map(|o| label_fail(cx.wf, id, ev, o))),
         }
     }
     out
@@ -2725,6 +2731,27 @@ mod tests {
         let wf = "on:\n  pull_request:\n  push:\n    tags: ['v*']\njobs:\n  probe:\n    name: probe / ${{ matrix.job }}\n    strategy:\n      matrix:\n        job: [publish-crate]\n    runs-on: [self-hosted, Linux, X64, tier2]\n    steps:\n      - run: echo\n";
         // mutation: drop the `wf == MINI_PROBE` scope in release_name and this goes red (the row escapes judgement)
         assert!(!judge_text("other.yml", wf).is_empty());
+    }
+
+    #[test]
+    fn light_seat_is_for_the_two_result_jobs_on_a_pull_request_only() {
+        let refused = |wf: &str, job: &str, ev: &str, set: &str| {
+            let text = format!(
+                "on: [pull_request, push]\njobs:\n  {job}:\n    runs-on: ${{{{ github.event_name == '{ev}' && fromJSON('{set}') || fromJSON('[\"self-hosted\",\"Linux\",\"X64\",\"clean-room\"]') }}}}\n    steps: []\n"
+            );
+            judge_text(wf, &text)
+                .iter()
+                .any(|l| l.contains("names no discriminating label"))
+        };
+        let light = r#"["self-hosted","gate-light"]"#;
+        for job in ["ci-gate", "gate"] {
+            assert!(!refused("ci.yml", job, "pull_request", light), "{job}");
+            assert!(refused("ci.yml", job, "push", light), "{job} on push");
+        }
+        assert!(refused("ci.yml", "other", "pull_request", light));
+        assert!(refused("other.yml", "gate", "pull_request", light));
+        let wider = r#"["self-hosted","Linux","gate-light"]"#;
+        assert!(refused("ci.yml", "gate", "pull_request", wider));
     }
 
     #[test]

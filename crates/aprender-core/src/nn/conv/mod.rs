@@ -9,6 +9,7 @@
 //! - He, K., et al. (2015). Delving deep into rectifiers: Surpassing
 //!   human-level performance on `ImageNet` classification. ICCV.
 
+mod backward;
 pub(crate) mod im2col;
 pub(crate) mod layout;
 pub(crate) mod permute;
@@ -189,6 +190,27 @@ impl Conv1d {
 }
 
 impl Conv1d {
+    /// Dot product of the kernel of channel `oc` with the window at `ol`.
+    fn kernel_sum(&self, batch_input: &[f32], weight_data: &[f32], oc: usize, ol: usize) -> f32 {
+        let in_length = batch_input.len() / self.in_channels;
+        let mut sum = 0.0;
+        for ic in 0..self.in_channels {
+            for k in 0..self.kernel_size {
+                let il = ol * self.stride + k;
+
+                let val = if il < self.padding || il >= in_length + self.padding {
+                    0.0
+                } else {
+                    batch_input[ic * in_length + il - self.padding]
+                };
+
+                let w_idx = oc * self.in_channels * self.kernel_size + ic * self.kernel_size + k;
+                sum += val * weight_data[w_idx];
+            }
+        }
+        sum
+    }
+
     /// Naive 5-loop convolution (fallback path).
     fn forward_naive(&self, input: &Tensor) -> Tensor {
         let shape = input.shape();
@@ -203,25 +225,9 @@ impl Conv1d {
         for n in 0..batch_size {
             for oc in 0..self.out_channels {
                 for ol in 0..out_length {
-                    let mut sum = 0.0;
-
-                    for ic in 0..self.in_channels {
-                        for k in 0..self.kernel_size {
-                            let il = ol * self.stride + k;
-
-                            let val = if il < self.padding || il >= in_length + self.padding {
-                                0.0
-                            } else {
-                                let actual_il = il - self.padding;
-                                input_data[n * in_channels * in_length + ic * in_length + actual_il]
-                            };
-
-                            let w_idx = oc * self.in_channels * self.kernel_size
-                                + ic * self.kernel_size
-                                + k;
-                            sum += val * weight_data[w_idx];
-                        }
-                    }
+                    let start = n * in_channels * in_length;
+                    let batch_input = &input_data[start..start + in_channels * in_length];
+                    let mut sum = self.kernel_sum(batch_input, weight_data, oc, ol);
 
                     if let Some(ref bias) = self.bias {
                         sum += bias.data()[oc];
@@ -314,11 +320,20 @@ impl Module for Conv1d {
             self.in_channels, in_channels
         );
 
-        let result = if self.use_im2col {
+        let mut result = if self.use_im2col {
             self.forward_im2col(&ncl_input)
         } else {
             self.forward_naive(&ncl_input)
         };
+
+        backward::record(
+            &mut result,
+            &ncl_input,
+            &self.weight,
+            self.bias.as_ref(),
+            (1, self.stride),
+            (0, self.padding),
+        );
 
         // Convert output back to original layout if needed
         if self.layout == ConvLayout::NLC {
@@ -408,6 +423,10 @@ mod conv2d;
 pub use conv2d::*;
 mod maxpool2d;
 pub use maxpool2d::*;
+
+#[cfg(test)]
+#[path = "tests_conv_backward.rs"]
+pub(crate) mod tests_conv_backward;
 
 #[cfg(test)]
 #[path = "tests_pool_flatten_backward_gradflow.rs"]

@@ -24,12 +24,14 @@
 //! | 4 | Command execution error |
 //! | 5 | Configuration error |
 
+pub mod capture;
 pub mod comparison;
 pub mod config;
 pub mod error;
 pub mod golden_trace;
 pub mod output;
 
+pub use capture::{capture_trace, CapturedTrace};
 pub use comparison::{
     compare_syscalls, compare_timing, is_timing_regression, ComparisonResult, ComparisonSummary,
     MismatchType, SyscallMismatch, TimingRegression,
@@ -142,31 +144,28 @@ pub fn run_validate(command: &[String], config: &ValidateConfig) -> ValidateExit
         Err(exit_code) => return exit_code,
     };
 
-    // Trace the command
-    use crate::filter::SyscallFilter;
-    use crate::tracer::{trace_command, TracerConfig};
-
-    let tracer_config = TracerConfig {
-        timing_mode: true,
-        statistics_mode: true,
-        filter: SyscallFilter::all(),
-        ..TracerConfig::default()
-    };
-
-    if let Err(e) = trace_command(command, tracer_config) {
-        eprintln!("Command execution failed: {e}");
-        return ValidateExitCode::CommandError;
+    if baseline.syscalls.is_empty() {
+        eprintln!(
+            "Invalid baseline: {} records no system calls, so there is nothing to compare. \
+             Record it again with --generate.",
+            baseline_dir.display()
+        );
+        return ValidateExitCode::InvalidBaseline;
     }
 
-    // For now, use empty actual data (full implementation would extract from trace)
-    let actual_syscalls: Vec<TraceSyscallEntry> = Vec::new();
-    let actual_timing = std::collections::HashMap::new();
+    let actual = match capture_trace(command) {
+        Ok(trace) => trace,
+        Err(e) => {
+            eprintln!("Command execution failed: {e}");
+            return ValidateExitCode::CommandError;
+        }
+    };
 
     // Perform comparison
     let comparison_result = match comparison::validate_against_baseline(
         &baseline,
-        &actual_syscalls,
-        &actual_timing,
+        &actual.syscalls,
+        &actual.timing.by_syscall,
         config.tolerance_percent,
         config.strict_mode,
         config.ignore_timing,
@@ -181,6 +180,13 @@ pub fn run_validate(command: &[String], config: &ValidateConfig) -> ValidateExit
     // Format and print output
     let output = output::format_result(&comparison_result, config.output_format);
     print!("{output}");
+    if comparison_result.syscall_mismatches.is_empty()
+        && !comparison_result.timing_regressions.is_empty()
+    {
+        eprintln!(
+            "Only timing differs. Timing depends on machine load; use --ignore-timing to compare system calls only."
+        );
+    }
 
     if comparison_result.passed {
         ValidateExitCode::Passed

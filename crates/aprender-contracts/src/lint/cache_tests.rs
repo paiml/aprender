@@ -326,6 +326,55 @@ fn run_lint_populates_cache_trust_clean_false_on_warm_hit_and_true_on_no_cache()
     );
 }
 
+/// One [`KeyContext`] for a whole run gives each contract the key the inputs, hashed one by one, give it.
+#[test]
+fn one_key_context_gives_every_contract_its_own_full_key() {
+    let ws = tempfile::tempdir().unwrap();
+    let cdir = ws.path().join("contracts");
+    std::fs::create_dir_all(&cdir).unwrap();
+    let bind = cdir.join("binding.yaml");
+    let missing = cdir.join("no-binding.yaml");
+    std::fs::write(&bind, b"bind: v1").unwrap();
+    std::fs::write(cdir.join("ontology.yaml"), b"ont: v1").unwrap();
+    std::fs::write(ws.path().join("Dockerfile"), b"FROM scratch").unwrap();
+    let mut framed = Vec::new();
+    for part in [b"ontology.yaml".as_slice(), b"ont: v1".as_slice()] {
+        framed.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        framed.extend_from_slice(part);
+    }
+    let art = sha256_hex(b"FROM scratch");
+    let missing_sha = format!("missing:{}", missing.display());
+    for (binding_path, binding_sha256) in [
+        (None, "none".to_string()),
+        (Some(bind.as_path()), sha256_hex(b"bind: v1")),
+        (Some(missing.as_path()), missing_sha),
+    ] {
+        let shared = KeyContext::new(&cdir, binding_path);
+        for (yaml, artifact_sha256) in [
+            ("metadata:\n  id: d\n", ""),
+            ("artifact: Dockerfile\n", art.as_str()),
+            ("\"artif\\u0061ct\": Dockerfile\n", art.as_str()),
+            ("artifact: gone\n", ""),
+            ("artifact: [Dockerfile]\n", ""),
+            ("a: b: c: {{{{\n", ""),
+            ("", ""),
+        ] {
+            let want = compute_cache_key(&CacheKeyInput {
+                pv_build_id: PV_BUILD_ID,
+                yaml_sha256: &sha256_hex(yaml.as_bytes()),
+                artifact_sha256,
+                rule_config: "r",
+                binding_sha256: &binding_sha256,
+                ontology_sha256: &sha256_hex(&framed),
+            });
+            let doc = serde_yaml::from_str::<serde_yaml::Value>(yaml).ok();
+            assert_eq!(shared.key(yaml, doc.as_ref(), "r"), want, "{yaml:?}");
+            let alone = contract_cache_key(yaml, "r", &cdir, binding_path);
+            assert_eq!(alone, want, "{yaml:?}");
+        }
+    }
+}
+
 #[test]
 fn contract_cache_key_invalidates_on_tbox_inputs_ofn_and_report() {
     let ws = tempfile::tempdir().unwrap();

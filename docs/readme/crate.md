@@ -7,6 +7,13 @@ Next-generation ML framework in pure Rust — `cargo install aprender` for the `
 [![docs.rs](https://docs.rs/aprender/badge.svg)](https://docs.rs/aprender)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/paiml/aprender/blob/HEAD/LICENSE)
 
+![Pure Rust](https://img.shields.io/badge/pv-pure%20rust%20%7C%20zero%20java-d97757?style=flat-square)
+![W3C SHACL 1.0](https://img.shields.io/badge/W3C%20SHACL%201.0-Core%20%2B%20SPARQL%20100%25-2e7d32?style=flat-square)
+![Lean 4 Proofs](https://img.shields.io/badge/Lean%204-0%20sorry%20%7C%20Mathlib--free-1565c0?style=flat-square)
+![Fail-Closed Lattice](https://img.shields.io/badge/exit%20lattice-0%20%7C%201%20%7C%202%20%7C%203-424242?style=flat-square)
+
+> **Verified by `pv` (`aprender-contracts`)** — Offline, zero-Java, byte-deterministic verification across five locked layers: **YAML Pre/Postconditions** → **Lean 4 Proofs (L4)** → **`#[contract]` Compiler Macros (L5)** → **W3C SHACL Core (R1)** → **W3C SHACL-SPARQL (R2)**. Fail-closed exit lattice: `0` Conforms · `1` Violation · `2` Malformed · `3` Refused. See [pv Architecture Cheat Sheet](https://github.com/paiml/aprender/blob/HEAD/docs/pv-architecture-cheatsheet.md).
+
 ## What it is
 
 A machine-learning framework in pure Rust. One `cargo install` gives you `apr`, a single binary that runs, serves, fine-tunes, quantizes and inspects models in GGUF, SafeTensors and its own `.apr` format. The same code is available as a Rust library.
@@ -90,6 +97,7 @@ The `apr` commands:
 | `apr finetune` | Fine-tune model with LoRA/QLoRA (GH-244) |
 | `apr prune` | Prune model (structured/unstructured pruning) (GH-247) |
 | `apr distill` | Knowledge distillation (teacher -> student) (GH-247, ALB-011) |
+| `apr learn` | Deterministic contextual bandit policy for kernel/inference RL (APR-LEARN-001) |
 | `apr mcp` | Start the MCP (Model Context Protocol) server over stdio |
 | `apr tui` | Interactive terminal UI |
 | `apr check` | Model self-test: 10-stage pipeline integrity check (APR-TRACE-001) |
@@ -260,10 +268,12 @@ Workspace crates:
 | `aprender-monte-carlo` | Monte Carlo simulations for finance, stock market, and business forecasting |
 | `aprender-notebook` | APR-NB-001 declarative notebook core: schema, shapes, canonical JSON and the hash-chained record |
 | `aprender-orchestrate` | Sovereign AI orchestration: autonomous agents, ML serving, code analysis, and transpilation pipelines |
+| `aprender-physics` | Pure-Rust articulated rigid-body physics engine with Featherstone spatial algebra and dynamics. |
 | `aprender-present-cli` | CLI for Presentar WASM apps - serve and bundle |
 | `aprender-present-core` | Core types and traits for Presentar UI framework |
 | `aprender-present-layout` | Layout engine for Presentar UI framework |
 | `aprender-present-lib` | WASM-first visualization and rapid application framework |
+| `aprender-present-scene3d` | Zero-dependency no_std+alloc 3D scene core (Camera3D, raycast, PMATGR3D codec, RenderTier FSM, shaders, LogRing) for Presentar |
 | `aprender-present-terminal` | Terminal backend for Presentar UI framework with zero-allocation rendering |
 | `aprender-present-test` | Testing harness for Presentar applications |
 | `aprender-present-test-macros` | Proc macros for Presentar testing framework |
@@ -313,6 +323,7 @@ Workspace crates:
 | `aprender-verify` | A scientific experiment into realistic provability with Rust - asymptotic test effectiveness framework |
 | `aprender-verify-ml` | Synthetic Data Factory for Domain-Specific Code Intelligence |
 | `aprender-viz` | SIMD/GPU/WASM-accelerated visualization library for data science and ML |
+| `aprender-world` | A lunar lander in whole numbers: one step function and a reason for every ending |
 | `aprender-zram` | SIMD-accelerated LZ4/ZSTD compression engine for Linux zram devices |
 | `aprender-zram-adaptive` | ML-driven compression algorithm selection for trueno-zram |
 | `aprender-zram-cli` | CLI tool for zram device management (zramctl replacement) |

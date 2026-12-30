@@ -1,4 +1,3 @@
-
 // ============================================================================
 // dequantize_bf16_to_f32: BF16 byte stream dequantization
 // ============================================================================
@@ -344,26 +343,23 @@ fn test_build_q4k_metadata_with_full_config() {
         num_heads: Some(14),
     };
 
-    let meta = build_q4k_metadata(&cfg, 500_000_000);
+    let meta = build_q4k_metadata(&cfg, None, 500_000_000);
 
-    assert_eq!(meta.model_type, "qwen2");
+    assert_eq!(meta.model_type, "unknown");
     assert_eq!(meta.name, Some("Quantized Model".to_string()));
-    assert_eq!(
-        meta.description,
-        Some("Q4K quantized from SafeTensors".to_string())
-    );
+    assert_eq!(meta.description, Some("Q4K quantized model".to_string()));
     assert_eq!(meta.original_format, Some("safetensors".to_string()));
-    assert_eq!(meta.architecture, Some("qwen2".to_string()));
+    assert_eq!(meta.architecture, None);
     assert_eq!(meta.hidden_size, Some(896));
     assert_eq!(meta.num_layers, Some(24));
     assert_eq!(meta.num_heads, Some(14));
     assert_eq!(meta.num_kv_heads, Some(2));
     assert_eq!(meta.vocab_size, Some(151936));
     assert_eq!(meta.intermediate_size, Some(4864));
-    assert_eq!(meta.max_position_embeddings, Some(32768));
-    assert_eq!(meta.rope_theta, Some(1000000.0));
-    assert_eq!(meta.rope_type, Some(2));
-    assert_eq!(meta.rms_norm_eps, Some(1e-6));
+    assert_eq!(meta.max_position_embeddings, None);
+    assert_eq!(meta.rope_theta, None);
+    assert_eq!(meta.rope_type, None);
+    assert_eq!(meta.rms_norm_eps, None);
     assert_eq!(meta.param_count, 500_000_000);
 
     // Verify quantization metadata
@@ -388,20 +384,20 @@ fn test_build_q4k_metadata_with_none_fields() {
         num_heads: None,
     };
 
-    let meta = build_q4k_metadata(&cfg, 0);
+    let meta = build_q4k_metadata(&cfg, None, 0);
 
-    assert_eq!(meta.model_type, "qwen2");
+    assert_eq!(meta.model_type, "unknown");
     assert_eq!(meta.hidden_size, None);
     assert_eq!(meta.num_layers, None);
     assert_eq!(meta.num_heads, None);
     assert_eq!(meta.num_kv_heads, None);
     assert_eq!(meta.vocab_size, None);
     assert_eq!(meta.intermediate_size, None);
-    // Defaults should still be set
-    assert_eq!(meta.max_position_embeddings, Some(32768));
-    assert_eq!(meta.rope_theta, Some(1000000.0));
-    assert_eq!(meta.rope_type, Some(2));
-    assert_eq!(meta.rms_norm_eps, Some(1e-6));
+    // Unstated settings must stay None rather than fabricating Qwen2 defaults
+    assert_eq!(meta.max_position_embeddings, None);
+    assert_eq!(meta.rope_theta, None);
+    assert_eq!(meta.rope_type, None);
+    assert_eq!(meta.rms_norm_eps, None);
     assert_eq!(meta.param_count, 0);
     assert_eq!(meta.version, Some("1.0.0".to_string()));
 }
@@ -417,9 +413,9 @@ fn test_build_q4k_metadata_serializes_to_valid_json() {
         num_heads: Some(2),
     };
 
-    let meta = build_q4k_metadata(&cfg, 100_000);
+    let meta = build_q4k_metadata(&cfg, None, 100_000);
     let json = meta.to_json_pretty().expect("should serialize to JSON");
-    assert!(json.contains("qwen2"), "JSON should contain model_type");
+    assert!(json.contains("unknown"), "JSON should contain model_type");
     assert!(json.contains("Quantized Model"), "JSON should contain name");
     assert!(json.contains("q4_k"), "JSON should contain quant_type");
 }

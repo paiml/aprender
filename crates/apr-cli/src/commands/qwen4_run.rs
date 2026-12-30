@@ -18,6 +18,13 @@ pub(crate) fn is_qwen4_gguf_path(path: &Path) -> bool {
 #[cfg(feature = "inference")]
 pub(crate) const QWEN4_DEFAULT_CLI_CTX: usize = 4096;
 
+/// Is `--backend wgpu` asked for, and not taken back by `--no-gpu`? A forced accelerator is CUDA
+/// for a Qwen4 file, so `apr run` and `apr chat` refuse this by name (#8079).
+#[cfg(feature = "inference")]
+pub(crate) fn wgpu_asked(accel_forced: bool, backend: Option<&str>) -> bool {
+    accel_forced && backend == Some("wgpu")
+}
+
 /// Resolve and validate `qwen4exp` context length within `1..=QWEN4_MAX_CTX_32K`.
 #[cfg(feature = "inference")]
 pub(crate) fn resolve_qwen4_ctx(requested: Option<usize>, meta_ctx: Option<u64>) -> Result<usize> {
@@ -58,7 +65,121 @@ pub(crate) fn qwen4_stop_tokens(gguf: &realizar::gguf::GGUFModel, n_vocab: u32) 
         .ok_or_else(|| CliError::ValidationFailed(format!("invalid qwen4exp.ple.eos_token_id for n_vocab={n_vocab}")))?;
         if !stops.contains(&e) { stops.push(e); }
     }
+    // The other end marks count too: an answer that ends on one must not run on (#8079).
+    for (id, piece) in (0..n_vocab).zip(gguf.vocabulary().unwrap_or_default()) {
+        if realizar::chat_template::EOG_MARKERS.contains(&piece.as_str()) && !stops.contains(&id) { stops.push(id); }
+    }
     Ok(stops)
+}
+
+/// How a decode picks each token (#8079). The default is greedy.
+#[cfg(feature = "inference")]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Qwen4Sampling {
+    pub temperature: f32,
+    pub top_k: usize,
+    pub top_p: Option<f32>,
+    pub seed: u64,
+}
+
+/// The first `apr run` option this decoder has not built, or a sampling value out of range:
+/// refused by name, never dropped (#8079).
+#[cfg(feature = "inference")]
+pub(crate) fn refuse_unbuilt_options(o: &crate::commands::run::RunOptions) -> Result<()> {
+    // Every option is named: a new field of `RunOptions` does not compile until somebody decides
+    // here that this decoder obeys it or refuses it by name. Never add `..`.
+    let crate::commands::run::RunOptions {
+        // Obeyed: the prompt, its format and the budget.
+        input: _,
+        prompt: _,
+        chat_template: _,
+        thinking: _,
+        max_tokens: _,
+        // Obeyed: where it runs and how it is loaded. A forced accelerator is CUDA.
+        no_gpu: _,
+        accel_forced,
+        offline: _,
+        force: _,
+        // Obeyed: what is printed.
+        stream: _,
+        benchmark: _,
+        verbose: _,
+        profile: _,
+        // Obeyed: how a token is picked.
+        temperature,
+        top_k: _,
+        top_p,
+        seed: _,
+        // Refused below, at a value that asks for something this decoder does not do.
+        output_format,
+        repeat_penalty,
+        repeat_last_n,
+        split_prompt,
+        language,
+        task,
+        revalidate,
+        backend,
+        logprobs_top_k,
+        constraint,
+        trace,
+        trace_level,
+        trace_steps,
+        trace_verbose,
+        trace_output,
+    } = o;
+    let out_of_range = |why: &str| Err(CliError::InvalidInput(format!("{why} (#8079)")));
+    if !temperature.is_finite() || *temperature < 0.0 {
+        return out_of_range("--temperature must be 0 or more");
+    }
+    if top_p.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
+        return out_of_range("--top-p must be between 0 and 1");
+    }
+    let not_built =
+        |flag: &str| format!("{flag} is not built for qwen4exp yet: refused, not ignored (#8079)");
+    let constraints = [
+        (&constraint.json_schema, "--json-schema"),
+        (&constraint.grammar, "--grammar"),
+    ];
+    if let Some((_, flag)) = constraints.iter().find(|(given, _)| given.is_some()) {
+        return Err(CliError::ConstraintRefused(
+            crate::error::ConstraintRefusal {
+                kind: "SchemaUnsupportedPath",
+                message: format!("SchemaUnsupportedPath: {}", not_built(flag)),
+                removed_by: None,
+                finish_reason: None,
+            },
+        ));
+    }
+    // A basic trace records nothing for this decoder; the other levels print their estimates,
+    // and without `--trace` a level prints nothing.
+    let chrome = *trace && trace_level == "chrome";
+    let level_alone = !*trace && !matches!(trace_level.as_str(), "basic" | "none");
+    let unbuilt = [
+        (*logprobs_top_k > 0, "--logprobs"),
+        (
+            *repeat_penalty != 1.0 && *repeat_last_n > 0,
+            "--repeat-penalty",
+        ),
+        (*split_prompt, "--split-prompt"),
+        (*revalidate, "--revalidate"),
+        (
+            wgpu_asked(*accel_forced, backend.as_deref()),
+            "--backend wgpu",
+        ),
+        (language.is_some(), "--language"),
+        (task.is_some(), "--task"),
+        (output_format == "srt", "--format srt"),
+        (output_format == "vtt", "--format vtt"),
+        (trace_steps.is_some(), "--trace-steps"),
+        (*trace_verbose, "--trace-verbose"),
+        (trace_output.is_some() && !chrome, "--trace-output"),
+        (*trace && trace_level == "basic", "--trace"),
+        (level_alone, "--trace-level without --trace"),
+    ];
+    match unbuilt.iter().find(|(set, _)| *set) {
+        Some((_, flag)) => Err(CliError::InvalidInput(not_built(flag))),
+        None => Ok(()),
+    }
 }
 
 #[cfg(feature = "inference")]
@@ -67,6 +188,8 @@ pub(crate) struct Qwen4CpuSession {
     gguf: realizar::gguf::GGUFModel,
     n_vocab: u32,
     max_ctx: usize,
+    /// How the next decode picks its tokens.
+    pub(crate) sampling: Qwen4Sampling,
 }
 
 #[cfg(feature = "inference")]
@@ -98,6 +221,7 @@ impl Qwen4CpuSession {
             gguf,
             n_vocab,
             max_ctx,
+            sampling: Qwen4Sampling::default(),
         })
     }
 
@@ -125,6 +249,35 @@ impl Qwen4CpuSession {
 
     pub(crate) fn max_ctx(&self) -> usize {
         self.max_ctx
+    }
+
+    /// The text this file is sent for one prompt, by the rule of every GGUF route (#8079).
+    #[rustfmt::skip]
+    pub(crate) fn prompt_text(&self, path: &Path, prompt: &str, chat: bool, thinking: Option<bool>) -> Result<String> {
+        if prompt.is_empty() { return Err(CliError::ValidationFailed("Qwen4 prompt must not be empty".into())); }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        realizar::infer::gguf_prompt_text(&self.gguf, name, prompt, chat, thinking).map_err(crate::commands::run::inference_error)
+    }
+
+    /// The text this file is sent for a conversation (#8079): every message, through its template.
+    /// No file name: it only chooses a built-in format, and Qwen4 has none.
+    #[rustfmt::skip]
+    pub(crate) fn chat_text(&self, messages: &[realizar::chat_template::ChatMessage], thinking: Option<bool>) -> Result<String> {
+        realizar::infer::gguf_chat_text(&self.gguf, "", messages, thinking).map_err(crate::commands::run::inference_error)
+    }
+
+    /// Why a decode ended. The loop stops short of its budget only at an end mark.
+    pub(crate) fn finish_reason(
+        &self,
+        generated: usize,
+        max_tokens: usize,
+        prompt_n: usize,
+    ) -> &'static str {
+        if generated < max_tokens.min(self.max_ctx.saturating_sub(prompt_n)) {
+            "stop"
+        } else {
+            "length"
+        }
     }
 
     pub(crate) fn encode(&self, text: &str) -> Result<Vec<u32>> {
@@ -178,7 +331,7 @@ impl Qwen4CpuSession {
         self.generate_streaming(prompt, max_tokens, None)
     }
 
-    /// FUJ-04: Generate greedily, streaming NDJSON token events live to `stream_out` when `Some`.
+    /// FUJ-04: Generate, streaming NDJSON token events live to `stream_out` when `Some`.
     #[rustfmt::skip]
     pub(crate) fn generate_streaming(
         &mut self, prompt: &str, max_tokens: usize, mut stream_out: Option<&mut dyn std::io::Write>,
@@ -197,7 +350,7 @@ impl Qwen4CpuSession {
         Ok(crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics::summarize_generation(generated, text, m))
     }
 
-    /// Q4-VERB-05 / FUJ-01 / FUJ-04: Generate greedily with real per-token callback streaming and split `pp`/`tg` timing.
+    /// Q4-VERB-05 / FUJ-01 / FUJ-04: Generate with real per-token callback streaming and split `pp`/`tg` timing.
     #[rustfmt::skip]
     pub(crate) fn generate_timed_streaming<C: FnMut(u32, &str)>(
         &mut self, prompt: &str, max_tokens: usize, mut on_token: C,
@@ -212,19 +365,21 @@ impl Qwen4CpuSession {
         self.runner
             .reset_checked()
             .map_err(|e| CliError::ValidationFailed(format!("Qwen4 reset failed: {e}")))?;
-        let (gguf, runner, mut so_far, mut emitted, mut pending) = (&self.gguf, &mut self.runner, Vec::with_capacity(budget), 0usize, Vec::<(u32, String)>::new());
+        let Qwen4Sampling { temperature, top_k, top_p, seed } = self.sampling;
+        let (greedy, mut rng) = (realizar::sampling::is_greedy(temperature, top_k), realizar::sampling::seeded_rng(seed));
+        let pick = |logits: &[f32]| if greedy { crate::commands::qwen4_bench_metrics::greedy_argmax(logits) } else { realizar::sampling::draw_seeded(logits, temperature, top_k, top_p.unwrap_or(1.0), &mut rng) };
+        let (runner, mut decoder, mut emitted, mut pending) = (&mut self.runner, realizar::gguf::stream_decode::StreamDecoder::new(&self.gguf), 0usize, Vec::<(u32, String)>::new());
         let (gen, m) = crate::commands::qwen4_bench_metrics::run_timed_phases_streaming_stops(&prompt_tokens, budget, &stops, |tok| {
             runner.forward_token(tok).map_err(|e| CliError::ValidationFailed(format!("Qwen4 forward failed: {e}")))
         }, |tok, is_final| {
-            so_far.push(tok); let full = gguf.decode(&so_far);
-            let delta = crate::commands::qwen4_bench_metrics::utf8_stream_delta(&full, &mut emitted, is_final);
+            let full = decoder.push(tok);
+            let delta = crate::commands::qwen4_bench_metrics::utf8_stream_delta(full, &mut emitted, is_final);
             if !is_final && emitted < full.len() { pending.push((tok, delta.to_string())); }
             else { for (p, s) in pending.drain(..) { on_token(p, &s); } on_token(tok, delta); }
-        })?;
+        }, pick)?;
         if let Some((last, head)) = pending.pop() {
             for (p, s) in pending.drain(..) { on_token(p, &s); }
-            let full = gguf.decode(&so_far);
-            on_token(last, &format!("{head}{}", crate::commands::qwen4_bench_metrics::utf8_stream_delta(&full, &mut emitted, true)));
+            on_token(last, &format!("{head}{}", crate::commands::qwen4_bench_metrics::utf8_stream_delta(decoder.as_str(), &mut emitted, true)));
         }
         crate::commands::qwen4_bench_metrics::set_last_qwen4_metrics(Some(m));
         Ok((gen, m))
@@ -237,19 +392,67 @@ impl Qwen4CpuSession {
     }
 }
 
+#[cfg(feature = "inference")]
+pub(crate) fn format_qwen4_gpu_fallback_msg(
+    use_gpu: bool,
+    engaged: bool,
+    first_fb: Option<(&str, u32)>,
+) -> Option<String> {
+    if !use_gpu || engaged {
+        return None;
+    }
+    Some(match first_fb {
+        Some((name, qtype)) => {
+            format!("[qwen4-gpu] CPU fallback tensor: {name} (gguf qtype={qtype})")
+        }
+        None => "[qwen4-gpu] CPU fallback occurred (unattributed)".to_string(),
+    })
+}
+
 #[cfg(feature = "inference")] #[rustfmt::skip]
-pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<(Vec<u32>, String, usize, f64, bool)> {
-    let mut sess = if use_gpu {
-        #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0)? }
-        #[cfg(not(feature = "cuda"))] { return Err(CliError::InferenceFailed("No CUDA forward for architecture 'qwen4exp' in this build (#8079); rebuild with --features cuda or re-run without --gpu.".into())); }
-    } else { Qwen4CpuSession::open(path)? };
-    let (toks, text, prompt_n, ms) = if stream {
+pub(crate) fn finalize_qwen4_run_to<W: std::io::Write>(run: (Vec<u32>, String, usize, f64), use_gpu: bool, engaged: bool, first_fallback: Option<(&str, u32)>, err: &mut W) -> (Vec<u32>, String, usize, f64, bool) {
+    if let Some(msg) = format_qwen4_gpu_fallback_msg(use_gpu, engaged, first_fallback) {
+        let _ = writeln!(err, "{msg}");
+    }
+    (run.0, run.1, run.2, run.3, engaged)
+}
+
+#[cfg(feature = "inference")]
+pub(crate) type Qwen4Run = (Vec<u32>, String, usize, f64, bool);
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn open_for_run(path: &Path, use_gpu: bool) -> Result<Qwen4CpuSession> {
+    if use_gpu {
+        #[cfg(feature = "cuda")] { Qwen4CpuSession::open_with_cuda(path, 2048, 0) }
+        #[cfg(not(feature = "cuda"))] { Err(CliError::InferenceFailed("No CUDA forward for architecture 'qwen4exp' in this build (#8079); rebuild with --features cuda or re-run without --gpu.".into())) }
+    } else { Qwen4CpuSession::open(path) }
+}
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn decode_for_run(sess: &mut Qwen4CpuSession, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<Qwen4Run> {
+    let run = if stream {
         let mut out = std::io::stdout().lock();
         sess.generate_streaming(prompt, max_tokens, Some(&mut out))?
     } else {
         sess.generate_streaming(prompt, max_tokens, None)?
     };
-    Ok((toks, text, prompt_n, ms, sess.runner.gpu_fully_engaged()))
+    Ok(finalize_qwen4_run_to(run, use_gpu, sess.runner.gpu_fully_engaged(), sess.runner.first_cpu_fallback(), &mut std::io::stderr()))
+}
+
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn run_qwen4_gguf_streaming(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool) -> Result<Qwen4Run> {
+    decode_for_run(&mut open_for_run(path, use_gpu)?, prompt, max_tokens, stream, use_gpu)
+}
+
+/// `apr run` on a Qwen4 file. The second value says why the decode ended: stop or length.
+#[cfg(feature = "inference")] #[rustfmt::skip]
+pub(crate) fn run_qwen4_gguf_chat(path: &Path, prompt: &str, max_tokens: usize, stream: bool, use_gpu: bool, chat: bool, thinking: Option<bool>, sampling: Qwen4Sampling) -> Result<(Qwen4Run, &'static str)> {
+    let mut sess = open_for_run(path, use_gpu)?;
+    sess.sampling = sampling;
+    let text = sess.prompt_text(path, prompt, chat, thinking)?;
+    let run = decode_for_run(&mut sess, &text, max_tokens, stream, use_gpu)?;
+    let why = sess.finish_reason(run.0.len(), max_tokens, run.2);
+    Ok((run, why))
 }
 
 #[cfg(feature = "inference")] #[rustfmt::skip]

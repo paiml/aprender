@@ -92,6 +92,32 @@ fn print_results(result: &BenchResult) {
     output::kv("Performance Grade", grade);
 }
 
+fn print_results_with_backend(result: &BenchResult, backend: &ExecutedBackend) {
+    print_results(result);
+    output::kv("Compute class", format_backend_line(backend));
+}
+
+/// Run a CUDA closure, falling back to CPU on error and returning the truthful backend.
+#[allow(dead_code)]
+fn dispatch_cuda_with_fallback<T, E: std::fmt::Display>(
+    run_cuda: impl FnOnce() -> std::result::Result<T, E>,
+    on_fallback: impl FnOnce(&E),
+    run_cpu: impl FnOnce() -> Result<T>,
+) -> Result<(T, ExecutedBackend)> {
+    match run_cuda() {
+        Ok(res) => Ok((res, ExecutedBackend::cuda())),
+        Err(e) => {
+            on_fallback(&e);
+            Ok((run_cpu()?, ExecutedBackend::cuda_fallback(e.to_string())))
+        }
+    }
+}
+
+#[cfg(feature = "inference")]
+fn cpu_backend_for(use_cuda: bool) -> ExecutedBackend {
+    ExecutedBackend::cpu_or_fallback(use_cuda, "cuda feature not enabled")
+}
+
 #[cfg(all(test, feature = "inference"))]
 fn run_realizar_benchmark(path: &Path, config: &BenchConfig) -> Result<BenchResult> {
     Ok(run_realizar_benchmark_with_split(path, config)?.0)
@@ -107,12 +133,13 @@ fn run_realizar_benchmark_with_split(
     config: &BenchConfig,
 ) -> Result<(
     BenchResult,
+    ExecutedBackend,
     Option<crate::commands::qwen4_bench_metrics::Qwen4BenchMetrics>,
 )> {
     use realizar::format::{detect_format, ModelFormat};
 
     // Read first 8 bytes for format detection
-    let header_bytes = std::fs::read(path)
+    let header_bytes = crate::commands::model_header::read_prefix(path, 8)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to read model: {e}")))?;
 
     // Detect format
@@ -148,16 +175,18 @@ fn run_realizar_benchmark_with_split(
     match format {
         ModelFormat::Gguf => {
             if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
-                let start = Instant::now();
-                return run_qwen4_benchmark(path, config, start, &tracer);
+                let (res, split) = run_qwen4_benchmark(path, config, Instant::now(), &tracer)?;
+                let b = ExecutedBackend::cpu_or_fallback(use_cuda, "qwen4exp is CPU-only");
+                return Ok((res, b, split));
             }
-            Ok((run_gguf_benchmark(path, config, use_cuda, &tracer)?, None))
+            run_gguf_benchmark(path, config, use_cuda, &tracer).map(|(r, b)| (r, b, None))
         }
-        ModelFormat::Apr => Ok((run_apr_benchmark(path, config, use_cuda, &tracer)?, None)),
-        ModelFormat::SafeTensors => Ok((
-            run_safetensors_benchmark(path, config, use_cuda, &tracer)?,
-            None,
-        )),
+        ModelFormat::Apr => {
+            run_apr_benchmark(path, config, use_cuda, &tracer).map(|(r, b)| (r, b, None))
+        }
+        ModelFormat::SafeTensors => {
+            run_safetensors_benchmark(path, config, use_cuda, &tracer).map(|(r, b)| (r, b, None))
+        }
     }
 }
 
@@ -215,7 +244,7 @@ fn run_gguf_benchmark(
     config: &BenchConfig,
     use_cuda: bool,
     tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(BenchResult, ExecutedBackend)> {
     use realizar::gguf::{GGUFModel, QuantizedGenerateConfig};
 
     if !config.quiet {
@@ -223,16 +252,22 @@ fn run_gguf_benchmark(
     }
     let start = Instant::now();
 
-    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before std::fs::read.
+    // #9100: route qwen4exp split/single GGUFs through Qwen4SplitReader before the parse below.
     if crate::commands::qwen4_run::is_qwen4_gguf_path(path) {
-        return Ok(run_qwen4_benchmark(path, config, start, tracer)?.0);
+        let res = run_qwen4_benchmark(path, config, start, tracer)?.0;
+        let b = ExecutedBackend::cpu_or_fallback(use_cuda, "qwen4exp is CPU-only");
+        return Ok((res, b));
     }
 
-    // Load model for tokenization
-    let model_bytes = std::fs::read(path)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to read model: {e}")))?;
-    let gguf = GGUFModel::from_bytes(&model_bytes)
-        .map_err(|e| CliError::ValidationFailed(format!("Failed to parse GGUF: {e}")))?;
+    // Parse the header for tokenization. The runs below load the weights themselves, so the
+    // file is mapped here only for the parse: a copy of it on the heap would sit beside the
+    // model for the whole timed run.
+    let gguf = {
+        let map = aprender::bundle::MappedFile::open(path)
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to read model: {e}")))?;
+        GGUFModel::from_bytes(map.as_slice())
+            .map_err(|e| CliError::ValidationFailed(format!("Failed to parse GGUF: {e}")))?
+    };
 
     // Tokenize prompt
     let bos = aprender::demo::SpecialTokens::qwen2().bos_id;
@@ -289,38 +324,41 @@ fn run_gguf_benchmark(
 
     #[cfg(feature = "cuda")]
     if use_cuda {
-        match run_cuda_benchmark(
-            &gguf,
-            &model_bytes,
-            &prompt_tokens,
-            &gen_config,
-            config,
-            start,
-            path,
-            tracer,
-        ) {
-            Ok(result) => return Ok(result),
-            Err(e) => {
-                // GH-284: Fall back to CPU on CUDA capability mismatch (e.g. missing QkNorm kernel)
-                if !config.quiet {
-                    eprintln!(
-                        "{}",
-                        format!("CUDA init failed, falling back to CPU: {e}").yellow()
-                    );
-                }
-                let cpu_start = Instant::now();
-                return run_cpu_benchmark(
+        let on_fb = |e: &CliError| {
+            if !config.quiet {
+                eprintln!(
+                    "{}",
+                    format!("CUDA init failed, falling back to CPU: {e}").yellow()
+                );
+            }
+        };
+        return dispatch_cuda_with_fallback(
+            || {
+                run_cuda_benchmark(
+                    &gguf,
                     &prompt_tokens,
                     &gen_config,
                     config,
-                    cpu_start,
+                    start,
                     path,
                     tracer,
-                );
-            }
-        }
+                )
+            },
+            on_fb,
+            || {
+                run_cpu_benchmark(
+                    &prompt_tokens,
+                    &gen_config,
+                    config,
+                    Instant::now(),
+                    path,
+                    tracer,
+                )
+            },
+        );
     }
-    run_cpu_benchmark(&prompt_tokens, &gen_config, config, start, path, tracer)
+    let res = run_cpu_benchmark(&prompt_tokens, &gen_config, config, start, path, tracer)?;
+    Ok((res, cpu_backend_for(use_cuda)))
 }
 
 /// Resolve prompt tokens from APR model's tokenizer, with fallbacks.
@@ -347,26 +385,79 @@ fn resolve_apr_prompt_tokens(path: &Path, prompt: &str) -> Vec<u32> {
     }
 }
 
-/// Handle fallback when generation produced zero new tokens (GH-254).
+/// Run a fail-closed token-generation measurement loop for any benchmark backend.
 ///
-/// Returns adjusted `total_tokens` for forward-pass throughput reporting.
+/// Any generation error aborts immediately instead of silently substituting empty
+/// outputs or fabricating forward-pass token counts.
 #[cfg(feature = "inference")]
-fn handle_zero_generation_fallback(
-    generation_failed: bool,
-    total_tokens: usize,
-    iterations: usize,
+fn measure_generate_loop<E: std::fmt::Display>(
+    format_label: &str,
     prompt_len: usize,
-    _quiet: bool,
-) -> usize {
-    if generation_failed && total_tokens == 0 {
-        eprintln!(
-            "{}",
-            "Note: Generation produced 0 new tokens, reporting forward-pass throughput.".yellow()
-        );
-        iterations * prompt_len
-    } else {
-        total_tokens
+    config: &BenchConfig,
+    tracer: &TracerImpl,
+    trace_name: &str,
+    mut step: impl FnMut() -> std::result::Result<Vec<u32>, E>,
+    mut on_iter: impl FnMut(usize, usize, Duration),
+) -> Result<(Vec<Duration>, usize, Duration)> {
+    let mut iteration_times = Vec::with_capacity(config.iterations);
+    let mut total_tokens = 0usize;
+    let mut first_token_time = Duration::ZERO;
+    let budget_us = config.max_tokens as u64 * 100_000;
+
+    for i in 0..config.iterations {
+        let traced = tracer.trace(trace_name, budget_us, &mut step);
+        let output = traced.result.map_err(|e| {
+            CliError::ValidationFailed(format!(
+                "{format_label} generation failed on iteration {i}: {e}"
+            ))
+        })?;
+        let tokens_generated = output.len().saturating_sub(prompt_len);
+        let iter_time = Duration::from_micros(traced.duration_us);
+        iteration_times.push(iter_time);
+        total_tokens += tokens_generated;
+        if i == 0 {
+            first_token_time =
+                Duration::from_secs_f64(iter_time.as_secs_f64() / tokens_generated.max(1) as f64);
+        }
+        on_iter(i, tokens_generated, iter_time);
     }
+
+    Ok((iteration_times, total_tokens, first_token_time))
+}
+
+/// Run a fail-closed forward-pass measurement loop (e.g. SafeTensors CPU).
+///
+/// Any forward error aborts immediately instead of reporting full prompt tokens and exit 0.
+#[cfg(feature = "inference")]
+fn measure_forward_loop<T, E: std::fmt::Display>(
+    format_label: &str,
+    prompt_len: usize,
+    config: &BenchConfig,
+    tracer: &TracerImpl,
+    trace_name: &str,
+    mut step: impl FnMut() -> std::result::Result<T, E>,
+    mut on_iter: impl FnMut(usize, Duration),
+) -> Result<(Vec<Duration>, usize, Duration)> {
+    let mut iteration_times = Vec::with_capacity(config.iterations);
+    let budget_us = config.max_tokens as u64 * 100_000;
+
+    for i in 0..config.iterations {
+        let traced = tracer.trace(trace_name, budget_us, &mut step);
+        traced.result.map_err(|e| {
+            CliError::ValidationFailed(format!(
+                "{format_label} forward failed on iteration {i}: {e}"
+            ))
+        })?;
+        let iter_time = Duration::from_micros(traced.duration_us);
+        iteration_times.push(iter_time);
+        on_iter(i, iter_time);
+    }
+    let first_token_time = iteration_times.first().copied().unwrap_or(Duration::ZERO);
+    Ok((
+        iteration_times,
+        config.iterations * prompt_len,
+        first_token_time,
+    ))
 }
 
 /// Try CUDA benchmark, returning None if GPU produced 0 tokens (extracted to reduce complexity).
@@ -398,14 +489,17 @@ fn run_apr_benchmark(
     config: &BenchConfig,
     use_cuda: bool,
     tracer: &TracerImpl,
-) -> Result<BenchResult> {
+) -> Result<(BenchResult, ExecutedBackend)> {
     use realizar::apr_transformer::{AprTransformer, GenerateConfig};
 
+    #[allow(unused_mut)]
+    let mut backend = cpu_backend_for(use_cuda);
     #[cfg(feature = "cuda")]
     if use_cuda {
         if let Some(result) = try_cuda_benchmark(path, config, tracer)? {
-            return Ok(result);
+            return Ok((result, ExecutedBackend::cuda()));
         }
+        backend = ExecutedBackend::cuda_fallback("GPU generated 0 tokens");
     }
 
     if !config.quiet {
@@ -449,7 +543,9 @@ fn run_apr_benchmark(
     let (iteration_times, total_tokens, first_token_time) =
         run_apr_measurement(&transformer, &prompt_tokens, &gen_config, config, tracer)?;
 
-    calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)
+    let result =
+        calculate_benchmark_stats(iteration_times, total_tokens, first_token_time, config)?;
+    Ok((result, backend))
 }
 
 /// Run the measurement phase of APR benchmark, collecting timing and token data.
@@ -464,57 +560,19 @@ fn run_apr_measurement(
     if !config.quiet {
         eprintln!("{}", "Running benchmark...".yellow());
     }
-    let mut iteration_times = Vec::with_capacity(config.iterations);
-    let mut total_tokens = 0usize;
-    let mut first_token_time = Duration::ZERO;
-    let mut generation_failed = false;
-    let budget_us = config.max_tokens as u64 * 100_000;
-    let mut generate_errors = 0usize;
-
-    for i in 0..config.iterations {
-        let traced = tracer.trace("bench_apr_iter", budget_us, || {
-            transformer.generate_with_cache(prompt_tokens, gen_config)
-        });
-        let output = match traced.result {
-            Ok(tokens) => tokens,
-            Err(e) => {
-                if generate_errors == 0 {
-                    eprintln!(
-                        "{}",
-                        format!("Warning: generate_with_cache() failed on iteration {i}: {e}")
-                            .yellow()
-                    );
-                }
-                generate_errors += 1;
-                prompt_tokens.to_vec()
-            }
-        };
-        let tokens_generated = output.len().saturating_sub(prompt_tokens.len());
-        let iter_time = Duration::from_micros(traced.duration_us);
-        iteration_times.push(iter_time);
-        total_tokens += tokens_generated;
-
-        if i == 0 {
-            first_token_time =
-                Duration::from_secs_f64(iter_time.as_secs_f64() / tokens_generated.max(1) as f64);
-            if tokens_generated == 0 {
-                generation_failed = true;
-            }
-        }
-        print_bench_progress(config, i, tokens_generated, iter_time);
-    }
+    let (iteration_times, total_tokens, first_token_time) = measure_generate_loop(
+        "APR CPU",
+        prompt_tokens.len(),
+        config,
+        tracer,
+        "bench_apr_iter",
+        || transformer.generate_with_cache(prompt_tokens, gen_config),
+        |i, tokens_generated, iter_time| {
+            print_bench_progress(config, i, tokens_generated, iter_time)
+        },
+    )?;
     if !config.quiet {
         eprintln!();
-    }
-
-    total_tokens = handle_zero_generation_fallback(
-        generation_failed,
-        total_tokens,
-        config.iterations,
-        prompt_tokens.len(),
-        config.quiet,
-    );
-    if !config.quiet {
         eprintln!();
     }
 
@@ -599,31 +657,17 @@ fn run_apr_cuda_benchmark(
     if !config.quiet {
         eprintln!("{}", "Running benchmark (GPU)...".yellow());
     }
-    let mut iteration_times = Vec::with_capacity(config.iterations);
-    let mut total_tokens = 0usize;
-    let mut first_token_time = Duration::ZERO;
-    let budget_us = config.max_tokens as u64 * 100_000;
-
-    for i in 0..config.iterations {
-        let traced = tracer.trace("bench_apr_gpu_iter", budget_us, || {
-            cuda_model
-                .generate_gpu_resident(&prompt_tokens, &gen_config)
-                .unwrap_or_default()
-        });
-        let output = traced.result;
-        let tokens_generated = output.len().saturating_sub(prompt_tokens.len());
-
-        let iter_time = Duration::from_micros(traced.duration_us);
-        iteration_times.push(iter_time);
-        total_tokens += tokens_generated;
-
-        if i == 0 {
-            first_token_time =
-                Duration::from_secs_f64(iter_time.as_secs_f64() / tokens_generated.max(1) as f64);
-        }
-
-        print_bench_progress(config, i, tokens_generated, iter_time);
-    }
+    let (iteration_times, total_tokens, first_token_time) = measure_generate_loop(
+        "APR GPU",
+        prompt_tokens.len(),
+        config,
+        tracer,
+        "bench_apr_gpu_iter",
+        || cuda_model.generate_gpu_resident(&prompt_tokens, &gen_config),
+        |i, tokens_generated, iter_time| {
+            print_bench_progress(config, i, tokens_generated, iter_time)
+        },
+    )?;
     if !config.quiet {
         eprintln!();
         eprintln!();

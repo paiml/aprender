@@ -52,10 +52,11 @@ proof_obligations:
   property: Scale invariance
   formal: "∀ α ≠ 0: RMSNorm(α·x) = sign(α) · RMSNorm(x) · √((m + ε) / (m + ε/α²)), m = mean(x²); the factor → 1 as α²·m/ε → ∞"
   applies_to: all
+  # Not proved: the theorem scales the RMS at eps = 0; the formula with eps is not in it.
   lean:
     theorem: RMSNorm.rms_scale_zero_eps
     module: ProvableContracts.RMSNorm
-    status: proved
+    status: wip
     depends_on:
     - RMSNorm.mean_sq_scale
     - Real.sqrt_mul
@@ -89,10 +90,11 @@ proof_obligations:
   property: Normalized RMS ≈ 1
   formal: RMS(RMSNorm(x)/γ) ≈ 1 when γ = 1
   applies_to: all
+  # Not proved: the theorem holds for eps = 0 and an input that is not zero only.
   lean:
     theorem: RMSNorm.normalized_rms_one
     module: ProvableContracts.RMSNorm
-    status: proved
+    status: wip
     depends_on:
     - RMSNorm.normalized_mean_sq_one
     - RMSNorm.rms_sq_zero_eps
@@ -108,8 +110,8 @@ verification_summary:
   total_obligations: 8
   l2_property_tested: 8
   l3_kani_proved: 2
-  l4_lean_proved: 3
-  l4_sorry_count: 0
+  l4_lean_proved: 1
+  l4_sorry_count: 2
   l4_not_applicable: 5
   mathlib_imports: true
   lean_proved_obligations:

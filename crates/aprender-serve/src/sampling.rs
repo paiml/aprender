@@ -58,6 +58,12 @@ pub fn is_stop(token: u32, stop_tokens: &[u32]) -> bool {
     stop_tokens.contains(&token)
 }
 
+/// The RNG a decode loop outside this crate hands to [`draw_seeded`] (#8079).
+#[must_use]
+pub fn seeded_rng(seed: u64) -> StdRng {
+    <StdRng as rand::SeedableRng>::seed_from_u64(seed)
+}
+
 /// One draw from the seeded RNG: the draw every sampled decode step makes.
 ///
 /// The same `(logits, temperature, top_k, top_p)` and the same RNG state give
@@ -73,34 +79,99 @@ pub fn draw_seeded(
     draw(logits, temperature, top_k, top_p, r)
 }
 
+/// Selecting the best `top_k` pays up to this fraction (1/4) of the vocabulary. Closer to the
+/// whole of it the selection drops little, and its two-key comparison is the slower sort.
+const TOP_K_SELECT_MAX_SHARE: usize = 4;
+
+/// Largest value first. A NaN has no place in this order: `partial_cmp` calls it equal to
+/// everything, which is no order at all, and a sort that notices panics.
+fn by_value(a: &(usize, f32), b: &(usize, f32)) -> std::cmp::Ordering {
+    b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+}
+
+/// [`by_value`], equal values in index order: one entry always stands before the other.
+fn best_first(a: &(usize, f32), b: &(usize, f32)) -> std::cmp::Ordering {
+    by_value(a, b).then(a.0.cmp(&b.0))
+}
+
+/// Sort `(index, value)` by value, largest first, equal values in index order — or only
+/// find and sort the best `top_k` when the caller will cut most of the list away, instead of
+/// ordering a whole vocabulary to keep 40 entries of it.
+///
+/// `entries` comes in index order and without a NaN, so a stable sort by value is the order
+/// of [`best_first`], which the selection compares directly.
+fn sort_best_first(entries: &mut Vec<(usize, f32)>, top_k: usize) {
+    if top_k > 0 && top_k < entries.len() / TOP_K_SELECT_MAX_SHARE {
+        entries.select_nth_unstable_by(top_k, best_first);
+        entries.truncate(top_k);
+        entries.sort_unstable_by(best_first);
+    } else {
+        entries.sort_by(by_value);
+    }
+}
+
+/// `logits / temperature`: the values whose softmax a sampled step draws from.
+///
+/// Below a temperature of about 1e-37 the largest quotient does not fit an f32. It becomes infinite,
+/// and infinity minus infinity in the softmax is NaN. Only then the largest logit is taken off
+/// first, which leaves the distribution as it is: softmax((x - m) / T) = softmax(x / T), proved in
+/// `ProvableContracts/Theorems/Sampling/TinyTemperature.lean`. A largest quotient of `f32::MIN`
+/// itself counts as one that does not fit, or it would be equal to those raised to `f32::MIN`. In
+/// every other case the shift is 0, and each quotient that fits keeps its bits, as does -infinity
+/// for a masked logit.
+///
+/// A finite logit gives a finite value: a quotient below the smallest f32 is set to `f32::MIN`, and
+/// so is a masked logit where the shift is taken. The softmax over tensors demands finite values in
+/// a debug build, and the weight stays 0, as for -infinity. `clamp` leaves a NaN as it is.
+///
+/// A logit of +infinity still makes every probability NaN, and [`draw`] then takes the last
+/// candidate: such logits have to be refused where they are made. [`draw`] drops a NaN logit.
+pub(crate) fn scaled(logits: &[f32], temperature: f32) -> Vec<f32> {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let q = max / temperature;
+    let overflows = max.is_finite() && !(q.is_finite() && q > f32::MIN);
+    let shift = if overflows { max } else { 0.0 };
+    let quotient = |&x: &f32| {
+        let q = (x - shift) / temperature;
+        if overflows || x.is_finite() {
+            q.clamp(f32::MIN, f32::MAX)
+        } else {
+            q
+        }
+    };
+    logits.iter().map(quotient).collect()
+}
+
 /// Draw a token from the temperature-scaled, top-k/top-p-filtered categorical
 /// distribution, using the caller's uniform sample `r ∈ [0, 1)`.
 ///
 /// Pure: `r` is the only randomness, so a seeded RNG fully determines the token.
 /// `top_k == 0` disables the top-k filter; `top_p` outside `(0, 1)` disables the
 /// nucleus filter (a bit-exact no-op at the default 1.0).
+///
+/// A token whose logit is NaN has no probability and is never drawn; the others keep
+/// theirs. The result is 0 when no token is left.
 #[must_use]
 pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) -> u32 {
     // Apply temperature
-    let scaled: Vec<f32> = logits.iter().map(|&x| x / temperature).collect();
-
+    let mut indexed: Vec<(usize, f32)> = scaled(logits, temperature)
+        .into_iter()
+        .enumerate()
+        .collect();
+    indexed.retain(|(_, v)| !v.is_nan());
     // Get top-k indices
-    let mut indexed: Vec<(usize, f32)> = scaled.iter().copied().enumerate().collect();
-    indexed.sort_by(|(_, a), (_, b)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    sort_best_first(&mut indexed, top_k);
     // `top_k == 0` means "disabled" in llama.cpp and Ollama, and both the
     // Ollama-compat and OpenAI-compat surfaces pass it straight through. An
     // unguarded `truncate(0)` empties `indexed`, so `probs` is empty and the
     // inverse-CDF loop below falls through to `probs.last().map_or(0, ..)` —
-    // returning token 0 on EVERY step (`!!!!!!`). Guard exactly as the live
-    // MoE sampler does (infer/qwen3_moe_generate.rs:104).
+    // returning token 0 on EVERY step (`!!!!!!`).
     if top_k > 0 && top_k < indexed.len() {
         indexed.truncate(top_k);
     }
 
     // Top-p (nucleus): keep the smallest prefix whose cumulative softmax mass
-    // reaches `top_p`. Ported from the live MoE sampler
-    // (infer/qwen3_moe_generate.rs:109), which is where the only working
-    // implementation lived — the dense path accepted `top_p` in
+    // reaches `top_p`. The dense path accepted `top_p` in
     // QuantizedGenerateConfig and then silently discarded it, so
     // `--top-p 0.001` was byte-identical to `--top-p 1.0` on every
     // /v1/chat/completions, /api/chat, /api/generate and `apr run` request.
@@ -147,6 +218,14 @@ pub fn draw(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, r: f32) 
 
     probs.last().map_or(0, |(idx, _)| *idx as u32)
 }
+
+#[cfg(test)]
+#[path = "sampling_seeded_draw_tests.rs"]
+mod seeded_draw_tests;
+
+#[cfg(test)]
+#[path = "sampling_tiny_temperature_tests.rs"]
+mod tiny_temperature_tests;
 
 #[cfg(test)]
 mod tests {
@@ -213,5 +292,102 @@ mod tests {
         };
         assert_eq!(run(3), run(3));
         assert_ne!(run(3), run(4));
+    }
+
+    /// What [`draw`] did before it selected the best `top_k`: sort everything, then cut.
+    fn sort_all_then_cut(logits: &[f32], temperature: f32, top_k: usize) -> Vec<(usize, f32)> {
+        let scaled: Vec<f32> = logits.iter().map(|&x| x / temperature).collect();
+        let mut indexed: Vec<(usize, f32)> = scaled.iter().copied().enumerate().collect();
+        indexed.sort_by(|(_, a), (_, b)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        if top_k > 0 && top_k < indexed.len() {
+            indexed.truncate(top_k);
+        }
+        indexed
+    }
+
+    #[test]
+    fn selecting_the_top_k_equals_sorting_everything() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let specials = [
+            0.0,
+            -0.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN_POSITIVE,
+            f32::MAX,
+        ];
+        for case in 0..600_usize {
+            let len: usize = [0, 1, 2, 3, 39, 40, 41, 500][case % 8];
+            // Few distinct values, so most of the cut falls inside a run of ties.
+            let distinct = [1, 3, 1000][case / 8 % 3];
+            let mut logits: Vec<f32> = (0..len)
+                .map(|_| match rng.random_range(0..12) {
+                    0 if case % 5 != 0 => specials[rng.random_range(0..specials.len())],
+                    _ => rng.random_range(0..distinct) as f32 * 0.25 - 2.0,
+                })
+                .collect();
+            match case % 7 {
+                0 => logits.sort_by(f32::total_cmp),
+                1 => logits.sort_by(|a, b| b.total_cmp(a)),
+                _ => {},
+            }
+            for temperature in [0.7, 1.0, -1.0] {
+                let quarter = len / TOP_K_SELECT_MAX_SHARE;
+                let (below, all_but_one) = (quarter.saturating_sub(1), len.saturating_sub(1));
+                for top_k in [0, 1, 2, 40, below, quarter, all_but_one, len, len + 1] {
+                    let want = sort_all_then_cut(&logits, temperature, top_k);
+                    let mut got: Vec<(usize, f32)> = logits
+                        .iter()
+                        .map(|&x| x / temperature)
+                        .enumerate()
+                        .collect();
+                    sort_best_first(&mut got, top_k);
+                    if top_k > 0 {
+                        got.truncate(top_k); // as `draw` does
+                    }
+                    let bits = |v: &[(usize, f32)]| -> Vec<(usize, u32)> {
+                        v.iter().map(|(i, x)| (*i, x.to_bits())).collect()
+                    };
+                    assert_eq!(bits(&got), bits(&want), "len {len} top_k {top_k}");
+                }
+            }
+        }
+    }
+
+    /// A NaN logit used to be "equal" to every other: the sort panicked on long lists
+    /// ("does not correctly implement a total order") and could return a NaN token on
+    /// short ones. Now the draw is the one from the same logits without those tokens.
+    #[test]
+    fn falsify_sa_015_draws_as_if_the_nan_tokens_were_not_there() {
+        let mut rng = StdRng::seed_from_u64(26);
+        for case in 0..2000_usize {
+            let len: usize = [1, 2, 3, 15, 40, 60, 500, 3000][case % 8];
+            let share = [0.01, 0.1, 0.5][case % 3];
+            let logits: Vec<f32> = (0..len)
+                .map(|_| {
+                    if rng.random::<f32>() < share {
+                        f32::NAN
+                    } else {
+                        // Coarse, so that values repeat.
+                        rng.random_range(0..200) as f32 * 0.05
+                    }
+                })
+                .collect();
+            let kept: Vec<usize> = (0..len).filter(|&i| !logits[i].is_nan()).collect();
+            let without: Vec<f32> = kept.iter().map(|&i| logits[i]).collect();
+            for (top_k, top_p) in [(0, 1.0), (1, 1.0), (40, 1.0), (40, 0.9), (0, 0.5)] {
+                let r = rng.random();
+                let got = draw(&logits, 0.7, top_k, top_p, r) as usize;
+                let want = draw(&without, 0.7, top_k, top_p, r) as usize;
+                assert_eq!(
+                    got,
+                    kept.get(want).copied().unwrap_or(0),
+                    "len {len} k {top_k}"
+                );
+            }
+        }
+        assert_eq!(draw(&[f32::NAN; 5], 1.0, 0, 1.0, 0.5), 0);
+        // `[NaN, 1, 2]` used to keep the NaN in front of the list.
+        assert_eq!(draw(&[f32::NAN, 1.0, 2.0], 1.0, 1, 1.0, 0.5), 2);
     }
 }

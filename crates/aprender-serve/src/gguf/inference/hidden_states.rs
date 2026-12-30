@@ -17,7 +17,7 @@ impl OwnedQuantizedModel {
     /// the two produce comparable sentence embeddings after pooling.
     ///
     /// Tokens are run through the production
-    /// [`Self::forward_single_with_scratch`] path with a KV cache, so position `t`
+    /// [`Self::forward_hidden_with_scratch`] path with a KV cache, so position `t`
     /// attends over `0..=t` exactly as it does during generation — the vectors are
     /// contextual, not per-token lookups.
     ///
@@ -55,9 +55,14 @@ impl OwnedQuantizedModel {
 
         let mut out = Vec::with_capacity(token_ids.len() * hidden_dim);
         for (position, &token_id) in token_ids.iter().enumerate() {
-            self.forward_single_with_scratch(token_id, &mut cache, position, &mut scratch)?;
-            // `forward_single_with_scratch` leaves the final-norm output in
-            // `scratch.normed` — it is what step 4 feeds to `lm_head`.
+            // This leaves the final-norm output in `scratch.normed` — what `lm_head`
+            // consumes. The logits themselves are not part of the answer.
+            self.forward_hidden_with_scratch(token_id, &mut cache, position, &mut scratch)?;
+            if position == 0 {
+                // Run it once: a model whose `lm_head` cannot run is refused here, not
+                // given an embedding.
+                self.scratch_lm_head(&mut scratch)?;
+            }
             out.extend_from_slice(&scratch.normed[..hidden_dim]);
         }
         Ok(out)

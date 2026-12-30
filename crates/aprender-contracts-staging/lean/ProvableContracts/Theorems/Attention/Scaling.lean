@@ -45,14 +45,10 @@ This file discharges the **analytic** proof obligations of the
   `softmax_max_subtraction_invariant`, a direct corollary of the softmax
   `shift_invariance`.
 
-## Obligation NOT proved (honest ceiling)
+## Not in this file
 
-The obligation **"Scaling prevents saturation"**
-`H(softmax(QKᵀ/√d_k)) > H(softmax(QKᵀ)) for large d_k` asserts strict
-monotonicity of softmax entropy in the temperature `T = √d_k`. This is a genuine
-analytic statement (its proof is the derivative identity
-`dH/dT = Var_p(energy)/T² > 0`), but it is **not** discharged here; it is left
-UNCOVERED (analytic-unproven), which is why the contract honestly remains L3.
+"Scaling prevents saturation", the variance of a score from independent entries, the score bound for
+the output of RMSNorm itself, and the shape as lists of rows are in `ScaledScoreGuarantees.lean`.
 
 ## References
 

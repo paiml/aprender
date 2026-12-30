@@ -32,6 +32,7 @@ WHAT A ROW CLAIMS IS WHAT WAS MEASURED, and an unmeasured field is null, never a
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -373,6 +374,16 @@ class Serve:
         self.proc = subprocess.Popen(R.argv(["serve", "run", path, "--port", str(self.port), "--gpu"]),
                                      stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
         self.up = self._wait(ceiling_s)
+        self.model = self._served_model() if self.up else None
+
+    def _served_model(self):
+        """The name this serve answers to: any other is a 404 (#8766), so there is no default."""
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/v1/models", timeout=30) as r:
+                mid = json.loads(r.read())["data"][0]["id"]
+                return mid if isinstance(mid, str) and mid.strip() else None
+        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
+            return None
 
     def _wait(self, ceiling_s):
         end = time.time() + ceiling_s
@@ -384,7 +395,7 @@ class Serve:
         return False
 
     def ask(self, prompt, mode, max_tokens, timeout):
-        body = json.dumps({"model": "apr", "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens,
+        body = json.dumps({"model": self.model, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens,
                            "stream": False, "chat_template_kwargs": {"enable_thinking": mode == "on"}}).encode()
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions", body,
                                      {"Content-Type": "application/json"})
@@ -409,6 +420,9 @@ class Serve:
 def measure_serve(S, prompt, mode, max_tokens, row, timeout):
     if not S.up:
         row["rc"], row["reason"] = 1, "apr serve never answered /health"
+        return row
+    if not S.model:
+        row["rc"], row["reason"] = 1, "apr serve did not name the model it serves (GET /v1/models)"
         return row
     rc, body, err = S.ask(prompt, mode, max_tokens, timeout)
     msg = ((body.get("choices") or [{}])[0].get("message") or {})

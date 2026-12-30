@@ -9,6 +9,15 @@ publish = false
 
 [dependencies]
 
+# Library examples: cargo builds them and refuses to run them.
+[[example]]
+name = "lib_only"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "lib_broken"
+crate-type = ["rlib"]
+
 # Detach from any enclosing workspace: the fixture must resolve standalone
 # wherever it is copied.
 [workspace]

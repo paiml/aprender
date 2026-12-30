@@ -446,5 +446,7 @@ fn test_bpe_from_huggingface_endoftext_special_token() {
 
 #[path = "tests_bpe_loading.rs"]
 mod tests_bpe_loading;
+#[path = "tests_bpe_merge_loop.rs"]
+mod tests_bpe_merge_loop;
 #[path = "tests_sentence.rs"]
 mod tests_sentence;

@@ -13,11 +13,21 @@ pub struct BertEncoder {
 }
 
 impl BertEncoder {
-    /// Construct an encoder with `num_layers` zero-initialized `BertLayer`s.
+    /// Construct an encoder with `num_layers` randomly initialized `BertLayer`s.
     #[must_use]
     pub fn new(config: &BertConfig) -> Self {
         let layers = (0..config.num_layers)
             .map(|_| BertLayer::new(config))
+            .collect();
+        Self { layers }
+    }
+
+    /// Construct an encoder of `BertLayer::placeholder`s, for `load_from_reader`.
+    /// `forward` panics until the weights are loaded.
+    #[must_use]
+    pub fn placeholder(config: &BertConfig) -> Self {
+        let layers = (0..config.num_layers)
+            .map(|_| BertLayer::placeholder(config))
             .collect();
         Self { layers }
     }

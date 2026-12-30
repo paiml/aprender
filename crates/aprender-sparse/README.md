@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-sparse = "0.29"
+aprender-sparse = "0.83"
 ```
 
 ## Links

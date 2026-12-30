@@ -39,8 +39,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::ontology::run_memo;
 use crate::ontology::sigma::{Sigma, SigmaError};
-use crate::schema::{parse_contract, ContractKind};
+use crate::schema::ContractKind;
 
 use super::finding::LintFinding;
 use super::rules::RuleSeverity;
@@ -97,8 +98,15 @@ pub fn run_valid_under_gate(contract_dir: &Path) -> ValidUnderOutcome {
     let mut files = Vec::new();
     super::collect_yaml_files(contract_dir, &mut files);
     files.sort();
-    for file in files.iter().filter(|f| **f != sigma_path) {
-        c.observe(&sigma, file);
+    files.retain(|file| *file != sigma_path);
+    let kernels = run_memo::each_contract(&files, |contract| {
+        contract.kind() == ContractKind::Kernel && !contract.is_registry()
+    });
+    let docs = run_memo::documents(&files);
+    for ((file, doc), is_kernel) in files.iter().zip(docs).zip(kernels) {
+        if let (Some(doc), Some(is_kernel)) = (doc, is_kernel) {
+            c.observe(&sigma, file, &doc, is_kernel);
+        }
     }
     // Zero is a decline only when NOTHING was measured: a malformed `valid_under` on a non-kernel contract is
     // still a reject (the rules apply wherever the key appears — #4076 re-review, lane 2).
@@ -166,20 +174,10 @@ struct Census {
 }
 
 impl Census {
-    /// Read one file. Not YAML, or not a contract, is the `validate` gate's business and is skipped here;
-    /// the kind is read through the one parser `pv validate` uses.
-    fn observe(&mut self, sigma: &Sigma, file: &Path) {
-        let Some(doc) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
-        else {
-            return;
-        };
-        let Ok(contract) = parse_contract(file) else {
-            return;
-        };
+    /// Count one file. The kind is read through the one parser `pv validate` uses; a file that is not YAML, or
+    /// not a contract, is the `validate` gate's business and never gets here.
+    fn observe(&mut self, sigma: &Sigma, file: &Path, doc: &serde_yaml::Value, is_kernel: bool) {
         self.checked += 1;
-        let is_kernel = contract.kind() == ContractKind::Kernel && !contract.is_registry();
         self.kernels += usize::from(is_kernel);
         let Some(v) = doc.get("metadata").and_then(|m| m.get("valid_under")) else {
             self.kernels_without += usize::from(is_kernel);

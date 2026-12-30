@@ -204,7 +204,7 @@ impl TeacherLogitsProvider for RealizarQ4KTeacher {
                 });
             }
             // PMAT-703: truncate to effective vocab BEFORE softmax. The
-            // pipeline's kd_step.rs:103-107 assert_eq! requires teacher and
+            // pipeline's kd_step.rs:171-175 assert_eq! requires teacher and
             // student logits to have the same length; truncating here aligns
             // them and the post-truncation softmax renormalizes over the
             // shared support.

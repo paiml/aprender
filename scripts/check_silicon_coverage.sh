@@ -444,7 +444,7 @@ listing_is_short() {
 # build_jobs <out-tsv> <listings-tsv> <workflow file>...
 # The concluded-job ledger for the AXIS-CARRYING workflows, over the lookback:
 #
-#     <completed_at>\t<conclusion>\t<runs-on csv>\t<job>\t<workflow>\t<run id>
+#     <completed_at>\t<conclusion>\t<runs-on csv>\t<job>\t<workflow>\t<run id>\t<runner, or ->
 #
 # and, per workflow x event, what the listing held:
 #
@@ -596,9 +596,10 @@ build_jobs() {
         api_calls=$((api_calls + 1))
         if gh_read "$_bj_ef" api "repos/$REPO/actions/runs/${_bj_id}/jobs?per_page=100" \
             --jq '.jobs[] | select(.conclusion=="success" or .conclusion=="failure")
-                          | [.completed_at, .conclusion, ([.labels[]] | join(",")), .name] | @tsv' \
+                          | [.completed_at, .conclusion, ([.labels[]] | join(",")), .name, .runner_name] | @tsv' \
             > "$_bj_jf"; then
-            awk -v wf="$_bj_name" -v rid="$_bj_id" -F'\t' 'NF >= 4 { print $0 "\t" wf "\t" rid }' \
+            awk -v wf="$_bj_name" -v rid="$_bj_id" -F'\t' -v OFS='\t' \
+                'NF >= 4 { print $1, $2, $3, $4, wf, rid, ($5 == "" ? "-" : $5) }' \
                 "$_bj_jf" >> "$_bj_out"
         else
             # An unread run is a hole in the window, not a run without the job:
@@ -710,6 +711,10 @@ if [ "$f" = "@E403" ]; then
     printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2
     exit 1
 fi
+if [ "$f" = "@E403RATE" ]; then
+    printf 'gh: API rate limit exceeded for installation ID 1. (HTTP 403)\n' >&2
+    exit 1
+fi
 if [ "$f" = "@E404" ]; then
     printf '{"message":"Not Found","status":"404"}'
     printf 'gh: Not Found (HTTP 404)\n' >&2
@@ -732,8 +737,10 @@ st_fail_route() {
 }
 # st_deny_runners: both runner listings answer 403 with gh's error body on
 # stdout, exactly as the job token's do on a pull_request run (#5213).
-st_deny_runners() {
-    awk -F'\t' -v OFS='\t' '$1 ~ /actions[/]runners[?]/ { $2 = "@E403" } { print }' \
+st_deny_runners() { st_route_runners "@E403" "${1:-}"; }  # optional: only the listings under this path
+st_route_runners() { # st_route_runners <answer> [path prefix]
+    awk -F'\t' -v OFS='\t' -v a="$1" -v p="${2:-}" \
+        '$1 ~ /actions[/]runners[?]/ && (p == "" || index($1, p) == 1) { $2 = a } { print }' \
         "$ST/u/routes.tsv" > "$ST/u/routes.new" && mv "$ST/u/routes.new" "$ST/u/routes.tsv"
 }
 st_cancel_route() {
@@ -804,10 +811,13 @@ st_run() {
         for _sr_j in "$@"; do
             _sr_jn="${_sr_j%%|*}"; _sr_r="${_sr_j#*|}"
             _sr_c="${_sr_r%%|*}"; _sr_l="${_sr_r#*|}"
+            _sr_rn="\"shim-runner\""  # optional 4th field: the runner that took the job; empty = the API named none
+            case "$_sr_l" in *"|"*) _sr_rn="\"${_sr_l#*|}\""; _sr_l="${_sr_l%%|*}" ;; esac
+            [ "$_sr_rn" != "\"\"" ] || _sr_rn=null
             [ "$_sr_c" = null ] || _sr_c="\"$_sr_c\""
             _sr_lj="$(printf '%s' "$_sr_l" | sed 's/[^,][^,]*/"&"/g')"
-            printf '%s{"name":"%s","conclusion":%s,"completed_at":"%s","labels":[%s]}' \
-                "$_sr_sep" "$_sr_jn" "$_sr_c" "$_sr_done" "$_sr_lj"
+            printf '%s{"name":"%s","conclusion":%s,"completed_at":"%s","labels":[%s],"runner_name":%s}' \
+                "$_sr_sep" "$_sr_jn" "$_sr_c" "$_sr_done" "$_sr_lj" "$_sr_rn"
             _sr_sep=","
         done
         printf ']}\n'
@@ -927,7 +937,7 @@ st_check() {
         SILICON_LOOKBACK_DAYS=30 SILICON_STALE_DAYS=3 \
         SILICON_PAGE_SIZE="$ST_PAGE_SIZE" SILICON_PAGE_CAP="$ST_PAGE_CAP" \
         SILICON_RUN_CAP="$ST_RUN_CAP" SILICON_GH_RETRY_SLEEP=0 SILICON_EMPTY_REREAD_SLEEP=0 \
-        GITHUB_EVENT_NAME="${ST_EVENT:-schedule}" \
+        GITHUB_EVENT_NAME="${ST_EVENT:-schedule}" GH_TOKEN="${ST_AUTH:-}" \
         bash "$ST_SUBJECT" > "$_sc_out" 2>&1
     _sc_got=$?
     _sc_why=""
@@ -1242,6 +1252,63 @@ selftest_rows() {
     st_check m8-dispatch-403 2 '^NO-GO: zero online runners' || _rows_bad=$((_rows_bad + 1))
     ST_EVENT=""
 
+    # (m9..m12) a run of main started by the clock or by hand from ci.yml reads with the JOB token
+    # (GH_TOKEN is set), which can never list runners. They come from the ledger there: the runners
+    # seen at work, each with the labels its jobs asked for. The live lists are still asked first.
+    for _me in schedule workflow_dispatch; do
+        st_reset; st_deny_runners
+        st_run 9001 sil.yml schedule 12 1 "$CPU_JOB|box-1"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB|box-2"
+        st_finish
+        _rows=$((_rows + 1))
+        ST_EVENT="$_me"; ST_AUTH=job
+        if st_check "m9-job-token-$_me" 0 '^runners seen at work .*: 2$' \
+            && [ "$(st_calls 'actions/runners')" = 2 ]; then :
+        else printf '  FAIL %-14s runner listing read %s time(s), want 2\n' "m9-$_me" "$(st_calls 'actions/runners')"
+            _rows_bad=$((_rows_bad + 1))
+        fi
+    done
+
+    # (m10) blind stays NO-GO: jobs that name no runner are zero runners.
+    st_reset; st_deny_runners
+    st_run 9001 sil.yml schedule 12 1 "$CPU_JOB|"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB|"
+    st_finish
+    _rows=$((_rows + 1))
+    st_check m10-no-names 2 '^NO-GO: zero runners seen at work' || _rows_bad=$((_rows_bad + 1))
+
+    # (m11) a missing axis still fails.
+    st_reset; st_deny_runners
+    st_run 9001 sil.yml schedule 12 1 "$CPU_JOB"
+    st_finish
+    _rows=$((_rows + 1))
+    st_check m11-missing 1 '^  MISSING +gpu-axis ' || _rows_bad=$((_rows_bad + 1))
+
+    # (m12) the runner's name and labels are the ledger's own: box-9 took a job on the CPU pool, but
+    # not the axis's job, so the axis is UNCOVERED and box-9 is named as the runner that could serve.
+    st_reset; st_deny_runners
+    st_run 9001 sil.yml schedule 12 1 "$NOISE_JOB|box-9"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB|box-2"
+    st_finish
+    _rows=$((_rows + 1))
+    st_check m12-can-serve 1 '^  UNCOVERED +cpu-axis .* box-9 CAN serve' || _rows_bad=$((_rows_bad + 1))
+
+    # (m13) the live list is asked first, also with a job token: where it answers, it is what counts.
+    st_reset
+    st_run 9001 sil.yml schedule 12 1 "$CPU_JOB|box-1"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB|box-1"
+    st_finish
+    _rows=$((_rows + 1))
+    st_check m13-live-first 0 '^online runners visible \(org \+ this repo\): 2$' || _rows_bad=$((_rows_bad + 1))
+
+    # (m14) only GitHub's refusal to the job token opens the ledger. A server error and a rate limit
+    # (also HTTP 403) on both lists, or one list that answers with nobody online, stay NO-GO.
+    for _me in @ERROR @E403RATE one-list; do
+        st_reset
+        case "$_me" in one-list) st_deny_runners "orgs/" ;; *) st_route_runners "$_me" ;; esac
+        st_run 9001 sil.yml schedule 12 1 "$CPU_JOB|box-1"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB|box-2"
+        st_finish
+        _rows=$((_rows + 1))
+        st_check "m14-$_me" 2 '^NO-GO: zero online runners' || _rows_bad=$((_rows_bad + 1))
+    done
+    ST_EVENT=""; ST_AUTH=""
+
     # (e2) a listing read that fails keeps gh's stderr too.
     st_reset; ST_ERROR=1
     st_run 9001 sil.yml schedule 12 1 "$CPU_JOB"; st_run 9101 gpu.yml schedule 20 1 "$GPU_JOB"
@@ -1395,7 +1462,7 @@ fi
 # reading one. So the probe runs only where the listing has ever been
 # readable: schedule and workflow_dispatch (silicon-nightly.yml, host auth)
 # and a local run (no event). Every other event is the job token.
-RUNNER_PROBE=1
+RUNNER_PROBE=1; RUNNERS_AT_WORK=0; runner_kind=online
 if [ "$MODE" = "live" ]; then
     case "${GITHUB_EVENT_NAME:-}" in
         ''|schedule|workflow_dispatch) ;;
@@ -1409,6 +1476,7 @@ if [ "$MODE" = "live" ] && [ "$RUNNER_PROBE" = 1 ]; then
     # output, so a short count says why it is short. On an HTTP error gh prints
     # the error body on stdout, so a failed scope's stdout is discarded: it was
     # once counted as one online runner, and probe 2a could not fire (#5213).
+    refused=0
     for src in "orgs/$ORG/actions/runners" "repos/$REPO/actions/runners"; do
         api_calls=$((api_calls + 1))
         if gh api --paginate "$src?per_page=100" \
@@ -1417,22 +1485,30 @@ if [ "$MODE" = "live" ] && [ "$RUNNER_PROBE" = 1 ]; then
             cat "$RUNNERS_OUT" >> "$RUNNERS"
         else
             printf 'runner listing FAILED: %s: %s\n' "$src" "$(gh_err "$RUNNERS_ERR")"
+            if grep -q 'not accessible by integration' "$RUNNERS_ERR"; then refused=$((refused + 1)); fi
         fi
     done
     sort -u -o "$RUNNERS" "$RUNNERS"
+    # ci.yml's full run of main (its clock, or a dispatch) arrives here with the job token (GH_TOKEN,
+    # infra#721). GitHub refuses it both lists, so every full run read NO-GO (2026-12-19..23). Then, and
+    # only then, the runners come from the job ledger below: the ones seen at work. Any other error, a
+    # rate limit, a host login that lost its scope (no GH_TOKEN) and a list that shows nobody stay NO-GO.
+    if [ -n "${GH_TOKEN:-}" ] && [ "$refused" -eq 2 ]; then RUNNERS_AT_WORK=1; runner_kind=at-work; fi
 fi
 n_runners="$(grep -cve '^[[:space:]]*$' "$RUNNERS" || true)"
 runners_shown="${n_runners:-0}"; [ "$RUNNER_PROBE" = 1 ] || runners_shown="not read"
 
 printf -- '\n-- runners --\n'
-if [ "$RUNNER_PROBE" = 0 ]; then
+if [ "$RUNNERS_AT_WORK" = 1 ]; then
+    printf 'runners: GitHub refuses both lists to the job token of this %s run; read from the jobs below\n' "${GITHUB_EVENT_NAME:-local}"
+elif [ "$RUNNER_PROBE" = 0 ]; then
     printf 'runners: not read on a %s run (the job token cannot list runners; the scheduled nightly reads them)\n' \
         "$GITHUB_EVENT_NAME"
 else
     printf 'online runners visible (org + this repo): %s\n' "${n_runners:-0}"
 fi
 # Probe 2a: the positive control on the runner listing.
-if [ "$RUNNER_PROBE" = 1 ] && [ "${n_runners:-0}" -eq 0 ]; then
+if [ "$RUNNER_PROBE" = 1 ] && [ "$RUNNERS_AT_WORK" = 0 ] && [ "${n_runners:-0}" -eq 0 ]; then
     printf 'NO-GO: zero online runners. That looks identical whether the fleet is\n'
     printf 'down or this token lost its scope, and GPU runners are REPO-scoped and\n'
     printf 'invisible in the org listing. Blind is a NO-GO, not a pass.\n'
@@ -1503,6 +1579,19 @@ if [ "${n_jobs:-0}" -eq 0 ]; then
     printf 'this fleet-s signature defect; refusing rather than reporting an absence\n'
     printf 'this guard never actually looked for.\n'
     exit 2
+fi
+
+# Probe 2a on a run of main that reads with the job token: the runners the ledger names, each with the
+# labels its jobs asked for. Zero of them is as blind as an empty listing, so it is the same NO-GO.
+if [ "$RUNNERS_AT_WORK" = 1 ]; then
+    awk -F'\t' -v OFS='\t' '$7 != "" && $7 != "-" { print $7, $3 }' "$JOBS" | sort -u > "$RUNNERS"
+    runners_shown="$(cut -f1 "$RUNNERS" | sort -u | grep -c . || true)"
+    printf 'runners seen at work in these runs: %s\n' "$runners_shown"
+    if [ "$runners_shown" -eq 0 ]; then
+        printf 'NO-GO: zero runners seen at work. The ledger holds jobs but names no runner,\n'
+        printf 'so this run cannot see the fleet. Blind is a NO-GO, not a pass.\n'
+        exit 2
+    fi
 fi
 
 # ── the axes ────────────────────────────────────────────────────────────────
@@ -1605,8 +1694,8 @@ while IFS= read -r line; do
                     "$axis" "$server" "$selector" "$jobglob"
             else
                 missing=$((missing + 1)); fail=1
-                printf '  MISSING   %-20s REQUIRED: no online runner carries [%s], and no job named %s has\n' \
-                    "$axis" "$selector" "$jobglob"
+                printf '  MISSING   %-20s REQUIRED: no %s runner carries [%s], and no job named %s has\n' \
+                    "$axis" "$runner_kind" "$selector" "$jobglob"
             fi
             ;;
         pending:*)
@@ -1648,8 +1737,8 @@ truncated=$(( unknown - notmeasured ))
 printf 'axes declared: %s  (required %s: covered %s, STALE %s, UNCOVERED %s, MISSING %s, TRUNCATED %s, NOT_MEASURED %s;' \
     "$axes" "$required" "$covered" "$stale" "$uncovered" "$missing" "$truncated" "$notmeasured"
 printf ' deferred %s: PROMOTABLE %s, ready %s)\n' "$deferred" "$promotable" "$ready"
-printf 'evidence: %s online runner(s), %s concluded job(s), floor %sd\n' \
-    "$runners_shown" "$n_jobs" "$STALE_DAYS"
+printf 'evidence: %s %s runner(s), %s concluded job(s), floor %sd\n' \
+    "$runners_shown" "$runner_kind" "$n_jobs" "$STALE_DAYS"
 if [ "$MODE" = "live" ]; then
     printf 'api calls: %s (listing cross-checks: %s, re-reads of a short listing: %s, 5xx retries: %s)\n' \
         "$api_calls" "$probe_calls" "$reread_calls" "$retry_calls"

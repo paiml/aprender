@@ -202,6 +202,7 @@ fn test_cutmix_small_alpha() {
 }
 
 #[test]
+#[should_panic(expected = "cutmix x bounds [3..10] must satisfy x1 <= x2 <= width (4)")]
 fn test_cutmix_apply_out_of_bounds() {
     // Box exceeds image bounds
     let params = CutMixParams {
@@ -213,8 +214,7 @@ fn test_cutmix_apply_out_of_bounds() {
     };
     let img1 = vec![1.0; 16]; // 1x4x4
     let img2 = vec![2.0; 16];
-    let result = params.apply(&img1, &img2, 1, 4, 4);
-    assert_eq!(result.len(), 16);
+    let _ = params.apply(&img1, &img2, 1, 4, 4);
 }
 
 #[test]
@@ -448,4 +448,247 @@ fn test_cutmix_alpha_negative() {
     assert_eq!(params.y1, 0);
     assert_eq!(params.x2, 0);
     assert_eq!(params.y2, 0);
+}
+
+// =========================================================================
+// Falsification tests for SpecAugment start range
+// =========================================================================
+
+fn count_masked<const N: usize>(trials: usize, run: impl Fn() -> Vec<f32>) -> [usize; N] {
+    let mut masked = [0; N];
+    for _ in 0..trials {
+        let out = run();
+        for (count, &val) in masked.iter_mut().zip(&out) {
+            if val < 0.5 {
+                *count += 1;
+            }
+        }
+    }
+    masked
+}
+
+#[test]
+fn falsify_specaugment_freq_mask_uniform_start() {
+    let sa = SpecAugment::with_params(1, 1, 0, 0).with_mask_value(0.0);
+    let spec: [f32; 2] = [1.0; 2];
+    let trials = 2_000;
+    let masked = count_masked::<2>(trials, || sa.freq_mask(&spec, 2, 1));
+    for (bin, &count) in masked.iter().enumerate() {
+        assert!(
+            (390..=610).contains(&count),
+            "freq bin {bin} masked {count}/{trials} times, expected ~500 (p = 0.25)"
+        );
+    }
+}
+
+#[test]
+fn falsify_specaugment_time_mask_uniform_start() {
+    let sa = SpecAugment::with_params(0, 0, 1, 1).with_mask_value(0.0);
+    let spec: [f32; 2] = [1.0; 2];
+    let trials = 2_000;
+    let masked = count_masked::<2>(trials, || sa.time_mask(&spec, 1, 2));
+    for (step, &count) in masked.iter().enumerate() {
+        assert!(
+            (390..=610).contains(&count),
+            "time step {step} masked {count}/{trials} times, expected ~500 (p = 0.25)"
+        );
+    }
+}
+
+#[test]
+fn falsify_specaugment_apply_uniform_start() {
+    let sa = SpecAugment::with_params(1, 1, 1, 1).with_mask_value(0.0);
+    let spec: [f32; 4] = [1.0; 4];
+    let trials = 2_000;
+    let masked = count_masked::<4>(trials, || sa.apply(&spec, 2, 2));
+    for (cell, &count) in masked.iter().enumerate() {
+        assert!(
+            (740..=1_010).contains(&count),
+            "cell {cell} masked {count}/{trials} times, expected ~875 (p = 7/16)"
+        );
+    }
+}
+
+#[test]
+fn falsify_mixup_small_alpha_no_midpoint_mass() {
+    let mixup = Mixup::new(0.01);
+    let trials = 500;
+    let half: f32 = 0.5;
+    let half_bits = half.to_bits();
+    for _ in 0..trials {
+        let lambda = mixup.sample_lambda();
+        assert!(
+            lambda.is_finite() && (0.0..=1.0).contains(&lambda),
+            "Beta(0.01, 0.01) sample out of finite [0, 1]: {lambda}"
+        );
+        assert_ne!(
+            lambda.to_bits(),
+            half_bits,
+            "Beta(0.01, 0.01) produced exact 0.5 midpoint spike"
+        );
+    }
+}
+
+#[test]
+fn falsify_mixup_beta_distribution() {
+    let small = Mixup::new(0.01);
+    let trials: u32 = 4_000;
+    let mut near_ends: u32 = 0;
+    let mut below_half: u32 = 0;
+    for _ in 0..trials {
+        let lambda = small.sample_lambda();
+        assert!(
+            lambda.is_finite() && (0.0..=1.0).contains(&lambda),
+            "Beta(0.01, 0.01) sample out of range: {lambda}"
+        );
+        if !(0.01..=0.99).contains(&lambda) {
+            near_ends += 1;
+        }
+        if lambda < 0.5 {
+            below_half += 1;
+        }
+    }
+    assert!(
+        (3_740..=3_890).contains(&near_ends),
+        "Beta(0.01, 0.01) extreme share {near_ends}/{trials}, expected ~3821 (p = 0.9552)"
+    );
+    assert!(
+        (1_820..=2_180).contains(&below_half),
+        "Beta(0.01, 0.01) asymmetry: {below_half}/{trials} below 0.5, expected ~2000"
+    );
+
+    let large = Mixup::new(5.0);
+    let mut sum: f64 = 0.0;
+    let mut sum_sq: f64 = 0.0;
+    for _ in 0..trials {
+        let lambda = large.sample_lambda();
+        assert!(
+            lambda.is_finite() && (0.0..=1.0).contains(&lambda),
+            "Beta(5.0, 5.0) sample out of range: {lambda}"
+        );
+        let x = f64::from(lambda);
+        sum += x;
+        sum_sq += x * x;
+    }
+    let n = f64::from(trials);
+    let mean = sum / n;
+    let var = sum_sq / n - mean * mean;
+    assert!(
+        (0.485..=0.515).contains(&mean),
+        "Beta(5.0, 5.0) mean {mean:.5} outside [0.485, 0.515], expected 0.5"
+    );
+    assert!(
+        (0.019..=0.027).contains(&var),
+        "Beta(5.0, 5.0) variance {var:.5} outside [0.019, 0.027], expected 0.02273"
+    );
+}
+
+#[test]
+fn falsify_mixup_small_alpha_moments() {
+    // A symmetric Beta(a, a) has mean 1/2 and variance 1 / (4 (2a + 1)):
+    // 0.245098 at a = 0.01, close to the 1/4 of a draw that is always 0 or 1.
+    // Over 4000 draws the standard deviation of the mean is 0.0078 and that of
+    // the variance (about 1/2) is 0.00045; the bounds are over five of each.
+    let mixup = Mixup::new(0.01);
+    let trials: u32 = 4_000;
+    let mut sum: f64 = 0.0;
+    let mut sum_sq: f64 = 0.0;
+    for _ in 0..trials {
+        let offset = f64::from(mixup.sample_lambda()) - 0.5;
+        sum += offset;
+        sum_sq += offset * offset;
+    }
+    let mean = 0.5 + sum / f64::from(trials);
+    let var = sum_sq / f64::from(trials);
+    assert!(
+        (0.455..=0.545).contains(&mean),
+        "Beta(0.01, 0.01) mean {mean:.5}, expected 0.5"
+    );
+    assert!(
+        (0.2421..=0.2481).contains(&var),
+        "Beta(0.01, 0.01) variance {var:.5}, expected 0.24510"
+    );
+}
+
+#[test]
+#[should_panic(expected = "cutmix x bounds [3..1] must satisfy x1 <= x2 <= width (4)")]
+fn cutmix_box_inverted_x_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.5,
+        x1: 3,
+        y1: 0,
+        x2: 1,
+        y2: 2,
+    };
+    let img = vec![1.0; 16];
+    let _ = params.apply(&img, &img, 1, 4, 4);
+}
+
+#[test]
+#[should_panic(expected = "cutmix y bounds [3..1] must satisfy y1 <= y2 <= height (4)")]
+fn cutmix_box_inverted_y_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.5,
+        x1: 0,
+        y1: 3,
+        x2: 2,
+        y2: 1,
+    };
+    let img = vec![1.0; 16];
+    let _ = params.apply(&img, &img, 1, 4, 4);
+}
+
+#[test]
+#[should_panic(expected = "cutmix x bounds [1..5] must satisfy x1 <= x2 <= width (4)")]
+fn cutmix_box_x2_past_width_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.5,
+        x1: 1,
+        y1: 0,
+        x2: 5,
+        y2: 2,
+    };
+    let img = vec![1.0; 16];
+    let _ = params.apply(&img, &img, 1, 4, 4);
+}
+
+#[test]
+#[should_panic(expected = "cutmix y bounds [1..5] must satisfy y1 <= y2 <= height (4)")]
+fn cutmix_box_y2_past_height_is_refused() {
+    let params = CutMixParams {
+        lambda: 0.5,
+        x1: 0,
+        y1: 1,
+        x2: 2,
+        y2: 5,
+    };
+    let img = vec![1.0; 16];
+    let _ = params.apply(&img, &img, 1, 4, 4);
+}
+
+#[test]
+#[should_panic(expected = "(overflow) values, got 1 and 1")]
+fn cutmix_box_height_width_overflow_is_refused() {
+    let params = CutMixParams {
+        lambda: 1.0,
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 0,
+    };
+    let k = (usize::MAX / 2) + 2;
+    let _ = params.apply(&[1.0], &[2.0], 1, k, k);
+}
+
+#[test]
+#[should_panic(expected = "(overflow) values, got 0 and 0")]
+fn cutmix_box_channels_height_overflow_is_refused() {
+    let params = CutMixParams {
+        lambda: 1.0,
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 0,
+    };
+    let _ = params.apply(&[], &[], usize::MAX, 2, 1);
 }

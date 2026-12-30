@@ -321,6 +321,54 @@ fn test_bh_mod_012_common_patterns_no_files() {
     let _ = std::fs::remove_dir_all(&temp);
 }
 
+/// `path` as seen from the working directory, climbing to the root and down again.
+#[cfg(unix)]
+fn relative_to_cwd(path: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+    up.join(path.canonicalize().unwrap().strip_prefix("/").unwrap())
+}
+
+/// A finding gets its author however the project path is written: git runs in the
+/// project, and the findings' paths start with the project path.
+#[test]
+#[cfg(unix)]
+fn test_common_patterns_name_the_author_for_a_relative_project_path() {
+    let repo = tempfile::tempdir().unwrap();
+    let project = repo.path().join("member");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("src/lib.rs"),
+        "pub fn risky() {\n    let x = some_opt.unwrap();\n    panic!(\"fatal error\");\n}\n",
+    )
+    .unwrap();
+    let identity = ["-c", "user.name=Ann", "-c", "user.email=a@example.com"];
+    let commit = ["-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "one"];
+    for args in [vec!["init", "-q"], vec!["add", "."], [&identity[..], &commit[..]].concat()] {
+        let mut git = std::process::Command::new("git");
+        super::blame::clear_git_env(&mut git);
+        assert!(git.current_dir(repo.path()).args(args).status().unwrap().success());
+    }
+
+    let config = HuntConfig {
+        targets: vec![PathBuf::from("src")],
+        min_suspiciousness: 0.0,
+        ..Default::default()
+    };
+    for project in [project.canonicalize().unwrap(), relative_to_cwd(&project)] {
+        let mut result = HuntResult::new(&project, HuntMode::Analyze, config.clone());
+        analyze_common_patterns(&project, &config, &mut result);
+        let authors: Vec<_> = result
+            .findings
+            .iter()
+            .filter(|f| f.id.starts_with("BH-PAT-"))
+            .map(|f| f.blame_author.as_deref())
+            .collect();
+        assert!(authors.len() >= 2, "{}: {authors:?}", project.display());
+        assert!(authors.iter().all(|a| *a == Some("Ann")), "{}: {authors:?}", project.display());
+    }
+}
+
 // =========================================================================
 // BH-MOD-013: Coverage Gap Tests — run_hunt_mode
 // =========================================================================

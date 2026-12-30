@@ -222,28 +222,36 @@ fn process_input(app: &mut App) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Render frame and flush to terminal.
-fn render_frame(
-    stdout: &mut io::Stdout,
+/// Render a frame and send the terminal what differs from the frame it shows.
+///
+/// `shown` is that frame. `None` stands for a screen in an unknown state, which is
+/// painted in full.
+fn render_frame<W: Write>(
+    out: &mut W,
     app: &App,
     renderer: &mut DiffRenderer,
-    mode_changed: bool,
+    shown: &mut Option<CellBuffer>,
+    (width, height): (u16, u16),
 ) -> io::Result<()> {
-    let (width, height) = terminal::size()?;
     let mut buffer = CellBuffer::new(width, height);
     ui::draw(app, &mut buffer);
 
-    execute!(stdout, cursor::MoveTo(0, 0))?;
     let mut output = Vec::with_capacity(32768);
-
-    if mode_changed {
-        renderer.render_full(&mut buffer, &mut output)?;
-    } else {
-        renderer.flush(&mut buffer, &mut output)?;
+    match shown {
+        Some(shown) if (shown.width(), shown.height()) == (width, height) => {
+            buffer.mark_changed_from(shown);
+            renderer.flush(&mut buffer, &mut output)?;
+        }
+        _ => {
+            // The cursor may be anywhere.
+            renderer.reset();
+            renderer.render_full(&mut buffer, &mut output)?;
+        }
     }
+    *shown = Some(buffer);
 
-    stdout.write_all(&output)?;
-    stdout.flush()
+    out.write_all(&output)?;
+    out.flush()
 }
 
 /// Report QA timing stats to stderr.
@@ -298,13 +306,16 @@ impl QaTimingState {
         self.render_times.push(elapsed.as_micros() as u64);
     }
 
-    fn maybe_report(&mut self, collect_time_us: u64) {
-        if self.report_interval.elapsed() >= Duration::from_secs(2) {
+    /// Report every two seconds. True when it wrote a report.
+    fn maybe_report(&mut self, collect_time_us: u64) -> bool {
+        let due = self.report_interval.elapsed() >= Duration::from_secs(2);
+        if due {
             report_qa_stats(&self.input_times, &self.render_times, collect_time_us);
             self.input_times.clear();
             self.render_times.clear();
             self.report_interval = Instant::now();
         }
+        due
     }
 }
 
@@ -334,18 +345,19 @@ fn record_qa_input(qa_timing: bool, qa_state: &mut QaTimingState, elapsed: Durat
     }
 }
 
-/// Record render timing and maybe report if QA mode enabled.
+/// Record render timing and maybe report if QA mode enabled. True when it wrote a report.
 #[inline]
 fn record_qa_render(
     qa_timing: bool,
     qa_state: &mut QaTimingState,
     render_elapsed: Duration,
     collect_time_us: u64,
-) {
-    if qa_timing {
-        qa_state.record_render(render_elapsed);
-        qa_state.maybe_report(collect_time_us);
+) -> bool {
+    if !qa_timing {
+        return false;
     }
+    qa_state.record_render(render_elapsed);
+    qa_state.maybe_report(collect_time_us)
 }
 
 fn run_app(
@@ -365,6 +377,7 @@ fn run_app(
     let mut frame_times: Vec<Duration> = Vec::with_capacity(60);
     let mut was_exploded = false;
     let mut qa_state = QaTimingState::new();
+    let mut shown: Option<CellBuffer> = None;
 
     loop {
         let input_start = Instant::now();
@@ -382,8 +395,11 @@ fn run_app(
         }
 
         let render_start = Instant::now();
-        let mode_changed = check_mode_change(&app, &mut was_exploded);
-        render_frame(stdout, &app, &mut renderer, mode_changed)?;
+        if check_mode_change(&app, &mut was_exploded) {
+            shown = None;
+        }
+        let size = terminal::size()?;
+        render_frame(stdout, &app, &mut renderer, &mut shown, size)?;
 
         if !app.running {
             bg_running.store(false, Ordering::Relaxed);
@@ -394,12 +410,14 @@ fn run_app(
         track_frame_time(&mut frame_times, render_start.elapsed());
         app.update_frame_stats(&frame_times);
 
-        record_qa_render(
+        if record_qa_render(
             qa_timing,
             &mut qa_state,
             render_start.elapsed(),
             collect_time_us.load(Ordering::Relaxed),
-        );
+        ) {
+            shown = None; // the report may have gone to this screen
+        }
     }
 
     Ok(())
@@ -428,6 +446,25 @@ fn parse_panel_type(name: &str) -> Result<PanelType, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The second of two equal frames is not sent again; a new size is painted in full.
+    #[test]
+    fn an_unchanged_frame_is_not_sent_again() {
+        let app = App::with_config(true, PtopConfig::default());
+        let mut renderer = DiffRenderer::with_color_mode(ColorMode::TrueColor);
+        let mut shown = None;
+        let mut sent = |size| {
+            let mut out = Vec::new();
+            render_frame(&mut out, &app, &mut renderer, &mut shown, size).expect("render");
+            (renderer.cells_written(), out.len())
+        };
+        let (cells, bytes) = sent((120, 40));
+        assert!(cells >= 120 * 40 / 2, "{cells} cells in the first frame");
+        let (cells, again) = sent((120, 40));
+        assert_eq!(cells, 0);
+        assert!(again < 16 && again < bytes, "{again} bytes after {bytes}");
+        assert!(sent((100, 30)).0 >= 100 * 30 / 2);
+    }
 
     #[test]
     fn explode_unknown_panel_is_a_usage_error() {

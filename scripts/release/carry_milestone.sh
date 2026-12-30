@@ -37,13 +37,23 @@ ms=$($GH api "repos/$repo/milestones?state=open&per_page=100" --paginate 2> /dev
 # one JSON array per page -> flatten
 rows=$(printf '%s' "$ms" | jq -s -r 'add // [] | .[] | [.number, .title] | @tsv') || die "milestone list is not JSON"
 from_n="" next_n="" next_t="" next_key=""
+ms_ver() {
+    local t=${1:-} re_bare='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+    local re_v3='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) — [^ ]+ [^ ]+$'
+    if [[ $t =~ $re_bare ]]; then printf '%s\n' "$t"; return 0; fi
+    if [[ $t =~ $re_v3 ]]; then
+        case "${t,,}" in *" — misc "*|*" — backlog "*|*" misc"|*" backlog") return 1 ;; esac
+        t=${t#v}; printf '%s\n' "${t%% *}"; return 0
+    fi
+    return 1
+}
 vkey() { printf '%s' "$1" | awk -F. '{printf "%06d%06d%06d", $1, $2, $3}'; }
 vk=$(vkey "$ver")
 while IFS=$'\t' read -r n t; do
     [ -n "$n" ] || continue
-    [ "$t" = "$ver" ] && from_n=$n
-    [[ $t =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
-    k=$(vkey "$t")
+    tv=$(ms_ver "$t") || continue
+    [ "$tv" = "$ver" ] && from_n=$n
+    k=$(vkey "$tv")
     if [[ $k > $vk ]] && { [ -z "$next_key" ] || [[ $k < $next_key ]]; }; then next_key=$k next_n=$n next_t=$t; fi
 done <<< "$rows"
 if [ -z "$from_n" ]; then printf '%s: milestone %s is not open in %s: nothing to carry\n' "$PROG" "$ver" "$repo"; exit 0; fi

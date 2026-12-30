@@ -275,18 +275,10 @@ impl WasmSupport {
 fn scan_deserialize_structs(project_path: &Path) -> (bool, bool) {
     let mut has_deserialize = false;
     let mut has_config = false;
-    let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) else {
-        return (false, false);
-    };
-    for entry in entries.flatten() {
-        let Ok(content) = std::fs::read_to_string(&entry) else {
-            continue;
-        };
-        if content.contains("#[derive") && content.contains("Deserialize") {
+    for file in super::helpers::scan_src(project_path).iter() {
+        if file.contains("#[derive") && file.contains("Deserialize") {
             has_deserialize = true;
-            if content.to_lowercase().contains("config") {
-                has_config = true;
-            }
+            has_config = has_config || file.contains_ci("config");
         }
     }
     (has_deserialize, has_config)

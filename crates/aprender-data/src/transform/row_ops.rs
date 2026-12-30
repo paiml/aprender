@@ -453,54 +453,13 @@ impl Unique {
     pub fn columns(&self) -> Option<&[String]> {
         self.columns.as_deref()
     }
-
-    fn row_key(batch: &RecordBatch, row_idx: usize, key_indices: &[usize]) -> u64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-
-        use arrow::array::{
-            BooleanArray, Float32Array, Float64Array, Int32Array, Int64Array, StringArray,
-        };
-
-        let mut hasher = DefaultHasher::new();
-
-        for &col_idx in key_indices {
-            let col = batch.column(col_idx);
-            if col.is_null(row_idx) {
-                // Sentinel: hash a tag byte that cannot collide with real values
-                0u8.hash(&mut hasher);
-            } else if let Some(arr) = col.as_any().downcast_ref::<Int32Array>() {
-                1u8.hash(&mut hasher);
-                arr.value(row_idx).hash(&mut hasher);
-            } else if let Some(arr) = col.as_any().downcast_ref::<Int64Array>() {
-                2u8.hash(&mut hasher);
-                arr.value(row_idx).hash(&mut hasher);
-            } else if let Some(arr) = col.as_any().downcast_ref::<Float32Array>() {
-                // Use bits for exact comparison (same semantics as before)
-                3u8.hash(&mut hasher);
-                arr.value(row_idx).to_bits().hash(&mut hasher);
-            } else if let Some(arr) = col.as_any().downcast_ref::<Float64Array>() {
-                4u8.hash(&mut hasher);
-                arr.value(row_idx).to_bits().hash(&mut hasher);
-            } else if let Some(arr) = col.as_any().downcast_ref::<StringArray>() {
-                5u8.hash(&mut hasher);
-                arr.value(row_idx).hash(&mut hasher);
-            } else if let Some(arr) = col.as_any().downcast_ref::<BooleanArray>() {
-                6u8.hash(&mut hasher);
-                arr.value(row_idx).hash(&mut hasher);
-            } else {
-                // Fallback: hash the data type debug repr
-                7u8.hash(&mut hasher);
-                format!("{:?}", col.data_type()).hash(&mut hasher);
-            }
-        }
-
-        hasher.finish()
-    }
 }
 
 impl Transform for Unique {
     fn apply(&self, batch: RecordBatch) -> Result<RecordBatch> {
-        use std::collections::HashMap;
+        use std::collections::HashSet;
+
+        use arrow::row::{RowConverter, SortField};
 
         let num_rows = batch.num_rows();
         if num_rows <= 1 {
@@ -523,9 +482,26 @@ impl Transform for Unique {
             None => (0..schema.fields().len()).collect(),
         };
 
-        // Build a hash of each row's key columns (u64 hash keys to avoid String
-        // allocation storm)
-        let mut seen: HashMap<u64, usize> = HashMap::new();
+        if key_indices.is_empty() {
+            // Nothing to compare, so all rows count as equal
+            let row = if self.keep_last { num_rows - 1 } else { 0 };
+            return Ok(batch.slice(row, 1));
+        }
+
+        // Arrow row format: reads every plain column type, and only equal rows have equal bytes
+        let columns: Vec<Arc<dyn Array>> = key_indices
+            .iter()
+            .map(|&idx| Arc::clone(batch.column(idx)))
+            .collect();
+        let fields = columns
+            .iter()
+            .map(|column| SortField::new(column.data_type().clone()))
+            .collect();
+        let keys = RowConverter::new(fields)
+            .and_then(|converter| converter.convert_columns(&columns))
+            .map_err(Error::Arrow)?;
+
+        let mut seen = HashSet::new();
         let mut keep_indices: Vec<usize> = Vec::new();
 
         let row_iter: Box<dyn Iterator<Item = usize>> = if self.keep_last {
@@ -535,10 +511,7 @@ impl Transform for Unique {
         };
 
         for row_idx in row_iter {
-            let key = Self::row_key(&batch, row_idx, &key_indices);
-
-            if let std::collections::hash_map::Entry::Vacant(e) = seen.entry(key) {
-                e.insert(row_idx);
+            if seen.insert(keys.row(row_idx)) {
                 keep_indices.push(row_idx);
             }
         }
@@ -1577,5 +1550,39 @@ mod tests {
         assert!(result.is_ok());
         let result = result.ok().unwrap();
         assert_eq!(result.num_rows(), 0);
+    }
+
+    /// FALSIFY-TABLE-UNIQUE-001. Closed value: a common year has 365 different days, whatever type
+    /// holds them. The old key knew six types and took all rows of any other type as equal.
+    #[test]
+    fn falsify_table_unique_001_on_dates() {
+        // The days of 2023, counted from 1970-01-01, and then the same days again
+        let days = Int32Array::from_iter_values((19_358..19_723).chain(19_358..19_723));
+        for data_type in [
+            DataType::Date32,
+            DataType::Int16,
+            DataType::UInt64,
+            DataType::LargeUtf8,
+            DataType::Decimal128(10, 0),
+        ] {
+            let column = arrow::compute::cast(&days, &data_type).unwrap();
+            let row = Int32Array::from_iter_values(0..730);
+            let batch = RecordBatch::try_from_iter([("day", column), ("row", Arc::new(row) as _)]);
+            let batch = batch.unwrap();
+
+            for (unique, first) in [
+                (Unique::by(["day"]), 0),
+                (Unique::by(["day"]).keep_last(), 365),
+            ] {
+                let kept = unique.apply(batch.clone()).unwrap();
+                let rows = Int32Array::from_iter_values(first..first + 365);
+                assert_eq!(kept.column(1).as_ref(), &rows as &dyn Array, "{data_type}");
+            }
+            assert_eq!(Unique::all().apply(batch).unwrap().num_rows(), 730);
+        }
+
+        // Without a column to compare, one row is left, as before
+        let none = Unique::by(Vec::<String>::new());
+        assert_eq!(none.apply(create_test_batch()).unwrap().num_rows(), 1);
     }
 }

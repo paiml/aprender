@@ -10,6 +10,7 @@
 //! For APR models, prefer `SimpleTokenizer` via `AprV2Model::load_embedded_tokenizer()`
 //! as it uses the vocabulary embedded in the .apr file - no sibling files needed.
 
+use super::bpe_merge_sweep::merge_segments;
 use super::AprV2Model;
 use std::collections::HashMap;
 
@@ -132,14 +133,30 @@ pub(crate) fn bpe_encode(
     // sequences like <|im_start|> are preserved as single tokens
     let segments = split_by_special_tokens(text, special_tokens);
 
+    // One pass over the merge rules serves every regular segment, so a chat prompt does not
+    // pay for the rule table once per turn.
+    let mut glyphs = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    for segment in &segments {
+        if let TextSegment::Regular(s) = segment {
+            let start = glyphs.len();
+            for c in s.chars() {
+                char_to_bpe_tokens(c, &mut glyphs);
+            }
+            spans.push(start..glyphs.len());
+        }
+    }
+    let mut merged = merge_segments(&glyphs, &spans, merges).into_iter();
+
     let mut result = Vec::new();
     for segment in segments {
         match segment {
             TextSegment::Special(id) => {
                 result.push(id);
             },
-            TextSegment::Regular(s) => {
-                result.extend(bpe_encode_segment(&s, vocab, merges));
+            TextSegment::Regular(_) => {
+                let tokens = merged.next().unwrap_or_default();
+                result.extend(bpe_encode_segment(&tokens, vocab));
             },
         }
     }
@@ -209,62 +226,30 @@ pub(crate) fn split_by_special_tokens(
     segments
 }
 
-/// Convert a character to its byte-level BPE token glyphs (GPT-2/Qwen style).
+/// Append a character's byte-level BPE glyphs (GPT-2/Qwen style): one glyph PER UTF-8 BYTE.
 ///
-/// PMAT-855: maps EACH of the char's UTF-8 bytes through `byte_to_bpe_char` (the canonical
-/// `bytes_to_unicode` map), returning ONE glyph token PER BYTE. The prior body short-circuited
-/// every ASCII char to `c.to_string()` — correct only for printable ASCII — and, worse, for
-/// non-ASCII chars iterated `s.chars()` (the original single char) and cast it to `u8`, truncating
-/// a multi-byte codepoint to one wrong byte instead of mapping its real UTF-8 bytes. It also
-/// returned a SINGLE concatenated string per char, so the combined key (e.g. `Ã©` for `é`) missed
-/// the per-glyph vocab entries `Ã`/`©`. Emitting one token per byte makes `é` (0xC3,0xA9) → `[Ã, ©]`
-/// and `中` (0xE4,0xB8,0xAD) → `[ä, ¸, Ń]`, matching the HF vocab glyphs and letting merges run.
-fn char_to_bpe_tokens(c: char) -> Vec<String> {
+/// PMAT-855: maps EACH of the char's UTF-8 bytes through the canonical `bytes_to_unicode` map
+/// of [`byte_to_bpe_char`]. The prior body short-circuited every ASCII char to `c.to_string()`
+/// — correct only for printable ASCII — and, worse, for non-ASCII chars iterated `s.chars()`
+/// (the original single char) and cast it to `u8`, truncating a multi-byte codepoint to one
+/// wrong byte instead of mapping its real UTF-8 bytes. Every glyph is its own initial token in
+/// [`merge_segments`], so `é` (0xC3,0xA9) starts as `[Ã, ©]` and `中` (0xE4,0xB8,0xAD) as
+/// `[ä, ¸, Ń]`, matching the HF vocab glyphs and letting merges run.
+fn char_to_bpe_tokens(c: char, glyphs: &mut String) {
     let mut buf = [0u8; 4];
-    c.encode_utf8(&mut buf)
-        .bytes()
-        .map(byte_to_bpe_char)
-        .collect()
+    glyphs.extend(
+        c.encode_utf8(&mut buf)
+            .bytes()
+            .map(crate::gguf::utils::gpt2_byte_to_unicode),
+    );
 }
 
-/// Apply a single BPE merge rule to the token list, returning true if any merge was applied
-fn apply_bpe_merge(tokens: &mut Vec<String>, first: &str, second: &str, merged: &str) -> bool {
-    let mut found = false;
-    let mut i = 0;
-    while i + 1 < tokens.len() {
-        if tokens[i] == first && tokens[i + 1] == second {
-            tokens[i] = merged.to_string();
-            tokens.remove(i + 1);
-            found = true;
-        }
-        i += 1;
-    }
-    found
-}
-
-/// BPE encode a regular text segment (no special tokens)
-fn bpe_encode_segment(
-    text: &str,
-    vocab: &HashMap<String, u32>,
-    merges: &[(String, String)],
-) -> Vec<u32> {
-    // PMAT-855: byte-level BPE — each UTF-8 BYTE becomes its own initial token
-    // (one `bytes_to_unicode` glyph), so merges and `vocab.get` resolve per-glyph.
-    // A multi-byte char (é, 中, …) must NOT collapse into a single concatenated
-    // string, or the combined key (e.g. "Ã©") misses the per-glyph vocab entries.
-    let mut tokens: Vec<String> = text.chars().flat_map(char_to_bpe_tokens).collect();
-
-    // Apply BPE merges iteratively
-    for (first, second) in merges {
-        let merged = format!("{}{}", first, second);
-        while apply_bpe_merge(&mut tokens, first, second, &merged) {}
-    }
-
-    // Convert tokens to IDs
-    tokens
-        .iter()
-        .filter_map(|t| vocab.get(t).copied())
-        .collect()
+/// The ids of one regular segment's merged tokens; a token the vocabulary lacks is dropped.
+fn bpe_encode_segment<'v>(
+    tokens: &'v [&str],
+    vocab: &'v HashMap<String, u32>,
+) -> impl Iterator<Item = u32> + 'v {
+    tokens.iter().filter_map(|&t| vocab.get(t).copied())
 }
 
 /// Convert a raw byte to its GPT-2/Qwen byte-level BPE character.

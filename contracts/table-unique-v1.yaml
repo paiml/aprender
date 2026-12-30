@@ -1,0 +1,27 @@
+metadata:
+  version: 1.0.0
+  kind: pattern
+  references: ['Apache Arrow for Rust, module arrow::row, comparable row format: https://docs.rs/arrow-row/latest/arrow_row/']
+  created: '2026-12-23'
+  author: PAIML Engineering
+  description: Removing duplicate rows in aprender-data (Unique, and the dedup command). Tested, not proved
+equations:
+  unique_rows:
+    formula: 'Unique(rows) keeps one row for each different key, the first one or with keep_last the last one, in table order'
+    domain: a record batch and key columns of any type that the Arrow row format covers
+    codomain: a record batch with as many rows as there are different keys, or an error for a type that cannot be compared
+    note: two missing values are equal, and floats are compared bit by bit, so -0.0 and 0.0 differ. Keys are compared in full, not by a 64-bit hash
+    invariants:
+    - 'rows(out) = number of different keys'
+proof_obligations:
+- id: TABLE-INV-004
+  type: invariant
+  property: Rows with different keys are all kept, whatever the type of the key columns
+  formal: '∀ a ∀ b: key(a) ≠ key(b) ⇒ both keys are in the result'
+  applies_to: unique_rows
+falsification_tests:
+- id: FALSIFY-TABLE-UNIQUE-001
+  description: 'TABLE-INV-004: dates and other types are told apart'
+  test: cargo test -p aprender-data --lib falsify_table_unique_001_on_dates
+  prediction: 'the 365 days of 2023, each given twice, leave 365 rows as date, whole number, text and decimal; keep_last leaves the second set'
+  if_fails: 'a column type is not read, so all its values count as equal and 1 row is left'

@@ -150,3 +150,184 @@ fn vacuous_macros_gate_f4_symlink_unreadable_and_non_utf8_filename() {
         assert_eq!(res, Verdict::Fail);
     }
 }
+
+/// The scan as it was: every macro body and attribute printed before its name was looked at, every file walked.
+mod printed_first {
+    use super::*;
+
+    fn skip_cfg_test(t: &[Tt], i: usize) -> Option<usize> {
+        let is_cfg = matches!(t.get(i..i + 2), Some([Tt::Punct(p), Tt::Group(g)])
+            if p.as_char() == '#' && g.delimiter() == Del::Bracket
+                && g.stream().to_string().replace(' ', "") == "cfg(test)");
+        let is_end = |x: &Tt| {
+            matches!(x, Tt::Group(b) if b.delimiter() == Del::Brace)
+                || matches!(x, Tt::Punct(s) if s.as_char() == ';')
+        };
+        let rest = t.get(i + 2..).unwrap_or(&[]);
+        is_cfg.then(|| rest.iter().position(is_end).map_or(t.len(), |k| i + k + 3))
+    }
+
+    fn vacuous_at(t: &[Tt], i: usize, map: &BTreeMap<String, String>) -> Option<String> {
+        let [Tt::Ident(id), Tt::Punct(b), Tt::Group(g)] = t.get(i..i + 3)? else {
+            return None;
+        };
+        let (name, raw) = (ident_str(id), g.stream().to_string().replace(' ', ""));
+        let orig = map.get(&name).map_or(name.as_str(), String::as_str);
+        let a = raw.strip_suffix(',').unwrap_or(&raw);
+        let ok = b.as_char() == '!' && g.delimiter() != Del::None;
+        let hit = (orig.starts_with("contract_pre_") && a.is_empty())
+            || (orig.starts_with("contract_post_") && matches!(a, "()" | "&()"));
+        (ok && hit).then(|| orig.to_string())
+    }
+
+    pub fn walk(rel: &str, s: Ts, hits: &mut Vec<String>, map: &BTreeMap<String, String>) {
+        let (toks, mut i) = (s.into_iter().collect::<Vec<_>>(), 0);
+        while i < toks.len() {
+            assert_eq!(
+                super::super::skip_cfg_test(&toks, i),
+                skip_cfg_test(&toks, i)
+            );
+            if let Some(next) = skip_cfg_test(&toks, i) {
+                i = next;
+            } else if let Some(name) = vacuous_at(&toks, i, map) {
+                hits.push(format!("{rel}:{name}"));
+                i += 3;
+            } else {
+                if let Tt::Group(g) = &toks[i] {
+                    walk(rel, g.stream(), hits, map);
+                }
+                i += 1;
+            }
+        }
+    }
+}
+
+/// `scan_file` against the old scan, over sources glued together from pieces that decide something.
+#[test]
+fn scan_equals_the_scan_that_printed_first() {
+    const PIECES: [&str; 34] = [
+        "contract_pre_a!();",
+        "contract_pre_a!(x);",
+        "contract_pre_a!(,);",
+        "contract_pre_a![];",
+        "contract_pre_a{};",
+        "contract_pre_a?();",
+        "contract_post_b!(());",
+        "contract_post_b!{& ( ) ,}",
+        "contract_post_b!(&(), 1);",
+        "contract_post_b!();",
+        "r#contract_pre_r!();",
+        "use k::contract_pre_a as p;",
+        "use k::p as q;",
+        "use k::q as contract_post_c;",
+        "p!(); q!();",
+        "contract_post_c!(()); contract_post_c!();",
+        "vec![contract_pre_a!(), p!()];",
+        "fn f() { g!({ contract_pre_a!() }) }",
+        "#[cfg(test)] mod t { contract_pre_a!(); }",
+        "#[cfg(test)] use k::contract_pre_t as t;",
+        "t!();",
+        "#[ cfg ( test ) ] fn u() { contract_pre_a!() }",
+        "#[c fg(te st)] fn u() { contract_pre_a!() }",
+        "#[cfg(test,)] fn u() { contract_pre_a!() }",
+        "#[cfg(not(test))] fn u() { contract_pre_a!() }",
+        "#[cfg] fn u() {}",
+        "#[c] #[cf(test)] #[] fn u() { p!() }",
+        "#[derive(Debug)] struct S;",
+        "/// contract_pre_a!();\nfn d() {}",
+        "// contract_pre_a!();\n",
+        "\"contract_pre_a!()\";",
+        "#[cfg(test)]",
+        "r#p!(); macro_rules! m { ($x:expr) => { contract_pre_a!($x) } }",
+        "\u{e9}t\u{e9}!();",
+    ];
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("crates/x/src/lib.rs");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let (mut state, mut vacuous, mut clean) = (0x2545_f491_4f6c_dd1d_u64, 0, 0);
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..1500 {
+        let n = next(7);
+        let src: String = (0..n)
+            .map(|_| format!("{}\n", PIECES[next(PIECES.len())]))
+            .collect();
+        std::fs::write(&file, &src).unwrap();
+        let ts = src.parse::<Ts>().unwrap();
+        let mut want = Vec::new();
+        printed_first::walk(
+            "crates/x/src/lib.rs",
+            ts.clone(),
+            &mut want,
+            &resolve_aliases(ts),
+        );
+        assert_eq!(scan_file(t.path(), &file).unwrap(), want, "{src}");
+        *(if want.is_empty() {
+            &mut clean
+        } else {
+            &mut vacuous
+        }) += 1;
+    }
+    assert!(
+        vacuous > 200 && clean > 200,
+        "vacuous {vacuous}, clean {clean}"
+    );
+}
+
+/// Hits, errors and their order over enough files to be scanned on several threads.
+#[test]
+fn many_files_are_reported_in_path_order() {
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    put(
+        r,
+        BASE,
+        br#"{"vacuous_contract_macros":0,"vacuous_contract_macro_set":[]}"#,
+    );
+    let (mut hits, mut errs) = (Vec::new(), Vec::new());
+    for i in 0..200 {
+        let rel = format!("crates/c{:02}/src/m{i:03}.rs", i % 7);
+        match i % 5 {
+            0 => {
+                put(
+                    r,
+                    &rel,
+                    format!("fn f() {{ contract_pre_f{i}!(); }}").as_bytes(),
+                );
+                hits.push(format!("{rel}:contract_pre_f{i}"));
+            }
+            1 => {
+                put(r, &rel, b"fn f() { (");
+                errs.push(rel.clone());
+            }
+            _ => put(r, &rel, b"fn f() { println!(\"{}\", 1); }"),
+        }
+    }
+    hits.sort();
+    errs.sort();
+    let RatchetOutcome::Ran { result, findings } = run_vacuous_macros_gate(&r.join("contracts"))
+    else {
+        panic!("declined");
+    };
+    let Some(crate::lint::GateExtra::VacuousMacros {
+        vacuous,
+        files_scanned,
+        ..
+    }) = result.extra
+    else {
+        panic!("no extra");
+    };
+    assert_eq!((files_scanned, &vacuous), (200, &hits));
+    let reported: Vec<&str> = findings
+        .iter()
+        .filter_map(|f| {
+            f.message
+                .strip_suffix(": read/lex error: cannot parse string into token stream")
+        })
+        .collect();
+    assert_eq!(reported, errs);
+}

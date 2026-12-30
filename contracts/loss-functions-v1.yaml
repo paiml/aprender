@@ -90,26 +90,73 @@ proof_obligations:
   property: All losses non-negative
   formal: L(y, ŷ) ≥ 0 for all loss functions
   applies_to: all
+  lean_theorem: ProvableContracts.Training.LossFunctions.all_losses_nonneg
+  lean:
+    theorem: Training.LossFunctions.all_losses_nonneg
+    module: ProvableContracts.Theorems.Training.LossFunctions
+    status: proved
+    notes: >-
+      All six losses of the contract, mean reduction, each on its domain, and BCEWithLogitsLoss for
+      pos_weight >= 0. Assumes: BCE targets in [0, 1] and probabilities in (0, 1); delta > 0; beta >
+      0. The code does not check pos_weight, and a negative one can give a negative loss. NLLLoss is
+      covered after log_softmax, not for other input. Over the reals; float rounding not covered.
 - id: LF-EQ-002
   type: equivalence
   property: Zero loss at perfect prediction
   formal: L(y, y) = 0 for all y
   applies_to: all
+  lean_theorem: ProvableContracts.Training.LossFunctions.zero_loss_at_perfect_prediction
+  lean:
+    theorem: Training.LossFunctions.zero_loss_at_perfect_prediction
+    module: ProvableContracts.Theorems.Training.LossFunctions
+    status: proved
+    notes: >-
+      Huber, smooth L1, L1 and MSE: for all y. BCE: for all y in {0,1}^n, the domain of the
+      contract. NLL: when the class of each row has probability 1. Both count 0 * log 0 as 0. Not
+      for soft BCE targets, where the smallest loss is the entropy of y. BCEWithLogitsLoss takes
+      logits and no finite logit is a perfect prediction: its loss tends to 0, which the theorem
+      states too. Over the reals; float rounding not covered.
 - id: LF-INV-003
   type: invariant
   property: BCE monotonicity
   formal: BCE increases as predictions diverge from targets
   applies_to: bce
+  lean_theorem: ProvableContracts.Training.LossFunctions.bce_grows_with_distance
+  lean:
+    theorem: Training.LossFunctions.bce_grows_with_distance
+    module: ProvableContracts.Theorems.Training.LossFunctions
+    status: proved
+    notes: >-
+      Assumes: labels 0 or 1 and probabilities in (0, 1). If no prediction gets closer to its label
+      and one gets farther, the loss is strictly larger, for the formula of the contract and for the
+      logits that BCEWithLogitsLoss takes. Over the reals: in f32 the loss is flat once the
+      logarithm rounds to 0.
 - id: LF-INV-004
   type: invariant
   property: Huber smoothness
   formal: Huber loss is C¹ at transition point |a| = δ
   applies_to: huber
+  lean_theorem: ProvableContracts.Training.LossFunctions.huber_is_C1
+  lean:
+    theorem: Training.LossFunctions.huber_is_C1
+    module: ProvableContracts.Theorems.Training.LossFunctions
+    status: proved
+    notes: >-
+      Assumes: delta > 0, which huber_loss asserts. C1 on the whole line, with slope delta at a =
+      delta and -delta at a = -delta. Over the reals; float rounding not covered.
 - id: LF-INV-005
   type: invariant
   property: L1 symmetry
   formal: L1(y, ŷ) = L1(ŷ, y)
   applies_to: l1_loss
+  lean_theorem: ProvableContracts.Training.LossFunctions.l1_symmetric
+  lean:
+    theorem: Training.LossFunctions.l1_symmetric
+    module: ProvableContracts.Theorems.Training.LossFunctions
+    status: proved
+    notes: >-
+      For L1Loss and mae_loss with mean reduction, all y and all predictions. Over the reals; float
+      rounding not covered.
 - id: LF-EQ-006
   type: equivalence
   property: F-L1LOSS-BACKWARD-GRAD-001 L1 backward propagates gradient
@@ -117,11 +164,33 @@ proof_obligations:
     for mean reduction (sign(pred-target) for sum); sign(0)=0. abs() must register an
     AbsBackward grad_fn so the autograd graph is not severed (PMAT-896).'
   applies_to: l1_loss
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is that Tensor::abs registers an AbsBackward node on the thread-local autograd
+      graph, so that backward() stores a gradient under the id of pred. That is state of the running
+      program; a Lean model would have to assume it.
+    test: crates/aprender-core/src/nn/loss_tests.rs::test_l1_loss_gradient
+    notes: >-
+      The test checks that the gradient exists and is [-1/3, 0, 1/3] for the mean, with sign(0) = 0.
+      test_l1_loss_gradient_sum_reduction in the same file checks the sum. That sign(pred -
+      target)/n is the slope of the mean loss where the two differ is proved:
+      ProvableContracts.Training.LossFunctions.l1_slope.
 - id: LF-BND-007
   type: bound
   property: NLL lower bound
   formal: NLL ≥ 0
   applies_to: nll
+  lean_theorem: ProvableContracts.Training.LossFunctions.nll_nonneg
+  lean:
+    theorem: Training.LossFunctions.nll_nonneg
+    module: ProvableContracts.Theorems.Training.LossFunctions
+    status: proved
+    notes: >-
+      For all logits and classes: NLLLoss after log_softmax is not negative, and it equals the
+      formula of the contract at the softmax. Over the reals; float rounding not covered. NLLLoss on
+      values that are not log-probabilities can be negative.
 - id: LF-EQ-008
   type: equivalence
   property: OBLIG-BCE-POSWEIGHT-PYTORCH-PARITY BCEWithLogits pos_weight weights only the positive term
@@ -130,6 +199,18 @@ proof_obligations:
     loss = (1-y)·x + log_weight·(log(1+exp(-|x|)) + max(-x,0)). The previous whole-loss scaling base·(y·(w-1)+1)
     coincides only for hard y ∈ {0,1}; it diverges for soft targets 0 < y < 1.'
   applies_to: bce
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      The promise is agreement within 1e-5 of f32 results with those of PyTorch, an outside program.
+      Lean has neither the f32 rounding nor PyTorch.
+    test: crates/aprender-core/src/nn/loss_tests_lf_contract.rs::falsify_lf_007_bce_pos_weight_pytorch_parity
+    notes: >-
+      The test compares soft and hard targets with values from torch, at pos_weight 3 and mean
+      reduction. The algebra is proved over the reals, for all weights, logits and targets: the code
+      computes -(w*y*log s(x) + (1-y)*log(1 - s(x))), and the old whole-loss scaling differs from it
+      by (w-1)*y*(1-y)*x (ProvableContracts.Training.LossFunctions.pos_weight_on_positive_term).
 falsification_tests:
 - id: FALSIFY-LF-001
   rule: Non-negativity

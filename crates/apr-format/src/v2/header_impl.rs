@@ -9,7 +9,7 @@ use super::{
 };
 use crate::crc32::crc32;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 impl AprV2Header {
     /// Create new v2 header with defaults
@@ -294,9 +294,17 @@ pub struct AprV2Metadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moe_intermediate_size: Option<usize>,
 
-    /// Custom key-value pairs
-    #[serde(default, flatten)]
+    /// Custom key-value pairs, serialized in key order so that one model always gives the
+    /// same bytes and checksum
+    #[serde(default, flatten, serialize_with = "serialize_in_key_order")]
     pub custom: HashMap<String, serde_json::Value>,
+}
+
+fn serialize_in_key_order<S: serde::Serializer>(
+    custom: &HashMap<String, serde_json::Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(custom.iter().collect::<BTreeMap<_, _>>())
 }
 
 /// Special tokens for chat templates (CTA-04)

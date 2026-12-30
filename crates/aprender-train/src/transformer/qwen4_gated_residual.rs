@@ -1,6 +1,6 @@
 //! Qwen4 (`qwen4_exp`) multi-branch gated residual (`Qwen4ExpTextGatedResidual`).
 
-use crate::autograd::{matmul_nt, scale, swish, BackwardOp};
+use crate::autograd::{finish, matmul_nt, scale, swish, BackwardOp};
 use crate::Tensor;
 use {ndarray::Array1, std::rc::Rc};
 
@@ -92,7 +92,7 @@ impl Qwen4GatedResidual {
                     g_br[ti] += go[k] * inj.data()[k / h];
                     g_inj[k / h] += go[k] * br.data()[ti];
                 }
-                prop(&br, g_br);
+                finish(&mixed_t, || prop(&br, g_br));
                 let gm = mixed_t.grad().unwrap_or_else(|| Array1::zeros(seq * h));
                 let (mut g_mix, mut g_xnd) = (vec![0.0; seq * ch], vec![0.0; seq * ch]);
                 for k in 0..seq * ch {
@@ -100,9 +100,9 @@ impl Qwen4GatedResidual {
                     g_mix[k] = gv * xn[k];
                     g_xnd[k] = gv * mix.data()[k];
                 }
-                prop(&mix, g_mix);
+                finish(&xn_t, || prop(&mix, g_mix));
                 xn_t.accumulate_grad(Array1::from(g_xnd));
-                prop(&inj, g_inj);
+                finish(&xn_t, || prop(&inj, g_inj));
                 let g_xn = xn_t.grad().unwrap_or_else(|| Array1::zeros(seq * ch));
                 let (mut gx, mut gn, xd, nd) = (go.to_vec(), vec![0.0; ch], xc.data(), nc.data());
                 for ts in 0..seq * c {

@@ -9,6 +9,8 @@
 #   - a release tag create without an unexpired marker naming that tag and sha, or whose
 #     commit is neither on the remote's main nor exactly the head of the remote's
 #     release/X.Y.Z (X.Y.Z from the tag, -rc.N dropped).
+#   - a release tag create, rc tags included, whose commit has no green FULL run of ci.yml (this work tree's
+#     scripts/release/sha_checks.sh --full). The moving nightly tag is no release: nothing here asks about it.
 # One refused line refuses the whole push. Allowed: branch pushes (other guards own them) and
 # a tag the remote already has at the same sha.
 #
@@ -102,8 +104,17 @@ at_release_head() {
     [ "$commit" = "$head" ]
 }
 
+# full_run_green SHA: the commit SHA peels to has a green FULL run of ci.yml (a push run is the quick tier only).
+# A tree without the helper, and a helper that cannot answer, refuse. It must not read the hook's stdin.
+full_run_green() {
+    local commit top
+    commit="$(git rev-parse --verify -q "$1^{commit}")" || return 1
+    top="$(git rev-parse --show-toplevel)" || return 1
+    bash "$top/scripts/release/sha_checks.sh" --full "$commit" >&2 < /dev/null
+}
+
 hook() {
-    local url="${2:-${1:-}}" mfile marker='' mref='' msha='' mexp='' now lref lsha rref rsha
+    local url="${2:-${1:-}}" mfile marker='' mref='' msha='' mexp='' now lref lsha rref rsha rc
     BAD=0
     mfile="$(marker_file)"
     if [ -e "$mfile" ] || [ -L "$mfile" ]; then
@@ -139,6 +150,11 @@ hook() {
         if ! on_main "$lsha" "$url" && ! at_release_head "$lsha" "$url" "${rref#refs/tags/}"; then
             refuse "create of $rref: $lsha is neither on the remote's main nor the head of its release branch"; continue
         fi
+        rc=0; full_run_green "$lsha" || rc=$?
+        if [ "$rc" = 4 ]; then refuse "create of $rref: the full run of its commit could not be read, so nothing is known about it; push again"; continue; fi
+        if [ "$rc" != 0 ]; then
+            refuse "create of $rref: no green full CI run on its commit; start one with: gh workflow run ci.yml --ref main (it runs main's tip: tag that commit once it is green)"; continue
+        fi
         printf 'pre-push-tags: allowed armed release tag %s\n' "$rref" >&2
     done
     if [ "$BAD" -ne 0 ]; then
@@ -148,7 +164,7 @@ hook() {
 }
 
 arm_release() {
-    local tag="${1:-}" ttl="${2:-$TTL_DEFAULT}" ref sha exp
+    local tag="${1:-}" ttl="${2:-$TTL_DEFAULT}" ref sha exp guard
     if ! is_release_name "$tag"; then
         printf 'pre-push-tags: --arm-release takes vX.Y.Z or vX.Y.Z-rc.N, not [%s]\n' "$tag" >&2
         return 2
@@ -163,6 +179,12 @@ arm_release() {
         return 2
     fi
     exp="$(($(epoch_now) + ttl))"
+    # an installed copy from before the full-run question would push the armed tag without asking it
+    guard="$(hooks_dir)/pre-push-tags"
+    if [ -e "$guard" ] && ! grep -q '^full_run_green()' "$guard"; then
+        printf 'pre-push-tags: not armed: the installed hook does not ask for the full run; run --install first\n' >&2
+        return 2
+    fi
     printf '%s %s %s\n' "$ref" "$sha" "$exp" > "$(marker_file)"
     printf 'pre-push-tags: armed %s %s for the next push only, for %s s\n' "$ref" "$sha" "$ttl"
 }
@@ -293,7 +315,7 @@ case "${1:-}" in
     --install) install_hook ;;
     --uninstall) uninstall_hook ;;
     --verify) verify_hook "${2:-}" ;;
-    --help | -h) sed -n '2,32p' "$0" ;;
-    -*) sed -n '20,32p' "$0" >&2; exit 2 ;;
+    --help | -h) sed -n '2,34p' "$0" ;;
+    -*) sed -n '22,34p' "$0" >&2; exit 2 ;;
     *) hook "$@" ;;
 esac

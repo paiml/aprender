@@ -3,7 +3,9 @@
 //! Provides `permute()` which reorders dimensions of a tensor according
 //! to a permutation vector, enabling NCHW <-> NHWC conversions.
 
-use crate::autograd::Tensor;
+use std::sync::Arc;
+
+use crate::autograd::{GradFn, Tensor};
 
 /// Permute tensor dimensions according to `perm`.
 ///
@@ -16,6 +18,33 @@ use crate::autograd::Tensor;
 /// Panics if `perm` is not a valid permutation of `0..ndim`.
 #[must_use]
 pub(crate) fn permute(tensor: &Tensor, perm: &[usize]) -> Tensor {
+    let mut result = reorder(tensor, perm);
+    let mut inverse = vec![0; perm.len()];
+    for (out_dim, &in_dim) in perm.iter().enumerate() {
+        inverse[in_dim] = out_dim;
+    }
+    let backward = Arc::new(PermuteBackward { inverse });
+    super::record_single_input_backward(tensor, &mut result, backward);
+    result
+}
+
+/// Backward step of [`permute`]: the same move the other way.
+struct PermuteBackward {
+    inverse: Vec<usize>,
+}
+
+impl GradFn for PermuteBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        vec![reorder(grad_output, &self.inverse)]
+    }
+
+    fn name(&self) -> &'static str {
+        "PermuteBackward"
+    }
+}
+
+/// The data move of [`permute`], with nothing recorded.
+fn reorder(tensor: &Tensor, perm: &[usize]) -> Tensor {
     let shape = tensor.shape();
     let ndim = shape.len();
 

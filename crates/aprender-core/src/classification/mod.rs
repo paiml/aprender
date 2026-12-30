@@ -403,6 +403,7 @@ impl LogisticRegression {
                 indices.swap(i, j);
             }
 
+            // The largest gradient of this epoch, that of the intercept included.
             let mut max_grad = 0.0_f32;
 
             for &idx in &indices {
@@ -412,6 +413,7 @@ impl LogisticRegression {
 
                 // Update intercept
                 self.intercept -= self.learning_rate * error;
+                max_grad = max_grad.max(error.abs());
 
                 // Update coefficients
                 if let Some(ref mut coef) = self.coefficients {
@@ -451,6 +453,7 @@ impl LogisticRegression {
                 indices.swap(i, j);
             }
 
+            // The largest gradient of this epoch, that of the intercept included.
             let mut max_grad = 0.0_f32;
 
             for batch in indices.chunks(batch_size) {
@@ -474,6 +477,7 @@ impl LogisticRegression {
                 }
 
                 self.intercept -= self.learning_rate * intercept_grad;
+                max_grad = max_grad.max(intercept_grad.abs());
                 if let Some(ref mut coef) = self.coefficients {
                     for j in 0..n_features {
                         let grad = coef_grad[j] + self.l2_penalty * coef[j];

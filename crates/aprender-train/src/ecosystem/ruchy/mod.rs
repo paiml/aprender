@@ -11,6 +11,7 @@ mod error;
 mod metrics;
 mod session;
 mod types;
+mod verifier;
 
 #[cfg(test)]
 mod tests;
@@ -21,3 +22,4 @@ pub use error::RuchyBridgeError;
 pub use metrics::SessionMetrics;
 pub use session::{CodeCell, EntrenarSession, MetricsExportSummary, SessionExport};
 pub use types::{RuchyCell, RuchySession, TrainingRun};
+pub use verifier::{RuchyVerifierBridge, VerifierRequest, VerifierResponse};

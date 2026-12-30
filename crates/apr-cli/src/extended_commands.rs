@@ -266,6 +266,18 @@ pub enum ExtendedCommands {
         /// Compare against another model format (F-PROFILE-011)
         #[arg(long, value_name = "FILE")]
         compare: Option<ModelPath>,
+        /// Serve loopback-only web profile snapshot cockpit on 127.0.0.1
+        #[cfg(feature = "inference")]
+        #[arg(long, alias = "serve")]
+        web: bool,
+        /// Port for `--web` loopback tracing server (default: 8787)
+        #[cfg(feature = "inference")]
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// Mark snapshot as llama.cpp compare mode in `--web`
+        #[cfg(feature = "inference")]
+        #[arg(long)]
+        compare_llamacpp: bool,
     },
     /// Falsifiable QA checklist for model releases
     Qa {
@@ -1795,6 +1807,11 @@ pub enum LlmSubcommand {
         /// Use streaming responses (measures TTFT and TPOT).
         #[arg(long)]
         stream: bool,
+        /// Put a number in front of every prompt, a new one for each request,
+        /// so that no server can answer from its prompt cache. Use it to
+        /// compare two servers: one that caches would skip work the other does.
+        #[arg(long, conflicts_with = "band")]
+        vary_prompts: bool,
         /// Prompt profile: micro (10 in / 1 out), short (32/32),
         /// medium (128/128), long (512/256).
         ///

@@ -40,11 +40,94 @@
 #
 #   bash scripts/check_shell_lint_ratchet.sh              # check
 #   bash scripts/check_shell_lint_ratchet.sh --update     # re-baseline (shrink only)
+#   bash scripts/check_shell_lint_ratchet.sh --self-test  # case table, stub linter
 
 set -uo pipefail
 # guard_tree.sh probes `--help` to decide whether to run a self-test. Answer it before any work:
 # a probe that fell through to the body ran this whole guard and hit PROBE-TIMEOUT (#4144).
-case "${1:-}" in -h|--help) printf '%s\n' 'usage: bash scripts/check_shell_lint_ratchet.sh [--update]'; exit 0 ;; esac
+case "${1:-}" in -h|--help) printf '%s\n' 'usage: bash scripts/check_shell_lint_ratchet.sh [--update | --self-test]'; exit 0 ;; esac
+
+# THE CASE TABLE. A copy of this file runs over a fixture tree of 63 scripts with a
+# stub linter. In the row that compares the log, the first file in sorted order
+# answers late, so a log written in finishing order differs from the expected one.
+st_run() { # st_run <label> <want-rc> <want-text> <stub-mode> [script args]
+    local label=$1 want=$2 text=$3 mode=$4 out rc
+    shift 4
+    out=$(STUB="$td/stub" STUB_MODE="$mode" TMPDIR="$td/tmp" bash "$td/scripts/sut.sh" "$@" 2>&1); rc=$?
+    if [[ $rc -eq $want && $out == *"$text"* ]]; then
+        printf 'ok   %s\n' "$label"
+    else
+        printf 'BAD  %s: exit %s (want %s and "%s")\n%s\n' "$label" "$rc" "$want" "$text" "$out"
+        bad=1
+    fi
+}
+
+self_test() {
+    local td f i bad=0
+    td=$(mktemp -d) || return 1
+    mkdir -p "$td/scripts" "$td/tmp" "$td/keep" "$td/short"
+    cp "${BASH_SOURCE[0]}" "$td/scripts/sut.sh"
+    printf '%s\n' 'bashrs_pin_resolve() { [ -x "$STUB" ] && export BASHRS="$STUB"; }' > "$td/scripts/bashrs_pin.sh"
+    printf '%s\n' 'baseline_ratchet_check() { return 0; }' > "$td/scripts/lib_baseline_ratchet.sh"
+    for i in "00 findings" 01_clean $(seq 100 157); do : > "$td/scripts/$i.sh"; done
+    printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] && { echo "bashrs 9.9.9"; exit 0; }' \
+        'case "$STUB_MODE:$2" in' \
+        '    silent:*) exit 0 ;;' \
+        '    exit101:*/01_clean.sh) echo boom; exit 101 ;;' \
+        '    signal:*/01_clean.sh) kill -KILL $$ ;;' \
+        '    lost:*/01_clean.sh) for d in "$TMPDIR"/shell-lint.*; do mkdir "$d/2.rc"; done ;;' \
+        '    *"/00 findings.sh") [ "$STUB_MODE" != late ] || sleep 0.3; printf "[%s] A1 x\n[%s] B2 y\n" error error; exit 2 ;;' \
+        'esac' 'echo clean' > "$td/stub"
+    printf '#!/bin/sh\nexit 0\n' > "$td/keep/rm"
+    chmod +x "$td/stub" "$td/keep/rm"
+    # The tag is put together here: bashrs quotes source lines in its advice, and
+    # the ratchet would count the tag written out in this file as a real finding.
+    local tag=error
+    for f in "$td"/scripts/*.sh; do printf '%s\n' "scripts/${f##*/}"; done | LC_ALL=C sort | while IFS= read -r f; do
+        case "$f" in
+            *findings.sh) printf '%s\n' "$f: [$tag] A1 x" "$f: [$tag] B2 y" ;;
+            *) printf '%s\n' "$f: clean" ;;
+        esac
+    done > "$td/want"
+
+    printf '# tool_version=bashrs 9.9.9\n5\n' > "$td/scripts/shell_lint_baseline.txt"
+    st_run 'clean files and findings, a name with a space' 0 'PASS (ratcheted)' ok
+    st_run 'linter exits 101' 1 'bashrs exited 101 on scripts/01_clean.sh' exit101
+    st_run 'linter killed by a signal' 1 'bashrs exited 137 on scripts/01_clean.sh' signal
+    st_run 'linter prints nothing' 1 'produced no output' silent
+    st_run 'one result is missing' 1 'no result for scripts/01_clean.sh' lost
+    printf '#!/bin/sh\n"%s" "$@" | sed 1d\n' "$(command -v sort)" > "$td/short/sort"
+    chmod +x "$td/short/sort"
+    PATH="$td/short:$PATH" st_run 'a file never reaches the workers' 1 '63 script(s) found, 62 in the work list' ok
+    printf '# tool_version=bashrs 9.9.9\n1\n' > "$td/scripts/shell_lint_baseline.txt"
+    st_run 'the count grew' 1 'bashrs errors grew 1 -> 2' ok
+    if [ -z "$(ls -A "$td/tmp")" ]; then printf 'ok   temporary files are removed\n'
+    else printf 'BAD  temporary files are left behind\n'; bad=1; fi
+    # With `rm` stubbed out the log stays, to be compared byte for byte.
+    PATH="$td/keep:$PATH" st_run '--update' 0 '63 script(s) scanned, 2 error line(s)' late --update
+    if cmp "$td/want" "$td"/tmp/*/log; then printf 'ok   the log is complete and in sorted order\n'
+    else printf 'BAD  the log differs from the sorted expectation\n'; bad=1; fi
+    if [ "$(cat "$td/scripts/shell_lint_baseline.txt")" = "$(printf '# tool_version=bashrs 9.9.9\n2')" ]; then
+        printf 'ok   --update writes the version and the count\n'
+    else printf 'BAD  --update wrote the wrong baseline\n'; bad=1; fi
+    chmod -x "$td/stub"
+    st_run 'no usable linter' 2 'refuses to pass' ok
+    chmod +x "$td/stub"
+    rm -f "$td"/scripts/1??.sh
+    st_run 'too few scripts' 1 'FAIL (vacuity)' ok
+    rm -rf "${td:?}"
+    return "$bad"
+}
+if [ "${1:-}" = "--self-test" ]; then
+    self_test
+    exit
+fi
+
+# HOW MANY LINTERS AT ONCE: a small fixed number, never the core count.
+# guard_tree.sh already runs up to eight guards at a time, on runners that share
+# one host, so a width taken from the cores would multiply across all of them.
+LINT_JOBS="${SHELL_LINT_JOBS:-4}"
+case "$LINT_JOBS" in ''|*[!0-9]*|0*) LINT_JOBS=4 ;; esac # xargs reads -P 0 as "no limit"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASELINE="${REPO_ROOT}/scripts/shell_lint_baseline.txt"
@@ -74,33 +157,64 @@ if [ "$scanned" -lt 60 ]; then
     exit 1
 fi
 
-LOG=$(mktemp) || exit 1
-trap 'rm -f "${LOG:?}"' EXIT
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/shell-lint.XXXXXX") || exit 1
+trap 'rm -rf "${WORK:?}"' EXIT
+LOG="$WORK/log"
 # ONE FILE PER INVOCATION. bashrs 7.0.1 cross-contaminates files linted in one
 # call: the same tree counted 13 errors on the fleet and 53 on a workstation,
 # and a branch that REMOVED 180 findings counted 57 on the fleet and 12 here,
 # so the single-invocation number was noise the ratchet could not distinguish
 # from growth (PMAT-936). Linting each script alone is deterministic; the file
 # name is prefixed because a single-file run prints none.
+# Several of those processes run at once. Each writes only files of its own, and
+# the log is put together afterwards, in sorted order.
 : > "$LOG"
+find scripts -maxdepth 1 -name '*.sh' | LC_ALL=C sort > "$WORK/list"
+# The exit code is written last, and only after the output: a worker that died,
+# or could not write, leaves none, and that is counted as a failure below.
+lint_one() { # lint_one <result-prefix> <script>
+    local out rc
+    out=$("$BASHRS" lint "$2" 2>&1); rc=$?
+    printf '%s\n' "$out" > "$1.out" && printf '%s\n' "$rc" > "$1.rc"
+}
+export -f lint_one
+export BASHRS
+n=0
+while IFS= read -r script; do
+    n=$((n + 1))
+    printf '%s\0%s\0' "$WORK/$n" "$script"
+done < "$WORK/list" | xargs -0 -n 2 -P "$LINT_JOBS" "$BASH" -c 'lint_one "$@"' _
+# The xargs status is not the verdict: every file must have its own result.
+
 # A BROKEN TOOL IS NOT A CLEAN TREE. bashrs exits 0 on a clean file and 1 on
 # findings, 2 on errors; anything above is the tool failing, and a
 # tool that printed no [error] lines because it died must not read as an
 # improvement (measured: a stub exiting 101 produced "Improved: 9 -> 0", PASS).
 tool_failed=0
+n=0
 while IFS= read -r script; do
-    out=$("$BASHRS" lint "$script" 2>&1); rc=$?
-    printf '%s\n' "$out" | sed "s|^|${script}: |" >> "$LOG"
+    n=$((n + 1))
+    if ! IFS= read -r rc 2>/dev/null < "$WORK/$n.rc"; then
+        printf 'FAIL: no result for %s; its lint worker did not finish.\n' "$script"
+        tool_failed=1
+        continue
+    fi
+    sed "s|^|${script}: |" "$WORK/$n.out" >> "$LOG"
     # bashrs: 0 clean, 1 warnings, 2 errors -- all three are the tool RUNNING.
     if [ "$rc" -gt 2 ]; then
         printf 'FAIL: bashrs exited %s on %s; a lint that could not run is not a lint that found nothing.\n' "$rc" "$script"
         tool_failed=1
     fi
-done < <(find scripts -maxdepth 1 -name '*.sh' | LC_ALL=C sort)
+done < "$WORK/list"
+if [ "$n" -ne "$scanned" ]; then
+    printf 'FAIL: %s script(s) found, %s in the work list.\n' "$scanned" "$n"
+    tool_failed=1
+fi
 if [ "$tool_failed" -ne 0 ]; then
     exit 1
 fi
-if [ ! -s "$LOG" ]; then
+# Every file has at least its "name: " line, so look for a line with more than that.
+if ! grep -qv ': $' "$LOG"; then
     printf 'FAIL: bashrs produced no output over %s script(s); the tool did not run.\n' "$scanned"
     exit 1
 fi

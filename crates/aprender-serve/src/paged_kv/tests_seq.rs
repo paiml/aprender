@@ -1,4 +1,71 @@
 
+    // === Token counts of shared pages (contract paged-kv-update-cow-v1) ===
+
+    /// FALSIFY-PKU-001: a fork that takes more tokens, or drops some, leaves its parent as it was.
+    #[test]
+    fn falsify_pku_001_update_leaves_other_sequences_alone() {
+        let mut cache = PagedKvCache::new(16, 4, 1, 2);
+        let parent = cache.allocate_sequence(10).expect("3 pages");
+        cache.update_tokens(parent, 10).expect("update");
+        cache.get_page_mut(parent, 9).expect("page").keys[2] = 7.0;
+        let child = cache.fork_sequence(parent).expect("fork");
+        let sibling = cache.fork_sequence(parent).expect("fork");
+
+        cache.update_tokens(child, 12).expect("grow");
+        assert_eq!(cache.get_sequence_tokens(parent).expect("parent"), 10);
+        assert_eq!(cache.get_sequence_tokens(sibling).expect("sibling"), 10);
+        assert_eq!(cache.get_sequence_tokens(child).expect("child"), 12);
+        // Only the page whose count changed was copied, with its data.
+        for position in [0, 4] {
+            let own = cache.get_page(child, position).expect("page").id;
+            assert_eq!(own, cache.get_page(parent, position).expect("page").id);
+        }
+        let (own, old) = (cache.get_page(child, 8), cache.get_page(parent, 8));
+        let (own, old) = (own.expect("page"), old.expect("page"));
+        assert_ne!(own.id, old.id);
+        assert_eq!(own.keys[2], 7.0);
+        assert_eq!((own.ref_count, old.ref_count), (1, 2));
+
+        cache.update_tokens(child, 1).expect("cut");
+        assert_eq!(cache.get_sequence_tokens(parent).expect("parent"), 10);
+        assert_eq!(cache.get_sequence_tokens(child).expect("child"), 1);
+    }
+
+    /// FALSIFY-PKU-002: the count read back is the count set, up to the capacity, also after a cut.
+    #[test]
+    fn falsify_pku_002_update_sets_the_whole_count() {
+        let mut cache = PagedKvCache::new(8, 4, 1, 2);
+        let seq = cache.allocate_sequence(12).expect("3 pages");
+        for n in [12, 5, 0, 7, 4, 99, 1] {
+            cache.update_tokens(seq, n).expect("update");
+            assert_eq!(cache.get_sequence_tokens(seq).expect("count"), n.min(12));
+        }
+    }
+
+    /// FALSIFY-PKU-003: without enough free pages for the copies, nothing changes.
+    #[test]
+    fn falsify_pku_003_update_without_room_changes_nothing() {
+        let mut cache = PagedKvCache::new(3, 4, 1, 2);
+        let parent = cache.allocate_sequence(8).expect("2 pages");
+        cache.update_tokens(parent, 8).expect("update");
+        let child = cache.fork_sequence(parent).expect("fork");
+        // Both shared pages would change, and one page is free.
+        let result = cache.update_tokens(child, 1);
+        assert!(
+            matches!(
+                result,
+                Err(PagedCacheError::OutOfMemory {
+                    needed: 2,
+                    available: 1
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(cache.get_sequence_tokens(parent).expect("parent"), 8);
+        assert_eq!(cache.get_sequence_tokens(child).expect("child"), 8);
+        assert_eq!(cache.free_page_count(), 1);
+    }
+
     // === SeqId Tests ===
 
     #[test]

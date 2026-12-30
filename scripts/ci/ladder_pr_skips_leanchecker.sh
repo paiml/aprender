@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ladder_pr_skips_leanchecker.sh — planted rows for operator ruling C312 (#4578): a PR run of
 # the provable-ladder skips the leanchecker re-check, and so does a push to main (amended 2026-10-06,
-# item 5); the full run is the nightly schedule (provable-ladder-nightly.yml).
+# item 5); the full run is the nightly schedule (job provable-ladder-nightly of nightly-quality.yml).
 #
 # Drives the real scripts/ci/provable_ladder_discharge.sh with a stub pv that records its argv
 # and a stub build.sh, per event, and checks which pv command ran. Then the summary-fresh rows
@@ -106,19 +106,27 @@ git -C "$G" checkout -q -- summary.json
 # The nightly is the only place the leanchecker now runs, so check it is wired: a schedule
 # trigger, the provable-ladder section, and a verdict read from results.json (fat_driver skips a
 # continue-on-error section, so the job's own status would be green on a RED ladder).
-NW="$ROOT/.github/workflows/provable-ladder-nightly.yml"
-row "nightly: provable-ladder-nightly.yml has a schedule trigger" \
-    "$(grep -cE "^    - cron: '[0-9]+ [0-9]+ \* \* \*'" "$NW" 2> /dev/null || echo 0)" 1
+# Only the block of the nightly's own job is read: the same words in another job do not count.
+NWF="${1:-$ROOT/.github/workflows/nightly-quality.yml}" # an argument is given by the planted rows below
+NJOB=provable-ladder-nightly
+NW="$TD/job.yml"
+: > "$NW"
+if [ -f "$NWF" ]; then
+    awk -v j="  $NJOB:" '/^ ? ?[^ #]/ { on = ($0 == j) } on' "$NWF" > "$NW"
+    [ -s "$NW" ] || { echo "FAIL  nightly: job $NJOB is not in $NWF"; fail=1; }
+else
+    echo "FAIL  nightly: job $NJOB: $NWF is missing"; fail=1
+fi
+cron="$(sed -n "s/^    if: .*github\.event\.schedule == '\([^']*\)'.*/\1/p" "$NW")"
+row "nightly: $NJOB has a schedule trigger" "$(grep -cxF -- "    - cron: \"$cron\"" "$NWF" 2> /dev/null)" 1
 sections_arg="--sections 'provable-ladder'"
-row "nightly: it runs the provable-ladder section through fat_driver" \
-    "$(grep -cF -- "$sections_arg" "$NW" 2> /dev/null || echo 0)" 1
-row "nightly: its verdict reads the section's result, not the job status" \
-    "$(grep -cF '[env.SEC].result' "$NW" 2> /dev/null || echo 0)" 1
+row "nightly: it runs the provable-ladder section through fat_driver" "$(grep -cF -- "$sections_arg" "$NW")" 1
+row "nightly: its verdict reads the section's result, not the job status" "$(grep -cF '[env.SEC].result' "$NW")" 1
 
 # The verdict step itself, RUN on stub results files: a grep of its text cannot see a step that
 # also accepts `failure`, or one that passes when fat_driver never wrote a result.
-# step_lines: the verdict step's lines, from its name to the next step.
-step_lines() { awk -v n="$VNAME" 'index($0, n) { on = 1 } on && /^      - / && !index($0, n) { exit } on' "$NW"; }
+# step_lines: the verdict step's lines, from its name to the next step or the job's next key.
+step_lines() { awk -v n="$VNAME" 'index($0, n) { on = 1 } on && (/^      - / || /^    [^ ]/) && !index($0, n) { exit } on' "$NW"; }
 VNAME="name: The ladder's verdict is the section's result, not the job status"
 vblock() { step_lines | sed -n '/^        run: |$/,$p' | sed '1d; s/^          //'; }
 vsec() { step_lines | sed -n 's/^          SEC: //p'; }
@@ -147,7 +155,7 @@ if ! command -v jq > /dev/null; then
     echo "FAIL  nightly verdict rows: no jq on PATH, so the verdict step cannot be run (not measured)"
     fail=1
 elif [ -z "$(vblock)" ]; then
-    echo "FAIL  nightly verdict rows: the verdict step's run block was not found in $NW"
+    echo "FAIL  nightly verdict rows: the verdict step's run block was not found in job $NJOB of $NWF"
     fail=1
 else
     row "nightly verdict: it judges the provable-ladder section" "$(vsec)" provable-ladder
@@ -188,5 +196,24 @@ mutant "all events -> pr" "$all_pr" schedule "0|discharge run lean|locked"
 # The amendment undone: push falls back to the full run and the leanchecker is on the push path.
 push_full='s/^        pull_request | merge_group | push) echo pr ;;$/        pull_request | merge_group) echo pr ;;/'
 mutant "push -> full" "$push_full" push "0|discharge check lean --strict --comparator|locked"
+
+# Planted defects in the workflow: the job gone, the file gone, the words only in another job.
+# Each runs this script on the planted file, which must be red and name the job.
+wiring_mutant() { # wiring_mutant <name> <workflow file>
+    local out rc=0
+    out="$(bash "$ROOT/scripts/ci/ladder_pr_skips_leanchecker.sh" "$2" 2>&1)" || rc=$?
+    if [ "$rc" = 1 ] && grep -q "^FAIL .*$NJOB" <<< "$out"; then
+        echo "ok    mutant ($1) is red and names $NJOB"
+    else
+        echo "FAIL  mutant ($1) survived (rc=$rc)"; fail=1
+    fi
+}
+if [ "$#" -eq 0 ] && [ -f "$NWF" ]; then
+    sed "s/^  $NJOB:\$/  $NJOB-gone:/" "$NWF" > "$TD/m.yml"
+    wiring_mutant "job block missing" "$TD/m.yml"
+    wiring_mutant "workflow file missing" "$TD/no-such.yml"
+    { sed "s/^  $NJOB:\$/  decoy:/" "$NWF"; printf '  %s:\n    runs-on: x\n' "$NJOB"; } > "$TD/m.yml"
+    wiring_mutant "words only in another job" "$TD/m.yml"
+fi
 
 exit "$fail"

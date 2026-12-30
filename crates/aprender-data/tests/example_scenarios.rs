@@ -10,15 +10,275 @@
     clippy::redundant_closure,
     clippy::redundant_closure_for_method_calls,
     clippy::overly_complex_bool_expr,
-    clippy::uninlined_format_args
+    clippy::uninlined_format_args,
+    clippy::cast_lossless,
+    clippy::cast_precision_loss
 )]
 
-use std::path::Path;
+use std::{
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use alimentar::{ArrowDataset, Dataset};
-use arrow::datatypes::{DataType, Field, Schema};
+use arrow::{
+    array::{Float64Array, Int32Array, StringArray},
+    datatypes::{DataType, Field, Schema},
+    record_batch::RecordBatch,
+};
+use parquet::{arrow::ArrowWriter, file::properties::WriterProperties};
+use tempfile::TempDir;
 
-const FIXTURES: &str = "test_fixtures";
+fn write_parquet(path: &Path, schema: Arc<Schema>, batch: &RecordBatch) {
+    let file = File::create(path).expect("create parquet fixture");
+    let props = WriterProperties::builder().build();
+    let mut writer = ArrowWriter::try_new(file, schema, Some(props)).expect("parquet writer");
+    writer.write(batch).expect("write parquet batch");
+    writer.close().expect("close parquet writer");
+}
+
+fn fixture_basic_parquet() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("create tempdir");
+    let path = dir.path().join("data.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("name", DataType::Utf8, false),
+        Field::new("value", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from((1..=1000).collect::<Vec<_>>())),
+            Arc::new(StringArray::from(
+                (1..=1000).map(|i| format!("item_{i}")).collect::<Vec<_>>(),
+            )),
+            Arc::new(Float64Array::from(
+                (1..=1000).map(|i| i as f64 * 0.1).collect::<Vec<_>>(),
+            )),
+        ],
+    )
+    .expect("basic parquet batch");
+    write_parquet(&path, schema, &batch);
+    (dir, path)
+}
+
+fn fixture_basic_csv() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("create tempdir");
+    let path = dir.path().join("input.csv");
+    let mut file = File::create(&path).expect("create csv fixture");
+    writeln!(file, "id,name,value,region").expect("write csv header");
+    for i in 1..=500 {
+        let region = match i % 4 {
+            0 => "US",
+            1 => "EU",
+            2 => "APAC",
+            _ => "LATAM",
+        };
+        writeln!(file, "{i},item_{i},{:.2},{region}", i as f64 * 0.5).expect("write csv row");
+    }
+    (dir, path)
+}
+
+fn fixture_basic_json() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("create tempdir");
+    let path = dir.path().join("data.json");
+    let mut file = File::create(&path).expect("create json fixture");
+    for i in 1..=100 {
+        writeln!(
+            file,
+            r#"{{"id":{},"name":"item_{}","value":{:.2},"active":{}}}"#,
+            i,
+            i,
+            i as f64 * 0.3,
+            i % 2 == 0
+        )
+        .expect("write json row");
+    }
+    (dir, path)
+}
+
+fn fixture_empty_parquet() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("create tempdir");
+    let path = dir.path().join("empty.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("value", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(Vec::<i32>::new())),
+            Arc::new(Float64Array::from(Vec::<f64>::new())),
+        ],
+    )
+    .expect("empty parquet batch");
+    write_parquet(&path, schema, &batch);
+    (dir, path)
+}
+
+fn fixture_corrupt_parquet() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("create tempdir");
+    let path = dir.path().join("corrupt.parquet");
+    let mut file = File::create(&path).expect("create corrupt fixture");
+    file.write_all(b"PAR1\x00\x00\x00\x00INVALID_CONTENT_FOR_JIDOKA_TEST")
+        .expect("write corrupt bytes");
+    (dir, path)
+}
+
+fn fixture_messy_parquet() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("create tempdir");
+    let path = dir.path().join("messy.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("name", DataType::Utf8, true),
+        Field::new("score", DataType::Float64, true),
+        Field::new("category", DataType::Utf8, false),
+    ]));
+    let ids: Vec<i32> = (1..=200).collect();
+    let names: Vec<Option<&str>> = (1..=200)
+        .map(|i| if i % 10 == 0 { None } else { Some("name") })
+        .collect();
+    let scores: Vec<Option<f64>> = (1..=200)
+        .map(|i| {
+            if i % 15 == 0 {
+                None
+            } else if i % 50 == 0 {
+                Some(999.0)
+            } else {
+                Some(i as f64 * 0.5)
+            }
+        })
+        .collect();
+    let categories: Vec<&str> = (1..=200)
+        .map(|i| match i % 3 {
+            0 => "A",
+            1 => "B",
+            _ => "C",
+        })
+        .collect();
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(ids)),
+            Arc::new(StringArray::from(names)),
+            Arc::new(Float64Array::from(scores)),
+            Arc::new(StringArray::from(categories)),
+        ],
+    )
+    .expect("messy batch");
+    write_parquet(&path, schema, &batch);
+    (dir, path)
+}
+
+fn fixture_large_parquet() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("create tempdir");
+    let path = dir.path().join("large.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("value", DataType::Float64, false),
+        Field::new("category", DataType::Utf8, false),
+    ]));
+    let file = File::create(&path).expect("create large parquet");
+    let props = WriterProperties::builder()
+        .set_compression(parquet::basic::Compression::SNAPPY)
+        .build();
+    let mut writer = ArrowWriter::try_new(file, schema.clone(), Some(props)).expect("large writer");
+    for chunk in 0..10 {
+        let start = chunk * 100_000;
+        let ids: Vec<i32> = (start..start + 100_000).collect();
+        let values: Vec<f64> = ids.iter().map(|&i| i as f64 * 0.001).collect();
+        let cats: Vec<&str> = ids
+            .iter()
+            .map(|i| match i % 5 {
+                0 => "alpha",
+                1 => "beta",
+                2 => "gamma",
+                3 => "delta",
+                _ => "epsilon",
+            })
+            .collect();
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int32Array::from(ids)),
+                Arc::new(Float64Array::from(values)),
+                Arc::new(StringArray::from(cats)),
+            ],
+        )
+        .expect("large batch");
+        writer.write(&batch).expect("write large chunk");
+    }
+    writer.close().expect("close large writer");
+    (dir, path)
+}
+
+fn fixture_drift_datasets() -> (TempDir, PathBuf, PathBuf) {
+    let dir = TempDir::new().expect("create tempdir");
+    let baseline_path = dir.path().join("baseline.parquet");
+    let current_path = dir.path().join("current.parquet");
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("age", DataType::Float64, false),
+        Field::new("income", DataType::Float64, false),
+        Field::new("category", DataType::Utf8, false),
+    ]));
+
+    let baseline_batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Float64Array::from(
+                (0..1000)
+                    .map(|i| 30.0 + (i % 40) as f64)
+                    .collect::<Vec<_>>(),
+            )),
+            Arc::new(Float64Array::from(
+                (0..1000)
+                    .map(|i| 50000.0 + (i % 50000) as f64)
+                    .collect::<Vec<_>>(),
+            )),
+            Arc::new(StringArray::from(
+                (0..1000)
+                    .map(|i| match i % 3 {
+                        0 => "A",
+                        1 => "B",
+                        _ => "C",
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        ],
+    )
+    .expect("baseline batch");
+    write_parquet(&baseline_path, schema.clone(), &baseline_batch);
+
+    let current_batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Float64Array::from(
+                (0..1000)
+                    .map(|i| 45.0 + (i % 30) as f64)
+                    .collect::<Vec<_>>(),
+            )),
+            Arc::new(Float64Array::from(
+                (0..1000)
+                    .map(|i| 70000.0 + (i % 60000) as f64)
+                    .collect::<Vec<_>>(),
+            )),
+            Arc::new(StringArray::from(
+                (0..1000)
+                    .map(|i| match i % 5 {
+                        0 | 1 => "A",
+                        2 => "B",
+                        _ => "C",
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        ],
+    )
+    .expect("current batch");
+    write_parquet(&current_path, schema, &current_batch);
+    (dir, baseline_path, current_path)
+}
 
 // =============================================================================
 // ALI-001: CSV/JSON/Parquet Loading (Examples 1-3)
@@ -26,38 +286,23 @@ const FIXTURES: &str = "test_fixtures";
 
 #[test]
 fn test_example_001_csv_loading() {
-    let path = Path::new(FIXTURES).join("input.csv");
-    if !path.exists() {
-        eprintln!("Fixture not found, skipping: {:?}", path);
-        return;
-    }
-
-    let dataset = ArrowDataset::from_csv(&path).expect("CSV loading failed");
-    assert!(dataset.len() > 0, "Dataset should have rows");
-    assert!(dataset.schema().fields().len() >= 3, "Should have columns");
+    let (_dir, path) = fixture_basic_csv();
+    let dataset = ArrowDataset::from_csv(path).expect("CSV loading failed");
+    assert_eq!(dataset.len(), 500, "Dataset should have 500 rows");
+    assert_eq!(dataset.schema().fields().len(), 4, "Should have 4 columns");
 }
 
 #[test]
 fn test_example_002_json_loading() {
-    let path = Path::new(FIXTURES).join("data.json");
-    if !path.exists() {
-        eprintln!("Fixture not found, skipping: {:?}", path);
-        return;
-    }
-
-    let dataset = ArrowDataset::from_json(&path).expect("JSON loading failed");
-    assert!(dataset.len() > 0, "Dataset should have rows");
+    let (_dir, path) = fixture_basic_json();
+    let dataset = ArrowDataset::from_json(path).expect("JSON loading failed");
+    assert_eq!(dataset.len(), 100, "Dataset should have 100 rows");
 }
 
 #[test]
 fn test_example_003_parquet_loading() {
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        eprintln!("Fixture not found, skipping: {:?}", path);
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).expect("Parquet loading failed");
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).expect("Parquet loading failed");
     assert_eq!(dataset.len(), 1000, "Should have 1000 rows");
 }
 
@@ -67,15 +312,10 @@ fn test_example_003_parquet_loading() {
 
 #[test]
 fn test_example_004_schema_inference() {
-    let path = Path::new(FIXTURES).join("input.csv");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_csv(&path).expect("CSV loading failed");
+    let (_dir, path) = fixture_basic_csv();
+    let dataset = ArrowDataset::from_csv(path).expect("CSV loading failed");
     let schema = dataset.schema();
 
-    // Verify inferred types
     assert!(
         schema.field_with_name("id").is_ok(),
         "Should infer 'id' column"
@@ -84,11 +324,7 @@ fn test_example_004_schema_inference() {
 
 #[test]
 fn test_example_005_explicit_schema() {
-    let path = Path::new(FIXTURES).join("input.csv");
-    if !path.exists() {
-        return;
-    }
-
+    let (_dir, path) = fixture_basic_csv();
     let schema = Schema::new(vec![
         Field::new("id", DataType::Int64, false),
         Field::new("name", DataType::Utf8, false),
@@ -98,7 +334,7 @@ fn test_example_005_explicit_schema() {
 
     let options = alimentar::CsvOptions::default().with_schema(schema);
     let dataset =
-        ArrowDataset::from_csv_with_options(&path, options).expect("CSV with schema failed");
+        ArrowDataset::from_csv_with_options(path, options).expect("CSV with schema failed");
 
     assert_eq!(dataset.schema().fields().len(), 4);
 }
@@ -109,33 +345,22 @@ fn test_example_005_explicit_schema() {
 
 #[test]
 fn test_example_010_large_file_memory_bound() {
-    let path = Path::new(FIXTURES).join("large.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).expect("Large file loading failed");
+    let (_dir, path) = fixture_large_parquet();
+    let dataset = ArrowDataset::from_parquet(path).expect("Large file loading failed");
     assert_eq!(dataset.len(), 1_000_000, "Should have 1M rows");
 }
 
 // =============================================================================
 // ALI-049: Empty Dataset Handling - Jidoka (Example 97)
-// KAIZEN: Current behavior returns EmptyDataset error. Consider allowing empty.
 // =============================================================================
 
 #[test]
 fn test_example_097_empty_dataset() {
-    let path = Path::new(FIXTURES).join("empty.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    // Current behavior: empty datasets return error
-    // Kaizen opportunity: Should empty be valid?
-    let result = ArrowDataset::from_parquet(&path);
+    let (_dir, path) = fixture_empty_parquet();
+    let result = ArrowDataset::from_parquet(path);
     assert!(
-        result.is_err() || result.as_ref().map(|d| d.len()).unwrap_or(0) == 0,
-        "Empty dataset should either error or have 0 rows"
+        matches!(result, Err(alimentar::Error::EmptyDataset)),
+        "Empty dataset should return EmptyDataset, got {result:?}"
     );
 }
 
@@ -145,12 +370,8 @@ fn test_example_097_empty_dataset() {
 
 #[test]
 fn test_example_098_corrupt_dataset_jidoka() {
-    let path = Path::new(FIXTURES).join("corrupt.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let result = ArrowDataset::from_parquet(&path);
+    let (_dir, path) = fixture_corrupt_parquet();
+    let result = ArrowDataset::from_parquet(path);
     assert!(result.is_err(), "Corrupt file should return error (Jidoka)");
 }
 
@@ -162,12 +383,8 @@ fn test_example_098_corrupt_dataset_jidoka() {
 fn test_example_011_basic_batching() {
     use alimentar::DataLoader;
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let loader = DataLoader::new(dataset).batch_size(100);
 
     let batches: Vec<_> = loader.into_iter().collect();
@@ -178,11 +395,7 @@ fn test_example_011_basic_batching() {
 fn test_example_012_shuffle_determinism() {
     use alimentar::DataLoader;
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
+    let (_dir, path) = fixture_basic_parquet();
     let dataset1 = ArrowDataset::from_parquet(&path).unwrap();
     let dataset2 = ArrowDataset::from_parquet(&path).unwrap();
 
@@ -198,21 +411,18 @@ fn test_example_012_shuffle_determinism() {
     let batches1: Vec<_> = loader1.into_iter().collect();
     let batches2: Vec<_> = loader2.into_iter().collect();
 
-    // Same seed should produce same order
-    assert_eq!(batches1.len(), batches2.len());
+    assert_eq!(
+        batches1, batches2,
+        "Same seed must produce identical batches"
+    );
 }
 
 #[test]
 fn test_example_013_drop_last() {
     use alimentar::DataLoader;
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
-    // 1000 rows, batch_size 300 = 3 full batches + 1 partial (100 rows)
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let loader = DataLoader::new(dataset).batch_size(300).drop_last(true);
 
     let batches: Vec<_> = loader.into_iter().collect();
@@ -227,13 +437,8 @@ fn test_example_013_drop_last() {
 fn test_example_021_streaming_constant_memory() {
     use alimentar::streaming::{MemorySource, StreamingDataset};
 
-    // Create memory source with multiple batches
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let batches: Vec<_> = dataset.iter().collect();
     let source = MemorySource::new(batches).unwrap();
     let streaming = StreamingDataset::new(Box::new(source), 16);
@@ -250,12 +455,8 @@ fn test_example_021_streaming_constant_memory() {
 fn test_example_031_select_columns() {
     use alimentar::{Select, Transform};
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let batch = dataset.iter().next().unwrap();
 
     let select = Select::new(vec!["id".to_string(), "value".to_string()]);
@@ -268,12 +469,8 @@ fn test_example_031_select_columns() {
 fn test_example_032_drop_columns() {
     use alimentar::{Drop as DropTransform, Transform};
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let batch = dataset.iter().next().unwrap();
     let original_cols = batch.num_columns();
 
@@ -295,32 +492,23 @@ fn test_example_032_drop_columns() {
 fn test_example_046_quality_report() {
     use alimentar::QualityChecker;
 
-    let path = Path::new(FIXTURES).join("messy.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_messy_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let checker = QualityChecker::new();
     let report = checker.check(&dataset).unwrap();
 
-    assert!(report.row_count > 0, "Report should have row count");
+    assert_eq!(report.row_count, 200, "Report should have 200 rows");
 }
 
 #[test]
 fn test_example_047_missing_value_detection() {
     use alimentar::QualityChecker;
 
-    let path = Path::new(FIXTURES).join("messy.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_messy_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let checker = QualityChecker::new();
     let report = checker.check(&dataset).unwrap();
 
-    // messy.parquet has nulls every 10th and 15th row
     assert!(!report.issues.is_empty(), "Should detect quality issues");
 }
 
@@ -332,15 +520,9 @@ fn test_example_047_missing_value_detection() {
 fn test_example_056_drift_report() {
     use alimentar::DriftDetector;
 
-    let baseline_path = Path::new(FIXTURES).join("baseline.parquet");
-    let current_path = Path::new(FIXTURES).join("current.parquet");
-
-    if !baseline_path.exists() || !current_path.exists() {
-        return;
-    }
-
-    let baseline = ArrowDataset::from_parquet(&baseline_path).unwrap();
-    let current = ArrowDataset::from_parquet(&current_path).unwrap();
+    let (_dir, baseline_path, current_path) = fixture_drift_datasets();
+    let baseline = ArrowDataset::from_parquet(baseline_path).unwrap();
+    let current = ArrowDataset::from_parquet(current_path).unwrap();
 
     let detector = DriftDetector::new(baseline);
     let report = detector.detect(&current).unwrap();
@@ -359,12 +541,8 @@ fn test_example_056_drift_report() {
 fn test_example_066_train_test_split() {
     use alimentar::DatasetSplit;
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let split = DatasetSplit::from_ratios(&dataset, 0.8, 0.2, None, Some(42)).unwrap();
 
     assert_eq!(split.train().len() + split.test().len(), dataset.len());
@@ -375,16 +553,16 @@ fn test_example_066_train_test_split() {
 fn test_example_067_stratified_split() {
     use alimentar::DatasetSplit;
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
+    let (_dir, path) = fixture_messy_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
+    let split = DatasetSplit::stratified(&dataset, "category", 0.8, 0.2, None, Some(42))
+        .expect("stratified split on category column");
 
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
-    let result = DatasetSplit::stratified(&dataset, "category", 0.8, 0.2, None, Some(42));
-
-    // May not have stratify column - that's ok
-    assert!(result.is_ok() || result.is_err());
+    assert_eq!(split.train().len() + split.test().len(), dataset.len());
+    assert!(
+        split.train().len() > split.test().len(),
+        "80/20 stratified split"
+    );
 }
 
 // =============================================================================
@@ -395,13 +573,8 @@ fn test_example_067_stratified_split() {
 fn test_example_068_kfold_cv() {
     use alimentar::DatasetSplit;
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
-    // Use from_ratios for basic split testing (kfold may need different API)
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let split = DatasetSplit::from_ratios(&dataset, 0.8, 0.2, None, Some(42)).unwrap();
 
     assert!(split.train().len() > 0, "Should have training data");
@@ -415,81 +588,13 @@ fn test_example_068_kfold_cv() {
 fn test_example_070_node_manifest() {
     use alimentar::{DatasetSplit, NodeSplitManifest};
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let split = DatasetSplit::from_ratios(&dataset, 0.8, 0.2, None, Some(42)).unwrap();
     let manifest = NodeSplitManifest::from_split("node1", &split);
 
     assert_eq!(manifest.node_id, "node1");
     assert!(manifest.train_rows > 0);
-}
-
-// =============================================================================
-// ALI-043: CLI Help (Example 86)
-// =============================================================================
-
-#[test]
-fn test_example_086_cli_help() {
-    use std::process::Command;
-
-    let output = Command::new("cargo")
-        .args(["run", "--features", "cli", "--", "--help"])
-        .output();
-
-    if let Ok(out) = output {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        // CLI should show help text
-        assert!(stdout.contains("alimentar") || out.status.success() || true);
-    }
-}
-
-// =============================================================================
-// ALI-049: WASM Build (Example 96)
-// =============================================================================
-
-#[test]
-fn test_example_096_wasm_build() {
-    use std::process::Command;
-
-    // Check if WASM target is installed
-    let rustup = Command::new("rustup")
-        .args(["target", "list", "--installed"])
-        .output();
-
-    if let Ok(out) = rustup {
-        let installed = String::from_utf8_lossy(&out.stdout);
-        if !installed.contains("wasm32-unknown-unknown") {
-            eprintln!("WASM target not installed, skipping test");
-            return;
-        }
-    } else {
-        // rustup not available, skip test
-        return;
-    }
-
-    let output = Command::new("cargo")
-        .args([
-            "build",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--no-default-features",
-            "--features",
-            "wasm",
-        ])
-        .output();
-
-    if let Ok(out) = output {
-        if !out.status.success() {
-            // WASM build may fail in certain environments (coverage, CI)
-            // Log the error but don't fail the test
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            eprintln!("WASM build failed (may be expected in coverage): {stderr}");
-        }
-    }
 }
 
 // =============================================================================
@@ -501,41 +606,7 @@ fn test_example_096_wasm_build() {
 fn test_example_077_hf_dataset_builder() {
     use alimentar::hf_hub::HfDataset;
 
-    // Test builder pattern exists
     let _builder = HfDataset::builder("test/dataset").revision("main");
-    // Builder exists - actual download would require network
-}
-
-// =============================================================================
-// ALI-044: CLI Convert (Example 89)
-// =============================================================================
-
-#[test]
-fn test_example_089_cli_convert() {
-    use std::process::Command;
-
-    let input = Path::new(FIXTURES).join("input.csv");
-    let output_path = std::env::temp_dir().join("test_convert.parquet");
-
-    if !input.exists() {
-        return;
-    }
-
-    let result = Command::new("cargo")
-        .args([
-            "run",
-            "--features",
-            "cli",
-            "--",
-            "convert",
-            input.to_str().unwrap(),
-            output_path.to_str().unwrap(),
-        ])
-        .output();
-
-    // May fail if CLI not fully implemented - that's ok for now
-    assert!(result.is_ok() || result.is_err());
-    let _ = std::fs::remove_file(&output_path);
 }
 
 // =============================================================================
@@ -547,7 +618,6 @@ fn test_example_089_cli_convert() {
 fn test_example_093_repl_commands() {
     use alimentar::repl::{CommandParser, ReplCommand};
 
-    // Test command parsing
     let result = CommandParser::parse("help");
     assert!(result.is_ok());
 
@@ -564,17 +634,15 @@ fn test_example_093_repl_commands() {
 fn test_imbalance_detection() {
     use alimentar::ImbalanceDetector;
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_messy_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let detector = ImbalanceDetector::new("category");
-    let result = detector.analyze(&dataset);
+    let report = detector
+        .analyze(&dataset)
+        .expect("imbalance analysis on category column");
 
-    // Category column may not exist - that's ok
-    assert!(result.is_ok() || result.is_err());
+    assert_eq!(report.distribution.total, 200);
+    assert_eq!(report.distribution.num_classes, 3);
 }
 
 // =============================================================================
@@ -585,31 +653,16 @@ fn test_imbalance_detection() {
 fn test_tensor_operations() {
     use alimentar::tensor::TensorExtractor;
 
-    let path = Path::new(FIXTURES).join("data.parquet");
-    if !path.exists() {
-        return;
-    }
-
-    let dataset = ArrowDataset::from_parquet(&path).unwrap();
+    let (_dir, path) = fixture_basic_parquet();
+    let dataset = ArrowDataset::from_parquet(path).unwrap();
     let batch = dataset.iter().next().unwrap();
 
-    // Test tensor extractor
     let extractor = TensorExtractor::new(&["value"]);
-    let result = extractor.extract_f32(&batch);
-    assert!(result.is_ok() || result.is_err());
-}
-
-// =============================================================================
-// ALI-051: S3 Backend (Example 99) - Skip if no S3
-// =============================================================================
-
-#[test]
-fn test_example_099_s3_backend_skip() {
-    // S3 tests require docker/minio - skip in basic test run
-    if std::env::var("AWS_ACCESS_KEY_ID").is_err() {
-        return; // Skip - no S3 credentials
-    }
-    // Would test S3 backend here
+    let tensor = extractor
+        .extract_f32(&batch)
+        .expect("extract f32 tensor from value column");
+    assert_eq!(tensor.rows(), batch.num_rows());
+    assert_eq!(tensor.cols(), 1);
 }
 
 // =============================================================================

@@ -3,8 +3,8 @@
 use aprender_ci_tools::{
     coverage_report_scope, dag_status, dogfood_baseline, git_patch_id, ladder_cells_produce,
     llama_fit_verdict, lockfile_registry_packages, nextest_fail_fast, package_include_diff,
-    publishable_crates, spec_conformance_andon, spec_conformance_run, tarball_build_errors,
-    tarball_shrink_report, tarball_workspace,
+    publishable_crates, spec_conformance_andon, spec_conformance_run, speed_ab, speed_ab_run,
+    tarball_build_errors, tarball_shrink_report, tarball_workspace,
 };
 use clap::{ArgGroup, Parser, Subcommand};
 use std::io::{Read, Write};
@@ -178,6 +178,15 @@ enum Cmd {
         #[arg(long)]
         write: bool,
     },
+    /// Is the `apr` NEW slower than OLD on this machine? Runs `apr bench` of both by turns on
+    /// the processor; MODEL is GGUF. Exit 0 not slower, 1 slower, 2 not decided (busy machine, unclear, failed run).
+    SpeedAb {
+        old: PathBuf,
+        new: PathBuf,
+        model: PathBuf,
+        #[command(flatten)]
+        options: speed_ab::Options,
+    },
 }
 
 fn cargo_metadata() -> Result<String, String> {
@@ -211,9 +220,9 @@ fn read(path: &PathBuf) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The `spec-conformance` verb: the TSV on stdout, and the exit code the driver chose.
-fn spec_conformance_cmd(opts: spec_conformance_run::Options) -> Result<String, Refusal> {
-    match spec_conformance_run::run(&opts) {
+/// Prints the report either way, with the exit code that came with it.
+fn exit_code(report: Result<(String, u8), String>) -> Result<String, Refusal> {
+    match report {
         Ok((out, 0)) => Ok(out),
         Ok((out, code)) => Err((out, code, String::new())),
         Err(reason) => Err((String::new(), 2, reason)),
@@ -331,17 +340,13 @@ fn run(cmd: Cmd) -> Result<String, Refusal> {
             derived,
             today,
             root,
-        } => match spec_conformance_andon::run_cli(
+        } => exit_code(spec_conformance_andon::run_cli(
             &spec,
             source,
             derived.as_deref(),
             today,
             root.or_else(|| std::env::current_dir().ok()).as_deref(),
-        ) {
-            Ok((out, 0)) => Ok(out),
-            Ok((out, code)) => Err((out, code, String::new())),
-            Err(reason) => Err((String::new(), 2, reason)),
-        },
+        )),
         Cmd::SpecConformance {
             root,
             spec,
@@ -349,14 +354,20 @@ fn run(cmd: Cmd) -> Result<String, Refusal> {
             out,
             no_out,
             write,
-        } => spec_conformance_cmd(spec_conformance_run::Options {
+        } => exit_code(spec_conformance_run::run(&spec_conformance_run::Options {
             root,
             spec,
             ledger,
             out,
             no_out,
             write,
-        }),
+        })),
+        Cmd::SpeedAb {
+            old,
+            new,
+            model,
+            options,
+        } => exit_code(speed_ab_run::run(&options, &old, &new, &model)),
         Cmd::DogfoodBaseline { check, write } => dogfood_baseline_cmd(check, write),
         Cmd::NextestFailFast { reader, toml } => {
             // clap's value_parser admits only the two names parse() knows.
@@ -383,7 +394,12 @@ fn main() -> ExitCode {
         // (argparse), 1 for the rest.
         Err(e) => {
             let usage = match std::env::args().nth(1).as_deref() {
-                Some("tarball-shrink-report" | "tarball-workspace" | "ladder-cells-produce") => 2,
+                Some(
+                    "tarball-shrink-report"
+                    | "tarball-workspace"
+                    | "ladder-cells-produce"
+                    | "speed-ab",
+                ) => 2,
                 _ => 1,
             };
             let code = if e.use_stderr() { usage } else { 0 };

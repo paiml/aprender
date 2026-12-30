@@ -65,42 +65,13 @@ impl FusedLayerNormLinear {
 
         let data = input.data();
         let num_rows = data.len() / self.feature_dim;
-        let mut output = Vec::with_capacity(num_rows * self.out_features);
+        let mut output = vec![0.0f32; num_rows * self.out_features];
 
-        for row_idx in 0..num_rows {
-            let row_start = row_idx * self.feature_dim;
-            let row = &data[row_start..row_start + self.feature_dim];
-
-            // Step 1: Compute mean (in registers)
-            #[allow(clippy::cast_precision_loss)]
-            let mean: f32 = row.iter().sum::<f32>() / self.feature_dim as f32;
-
-            // Step 2: Compute variance (in registers)
-            #[allow(clippy::cast_precision_loss)]
-            let variance: f32 = row
-                .iter()
-                .map(|&x| {
-                    let diff = x - mean;
-                    diff * diff
-                })
-                .sum::<f32>()
-                / self.feature_dim as f32;
-
-            let inv_std = 1.0 / (variance + self.eps).sqrt();
-
-            // Step 3: Fused normalize + linear for each output column
-            // This avoids writing normalized values to memory
-            for j in 0..self.out_features {
-                let mut sum = self.linear_bias[j];
-                for (i, &x) in row.iter().enumerate() {
-                    // Normalize in registers
-                    let normalized = (x - mean) * inv_std;
-                    let transformed = normalized * self.norm_weight[i] + self.norm_bias[i];
-                    // Apply linear weight immediately
-                    sum += transformed * self.linear_weight[i * self.out_features + j];
-                }
-                output.push(sum);
-            }
+        for (row, out) in data
+            .chunks_exact(self.feature_dim)
+            .zip(output.chunks_exact_mut(self.out_features))
+        {
+            self.forward_row(row, out);
         }
 
         let mut output_shape = shape[..shape.len() - 1].to_vec();
@@ -141,47 +112,50 @@ impl FusedLayerNormLinear {
         let data = input.data();
         let num_rows = data.len() / self.feature_dim;
 
-        let output: Vec<f32> = (0..num_rows)
-            .into_par_iter()
-            .flat_map(|row_idx| {
-                let row_start = row_idx * self.feature_dim;
-                let row = &data[row_start..row_start + self.feature_dim];
+        let mut output = vec![0.0f32; num_rows * self.out_features];
 
-                // Compute mean and variance
-                #[allow(clippy::cast_precision_loss)]
-                let mean: f32 = row.iter().sum::<f32>() / self.feature_dim as f32;
-
-                #[allow(clippy::cast_precision_loss)]
-                let variance: f32 = row
-                    .iter()
-                    .map(|&x| {
-                        let diff = x - mean;
-                        diff * diff
-                    })
-                    .sum::<f32>()
-                    / self.feature_dim as f32;
-
-                let inv_std = 1.0 / (variance + self.eps).sqrt();
-
-                // Fused normalize + linear
-                (0..self.out_features)
-                    .map(|j| {
-                        let mut sum = self.linear_bias[j];
-                        for (i, &x) in row.iter().enumerate() {
-                            let normalized = (x - mean) * inv_std;
-                            let transformed = normalized * self.norm_weight[i] + self.norm_bias[i];
-                            sum += transformed * self.linear_weight[i * self.out_features + j];
-                        }
-                        sum
-                    })
-                    .collect::<Vec<f32>>()
-            })
-            .collect();
+        output
+            .par_chunks_exact_mut(self.out_features)
+            .zip(data.par_chunks_exact(self.feature_dim))
+            .for_each(|(out, row)| self.forward_row(row, out));
 
         let mut output_shape = shape[..shape.len() - 1].to_vec();
         output_shape.push(self.out_features);
 
         Tensor::from_vec(output_shape, output)
+    }
+
+    /// LayerNorm then linear for one row, written over `out`.
+    ///
+    /// Each normalized feature is computed once and added into every output before the
+    /// next one, without materializing the normalized row. Every output adds its terms in
+    /// feature order, so the result is the one a loop per output gives, bit for bit.
+    fn forward_row(&self, row: &[f32], out: &mut [f32]) {
+        // Step 1: Compute mean (in registers)
+        #[allow(clippy::cast_precision_loss)]
+        let mean: f32 = row.iter().sum::<f32>() / self.feature_dim as f32;
+
+        // Step 2: Compute variance (in registers)
+        #[allow(clippy::cast_precision_loss)]
+        let variance: f32 = row
+            .iter()
+            .map(|&x| {
+                let diff = x - mean;
+                diff * diff
+            })
+            .sum::<f32>()
+            / self.feature_dim as f32;
+
+        let inv_std = 1.0 / (variance + self.eps).sqrt();
+
+        // Step 3: Fused normalize + linear, one weight row at a time
+        out.copy_from_slice(&self.linear_bias);
+        let weight_rows = self.linear_weight.chunks_exact(self.out_features);
+        for (i, (&x, weight_row)) in row.iter().zip(weight_rows).enumerate() {
+            let normalized = (x - mean) * inv_std;
+            let transformed = normalized * self.norm_weight[i] + self.norm_bias[i];
+            trueno::scalar_kernels::axpy(out, transformed, weight_row);
+        }
     }
 
     /// Get feature dimension

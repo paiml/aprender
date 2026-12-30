@@ -23,6 +23,8 @@ pub mod spec_conformance_dag;
 pub mod spec_conformance_ledger;
 pub mod spec_conformance_run;
 pub mod spec_conformance_sec6;
+pub mod speed_ab;
+pub mod speed_ab_run;
 pub mod tarball_build_errors;
 pub mod tarball_shrink_report;
 pub mod tarball_workspace;

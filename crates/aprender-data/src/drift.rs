@@ -390,27 +390,31 @@ fn ks_test(reference: &[f64], current: &[f64], alpha: f64) -> Result<TestResult>
 }
 
 /// Compute KS statistic (maximum CDF difference)
+///
+/// Both slices must be sorted ascending and hold finite values only, as
+/// `ks_test` prepares them.
 fn compute_ks_statistic(ref_sorted: &[f64], cur_sorted: &[f64]) -> f64 {
     let n1 = ref_sorted.len();
     let n2 = cur_sorted.len();
 
-    // Merge and compute CDF differences at each point
-    let mut all_values: Vec<f64> = ref_sorted
-        .iter()
-        .chain(cur_sorted.iter())
-        .copied()
-        .collect();
-    all_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    all_values.dedup();
-
+    // One merge pass: after each step `i` and `j` count the values <= x.
+    let mut i = 0;
+    let mut j = 0;
     let mut max_diff = 0.0_f64;
 
-    for &x in &all_values {
-        // CDF of reference at x
-        let cdf1 = ref_sorted.iter().filter(|&&v| v <= x).count() as f64 / n1 as f64;
-        // CDF of current at x
-        let cdf2 = cur_sorted.iter().filter(|&&v| v <= x).count() as f64 / n2 as f64;
+    // Once one sample is used up its CDF stays at 1 while the other only rises
+    // towards 1, so the difference cannot grow any more.
+    while i < n1 && j < n2 {
+        let x = ref_sorted[i].min(cur_sorted[j]);
+        while i < n1 && ref_sorted[i] <= x {
+            i += 1;
+        }
+        while j < n2 && cur_sorted[j] <= x {
+            j += 1;
+        }
 
+        let cdf1 = i as f64 / n1 as f64;
+        let cdf2 = j as f64 / n2 as f64;
         let diff = (cdf1 - cdf2).abs();
         if diff > max_diff {
             max_diff = diff;
@@ -1260,5 +1264,78 @@ mod tests {
         // Should handle constant data (all in one bin)
         assert_eq!(result.0.iter().sum::<usize>(), 100);
         assert_eq!(result.1.iter().sum::<usize>(), 100);
+    }
+
+    // ========== KS statistic: merge pass against the direct definition ==========
+
+    /// The definition of D: count both samples from scratch at every distinct value.
+    fn ks_statistic_by_definition(ref_sorted: &[f64], cur_sorted: &[f64]) -> f64 {
+        let mut all_values: Vec<f64> = ref_sorted.iter().chain(cur_sorted).copied().collect();
+        all_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        all_values.dedup();
+        let cdf = |sample: &[f64], x: f64| {
+            sample.iter().filter(|&&v| v <= x).count() as f64 / sample.len() as f64
+        };
+        let mut max_diff = 0.0_f64;
+        for &x in &all_values {
+            let diff = (cdf(ref_sorted, x) - cdf(cur_sorted, x)).abs();
+            if diff > max_diff {
+                max_diff = diff;
+            }
+        }
+        max_diff
+    }
+
+    fn assert_ks_matches_definition(mut a: Vec<f64>, mut b: Vec<f64>) {
+        a.sort_by(|x, y| x.partial_cmp(y).expect("finite"));
+        b.sort_by(|x, y| x.partial_cmp(y).expect("finite"));
+        assert_eq!(
+            compute_ks_statistic(&a, &b).to_bits(),
+            ks_statistic_by_definition(&a, &b).to_bits(),
+            "a={a:?} b={b:?}"
+        );
+    }
+
+    #[test]
+    fn test_ks_statistic_matches_definition_on_edge_inputs() {
+        let samples: Vec<Vec<f64>> = vec![
+            vec![],
+            vec![0.0],
+            vec![-0.0],
+            vec![1.0],
+            vec![-0.0, 0.0, 0.0],
+            vec![2.0; 7],
+            vec![1.0, 1.0, 2.0, 2.0, 3.0],
+            vec![10.0, 11.0, 12.0],
+            vec![f64::MIN, -f64::MIN_POSITIVE, 5e-324, f64::MAX],
+        ];
+        for a in &samples {
+            for b in &samples {
+                assert_ks_matches_definition(a.clone(), b.clone());
+            }
+        }
+    }
+
+    #[test]
+    fn test_ks_statistic_matches_definition_on_generated_inputs() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..400 {
+            let n1 = (next() % 60) as usize;
+            let n2 = (next() % 60) as usize;
+            // Few levels give ties within and across samples, many give none.
+            let levels = [3, 10, 50, 1 << 40][round % 4];
+            let shift = (round % 5) as f64;
+            let a: Vec<f64> = (0..n1).map(|_| (next() % levels) as f64 / 7.0).collect();
+            let b: Vec<f64> = (0..n2)
+                .map(|_| (next() % levels) as f64 / 7.0 + shift)
+                .collect();
+            assert_ks_matches_definition(a, b);
+        }
     }
 }

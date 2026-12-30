@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-solve = "0.29"
+aprender-solve = "0.83"
 ```
 
 ## Links

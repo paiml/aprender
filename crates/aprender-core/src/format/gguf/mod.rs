@@ -25,6 +25,7 @@
 // Submodules (PMAT-199: split from monolithic gguf.rs)
 pub mod api;
 pub mod dequant;
+pub mod mapped;
 pub mod merge;
 pub mod reader;
 pub mod types;
@@ -33,6 +34,7 @@ pub mod xxh64;
 // Re-exports for backward compatibility
 pub use api::*;
 pub use dequant::*;
+pub use mapped::*;
 pub use merge::*;
 pub use reader::*;
 pub use types::*;

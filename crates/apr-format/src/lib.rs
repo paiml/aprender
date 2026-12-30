@@ -50,6 +50,7 @@ pub mod csr_layout;
 pub mod error;
 pub mod f16;
 pub mod falsifiers;
+pub mod le_bytes;
 pub mod model_card;
 pub mod qwen4_exp;
 pub mod types;
@@ -63,6 +64,7 @@ pub use core_io::{
 pub use crc32::crc32;
 pub use error::{AprFormatError, Result};
 pub use f16::{f16_to_f32, f32_to_f16};
+pub use le_bytes::{f32s_to_f16_le_bytes, f32s_to_le_bytes};
 pub use model_card::{ModelCard, TrainingDataInfo};
 pub use types::{
     Compression, DistillMethod, DistillationInfo, DistillationParams, Flags, Header, LayerMapping,

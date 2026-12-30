@@ -60,7 +60,7 @@ bindings:
   module_path: aprender::nn::transformer
   function: forward
   status: implemented
-  notes: '#4369: #[contract] site at crates/aprender-core/src/nn/transformer/mod.rs:409 had no binding row; row added when the binding moved in-tree'
+  notes: '#4369: #[contract] site at crates/aprender-core/src/nn/transformer/mod.rs:430 had no binding row; row added when the binding moved in-tree'
 - contract: kmeans-kernel-v1.yaml
   equation: assignment
   module_path: aprender::cluster::kmeans_impl
@@ -1751,6 +1751,36 @@ bindings:
   signature: 'fn brier_score_multiclass(probabilities: &[f32], n_classes: usize, labels: &[usize]) -> f32'
   status: implemented
   notes: 'Multiclass Brier score over the probability rows. Implemented in crates/aprender-core/src/calibration.rs.'
+- contract: shacl-engine-v1.yaml
+  equation: term_total_order
+  module_path: provable_contracts::ontology::rdf
+  function: Term::cmp_canonical
+  status: implemented
+  notes: 'Canonical RDF term total order (PVSHACL-001 §5.1, B1a).'
+- contract: shacl-engine-v1.yaml
+  equation: tribool_soundness
+  module_path: provable_contracts::ontology::sparql::expr
+  function: TriBool::and
+  status: implemented
+  notes: 'Kleene K3 three-valued logic for SPARQL FILTER evaluation (PVSHACL-001 §5.1, C3).'
+- contract: shacl-engine-v1.yaml
+  equation: verdict_fail_closed
+  module_path: provable_contracts::ontology::shacl_verdict
+  function: ShaclVerdict::merge
+  status: implemented
+  notes: 'Fail-closed ShaclVerdict join-semilattice (Refused > Malformed > Violation > Conforms) in crates/aprender-contracts/src/ontology/shacl_verdict.rs.'
+- contract: shacl-engine-v1.yaml
+  equation: path_closure_terminates
+  module_path: provable_contracts::ontology::path
+  function: eval_path
+  status: implemented
+  notes: 'Finite-graph SHACL property-path transitive closure with visited bound (PVSHACL-001 §5.1, B2).'
+- contract: shacl-engine-v1.yaml
+  equation: sparql_prebind_invariance
+  module_path: provable_contracts::ontology::sparql::check
+  function: check_prebind_safety
+  status: implemented
+  notes: 'SHACL-SPARQL $this pre-binding invariance static guard (PVSHACL-001 §5.1, C2b).'
 
 critical_path:
 - softmax

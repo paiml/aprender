@@ -39,7 +39,9 @@ pub enum ServeCommands {
     // so the generator is declared by marker (`apr surface` → `generates: true`).
     #[command(group(batuta_common::cli_roles::ServesGeneration::group()))]
     Run {
-        /// Path to model file
+        /// Model to serve: a file, or a name (`hf://org/repo`, `org/repo`)
+        ///
+        /// A name that has not been downloaded yet is downloaded first, as `apr run` does.
         ///
         /// Not required with `--list-devices`, which asks what this BUILD can
         /// dispatch to and needs no model to answer.

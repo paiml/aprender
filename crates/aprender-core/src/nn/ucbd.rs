@@ -16,12 +16,22 @@ impl NLLLoss {
         let num_classes = log_probs.shape()[1];
 
         let mut losses = Vec::with_capacity(batch_size);
+        let mut picked = Vec::with_capacity(batch_size);
         for b in 0..batch_size {
             let target = targets.data()[b] as usize;
+            assert!(
+                target < num_classes,
+                "Target class {target} out of bounds for {num_classes} classes"
+            );
+            picked.push(b * num_classes + target);
             losses.push(-log_probs.data()[b * num_classes + target]);
         }
 
-        let loss = Tensor::new(&losses, &[batch_size]);
+        let mut loss = Tensor::new(&losses, &[batch_size]);
+        record(log_probs, &mut loss, |_| NllBackward {
+            shape: log_probs.shape().to_vec(),
+            picked,
+        });
 
         match self.reduction {
             Reduction::None => loss,

@@ -124,7 +124,8 @@ fn get_all(state: realizar::api::AppState, config: &ServerConfig, uris: &[&str])
     use axum::http::Request;
     use tower::ServiceExt;
 
-    let router = build_gguf_router(state, config, super::super::auth::AuthGate::disabled());
+    let router =
+        build_gguf_router(state, config, super::super::auth::AuthGate::disabled()).into_router();
     tokio::runtime::Runtime::new()
         .expect("runtime")
         .block_on(async {

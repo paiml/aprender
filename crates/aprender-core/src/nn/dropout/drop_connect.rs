@@ -120,7 +120,11 @@ impl Module for DropBlock {
             .map(|(&x, &m)| x * m * norm)
             .collect();
 
-        Tensor::new(&data, shape)
+        let mut result = Tensor::new(&data, shape);
+        record(input, &mut result, |_| SlopeBackward {
+            slopes: mask.iter().map(|&m| m * norm).collect(),
+        });
+        result
     }
 
     fn train(&mut self) {
@@ -200,28 +204,12 @@ impl DropConnect {
     ///
     /// # Panics
     /// Panics if the RNG mutex is poisoned (unrecoverable system state).
-    #[allow(clippy::expect_used)]
     pub fn apply_to_weights(&self, weights: &Tensor) -> Tensor {
         if !self.training || self.p == 0.0 {
             return weights.clone();
         }
 
-        let mut rng = self.rng.lock().expect("DropConnect RNG lock");
-        let scale = 1.0 / (1.0 - self.p);
-
-        let data: Vec<f32> = weights
-            .data()
-            .iter()
-            .map(|&w| {
-                if rng.random::<f32>() < self.p {
-                    0.0
-                } else {
-                    w * scale
-                }
-            })
-            .collect();
-
-        Tensor::new(&data, weights.shape())
+        apply_dropout(weights, self.p, &self.rng)
     }
 }
 
@@ -230,7 +218,6 @@ impl Module for DropConnect {
     ///
     /// # Panics
     /// Panics if the RNG mutex is poisoned (unrecoverable system state).
-    #[allow(clippy::expect_used)]
     fn forward(&self, input: &Tensor) -> Tensor {
         // DropConnect typically applied to weights, but for Module interface
         // we apply element-wise like dropout (for flexibility)
@@ -238,22 +225,7 @@ impl Module for DropConnect {
             return input.clone();
         }
 
-        let mut rng = self.rng.lock().expect("DropConnect RNG lock");
-        let scale = 1.0 / (1.0 - self.p);
-
-        let data: Vec<f32> = input
-            .data()
-            .iter()
-            .map(|&x| {
-                if rng.random::<f32>() < self.p {
-                    0.0
-                } else {
-                    x * scale
-                }
-            })
-            .collect();
-
-        Tensor::new(&data, input.shape())
+        apply_dropout(input, self.p, &self.rng)
     }
 
     fn train(&mut self) {
@@ -286,18 +258,23 @@ impl std::fmt::Debug for DropConnect {
 fn apply_dropout(input: &Tensor, p: f32, rng: &Mutex<StdRng>) -> Tensor {
     let mut rng = rng.lock().expect("RNG lock");
     let scale = 1.0 / (1.0 - p);
+    let mut slopes = Vec::with_capacity(input.data().len());
     let data: Vec<f32> = input
         .data()
         .iter()
         .map(|&x| {
-            if rng.random::<f32>() < p {
-                0.0
+            let (y, slope) = if rng.random::<f32>() < p {
+                (0.0, 0.0)
             } else {
-                x * scale
-            }
+                (x * scale, scale)
+            };
+            slopes.push(slope);
+            y
         })
         .collect();
-    Tensor::new(&data, input.shape())
+    let mut result = Tensor::new(&data, input.shape());
+    record(input, &mut result, |_| SlopeBackward { slopes });
+    result
 }
 
 #[cfg(test)]

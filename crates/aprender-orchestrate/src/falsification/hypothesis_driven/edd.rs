@@ -6,7 +6,7 @@
 //! - Numerical vs analytical validation
 
 use super::helpers::check_for_pattern;
-use crate::falsification::helpers::{apply_check_outcome, CheckOutcome};
+use crate::falsification::helpers::{apply_check_outcome, scan_files, CheckOutcome};
 use crate::falsification::types::{CheckItem, Evidence, EvidenceType, Severity};
 use std::path::Path;
 use std::time::Instant;
@@ -86,16 +86,9 @@ pub fn check_emc_completeness(project_path: &Path) -> CheckItem {
     let required_sections = ["governing", "validity", "derivation", "stability", "verification"];
 
     let mut sections_found = 0;
-    if let Ok(entries) = glob::glob(&format!("{}/**/*.md", project_path.display())) {
-        for entry in entries.flatten() {
-            if let Ok(content) = std::fs::read_to_string(&entry) {
-                for section in &required_sections {
-                    if content.to_lowercase().contains(section) {
-                        sections_found += 1;
-                    }
-                }
-            }
-        }
+    for file in scan_files(&format!("{}/**/*.md", project_path.display())).iter() {
+        sections_found +=
+            required_sections.iter().filter(|section| file.contains_ci(section)).count();
     }
 
     item = item.with_evidence(Evidence {

@@ -1,7 +1,8 @@
 //! G9 S7b: Qwen4 real-block forward+backward harness with device-honesty receipt.
 #[cfg(not(feature = "realizar"))]
 fn main() {
-    eprintln!("requires --features realizar");
+    // The nightly examples run knows a missing feature by this wording (scripts/dogfood_examples.sh).
+    eprintln!("This example requires the 'realizar' feature (--features realizar).");
     std::process::exit(2);
 }
 
@@ -43,6 +44,10 @@ fn main() {
         }
     }
     if (!synthetic && model_dir.is_none()) || (layer != 0 && layer != 3) {
+        eprintln!(
+            "Usage: qwen4_real_block_backward (--synthetic | --model-dir DIR) [--layer 0|3] \
+             [--seq-len N] [--device D] [--receipt-out FILE]"
+        );
         std::process::exit(2);
     }
 

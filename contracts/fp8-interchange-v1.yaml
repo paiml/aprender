@@ -27,7 +27,7 @@ equations:
     preconditions:
     - scale > 0.0
     - input.len() > 0
-    lean_theorem: Theorems.FP8
+    lean_theorem: ProvableContracts.FP8.range_e4m3
   e5m2_encode:
     formula: "Encode float32 x to E5M2 (5-bit exponent, 2-bit mantissa, 1 sign bit):\n  sign = (x < 0) ? 1 : 0\n  Clamp |x|\
       \ to [0, 57344] (E5M2 max normal value)\n  exponent = clamp(floor(log2(|x|)) + bias, 0, 31)  where bias = 15\n  mantissa\
@@ -43,7 +43,7 @@ equations:
     preconditions:
     - scale > 0.0
     - input.len() > 0
-    lean_theorem: Theorems.FP8
+    lean_theorem: ProvableContracts.FP8.range_e5m2
   roundtrip:
     formula: "Roundtrip property:\n  decode(encode(x)) ≈ x within format precision\nFor E4M3: |decode(encode(x)) - x| <= ULP_e4m3(x)\
       \ / 2\nFor E5M2: |decode(encode(x)) - x| <= ULP_e5m2(x) / 2\nWhere ULP (unit in the last place) depends on the exponent:\n\
@@ -57,33 +57,53 @@ equations:
     preconditions:
     - scale > 0.0
     - input.len() > 0
-    lean_theorem: Theorems.FP8
+    lean_theorem: ProvableContracts.FP8.roundtrip_ulp
 proof_obligations:
 - id: FI-RT-001
   type: roundtrip
   property: E4M3 encode-decode preserves value within ULP
   formal: '|decode_e4m3(encode_e4m3(x)) - x| <= ULP_e4m3(x) / 2 for |x| <= 448'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.FP8.roundtrip_e4m3
+    module: ProvableContracts.Theorems.FP8.Interchange
+    status: proved
 - id: FI-RT-002
   type: roundtrip
   property: E5M2 encode-decode preserves value within ULP
   formal: '|decode_e5m2(encode_e5m2(x)) - x| <= ULP_e5m2(x) / 2 for |x| <= 57344'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.FP8.roundtrip_e5m2
+    module: ProvableContracts.Theorems.FP8.Interchange
+    status: proved
 - id: FI-BND-003
   type: bound
   property: E4M3 range [-448, 448]
   formal: '|decode_e4m3(bits)| <= 448 for all bits ∈ {0..255}'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.FP8.range_e4m3
+    module: ProvableContracts.Theorems.FP8.Interchange
+    status: proved
 - id: FI-BND-004
   type: bound
   property: E5M2 range [-57344, 57344]
   formal: '|decode_e5m2(bits)| <= 57344 for all non-special bits'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.FP8.range_e5m2
+    module: ProvableContracts.Theorems.FP8.Interchange
+    status: proved
 - id: FI-INV-005
   type: invariant
   property: Sign preservation
   formal: sign(decode(encode(x))) == sign(x) for x != 0
   applies_to: all
+  lean:
+    theorem: ProvableContracts.FP8.sign_preservation
+    module: ProvableContracts.Theorems.FP8.Interchange
+    status: proved
 kernel_structure:
   phases:
   - name: classify_input
@@ -193,9 +213,9 @@ verification_summary:
     verified with `lake env lean`, exit 0): roundtrip half-ULP bound
     (roundtrip_e4m3 / roundtrip_e5m2 via roundtrip_ulp), dynamic-range bound
     (range_e4m3 / range_e5m2 via decode_abs_le), and sign / zero preservation
-    (sign_preservation_pos / sign_preservation_neg / zero_roundtrip), plus a
-    bonus within-range monotonicity theorem (gridRound_mono). Exact bit
-    patterns, the reserved E4M3 NaN slot, and E5M2 Inf/NaN saturation are
-    runtime / bit-exact facts (not analytic real-number properties); they are
-    discharged by the exhaustive Kani harnesses KANI-FP8-001..003 (256-pattern
-    bounded model check) and the FALSIFY-FP8-001..005 proptests, not by Lean.
+    (sign_preservation combining sign_preservation_pos, sign_preservation_neg,
+    and zero_roundtrip), plus a bonus within-range monotonicity theorem
+    (gridRound_mono). Exact bit patterns, per-exponent normal-bin ULP tables,
+    the reserved E4M3 NaN slot, and E5M2 Inf/NaN saturation are runtime /
+    bit-exact facts (not uniform-grid real-number properties); they are
+    discharged by KANI-FP8-001..003 and FALSIFY-FP8-001..005.

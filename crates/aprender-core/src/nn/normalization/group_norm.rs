@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::autograd::grad_fn::{GroupNormBackward, RmsNormBackward};
 
 impl GroupNorm {
     /// Create a new `GroupNorm` layer.
@@ -89,11 +90,30 @@ impl GroupNorm {
         &self.bias
     }
 
+    /// The affine step of one normalized value, or the value itself.
+    fn scale_and_shift(&self, normalized: f32, channel: usize) -> f32 {
+        if self.affine {
+            normalized * self.weight.data()[channel] + self.bias.data()[channel]
+        } else {
+            normalized
+        }
+    }
+
     /// Record the GroupNorm backward edge on the autograd tape
     /// (PMAT-911 / OBLIG-GROUPNORM-BACKWARD-GRAD-FLOW).
     fn record_groupnorm_backward(&self, input: &Tensor, result: &mut Tensor) {
         use crate::autograd::{is_grad_enabled, with_graph};
         use std::sync::Arc;
+
+        if !self.affine {
+            record(input, result, |_| GroupNormBackward {
+                x: input.clone(),
+                gamma: Tensor::ones(&[self.num_channels]),
+                num_groups: self.num_groups,
+                eps: self.eps,
+            });
+            return;
+        }
 
         if is_grad_enabled()
             && (input.requires_grad_enabled()
@@ -180,12 +200,7 @@ impl Module for GroupNorm {
                         let idx = n * channels * spatial_size + channel_idx * spatial_size + s;
                         let normalized = (input_data[idx] - mean) * std_inv;
 
-                        output_data[idx] = if self.affine {
-                            normalized * self.weight.data()[channel_idx]
-                                + self.bias.data()[channel_idx]
-                        } else {
-                            normalized
-                        };
+                        output_data[idx] = self.scale_and_shift(normalized, channel_idx);
                     }
                 }
             }
@@ -194,12 +209,9 @@ impl Module for GroupNorm {
         let mut result = Tensor::new(&output_data, shape);
 
         // PMAT-911 / OBLIG-GROUPNORM-BACKWARD-GRAD-FLOW: wire the autograd backward
-        // so gradients flow to the per-channel affine params (gamma=weight,
-        // beta=bias) AND the input x. Only the affine path is differentiable
-        // (non-affine GroupNorm has no learnable params and a frozen output).
-        if self.affine {
-            self.record_groupnorm_backward(input, &mut result);
-        }
+        // so gradients flow to the input x and, in the affine form, to the
+        // per-channel params (gamma=weight, beta=bias).
+        self.record_groupnorm_backward(input, &mut result);
 
         result
     }
@@ -387,7 +399,13 @@ impl Module for RMSNorm {
                 }
             }
 
-            Tensor::new(&output_data, shape)
+            let mut result = Tensor::new(&output_data, shape);
+            record(input, &mut result, |_| RmsNormBackward {
+                x: input.clone(),
+                gamma: Tensor::ones(&[norm_size]),
+                eps: self.eps,
+            });
+            result
         }
     }
 

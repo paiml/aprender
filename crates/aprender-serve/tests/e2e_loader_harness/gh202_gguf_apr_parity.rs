@@ -28,12 +28,10 @@ fn test_gh202_embedding_tensor_parity() {
     let gguf_path = "/tmp/test-model.gguf";
     let apr_path = "/tmp/test-model.apr";
 
-    if !Path::new(gguf_path).exists() || !Path::new(apr_path).exists() {
-        eprintln!("GH-202-PARITY-001: SKIP - Test models not found");
-        eprintln!("  Expected: {} and {}", gguf_path, apr_path);
-        eprintln!("  Create with: apr import {} -o {}", gguf_path, apr_path);
-        return;
-    }
+    assert!(
+        Path::new(gguf_path).exists() && Path::new(apr_path).exists(),
+        "GH-202-PARITY-001: test models missing (expected {gguf_path} and {apr_path})"
+    );
 
     // Load both models
     let mapped_gguf = MappedGGUFModel::from_path(gguf_path).expect("Should load GGUF");
@@ -164,10 +162,10 @@ fn test_gh202_attn_q_tensor_parity() {
     let gguf_path = "/tmp/test-model.gguf";
     let apr_path = "/tmp/test-model.apr";
 
-    if !Path::new(gguf_path).exists() || !Path::new(apr_path).exists() {
-        eprintln!("GH-202-PARITY-002: SKIP - Test models not found");
-        return;
-    }
+    assert!(
+        Path::new(gguf_path).exists() && Path::new(apr_path).exists(),
+        "GH-202-PARITY-002: test models missing (expected {gguf_path} and {apr_path})"
+    );
 
     let mapped_gguf = MappedGGUFModel::from_path(gguf_path).expect("Should load GGUF");
     let apr_model = AprV2Model::load(apr_path).expect("Should load APR");
@@ -326,10 +324,10 @@ fn test_gh202_tensor_statistics_comparison() {
     let gguf_path = "/tmp/test-model.gguf";
     let apr_path = "/tmp/test-model.apr";
 
-    if !Path::new(gguf_path).exists() || !Path::new(apr_path).exists() {
-        eprintln!("GH-202-PARITY-005: SKIP - Test models not found");
-        return;
-    }
+    assert!(
+        Path::new(gguf_path).exists() && Path::new(apr_path).exists(),
+        "GH-202-PARITY-005: test models missing (expected {gguf_path} and {apr_path})"
+    );
 
     let mapped_gguf = MappedGGUFModel::from_path(gguf_path).expect("Should load GGUF");
     let apr_model = AprV2Model::load(apr_path).expect("Should load APR");

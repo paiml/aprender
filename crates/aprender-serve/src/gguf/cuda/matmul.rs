@@ -42,7 +42,7 @@ impl OwnedQuantizedModelCuda {
         // Lazy cache - upload weight on first use
         if !self.executor.has_quantized_weights(cache_key) {
             self.executor
-                .load_quantized_weights(cache_key, &weight.data)
+                .load_quantized_weights_with_type(cache_key, &weight.data, weight.qtype)
                 .map_err(|e| RealizarError::UnsupportedOperation {
                     operation: format!("cuda_q{}k_cache", if weight.qtype == GGUF_TYPE_Q4_K { 4 } else { 6 }),
                     reason: format!("Failed to cache weights: {e}"),
@@ -96,29 +96,32 @@ impl OwnedQuantizedModelCuda {
         }
     }
 
-    /// PAR-014: QKV matmul with explicit cache key for fused weights
-    ///
-    /// Same as `qkv_matmul_cuda` but accepts a cache key for the fused case.
+    /// PAR-014: QKV matmul with explicit cache keys for fused and separate weights
     fn qkv_matmul_cuda_with_key(
         &mut self,
         input: &[f32],
         qkv: &OwnedQKVWeights,
-        cache_key: &str,
+        cache_key: &QkvCacheKey,
     ) -> Result<Vec<f32>> {
-        match qkv {
-            OwnedQKVWeights::Fused(ref weight) => {
-                self.fused_matmul_cuda_with_key(input, weight, cache_key)
+        match (qkv, cache_key) {
+            (OwnedQKVWeights::Fused(ref weight), QkvCacheKey::Fused(key)) => {
+                self.fused_matmul_cuda_with_key(input, weight, key)
             },
-            OwnedQKVWeights::Separate {
-                ref q,
-                ref k,
-                ref v,
-            } => {
-                // For separate Q/K/V, we still use the cloned pointers
-                // (less critical since these are already separate tensors)
-                let q_out = self.fused_matmul_cuda(input, q)?;
-                let k_out = self.fused_matmul_cuda(input, k)?;
-                let v_out = self.fused_matmul_cuda(input, v)?;
+            (
+                OwnedQKVWeights::Separate {
+                    ref q,
+                    ref k,
+                    ref v,
+                },
+                QkvCacheKey::Separate {
+                    q: q_key,
+                    k: k_key,
+                    v: v_key,
+                },
+            ) => {
+                let q_out = self.fused_matmul_cuda_with_key(input, q, q_key)?;
+                let k_out = self.fused_matmul_cuda_with_key(input, k, k_key)?;
+                let v_out = self.fused_matmul_cuda_with_key(input, v, v_key)?;
 
                 let mut output = Vec::with_capacity(q_out.len() + k_out.len() + v_out.len());
                 output.extend_from_slice(&q_out);
@@ -126,6 +129,9 @@ impl OwnedQuantizedModelCuda {
                 output.extend_from_slice(&v_out);
                 Ok(output)
             },
+            _ => Err(RealizarError::InvalidShape {
+                reason: "PAR-014: QKV weight/cache-key layout mismatch".to_string(),
+            }),
         }
     }
 }

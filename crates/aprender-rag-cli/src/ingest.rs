@@ -13,7 +13,7 @@ use aprender_rag::{
     loader::LoaderRegistry,
     Chunk, Chunker, Document,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
@@ -23,7 +23,9 @@ use std::sync::Mutex;
 use aprender_rag::{EmbeddingModelType, FastEmbedder};
 
 use crate::discover::{build_exclude_set, classify_files, discover_files};
-use crate::{AssetRow, ChunkStrategy, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel};
+use crate::{
+    AssetRow, ChunkStrategy, CiteRow, EmbedderType, PersistedChunk, PersistedIndex, SemanticModel,
+};
 
 /// Load documents from discovered files, reporting progress and errors.
 /// Uses rayon parallel loading when `jobs` > 1.
@@ -497,6 +499,7 @@ fn attach_assets(
     idx: &mut PersistedIndex,
 ) -> Result<()> {
     let mut meta: HashMap<String, (Option<String>, String)> = HashMap::new();
+    let mut known: HashSet<String> = idx.assets.iter().map(|a| a.sha256.clone()).collect();
     // Sorted so the first row kept per sha256 does not depend on parallel load order.
     let mut sorted: Vec<&Document> = docs.iter().filter(|d| !d.content.is_empty()).collect();
     sorted.sort_by(|a, b| a.source.cmp(&b.source));
@@ -510,11 +513,16 @@ fn attach_assets(
             Ok(bytes) => {
                 let sha = crate::sha256_hex(&bytes);
                 let kind = p.extension().and_then(|e| e.to_str()).unwrap_or("unknown");
-                idx.upsert_asset(AssetRow {
+                let asset = AssetRow {
                     sha256: sha.clone(),
                     kind: kind.to_lowercase(),
                     source: src.clone(),
-                })?;
+                };
+                asset.validate()?;
+                // As `upsert_asset`, without its scan of all assets for each file.
+                if known.insert(sha.clone()) {
+                    idx.assets.push(asset);
+                }
                 Some(sha)
             }
             Err(e) => {
@@ -536,29 +544,30 @@ fn attach_assets(
         .values()
         .filter_map(|(s, c)| Some((c.as_str(), s.as_deref()?)))
         .collect();
-    // Walk citers in source order so the edge list does not depend on parallel load order.
-    let mut citers: Vec<&Document> = docs.iter().collect();
-    citers.sort_by(|a, b| a.source.cmp(&b.source));
-    for d in citers {
+    // Cited digests per citing digest. Sets drop a repeated mention when it is read, and
+    // their order makes the edge list sorted and independent of parallel load order.
+    let mut cites: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for d in docs {
         if let Some((Some(sha), _)) = d.source.as_deref().and_then(|r| meta.get(r)) {
-            extract_cites(base, root, sha, d, &by_canon, idx)?;
+            extract_cites(base, root, d, &by_canon, cites.entry(sha).or_default());
         }
     }
-    idx.cites.sort_by(|a, b| {
-        (&a.citing_sha256, &a.cited_sha256).cmp(&(&b.citing_sha256, &b.cited_sha256))
-    });
+    for (citing, all_cited) in cites {
+        for cited in &all_cited {
+            idx.cites.extend(CiteRow::new(citing, cited)?);
+        }
+    }
     idx.validate_assets()
 }
 
-/// Record `sha256:<hex>` mentions and in-base markdown links from `d` as cite edges.
+/// Add the digests that `d` cites to `cited`: `sha256:<hex>` mentions and in-base markdown links.
 fn extract_cites(
     base: &Path,
     root: &str,
-    citing: &str,
     d: &Document,
     by_canon: &HashMap<&str, &str>,
-    idx: &mut PersistedIndex,
-) -> Result<()> {
+    cited: &mut BTreeSet<String>,
+) {
     for w in d.content.split("sha256:").skip(1) {
         // Exactly 64 hex digits: a 65th hex digit means this is not a sha256 digest.
         let next_is_hex = w.as_bytes().get(64).is_some_and(u8::is_ascii_hexdigit);
@@ -566,7 +575,7 @@ fn extract_cites(
             .get(..64)
             .filter(|s| !next_is_hex && s.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            idx.add_cite(citing, &h.to_ascii_lowercase())?;
+            cited.insert(h.to_ascii_lowercase());
         }
     }
     let parent = Path::new(d.source.as_deref().unwrap_or(""))
@@ -587,11 +596,12 @@ fn extract_cites(
             .starts_with(&nb)
             .then(|| crate::canonical_source(&nb, root, &full).ok())
             .flatten();
-        if let Some(cited) = canon.and_then(|c| by_canon.get(&*c).copied()) {
-            idx.add_cite(citing, cited)?;
+        if let Some(&sha) = canon.and_then(|c| by_canon.get(&*c)) {
+            if !cited.contains(sha) {
+                cited.insert(sha.to_string());
+            }
         }
     }
-    Ok(())
 }
 
 /// Destination of the markdown link whose `](` precedes `seg`: `<dest>` or a bare run up to
@@ -718,6 +728,82 @@ mod tests {
     fn read_index(out: &Path) -> serde_json::Value {
         let raw = fs::read_to_string(out.join("index.json")).expect("index.json written");
         serde_json::from_str(&raw).expect("index.json parses")
+    }
+
+    /// Rows come out as if each one had gone through `upsert_asset` and `add_cite`,
+    /// which look for a duplicate on every insert.
+    #[test]
+    fn attach_assets_matches_row_by_row_deduplication() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path();
+        let external = "AB".repeat(32); // a digest that is no file of this corpus
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+
+        // File n10 to n19 repeat n0 to n9 byte for byte: same sha256, same edges.
+        let mut bodies: Vec<(String, Vec<String>)> = Vec::new();
+        for i in 0..10 {
+            let mut body = format!("note {i}");
+            let mut cited = Vec::new();
+            for _ in 0..next(12) {
+                match next(4) {
+                    0 => {
+                        body.push_str(&format!(" sha256:{external}"));
+                        cited.push(external.to_ascii_lowercase());
+                    }
+                    _ => {
+                        let name = format!("n{:02}.md", next(20));
+                        body.push_str(&format!(" [x]({name})"));
+                        cited.push(name);
+                    }
+                }
+            }
+            bodies.push((body, cited));
+        }
+        bodies.extend_from_within(..);
+
+        let sha_of = |i: usize| crate::sha256_hex(bodies[i].0.as_bytes());
+        let mut want = PersistedIndex::default();
+        let mut docs = Vec::new();
+        for (i, (body, _)) in bodies.iter().enumerate() {
+            let path = base.join(format!("n{i:02}.md"));
+            fs::write(&path, body).expect("write");
+            let mut doc = Document::new(body.clone());
+            doc.source = Some(path.to_string_lossy().into_owned());
+            docs.push(doc);
+            want.upsert_asset(AssetRow {
+                sha256: sha_of(i),
+                kind: "md".into(),
+                source: format!("root/n{i:02}.md"),
+            })
+            .expect("valid asset");
+        }
+        for (i, (_, cited)) in bodies.iter().enumerate() {
+            for target in cited {
+                let file = target.strip_prefix('n').and_then(|t| t.strip_suffix(".md"));
+                let cited_sha = match file {
+                    Some(number) => sha_of(number.parse().expect("file number")),
+                    None => target.clone(),
+                };
+                want.add_cite(&sha_of(i), &cited_sha).expect("valid edge");
+            }
+        }
+        want.cites.sort_by(|a, b| {
+            (&a.citing_sha256, &a.cited_sha256).cmp(&(&b.citing_sha256, &b.cited_sha256))
+        });
+        assert_eq!(want.assets.len(), 10);
+        assert!(want.cites.len() > 10, "{} edges", want.cites.len());
+
+        docs.reverse(); // load order must not matter
+        let mut got = PersistedIndex::default();
+        attach_assets(base, "root", &docs, &mut got).expect("attach");
+        assert_eq!(got.assets, want.assets);
+        assert_eq!(got.cites, want.cites);
     }
 
     #[test]

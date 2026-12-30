@@ -24,16 +24,19 @@
 //! (audited for #4233: the pinned MWV GEMVs, rmsnorm, per-head rmsnorm,
 //! residual add, fused SwiGLU, and all GDN ops); `CPU_RMSNORM=1` must not be set.
 //!
-//! Opt-in with `QWEN35_CUDA_GRAPH=1` until the token-identity and tok/s
-//! evidence on #4233 is in.
+//! Enabled by default unless `QWEN35_CUDA_GRAPH` is `0`/`false`/`off`/`no` or a
+//! CPU-side RMSNorm diagnostic knob (`CPU_RMSNORM=1` / `CORRECTNESS_MODE=1`) is set.
 
 use super::{gpu_err, CudaLayer, GpuBuffer, Qwen35CudaModel, Qwen35CudaState, Result};
 use trueno_gpu::driver::CudaGraphExec;
 
-/// `QWEN35_CUDA_GRAPH=1` routes `forward_single` through the graph.
+/// Qwen3.5 decode graph defaults ON unless `QWEN35_CUDA_GRAPH=0|false|off|no` or
+/// a CPU-side RMSNorm diagnostic knob (`CPU_RMSNORM=1` / `CORRECTNESS_MODE=1`) is set.
 pub(super) fn graph_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("QWEN35_CUDA_GRAPH").is_ok_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| {
+        crate::gguf::qwen35_session::qwen35_decode_graph_from_env(|k| std::env::var(k).ok())
+    })
 }
 
 /// The fixed device addresses a captured step reads its per-token inputs from.

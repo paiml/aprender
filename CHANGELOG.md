@@ -7,6 +7,126 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `apr compile` generated HTTP server (`--serve`) now binds `127.0.0.1` by default (pass `--host` to override) and enforces API-key authentication via `--api-key`, `APR_API_KEY_HASH`, or `APR_API_KEY` matching `apr serve`.
+- **aprender-contracts**: `ontology::extract::pv_contract::documents` and `lint::relations_gate::corpus_documents` return `Rc<serde_yaml::Value>` instead of `serde_yaml::Value`, so one lint run parses each file once. The closure of `discharge::refinement::workspace_resolver` is no longer `Send`.
+- **aprender-core**: a new `BertLayer`, and the pooler and classifier of a new `CrossEncoder`, start at zero weights that track no gradient, as their documentation already said of the values. They used to start at random ones. To train from scratch, install weights that require a gradient with `set_weight` and `set_bias`; writing into them in place is not enough.
+- **aprender-train**: `SGD`, `Adam` and `AdamW` panic when a gradient does not have the length of its parameter. Tensors under 16 elements used to broadcast. They also panic when such a tensor's parameter or gradient is not contiguous, as larger ones did.
+- **aprender-serve**: `Attention::forward` returns an error for a query that holds fewer values than its shape says, which only `Deserialize` can build. It used to panic.
+- **aprender-viz**, **aprender-simulate**, **aprender-gpu**: the libraries are `rlib` only, so native builds no longer compile their dependencies twice. The browser artifact of aprender-viz is the example `trueno_viz_web`; for the other two use `cargo rustc --lib --crate-type cdylib`.
+- **aprender-orchestrate**: the optional dependency `pmcp`, which no code used, is gone. The feature `pmcp` still resolves and does nothing more than order JSON keys.
+- **aprender-contracts** `pv lint --gate refinement`, `PV-ONT-033` (the owner's decision of 2026-12-23): a new proof is level 3 when its `models:` entry names a lib test that runs (`relation.test`) and a contract that binds the module names that test. An entry without `test:` earns no level, and a level lost against the base is red. A test counts only when a `mod` line with no cfg but `cfg(test)` or a feature that `default` switches on reaches its file in a member crate with lib tests on, and only a `cargo test` line that can run it names it (with `--no-default-features` no feature counts). A new proof with a `sorry`, `sorryAx` or other escape is red at every level, and `sorryAx` is now an escape for `pv discharge` too. Library: `refinement::Model` gained `test`, `Judged` gained `tested`, and `refinement_gate::measure` takes the repo root (`#7073`).
+
+### Fixed
+
+- **aprender-contracts** `pv discharge check --comparator` and `pv discharge run` start the proof comparator for four Challenge files at a time, so its memory no longer grows with the number of files. The rows of all starts are judged together, and `--lake-timeout` stays one limit for all starts. A red start stops the later ones, so their errors show only after it is repaired. A run also rejects when `scripts/Comparator.lean` or the number of Challenge files changes under it.
+- `apr data quality` reads every column type. A date, decimal or other column it did not know was reported as constant, and rows that differ only there counted as duplicates. A missing value and the text `NULL` no longer give the same row. A column with a value that cannot be shown is refused by name, and so are a union or run-length column and a column name that occurs twice (before, the two columns were counted as one).
+- **`batuta deploy docker` writes a Dockerfile that serves the model (#9744)**: it installed the
+  retired `realizar` crate and never passed the model to the server. It now installs `aprender` at
+  the generator's own version, runs `apr serve run <model>`, and installs `curl` for the
+  health check. The multi-stage file builds on Debian bookworm, so the binary also starts on bases
+  with a newer glibc.
+  `--multi-stage=false` now selects the single-stage file; the flag could not be turned off before.
+- **`aprender-train` messages (#9744)**: a build without the `hub-publish` feature no longer
+  suggests `cargo install entrenar`; it names `apr publish` or `apr pull` instead.
+
+## [0.83.1] - 2026-12-29
+
+Patch rescue release of the 0.83 line: ARM64 NEON `Q5_K`/`Q6_K` decode restoration, `apr serve` thread cap, optional `aprender-present-core` WASM features, streaming `apr quantize` config merge, truthful `apr bench` CUDA fallback reporting, and release/CI closing-step hardening.
+Full list: https://github.com/paiml/aprender/compare/v0.83.0...v0.83.1
+
+### Added
+
+- **aprender-contracts / aprender-contracts-cli**: native Turtle/N-Triples parser (`pv rdf nq`), RFC 3986 IRI resolution, and `pv shacl validate` over Turtle and N-Triples graphs (`#10031`).
+- **ci-tools**: `speed-ab OLD NEW MODEL` release speed regression comparator (`#10040`, `#10057`).
+
+### Fixed
+
+- **aprender-serve**: restore ARM64 NEON `Q5_K`/`Q6_K` multi-core matvec throughput and cap `apr serve` worker threads to the allowed core limit (`#10032`).
+- **aprender-serve**: fail-closed `quantize_with_absmax` consumer for FP8 block128 (`#9442` via `#10057`).
+- **aprender-present-core**: make `browser-time` and `scene3d` optional features and enforce the `<= 65,536 B` gzipped WASM brick size test (`#10035`).
+- **aprender-core**: make streaming `apr quantize` threshold thread-local and merge sibling `config.json` metadata (`#10036`).
+- **apr-cli**: report truthful `compute_class` and `backend` fallback metadata in `apr bench` text and `--json` output on CUDA-to-CPU fallback (`#10048` via `#10057`); fail closed on generation and forward errors in `apr bench` across GGUF, APR, and SafeTensors (`#10060`); fail closed on invalid `--learning-rate` in `apr finetune` (`#9600` via `#10057`).
+- **release & CI**: harden `make coverage` on killed parts, post-publish CRUX receipt wiring and install scratch cleanup, milestone `vX.Y.Z — <Two Words>` matching, speed receipt core-cap refusal, and repo contract graph freshness (`#10033`, `#10039`, `#10055`, `#10057`).
+
+### Performance Notes
+
+- **apr serve (ARM64 Q6_K concurrency)**: Measured on one 20-core ARM machine with a 1.5B Q6_K model: a single request to apr serve takes about half the time of 0.83.0; 16 requests at the same time take about a quarter longer.
+
+## [0.83.0] - 2026-12-23
+
+Minor release of the 0.83 line: Qwen4 and Qwen3.5 CUDA decode work, Metal, ROCm and WASM SIMD128 kernels, the `aprender-present` crates, the APR-LEARN-001 learning core, and `pv` entity and axiom gates.
+Full list: https://github.com/paiml/aprender/compare/v0.82.0...v0.83.0
+
+### Breaking changes
+
+Measured with cargo-semver-checks against 0.82.0 at `0af29f1503`. The later merges `#9709`, `#9712`, `#9741`, `#9748`, `#9750`, `#9756`, `#9751`, `#9737`, `#9733`, `#9742`, `#9764` and `#9766` were read by hand: one breaking change each in aprender-profile and aprender-contracts-cli.
+
+- **aprender-serve** (3 major): `Qwen4CpuRunner` lost `Sync`, `UnwindSafe` and `RefUnwindSafe` (wrap it, e.g. in a `Mutex`, to share across threads). `HybridPlacementPlan` (`num_layers`, `hidden_dim`), `Qwen4GpuTelemetry` (`qsa_gpu_steps`, `lm_head_gpu_steps`, `q8_matvec_gpu_steps`) gained public fields, and `GpuProfile` gained private `detected_cc`: struct literals must set the new fields, and `GpuProfile` can no longer be built by literal outside the crate.
+- **aprender-gpu** (1 major): `ComputeGraph` gained public field `outputs`; struct literals must set it.
+- **aprender-contracts** (2 major, 2 minor): `LintReport` (`cache_trust`, `verdict_certificate`) and `CacheEntry` (`payload_sha256`) gained fields, so literals must set them. `EntityStyle` gained six variants and `verdict::Reason` gained `UnapprovedAxiom` and `UncleanCache`, so exhaustive matches need arms. `lint::cache::{content_hash, cache_get, cache_dir}` and `CacheStats::hit_rate` are now `#[must_use]`.
+- **aprender-contracts-cli** (2 major): `Commands` gained `Axioms`, `PtxAudit` and, read by hand, `HwMatrixVerify` (`#9737`); `StyleAction::Validate` gained `artifact`. Matches and literals must handle them.
+- **apr-cli** (2 major): `ServeCommands::Run` gained `tp` and `cluster`; `ModelOpsCommands` gained `Learn`. Matches and literals must handle them.
+- **aprender-test-cli** (1 major): `RecordArgs` gained `walkthrough`, `duration`, `width`, `height` and `script`; literals must set them.
+- **aprender-profile** (1 major, read by hand): `tracer::VisualizerEvent` gained public field `syscall_nr` (`#9750`); struct literals must set it.
+
+Not measured: `aprender-core`, `aprender` and `aprender-orchestrate` (rustdoc failed to build for the baseline); `aprender-contracts-macros` and `aprender-present-cli` (no library target).
+
+### Added
+
+- **Qwen4 / Qwen3.5 CUDA**: GPU QSA KV-cache, GDN and MoE dispatch, resident Q8_0 and BF16 GEMVs, UD-Q4_K_M MoE kernels (`#9396`, `#9399`, `#9414`, `#9484`, `#9630`).
+- **Multi-hardware**: Metal MSL kernels (`#9213`), ROCm HSACO cache and HIP kernels (`#9223`, `#9220`), TCP pipeline stages and hybrid MoE routing (`#9226`, `#9221`), `--tp` planner (`#9291`), parity contract (`#9175`).
+- **WASM SIMD128**: batched prefill and fused decode GEMVs for every quant format (`#9174`, `#9238`–`#9361`).
+- **Native SIMD**: AVX2 dequant and math kernels (`#9635`, `#9582`), SSE2 math (`#9572`, `#9584`), NEON 4-row GEMVs (`#9437`, `#9452`, `#9524`).
+- **Presentation**: MVU controller (`#9599`), SvgCanvas and PPM output (`#9454`, `#9477`), 3D scene engine (`#9400`).
+- **APR-LEARN-001**: RLVR verifier (`#9695`), checkpoint SHA-256 (`#9683`), GRPO loss (`#9453`), promotion gate (`#9485`), `apr learn --verify-timing` (`#9733`).
+- **Contracts**: axiom scanner and `pv axioms` (`#9207`, `#9194`); entity domains and styles (`#9230`, `#9333`–`#9386`); `pv ptx-audit` (`#9668`); `pv hw-matrix-verify` (`#9737`).
+- **Serve and CLI**: Qwen4 `max_ctx` above 2048 (`#9234`), Prometheus SLOs (`#9243`), streaming telemetry (`#9284`), fail-closed unknown `general.architecture` (`#9331`, `#9332`).
+- **Tooling**: nightly verb canary (`#9371`); `release_train_check.sh` (`#9486`).
+
+### Changed
+
+- **`FakeQuantize::forward` needs calibration (`aprender-core`)**: a layer that never saw data now panics instead of rounding every value to a whole number. Call `fake_quantize` with sample data first.
+- **New CUDA default**: The Qwen3.5 decode graph is on (`#9709`); `QWEN35_CUDA_GRAPH=0` turns it off. The Q4_K default stays the fp32 kernel: `#9712` made the DP4A integer kernel the default and was taken back before this release, because it changed the most likely next token more often than the fp32 kernel in every text measured on an RTX 4090. `HW_DP4A_Q4K=1` still selects it.
+- **Qwen4 performance (CCG-1.6 and CCG-3.1)**: scratch reuse, caches and vectorized norms and RoPE (`#9527`, `#9525`, `#9534`, `#9573`); the commit reports "+201% gx10 tok/s" for PLE preload (`#9631`).
+- **CI and tooling**: eight PR jobs moved to the `ci` capability label (`#9407`); `pv` lint pass deduplicated (`#9681`, `#9685`).
+
+### Fixed
+
+- **`LinearAttention` divided by the wrong normaliser (#6532)**: the sum over the keys ran over the head dimension instead of the sequence, so the output was wrong in training and inference, and sequences shorter than the head dimension panicked. Since aprender 0.12.0. Models trained with this layer should be trained again.
+- **Quantization in `aprender-core` returned wrong numbers (since 0.12.0)**: `QuantizedLinear` added `bias * input_scale` instead of the bias after `set_input_scale`; `DynamicQuantizer` with `symmetric: false` and 8 bits or more cut every stored value above 127; `QuantizedLinear` with that setting, or with more than 8 bits, cut large weights (its weights now use the symmetric range). Bit widths that do not fit `i8` now panic, as does `FakeQuantize::disable_calibration` before any data (its outputs were NaN). The asymmetric zero point that `quantize` returns is now shifted by `2^(bits-1)`.
+- **Mixing and smoothing refuse bad input**: `Mixup::new` and `CutMix::new` panic on an alpha that is not finite (NaN looped forever), `cross_entropy_with_smoothing` on an epsilon outside 0 to 1, `Mixup::mix_samples`, `mix_labels` and `CutMixParams::apply` on lengths that do not match, and `StochasticDepth::linear_decay` on a total depth of 0, a depth above the total or a `max_drop` outside 0 to 1.
+- **Mixup and CutMix with a small alpha often returned 0.5 (#6532)**: both gamma draws behind the Beta sample underflowed `f32` to zero, and the fallback value was 0.5, about one draw in eight at alpha 0.01; the draws are combined in log space now. In 0.12.0 the same underflow gave NaN.
+- **Augmentations that did nothing are refused**: `RandAugment::with_augmentations` panics on `ShearX`, `ShearY`, `Sharpness`, `Posterize`, `Solarize` and `Equalize`, and `apply_single` panics when a translation gets an image that does not hold whole channels.
+- **SpecAugment never masked the last bin with a partial mask (#6532)**: the start of a frequency or time mask was drawn from `0..n - width`; it is uniform in `0..=n - width` now. Since aprender 0.12.0.
+- **Softmax, `log_softmax` and GELU trained nothing below them (#6532)**: the functional `softmax`, `log_softmax` and `gelu` recorded no backward step. Gradients now pass them.
+- **Smooth L1, BCE-with-logits, NLL and smoothed cross-entropy gave no gradient (#6532)**: a model trained with one of these losses did not change. It trains now, and the NLL loss refuses a target that is no class.
+- **Norms without weights and `BatchNorm1d` in eval mode passed no gradient (#6532)**: the layers below them now train, and a frozen-statistics `BatchNorm1d` learns its scale and shift.
+- **Convolutions did not train (#6532)**: `Conv1d` and `Conv2d`, also in the channels-last layouts, recorded no backward step, so their weights and everything below stayed as they were.
+- **`GRU`, `LSTM` and `Bidirectional` did not train (#6532)**: their weights and the layers below them got no gradient.
+- **Dropout variants passed no gradient (#6532)**: with `Dropout2d`, `AlphaDropout`, `DropBlock` or `DropConnect` in training mode, the layers below did not train.
+- **Grouped-query and multi-query attention did not train the key and value projections (#6532)**: with fewer key/value heads than query heads they got no gradient.
+- **Position encodings passed no gradient (#6532)**: below `PositionalEncoding`, `RotaryPositionEmbedding` or `ALiBi`, for example at the token embedding, nothing trained.
+- **`LinearAttention` trained only its output projection (#6532)**: the query, key and value projections now get a gradient.
+- **`FakeQuantize` passed no gradient (#6532)**: quantization-aware training did not update the parameters below it. The gradient now passes straight through inside the quantization range.
+- **`GRU`, `LSTM` and `Bidirectional` returned mixed-up rows for a batch (#6532)**: with two or more samples and two or more steps, the sequence output was stored step by step but shaped `[batch, seq_len, hidden]`, so rows belonged to another sample or step, in training and in inference. One sample alone and the returned last states (`h`, `c`) were right. The rows are mixed since aprender 0.12.0 (published 27 Nov 2025, the first version with these layers). Train again, or check, any model trained on these outputs from batches.
+- **`apr serve run` downloads a model given by name (#9746)**: `apr serve run hf://org/repo` (or `org/repo`) failed with "File not found" unless the model had been pulled before, while `apr run` and `apr chat` download it. A missing path is still "File not found" without a network request, unless it looks like `org/repo` (`models/tiny`): that is read as a name, as `apr run` does. Write `./tiny` for a path. `apr serve plan ./tiny` now also reads it as a path, not as a repository.
+- **`aprender-profile validate` compares system calls (`#9743`)**: `--generate` now records the system calls and timing of the command, and `--baseline` compares them. Before, both sides were empty and every command passed. Baselines written by 0.82.0 or earlier hold no system calls and are refused with exit code 3: record them again with `--generate`. A command that cannot be traced now fails `--generate` and leaves an existing baseline unchanged. Thread-scheduling calls such as `futex` are skipped unless `--strict` is set.
+- **A temperature close to 0 drew the least likely token (#7073)**: below about 1e-37 `logit / temperature` does not fit an `f32`, every probability became NaN and the last candidate was taken. The likeliest token is drawn now by the shared sampler of `aprender-serve`, its sampler for mixture-of-experts models, its batched CUDA sampler and its sampler over tensors. Samplers in other crates are not changed. Where the quotients fit, the tokens are the same as before.
+- **Security**: HF bearer token sent only to the exact HuggingFace host allowlist (`#9362`).
+- **GPU correctness**: fused DP4A `dmin_hi` shift and Q8_1 warp-shuffle UB (`#9699`); graph input validation (`#9497`); `n_ops` underflow (`#9504`); `BatchedFusedResidualRmsNorm` PTX on all arches (`#9450`).
+- **Numerics**: `exp_approx_sse2` recurrence and overflow guards (`#9576`); AVX2 argmax tie-breaking (`#9456`); Qwen4 EOS stop (`#9586`).
+- **Input validation**: fail-closed `--vram` and `--model` in `apr finetune` and `tune` (`#9588`, `#9570`); tuner payload bounds (`#9501`, `#9503`).
+- **`Unique` and the `dedup` command deleted rows that differ (`aprender-data`)**: only whole numbers of 32 and 64 bits, floats, short text and true/false were compared. In a column of any other type (dates, times, small or unsigned whole numbers, decimals, `LargeUtf8`) all values counted as equal, so 365 different days became one row. Every plain type is compared now, in full and not by a 64-bit hash; a nested type that cannot be compared gives an error.
+- **Contracts and CI**: `pv axioms` declared (`#9531`); PV-AXM-06 `#[ensures]` bypass (`#9193`); canary and bashrs fixes (`#9642`, `#9678`); `apr learn` registered and documented (`#9748`).
+- **`QuantizedLinear` in `aprender-core` refuses input it cannot handle**: `from_float` checks the weight and bias lengths and refuses NaN, infinite values or subnormal weights whose scale underflows to `0`, `set_input_scale` needs a finite positive scale (zero, negative and NaN were accepted), a bias that does not fit `i32` at the output scale is refused by `set_input_scale` or `forward_quantized` instead of being cut off, a layer of more than 132,104 inputs is refused because its sum may overflow `i32`, and `forward_quantized` refuses an input length that is no multiple of `in_features` (the rest was dropped). Accepted input gives the same results as before.
+- **The quantization observer refuses values that are not finite (#6532)**: `QuantObserver::observe`, `FakeQuantize::fake_quantize` while calibrating and `DynamicQuantizer::quantize` panic on NaN or infinity, naming index and value, and on a range that overflows. Before, such a call returned a result: a NaN among finite values was skipped and became some number in the output. Frozen layers take what they took.
+- **A learnable quantization scale is refused (#6532)**: `FakeQuantConfig::with_learnable` had no effect on the scale. The quantizers and observers that take such a config now panic.
+- **`CutMixParams::apply` refuses a box outside the image**: it needs `x1 <= x2 <= width` and `y1 <= y2 <= height`, and checks the image size for overflow.
+- **`RandAugment` translations of an empty image**: a side of 0 gave a division by zero, and `h * w` could wrap in a release build.
+- **`pv challenge gen` and `let` in a statement**: the statement is no longer cut at the `:=` of a `let` or `have`; where its end cannot be told, the theorem is reported as not restated (`aprender-contracts`).
+
 ## [0.82.0] - 2026-12-19
 
 Minor release of the 0.82 line (`v0.82.0 — Qwen4 B=4 MTP CUDA + Multi-Hardware Metal/ROCm/WGPU + WASM Batched Prefill + PV AxiomScanner`): Qwen4 B=4 (`K=3` MTP) weight-reusing `Q8_0` & `UD-Q4_K_M` MoE PTX kernels (`#9176`, `#9177`, `#9195`, `#9197`) and single `cudaGraphExec_t` B=2 MTP decode driver (`#9172`), Multi-Hardware Parity Wave 0–2 (Apple Silicon Metal 16KiB mmap + native MSL `Q4_K`/`Q8_0` GEMV `#9184`/`#9190`/`#9204`, AMD ROCm soname probe + Wave32/64 HIP `Q4_K` GEMV `#9181`/`#9191`, Qwen4 GDN+MoE WGSL shaders `#9189`, and zero-Python SHACL receipt verifier `#9187`), `wasm32::simd128` 4-token batched prefill GEMM (`Q4_K`/`Q5_K`/`Q6_K`/`Q8_0`, `#9174`, `#9186`, `#9201`), pure-Rust `syn` `AxiomScanner` (`#9192`), and workspace dependency cleanup (`#9173`, `#9179`, `#9188`, `#9200`, `#9203`, `#9206`, `#9208`).

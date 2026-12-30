@@ -28,6 +28,7 @@
 //!
 //! Output is one `[hidden_dim]` f32 vector per `--text` input.
 
+use super::rerank::BertTokenizer;
 use crate::error::{CliError, Result};
 use aprender::autograd::Tensor;
 use aprender::format::v2::AprV2Reader;
@@ -102,47 +103,6 @@ fn load_tokenizer_json(path: &Path) -> Result<HashMap<String, u32>> {
     Ok(map)
 }
 
-/// Tokenise a single text and produce `(input_ids, token_type_ids)`.
-///
-/// Wraps text as `[CLS] text [SEP]` — the standard single-segment
-/// encoding for sentence-embedding bi-encoders. `token_type_ids` is
-/// all 0s (single segment).
-fn tokenize_single(text: &str, vocab_path: &Path) -> Result<(Vec<u32>, Vec<u32>)> {
-    use aprender::text::tokenize::WordPieceTokenizer;
-
-    let vocab = load_vocab(vocab_path)?;
-    let cls_id = *vocab.get("[CLS]").ok_or_else(|| {
-        CliError::ValidationFailed(format!(
-            "vocab {} missing required token [CLS]",
-            vocab_path.display()
-        ))
-    })?;
-    let sep_id = *vocab.get("[SEP]").ok_or_else(|| {
-        CliError::ValidationFailed(format!(
-            "vocab {} missing required token [SEP]",
-            vocab_path.display()
-        ))
-    })?;
-    if !vocab.contains_key("[UNK]") {
-        return Err(CliError::ValidationFailed(format!(
-            "vocab {} missing required token [UNK]",
-            vocab_path.display()
-        )));
-    }
-
-    let tokenizer = WordPieceTokenizer::from_vocab(vocab);
-    let body_ids = tokenizer
-        .encode(text)
-        .map_err(|e| CliError::ValidationFailed(format!("tokenisation failed: {e:?}")))?;
-
-    let mut input_ids = Vec::with_capacity(body_ids.len() + 2);
-    input_ids.push(cls_id);
-    input_ids.extend(&body_ids);
-    input_ids.push(sep_id);
-    let token_type_ids = vec![0u32; input_ids.len()];
-    Ok((input_ids, token_type_ids))
-}
-
 /// Apply pooling to `[1, seq_len, hidden_dim]` encoder output → `[hidden_dim]`.
 fn pool(hidden: &Tensor, seq_len: usize, hidden_dim: usize, mode: &str) -> Result<Vec<f32>> {
     let data = hidden.data();
@@ -177,6 +137,22 @@ fn pool(hidden: &Tensor, seq_len: usize, hidden_dim: usize, mode: &str) -> Resul
             "--pool must be `cls` or `mean`, got {other:?}"
         ))),
     }
+}
+
+/// Runs the embeddings and the encoder on one text without recording an autograd tape.
+///
+/// Inference never calls `backward`, so a recorded tape would only hold every
+/// intermediate tensor of every text until the process ends.
+fn encode_ids(
+    embeddings: &BertEmbeddings,
+    encoder: &BertEncoder,
+    input_ids: &[u32],
+    token_type_ids: &[u32],
+) -> Tensor {
+    aprender::autograd::no_grad(|| {
+        let emb_tensor = embeddings.forward(input_ids, token_type_ids);
+        encoder.forward(&emb_tensor, None)
+    })
 }
 
 fn l2_normalize(v: &mut [f32]) {
@@ -272,17 +248,19 @@ pub(crate) fn run(
     embeddings
         .load_from_reader(&reader, &config)
         .map_err(|e| CliError::ValidationFailed(format!("BERT embeddings load failed: {e}")))?;
-    let mut encoder = BertEncoder::new(&config);
+    let mut encoder = BertEncoder::placeholder(&config);
     encoder
         .load_from_reader(&reader, &config)
         .map_err(|e| CliError::ValidationFailed(format!("BERT encoder load failed: {e}")))?;
 
+    // Loading the vocabulary parses the whole file, so do it once for all texts.
+    let tokenizer = BertTokenizer::new(load_vocab(vocab)?, vocab)?;
+
     let mut results: Vec<(String, Vec<f32>)> = Vec::with_capacity(texts.len());
     for text in texts {
-        let (input_ids, token_type_ids) = tokenize_single(text, vocab)?;
+        let (input_ids, token_type_ids) = tokenizer.encode_single(text)?;
         let seq_len = input_ids.len();
-        let emb_tensor = embeddings.forward(&input_ids, &token_type_ids);
-        let hidden = encoder.forward(&emb_tensor, None);
+        let hidden = encode_ids(&embeddings, &encoder, &input_ids, &token_type_ids);
         let mut pooled = pool(&hidden, seq_len, hidden_dim, pool_mode)?;
         if normalize {
             l2_normalize(&mut pooled);
@@ -330,7 +308,7 @@ pub(crate) fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use aprender::autograd::Tensor;
 
@@ -451,6 +429,31 @@ mod tests {
                 assert!(msg.contains("does-not-exist.txt"), "{msg}")
             }
             _ => panic!("expected ValidationFailed"),
+        }
+    }
+
+    /// One tokenizer reused for all texts gives each of them the ids it gets
+    /// from a freshly loaded vocabulary, wrapped as `[CLS] text [SEP]`.
+    #[test]
+    fn one_tokenizer_encodes_all_texts_like_a_fresh_one() {
+        use aprender::text::tokenize::WordPieceTokenizer;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("vocab.txt");
+        std::fs::write(
+            &path,
+            "[PAD]\n[UNK]\n[CLS]\n[SEP]\nhello\nwor\n##ld\n##s\n?\n",
+        )
+        .expect("write");
+        let tokenizer = BertTokenizer::new(load_vocab(&path).expect("vocab"), &path).expect("new");
+
+        for text in ["", "hello", "Hello worlds?", "unknown words", "hello hello"] {
+            let fresh = WordPieceTokenizer::from_vocab(load_vocab(&path).expect("vocab"));
+            let body = fresh.encode(text).expect("encode");
+            let expected = [&[2], &body[..], &[3]].concat();
+            let (input_ids, token_type_ids) = tokenizer.encode_single(text).expect("single");
+            assert_eq!(input_ids, expected, "{text:?}");
+            assert_eq!(token_type_ids, vec![0; expected.len()], "{text:?}");
         }
     }
 
@@ -589,5 +592,107 @@ mod tests {
             err.contains("model.apr") && err.contains("true") && err.contains("false"),
             "the error must name the offending token and list the accepted values, got: {err}"
         );
+    }
+
+    /// A small BERT with every tensor `expected_bert_tensor_names` lists, filled with
+    /// values that vary from element to element.
+    pub(crate) fn stub_bert(with_head: bool) -> (BertConfig, Vec<u8>) {
+        use aprender::format::v2::{AprV2Metadata, AprV2Writer};
+        let config = BertConfig {
+            vocab_size: 40,
+            hidden_dim: 16,
+            num_layers: 2,
+            num_heads: 2,
+            intermediate_dim: 32,
+            max_position_embeddings: 32,
+            type_vocab_size: 2,
+            layer_norm_eps: 1e-12,
+            pad_token_id: 0,
+        };
+        let (h, im) = (config.hidden_dim, config.intermediate_dim);
+        let mut w = AprV2Writer::new(AprV2Metadata::default());
+        for (k, name) in
+            aprender::models::bert::expected_bert_tensor_names(&config, false, "classifier")
+                .iter()
+                .enumerate()
+        {
+            if !with_head && name.starts_with("classifier") {
+                continue;
+            }
+            let shape = if name.contains("word_embeddings") {
+                vec![config.vocab_size, h]
+            } else if name.contains("position_embeddings") {
+                vec![config.max_position_embeddings, h]
+            } else if name.contains("token_type_embeddings") {
+                vec![config.type_vocab_size, h]
+            } else if name.contains("intermediate.dense.weight") {
+                vec![im, h]
+            } else if name.contains("intermediate.dense.bias") {
+                vec![im]
+            } else if name.contains("output.dense.weight") && !name.contains("attention") {
+                vec![h, im]
+            } else if name.starts_with("classifier") {
+                if name.ends_with("weight") {
+                    vec![1, h]
+                } else {
+                    vec![1]
+                }
+            } else if name.ends_with("weight") && !name.contains("LayerNorm") {
+                vec![h, h]
+            } else {
+                vec![h]
+            };
+            let n: usize = shape.iter().product();
+            let data: Vec<f32> = (0..n)
+                .map(|i| (((i * 31 + k * 7) % 17) as f32 - 8.0) / 40.0)
+                .collect();
+            w.add_f32_tensor(name, shape, &data);
+        }
+        (config, w.write().expect("stub BERT must serialize"))
+    }
+
+    /// FND-20261224-embed-tape-grows-per-text: `apr embed` ran every text with the
+    /// tape on and never cleared it. Embedding several texts must leave it empty, and
+    /// the values must be those of a plain forward.
+    #[test]
+    fn embed_texts_record_no_tape() {
+        use aprender::autograd::{clear_graph, graph_tape_len};
+        let (config, bytes) = stub_bert(false);
+        let reader = AprV2Reader::from_bytes(&bytes).expect("stub parses");
+        // Constructed but not loaded, as before the loader replaced the random weights.
+        let fresh = (BertEmbeddings::new(&config), BertEncoder::new(&config));
+        let mut embeddings = BertEmbeddings::new(&config);
+        embeddings
+            .load_from_reader(&reader, &config)
+            .expect("embeddings load");
+        let mut encoder = BertEncoder::new(&config);
+        encoder
+            .load_from_reader(&reader, &config)
+            .expect("encoder load");
+
+        let texts: [&[u32]; 4] = [&[2, 7, 9, 3], &[2, 11, 3], &[2, 5, 6, 7, 8, 3], &[2, 39, 3]];
+        clear_graph();
+        for ids in texts {
+            let tt = vec![0u32; ids.len()];
+            let got = encode_ids(&embeddings, &encoder, ids, &tt);
+            let plain = encoder.forward(&embeddings.forward(ids, &tt), None);
+            assert_eq!(got.data(), plain.data(), "the values must not change");
+        }
+        clear_graph();
+        for ids in texts {
+            let tt = vec![0u32; ids.len()];
+            let _ = encode_ids(&embeddings, &encoder, ids, &tt);
+            let _ = encode_ids(&fresh.0, &fresh.1, ids, &tt);
+        }
+        assert_eq!(graph_tape_len(), 0, "inference must record nothing");
+
+        // Control: the same calls without the guard do record, so the assertion above
+        // measures the guard.
+        for ids in texts {
+            let tt = vec![0u32; ids.len()];
+            let _ = fresh.1.forward(&fresh.0.forward(ids, &tt), None);
+        }
+        assert!(graph_tape_len() > 0, "the unguarded control must record");
+        clear_graph();
     }
 }

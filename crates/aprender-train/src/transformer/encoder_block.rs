@@ -252,6 +252,20 @@ mod tests {
     }
 
     #[test]
+    fn test_encoder_block_every_parameter_gets_a_gradient() {
+        let config = TransformerConfig::tiny();
+        let block = EncoderBlock::new(&config, 0);
+        let n = 2 * config.hidden_size;
+        let x = Tensor::from_vec((0..n).map(|i| (i as f32 * 0.7).sin()).collect(), true);
+        let go: Vec<f32> = (0..n).map(|i| (i as f32 * 1.3).cos()).collect();
+        crate::autograd::backward(&mut block.forward(&x, 2), Some(go.into()));
+        for (i, p) in block.parameters().into_iter().chain([&x]).enumerate() {
+            let grad = p.grad().unwrap_or_else(|| panic!("parameter {i} has no gradient"));
+            assert!(grad.iter().any(|&g| g != 0.0), "parameter {i} has a zero gradient");
+        }
+    }
+
+    #[test]
     fn test_encoder_block_single_token() {
         let config = TransformerConfig::codebert();
         let block = EncoderBlock::new(&config, 3);

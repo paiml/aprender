@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-train-distill = "0.29"
+aprender-train-distill = "0.83"
 ```
 
 ## Links

@@ -7,11 +7,15 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
-use super::helpers::{apply_check_outcome, CheckOutcome};
+use super::helpers::{
+    apply_check_outcome, count_matches, files_contain_pattern, has, has_any, scan_src,
+    source_contains_pattern, CheckOutcome,
+};
 use super::types::{CheckItem, CheckStatus, Evidence, EvidenceType, Severity};
 
 /// Evaluate all safety checks for a project.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = super::helpers::enter_scan_cache();
     vec![
         check_unsafe_code_isolation(project_path),
         check_memory_safety_fuzzing(project_path),
@@ -35,8 +39,7 @@ fn is_allowed_unsafe_location(path_str: &str, file_name: &str, content: &str) ->
     ALLOWED_DIRS.iter().any(|d| path_str.contains(d))
         || ALLOWED_SUFFIXES.iter().any(|s| path_str.contains(s))
         || file_name == "lib.rs"
-        || content.contains("// SAFETY:")
-        || content.contains("# Safety")
+        || has_any(content, &["// SAFETY:", "# Safety"])
 }
 
 /// SF-01: Unsafe Code Isolation
@@ -63,26 +66,24 @@ pub fn check_unsafe_code_isolation(project_path: &Path) -> CheckItem {
     const UNSAFE_BLOCK_PATTERN: &str = concat!("unsafe", " {");
     const UNSAFE_FN_PATTERN: &str = concat!("unsafe", " fn ");
 
-    if let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) {
-        for entry in entries.flatten() {
-            let Ok(content) = std::fs::read_to_string(&entry) else {
-                continue;
-            };
-            // SAFETY: no actual unsafe code -- counting unsafe patterns in scanned file
-            let unsafe_count = content.matches(UNSAFE_BLOCK_PATTERN).count()
-                + content.matches(UNSAFE_FN_PATTERN).count();
+    for file in scan_src(project_path).iter() {
+        let Some(content) = file.text() else {
+            continue;
+        };
+        // SAFETY: no actual unsafe code -- counting unsafe patterns in scanned file
+        let unsafe_count = count_matches(content, UNSAFE_BLOCK_PATTERN)
+            + count_matches(content, UNSAFE_FN_PATTERN);
 
-            if unsafe_count == 0 {
-                continue;
-            }
-            total_unsafe_blocks += unsafe_count;
+        if unsafe_count == 0 {
+            continue;
+        }
+        total_unsafe_blocks += unsafe_count;
 
-            let file_name = entry.file_name().unwrap_or_default().to_string_lossy();
-            let path_str = entry.to_string_lossy();
-            // SAFETY: no actual unsafe code -- checking if location is in designated module
-            if !is_allowed_unsafe_location(&path_str, &file_name, &content) {
-                unsafe_locations.push(format!("{}: {} blocks", path_str, unsafe_count));
-            }
+        let file_name = file.path().file_name().unwrap_or_default().to_string_lossy();
+        let path_str = file.path().to_string_lossy();
+        // SAFETY: no actual unsafe code -- checking if location is in designated module
+        if !is_allowed_unsafe_location(&path_str, &file_name, content) {
+            unsafe_locations.push(format!("{}: {} blocks", path_str, unsafe_count));
         }
     }
 
@@ -250,16 +251,11 @@ pub fn check_miri_validation(project_path: &Path) -> CheckItem {
 
     // SAFETY: no actual unsafe code -- string constant for counting unsafe blocks in scanned files
     const UNSAFE_BLOCK: &str = concat!("unsafe", " {");
-    let unsafe_count: usize = glob::glob(&format!("{}/src/**/*.rs", project_path.display()))
-        .ok()
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|p| std::fs::read_to_string(&p).ok())
-                .map(|c| c.matches(UNSAFE_BLOCK).count())
-                .sum()
-        })
-        .unwrap_or(0);
+    let unsafe_count: usize = scan_src(project_path)
+        .iter()
+        .filter_map(|file| file.text())
+        .map(|content| count_matches(content, UNSAFE_BLOCK))
+        .sum();
 
     // SAFETY: no actual unsafe code -- format string referencing scanned unsafe block count
     let miri_partial_msg = format!("Miri not configured ({} unsafe blocks)", unsafe_count);
@@ -302,22 +298,10 @@ pub fn check_formal_safety_properties(project_path: &Path) -> CheckItem {
         .unwrap_or(false);
 
     // Check for proof annotations in code
-    let has_proof_annotations = glob::glob(&format!("{}/src/**/*.rs", project_path.display()))
-        .ok()
-        .map(|entries| {
-            entries.flatten().any(|p| {
-                std::fs::read_to_string(&p)
-                    .ok()
-                    .map(|c| {
-                        c.contains("#[kani::")
-                            || c.contains("#[requires(")
-                            || c.contains("#[ensures(")
-                            || c.contains("// PROOF:")
-                    })
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
+    let has_proof_annotations = source_contains_pattern(
+        project_path,
+        &["#[kani::", "#[requires(", "#[ensures(", "// PROOF:"],
+    );
 
     item = item.with_evidence(Evidence {
         evidence_type: EvidenceType::StaticAnalysis,
@@ -361,36 +345,14 @@ pub fn check_adversarial_robustness(project_path: &Path) -> CheckItem {
     .with_tps("AI Safety requirement");
 
     // Check for adversarial testing patterns
-    let has_adversarial_tests = glob::glob(&format!("{}/src/**/*.rs", project_path.display()))
-        .ok()
-        .map(|entries| {
-            entries.flatten().any(|p| {
-                std::fs::read_to_string(&p)
-                    .ok()
-                    .map(|c| {
-                        c.contains("adversarial")
-                            || c.contains("perturbation")
-                            || c.contains("robustness")
-                            || c.contains("attack")
-                    })
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
+    let has_adversarial_tests = source_contains_pattern(
+        project_path,
+        &["adversarial", "perturbation", "robustness", "attack"],
+    );
 
     // Check for robustness verification in tests
     let has_robustness_verification =
-        glob::glob(&format!("{}/tests/**/*.rs", project_path.display()))
-            .ok()
-            .map(|entries| {
-                entries.flatten().any(|p| {
-                    std::fs::read_to_string(&p)
-                        .ok()
-                        .map(|c| c.contains("adversarial") || c.contains("robustness"))
-                        .unwrap_or(false)
-                })
-            })
-            .unwrap_or(false);
+        files_contain_pattern(project_path, &["tests/**/*.rs"], &["adversarial", "robustness"]);
 
     item = item.with_evidence(Evidence {
         evidence_type: EvidenceType::StaticAnalysis,
@@ -403,19 +365,7 @@ pub fn check_adversarial_robustness(project_path: &Path) -> CheckItem {
     });
 
     // Check if project has ML models that need adversarial testing
-    let has_ml_models = glob::glob(&format!("{}/src/**/*.rs", project_path.display()))
-        .ok()
-        .map(|entries| {
-            entries.flatten().any(|p| {
-                std::fs::read_to_string(&p)
-                    .ok()
-                    .map(|c| {
-                        c.contains("predict") || c.contains("classifier") || c.contains("neural")
-                    })
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
+    let has_ml_models = source_contains_pattern(project_path, &["predict", "classifier", "neural"]);
 
     item = apply_check_outcome(
         item,
@@ -435,21 +385,15 @@ pub fn check_adversarial_robustness(project_path: &Path) -> CheckItem {
 // SAFETY: no actual unsafe code -- scans target project for unsafe Send/Sync impls
 fn find_unsafe_send_sync(project_path: &Path) -> Vec<String> {
     let mut results = Vec::new();
-    let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) else {
-        return results;
-    };
-    for entry in entries.flatten() {
-        let Ok(content) = std::fs::read_to_string(&entry) else {
-            continue;
-        };
-        let has_unsafe_impl = content.contains("unsafe impl Send")
-            || content.contains("unsafe impl Sync")
-            || content.contains("unsafe impl<") && content.contains("> Send")
-            || content.contains("unsafe impl<") && content.contains("> Sync");
+    for file in scan_src(project_path).iter() {
+        let has_unsafe_impl = file.contains("unsafe impl Send")
+            || file.contains("unsafe impl Sync")
+            || file.contains("unsafe impl<")
+                && (file.contains("> Send") || file.contains("> Sync"));
 
         // SAFETY: no actual unsafe code -- checking if target file documents its unsafe impls
-        if has_unsafe_impl && !content.contains("// SAFETY:") && !content.contains("# Safety") {
-            results.push(entry.to_string_lossy().to_string());
+        if has_unsafe_impl && !file.contains("// SAFETY:") && !file.contains("# Safety") {
+            results.push(file.path().to_string_lossy().to_string());
         }
     }
     results
@@ -523,23 +467,16 @@ pub fn check_thread_safety(project_path: &Path) -> CheckItem {
 fn scan_resource_patterns(project_path: &Path) -> (usize, Vec<&'static str>) {
     let mut drop_impls = 0;
     let mut resource_types = Vec::new();
-    let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) else {
-        return (0, resource_types);
-    };
-    for entry in entries.flatten() {
-        let Ok(content) = std::fs::read_to_string(&entry) else {
-            continue;
-        };
-        drop_impls += content.matches("impl Drop for").count();
-        drop_impls +=
-            content.matches("impl<").count() * content.matches("> Drop for").count().min(1);
-        if content.contains("File") || content.contains("TcpStream") {
+    for content in scan_src(project_path).iter().filter_map(|file| file.text()) {
+        drop_impls += count_matches(content, "impl Drop for");
+        drop_impls += count_matches(content, "impl<") * count_matches(content, "> Drop for").min(1);
+        if has_any(content, &["File", "TcpStream"]) {
             resource_types.push("file/network handles");
         }
-        if content.contains("Arc<") || content.contains("Rc<") {
+        if has_any(content, &["Arc<", "Rc<"]) {
             resource_types.push("reference counting");
         }
-        if content.contains("ManuallyDrop") {
+        if has(content, "ManuallyDrop") {
             resource_types.push("ManuallyDrop");
         }
     }
@@ -563,7 +500,7 @@ pub fn check_resource_leak_prevention(project_path: &Path) -> CheckItem {
     let (drop_impls, resource_types) = scan_resource_patterns(project_path);
 
     let has_mem_forget =
-        super::helpers::source_contains_pattern(project_path, &["mem::forget", "std::mem::forget"]);
+        source_contains_pattern(project_path, &["mem::forget", "std::mem::forget"]);
 
     item = item.with_evidence(Evidence {
         evidence_type: EvidenceType::StaticAnalysis,
@@ -591,24 +528,21 @@ fn scan_panic_patterns(project_path: &Path) -> (bool, bool, Vec<String>) {
     let mut has_catch_unwind = false;
     let mut has_panic_hook = false;
     let mut high_unwrap_files = Vec::new();
-    let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) else {
-        return (false, false, high_unwrap_files);
-    };
-    for entry in entries.flatten() {
-        let Ok(content) = std::fs::read_to_string(&entry) else {
+    for file in scan_src(project_path).iter() {
+        let Some(content) = file.text() else {
             continue;
         };
-        if content.contains("catch_unwind") {
+        if has(content, "catch_unwind") {
             has_catch_unwind = true;
         }
-        if content.contains("set_panic_hook") || content.contains("panic::set_hook") {
+        if has_any(content, &["set_panic_hook", "panic::set_hook"]) {
             has_panic_hook = true;
         }
-        let unwrap_count = content.matches(".unwrap()").count();
+        let unwrap_count = count_matches(content, ".unwrap()");
         if unwrap_count > 10 {
             high_unwrap_files.push(format!(
                 "{}: {} unwraps",
-                entry.file_name().unwrap_or_default().to_string_lossy(),
+                file.path().file_name().unwrap_or_default().to_string_lossy(),
                 unwrap_count
             ));
         }
@@ -664,20 +598,14 @@ fn classify_validation_in_file(content: &str) -> (bool, Vec<&'static str>) {
     let mut has_explicit = false;
     let mut methods = Vec::new();
 
-    if content.contains("fn validate")
-        || content.contains("fn is_valid")
-        || content.contains("impl Validate")
-        || content.contains("#[validate")
-    {
+    if has_any(content, &["fn validate", "fn is_valid", "impl Validate", "#[validate"]) {
         has_explicit = true;
         methods.push("explicit validation");
     }
-    if content.contains("pub fn")
-        && (content.contains("-> Result<") || content.contains("-> Option<"))
-    {
+    if has(content, "pub fn") && has_any(content, &["-> Result<", "-> Option<"]) {
         methods.push("Result/Option returns");
     }
-    if content.contains("assert!(") || content.contains("debug_assert!(") {
+    if has_any(content, &["assert!(", "debug_assert!("]) {
         methods.push("assertions");
     }
     (has_explicit, methods)
@@ -688,15 +616,8 @@ fn scan_validation_patterns(project_path: &Path) -> (bool, Vec<&'static str>) {
     let mut has_explicit = false;
     let mut methods = Vec::new();
 
-    let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) else {
-        return (false, methods);
-    };
-
-    for entry in entries.flatten() {
-        let Ok(content) = std::fs::read_to_string(&entry) else {
-            continue;
-        };
-        let (file_explicit, file_methods) = classify_validation_in_file(&content);
+    for content in scan_src(project_path).iter().filter_map(|file| file.text()) {
+        let (file_explicit, file_methods) = classify_validation_in_file(content);
         has_explicit = has_explicit || file_explicit;
         methods.extend(file_methods);
     }

@@ -854,8 +854,13 @@ fn check_manifest(path: &PathBuf) {
 }
 
 fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
-    (!matches!(format, "svg" | "ppm" | "scene3d-svg" | "trace-json"))
-        .then(|| println!("Computing quality score for: {}", path.display()));
+    let raw = matches!(
+        format,
+        "svg" | "ppm" | "scene3d-svg" | "trace-json" | "cockpit-svg"
+    );
+    if !raw {
+        println!("Computing quality score for: {}", path.display());
+    }
 
     let content = match fs::read_to_string(path) {
         Ok(c) => c,
@@ -876,6 +881,26 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
     // Compute scores based on manifest analysis
     let score = analyze_manifest_quality(&manifest);
 
+    emit_score_output(&manifest, &score, format, badge_path);
+
+    // Generate badge if requested
+    if let Some(p) = badge_path {
+        if format != "badge" {
+            let badge = generate_badge(&score);
+            fs::write(p, badge).expect("write badge");
+            if !raw {
+                println!("Badge written to: {}", p.display());
+            }
+        }
+    }
+}
+
+fn emit_score_output(
+    manifest: &presentar_yaml::Manifest,
+    score: &QualityScore,
+    format: &str,
+    badge_path: Option<&PathBuf>,
+) {
     match format {
         "json" => {
             println!(
@@ -891,7 +916,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             );
         }
         "badge" => {
-            let badge = generate_badge(&score);
+            let badge = generate_badge(score);
             if let Some(p) = badge_path {
                 fs::write(p, badge).expect("write badge");
                 println!("Badge written to: {}", p.display());
@@ -900,7 +925,7 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             }
         }
         "svg" => {
-            let (s, d) = render_score_svg(&score).unwrap_or_else(|e| {
+            let (s, d) = render_score_svg(score).unwrap_or_else(|e| {
                 eprintln!("SVG error: {e}");
                 std::process::exit(1);
             });
@@ -908,19 +933,29 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             println!("{s}");
         }
         "ppm" => {
-            let ppm = render_score_ppm(&score).unwrap_or_else(|e| {
+            let ppm = render_score_ppm(score).unwrap_or_else(|e| {
                 eprintln!("PPM error: {e}");
                 std::process::exit(1);
             });
             print!("{ppm}");
         }
         "trace-json" => {
-            let (json, meta) = render_score_trace_json(&manifest, &score);
+            let (json, meta) = render_score_trace_json(manifest, score);
             eprintln!("{meta}");
             println!("{json}");
         }
+        "cockpit-svg" => match render_score_cockpit_svg(manifest, score) {
+            Ok((svg, digest)) => {
+                eprintln!("{}", format_fnv1a(digest));
+                println!("{svg}");
+            }
+            Err(e) => {
+                eprintln!("Cockpit SVG error: {e}");
+                std::process::exit(1);
+            }
+        },
         "scene3d-svg" => {
-            let (s, d) = render_score_scene3d_svg(&score).unwrap_or_else(|e| {
+            let (s, d) = render_score_scene3d_svg(score).unwrap_or_else(|e| {
                 eprintln!("Scene3D SVG error: {e}");
                 std::process::exit(1);
             });
@@ -938,16 +973,6 @@ fn compute_score(path: &PathBuf, format: &str, badge_path: Option<&PathBuf>) {
             println!("  Data Quality:   {:.1}/15", score.data);
             println!("  Documentation:  {:.1}/10", score.documentation);
             println!("  Consistency:    {:.1}/10", score.consistency);
-        }
-    }
-
-    // Generate badge if requested
-    if let Some(p) = badge_path {
-        if format != "badge" {
-            let badge = generate_badge(&score);
-            fs::write(p, badge).expect("write badge");
-            (!matches!(format, "svg" | "ppm" | "scene3d-svg" | "trace-json"))
-                .then(|| println!("Badge written to: {}", p.display()));
         }
     }
 }
@@ -1127,10 +1152,10 @@ fn format_fnv1a(digest: u64) -> String {
     format!("fnv1a={digest:016x}")
 }
 
-fn render_score_trace_json(
+fn build_score_trace_ctrl(
     manifest: &presentar_yaml::Manifest,
     s: &QualityScore,
-) -> (String, String) {
+) -> presentar_core::MvuController<presentar_core::TraceMonitorApp> {
     let mut ctrl = presentar_core::MvuController::new(presentar_core::TraceMonitorApp::new(
         presentar_core::MAX_TRACE_FRAMES,
     ));
@@ -1146,6 +1171,14 @@ fn render_score_trace_json(
         .expect("finite score frame");
     ctrl.dispatch(presentar_core::TraceMsg::SelectBrick(0))
         .expect("valid brick selection");
+    ctrl
+}
+
+fn render_score_trace_json(
+    manifest: &presentar_yaml::Manifest,
+    s: &QualityScore,
+) -> (String, String) {
+    let ctrl = build_score_trace_ctrl(manifest, s);
     let digest = ctrl.digest().expect("finite trace state");
     let app = ctrl.app();
     let json = app.export_json().expect("serialize trace monitor");
@@ -1157,6 +1190,23 @@ fn render_score_trace_json(
         app.selected_brick()
     );
     (json, meta)
+}
+
+fn render_score_cockpit_svg(
+    m: &presentar_yaml::Manifest,
+    s: &QualityScore,
+) -> Result<(String, u64), presentar_core::svg::SvgError> {
+    use presentar_core::{render_trace_cockpit, svg::SvgCanvas, CockpitConfig, RenderTier};
+    let ctrl = build_score_trace_ctrl(m, s);
+    let cfg = CockpitConfig {
+        width: 640.0,
+        height: 240.0,
+        tier: RenderTier::Canvas2d,
+        fallback_reason: Some("cli-svg".to_string()),
+        compare: None,
+    };
+    let cmds = render_trace_cockpit(ctrl.app(), &cfg).expect("valid cockpit viewport");
+    SvgCanvas::render_with_digest(&cmds, cfg.width, cfg.height)
 }
 fn scene3d_node_radius(pagerank: f32) -> f32 {
     4.0 + pagerank * 6.0
@@ -2156,3 +2206,6 @@ layout:
         assert_eq!(format_fnv1a(0xab), "fnv1a=00000000000000ab");
     }
 }
+#[cfg(test)]
+#[path = "cockpit_tests.rs"]
+mod cockpit_tests;

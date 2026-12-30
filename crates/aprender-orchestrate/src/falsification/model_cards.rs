@@ -14,6 +14,7 @@ use std::time::Instant;
 
 /// Evaluate all Model Cards & Auditability checks.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = super::helpers::enter_scan_cache();
     vec![
         check_model_card_completeness(project_path),
         check_datasheet_completeness(project_path),

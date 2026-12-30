@@ -27,7 +27,9 @@
 //! - Krishnamoorthi, R. (2018). Quantizing deep convolutional networks for
 //!   efficient inference. arXiv:1806.08342.
 
-use crate::autograd::Tensor;
+use std::sync::Arc;
+
+use crate::autograd::{is_grad_enabled, with_graph, GradFn, Tensor};
 use crate::nn::Module;
 
 /// Fake quantization configuration for QAT.
@@ -37,7 +39,10 @@ pub struct FakeQuantConfig {
     pub bits: usize,
     /// Whether to use symmetric quantization (centered at 0)
     pub symmetric: bool,
-    /// Whether to learn scale/zero-point (LSQ)
+    /// Whether to learn scale/zero-point (LSQ).
+    ///
+    /// Not implemented: a config with `learnable == true` is refused (panics)
+    /// by quantizers and `QuantObserver::compute_qparams`.
     pub learnable: bool,
     /// Observation method for scale calibration
     pub observer: ObserverMethod,
@@ -48,7 +53,8 @@ pub struct FakeQuantConfig {
 pub enum ObserverMethod {
     /// Min-max observation
     MinMax,
-    /// Percentile observation (reduces outlier impact)
+    /// Percentile observation taking the 0.1% and 99.9% points of each batch,
+    /// so with fewer than 1000 values in a batch it equals `MinMax`.
     Percentile,
     /// Moving average min-max
     MovingAverage,
@@ -90,7 +96,10 @@ impl FakeQuantConfig {
         }
     }
 
-    /// Enable learnable scale quantization (LSQ).
+    /// Mark the config for learnable scale quantization (LSQ).
+    ///
+    /// Not implemented: a config built with this method is refused (panics) by
+    /// quantizers and `QuantObserver::compute_qparams`.
     #[must_use]
     pub fn with_learnable(mut self) -> Self {
         self.learnable = true;
@@ -114,6 +123,11 @@ impl FakeQuantConfig {
             let max = (1 << self.bits) - 1;
             (0.0, max as f32)
         }
+    }
+
+    /// Reject unsupported learnable scale quantization (LSQ).
+    fn assert_not_learnable(&self) {
+        assert!(!self.learnable, "learnable scale (LSQ) is not implemented");
     }
 }
 
@@ -152,17 +166,58 @@ impl QuantObserver {
     }
 
     /// Update statistics from tensor data.
+    ///
+    /// Empty `data` is a no-op.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any element of `data` is not finite (`NaN` or infinity), or
+    /// if the range that would be stored (`min`, `max`, or `max - min`) is not
+    /// finite (for example from overflow in `MeanStd`, `MovingAverage`, or a
+    /// range wider than `f32::MAX`). When this panics, the observer state
+    /// (range, moving averages, and observation count) is left unchanged.
     pub fn observe(&mut self, data: &[f32]) {
         if data.is_empty() {
             return;
         }
+        for (index, &value) in data.iter().enumerate() {
+            assert!(
+                value.is_finite(),
+                "QuantObserver::observe requires finite values, got {value} at index {index}"
+            );
+        }
 
+        let (next_min, next_max) = self.next_range(data);
+        Self::assert_finite_range(next_min, next_max);
+
+        if self.method == ObserverMethod::MovingAverage {
+            self.avg_min = next_min;
+            self.avg_max = next_max;
+        }
+        self.min_val = next_min;
+        self.max_val = next_max;
+        self.count += 1;
+    }
+
+    fn assert_finite_range(min: f32, max: f32) {
+        let width = max - min;
+        assert!(
+            min.is_finite() && max.is_finite() && width.is_finite(),
+            "QuantObserver::observe requires a finite range, got [{min}, {max}] (width {width})"
+        );
+    }
+
+    fn minmax(data: &[f32]) -> (f32, f32) {
+        let min = data.iter().fold(f32::INFINITY, |a, &b| a.min(b));
+        let max = data.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+        (min, max)
+    }
+
+    fn next_range(&self, data: &[f32]) -> (f32, f32) {
         match self.method {
             ObserverMethod::MinMax => {
-                let min = data.iter().fold(f32::INFINITY, |a, &b| a.min(b));
-                let max = data.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-                self.min_val = self.min_val.min(min);
-                self.max_val = self.max_val.max(max);
+                let (min, max) = Self::minmax(data);
+                (self.min_val.min(min), self.max_val.max(max))
             }
             ObserverMethod::Percentile => {
                 // Use 0.1% and 99.9% percentiles
@@ -170,24 +225,22 @@ impl QuantObserver {
                 sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let p_low = (sorted.len() as f32 * 0.001).floor() as usize;
                 let p_high = ((sorted.len() as f32 * 0.999).ceil() as usize).min(sorted.len() - 1);
-                let min = sorted[p_low];
-                let max = sorted[p_high];
-                self.min_val = self.min_val.min(min);
-                self.max_val = self.max_val.max(max);
+                (
+                    self.min_val.min(sorted[p_low]),
+                    self.max_val.max(sorted[p_high]),
+                )
             }
             ObserverMethod::MovingAverage => {
-                let min = data.iter().fold(f32::INFINITY, |a, &b| a.min(b));
-                let max = data.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+                let (min, max) = Self::minmax(data);
                 if self.count == 0 {
-                    self.avg_min = min;
-                    self.avg_max = max;
+                    (min, max)
                 } else {
                     let c = self.averaging_constant;
-                    self.avg_min = (1.0 - c) * self.avg_min + c * min;
-                    self.avg_max = (1.0 - c) * self.avg_max + c * max;
+                    (
+                        (1.0 - c) * self.avg_min + c * min,
+                        (1.0 - c) * self.avg_max + c * max,
+                    )
                 }
-                self.min_val = self.avg_min;
-                self.max_val = self.avg_max;
             }
             ObserverMethod::MeanStd => {
                 let mean: f32 = data.iter().sum::<f32>() / data.len() as f32;
@@ -195,13 +248,11 @@ impl QuantObserver {
                     data.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / data.len() as f32;
                 let std = variance.sqrt();
                 // Use 3-sigma range
-                let min = mean - 3.0 * std;
-                let max = mean + 3.0 * std;
-                self.min_val = self.min_val.min(min);
-                self.max_val = self.max_val.max(max);
+                let (min, max) = (mean - 3.0 * std, mean + 3.0 * std);
+                Self::assert_finite_range(min, max);
+                (self.min_val.min(min), self.max_val.max(max))
             }
         }
-        self.count += 1;
     }
 
     /// Get observed range.
@@ -220,10 +271,19 @@ impl QuantObserver {
     }
 
     /// Compute scale and zero-point for asymmetric quantization.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
+    /// implemented.
     #[must_use]
     pub fn compute_qparams(&self, config: &FakeQuantConfig) -> (f32, f32) {
-        let (qmin, qmax) = config.quant_range();
+        config.assert_not_learnable();
         let (min_val, max_val) = self.range();
+        if min_val > max_val {
+            return (1.0, 0.0); // nothing observed
+        }
+        let (qmin, qmax) = config.quant_range();
 
         if config.symmetric {
             // Symmetric: scale = max(|min|, |max|) / qmax
@@ -247,6 +307,10 @@ impl QuantObserver {
 ///
 /// Applies fake quantization during forward pass (simulates int8/int4)
 /// while allowing gradients to flow through using STE.
+///
+/// `Module::forward` does not observe its input and panics until data has been
+/// observed: calibrate first by calling `fake_quantize` with sample data, which
+/// sets scale and zero point while calibrating.
 #[derive(Debug)]
 pub struct FakeQuantize {
     config: FakeQuantConfig,
@@ -261,8 +325,14 @@ pub struct FakeQuantize {
 
 impl FakeQuantize {
     /// Create fake quantizer with config.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
+    /// implemented.
     #[must_use]
     pub fn new(config: FakeQuantConfig) -> Self {
+        config.assert_not_learnable();
         let observer = QuantObserver::new(config.observer);
         Self {
             config,
@@ -279,7 +349,15 @@ impl FakeQuantize {
     }
 
     /// Disable calibration and freeze quantization params.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no data was observed: there is no range to freeze.
     pub fn disable_calibration(&mut self) {
+        assert!(
+            self.observer.count > 0,
+            "no data was observed: call fake_quantize with sample data first"
+        );
         self.calibrating = false;
         let (scale, zp) = self.observer.compute_qparams(&self.config);
         self.scale = scale;
@@ -287,6 +365,12 @@ impl FakeQuantize {
     }
 
     /// Perform fake quantization on data.
+    ///
+    /// # Panics
+    ///
+    /// While calibration is enabled, panics under the same conditions as
+    /// `QuantObserver::observe`: non-finite input values or a non-finite
+    /// resulting range.
     pub fn fake_quantize(&mut self, data: &[f32]) -> Vec<f32> {
         if self.calibrating {
             self.observer.observe(data);
@@ -326,8 +410,40 @@ impl FakeQuantize {
     }
 }
 
+/// Straight-through backward step: the arriving gradient where the input was
+/// inside the quantization range, zero where it was clamped.
+struct StraightThroughBackward {
+    inside: Vec<bool>,
+}
+
+impl GradFn for StraightThroughBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let grad = grad_output.data().iter().zip(&self.inside);
+        let grad = grad.map(|(&g, &inside)| if inside { g } else { 0.0 });
+        vec![Tensor::from_vec(grad.collect(), grad_output.shape())]
+    }
+
+    fn name(&self) -> &'static str {
+        "StraightThroughBackward"
+    }
+}
+
 impl Module for FakeQuantize {
+    /// Quantizes and dequantizes `input`.
+    ///
+    /// The gradient passes straight through (STE) where the input lies inside the
+    /// quantization range. Where the rounded value is clamped to the range, the
+    /// gradient is zero.
+    ///
+    /// # Panics
+    ///
+    /// Panics if no data has been observed yet. Calibrate first by calling
+    /// `fake_quantize` with sample data.
     fn forward(&self, input: &Tensor) -> Tensor {
+        assert!(
+            self.observer.count > 0,
+            "FakeQuantize is not calibrated: call fake_quantize with sample data first"
+        );
         let data = input.data();
         let (qmin, qmax) = self.config.quant_range();
 
@@ -339,7 +455,23 @@ impl Module for FakeQuantize {
             })
             .collect();
 
-        Tensor::new(&output_data, input.shape())
+        let mut result = Tensor::new(&output_data, input.shape());
+        if is_grad_enabled() && input.requires_grad_enabled() {
+            let inside = data.iter().map(|&x| {
+                let q = (x / self.scale + self.zero_point).round();
+                (qmin..=qmax).contains(&q)
+            });
+            let grad_fn: Arc<dyn GradFn> = Arc::new(StraightThroughBackward {
+                inside: inside.collect(),
+            });
+            result.requires_grad_(true);
+            result.set_grad_fn(grad_fn.clone());
+            with_graph(|graph| {
+                graph.register_tensor(input.clone());
+                graph.record(result.id(), grad_fn, vec![input.id()]);
+            });
+        }
+        result
     }
 
     fn parameters(&self) -> Vec<&Tensor> {
@@ -367,6 +499,8 @@ pub struct QuantizedLinear {
     pub(crate) weights_q: Vec<i8>,
     /// Quantized bias (i32)
     pub(crate) bias_q: Option<Vec<i32>>,
+    /// Float bias, from which `bias_q` is recomputed when the input scale changes
+    pub(crate) bias_f32: Option<Vec<f32>>,
     /// Input dimension
     pub(crate) in_features: usize,
     /// Output dimension
@@ -379,3 +513,9 @@ pub use quantization_linear::*;
 
 #[path = "quantization_tests.rs"]
 mod quantization_tests;
+
+#[path = "quantization_input_tests.rs"]
+mod quantization_input_tests;
+
+#[path = "quantization_observer_tests.rs"]
+mod quantization_observer_tests;

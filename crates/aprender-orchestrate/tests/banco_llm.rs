@@ -62,6 +62,9 @@ async fn l2_chat_completion_valid_structure() {
         stream: None,
         seed: None,
         ignore_eos: None,
+        logprobs: None,
+        top_logprobs: None,
+        stream_options: None,
     };
 
     let timed = client.send(&request).await.unwrap();
@@ -94,6 +97,9 @@ async fn l2_chat_completion_has_content() {
         stream: None,
         seed: None,
         ignore_eos: None,
+        logprobs: None,
+        top_logprobs: None,
+        stream_options: None,
     };
 
     let timed = client.send(&request).await.unwrap();
@@ -123,6 +129,9 @@ async fn l2_chat_latency_under_budget() {
         stream: None,
         seed: None,
         ignore_eos: None,
+        logprobs: None,
+        top_logprobs: None,
+        stream_options: None,
     };
 
     let timed = client.send(&request).await.unwrap();
@@ -155,6 +164,9 @@ async fn l2_chat_streaming_sse() {
         stream: Some(true),
         seed: None,
         ignore_eos: None,
+        logprobs: None,
+        top_logprobs: None,
+        stream_options: None,
     };
 
     let streamed = client.chat_completion_stream(&request).await.unwrap();

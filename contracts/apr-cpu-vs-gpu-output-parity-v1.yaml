@@ -113,6 +113,22 @@ equations:
     - "Step 0 reduces to the v1.5.0 single-step gate (backward-compatible by construction)"
     - "Probe max_seq is sized to N+1 so KV cache slots are always sufficient"
 
+  cuda_weight_cache_key_injectivity:
+    formula: |
+      cache_key(layer_idx, role, ptr) = "l{layer_idx}_{role}_{ptr:016x}"
+        with role in {qkv, q, k, v, attn_out, ffn_up, ffn_down, gate}
+      cache_key_lm_head(ptr)          = "lm_head_{ptr:016x}"
+      For all distinct slots s1 != s2 with valid 64-bit pointers:
+        cache_key(s1) != cache_key(s2)  AND  cache_key(layer_idx, role, ptr) != cache_key_lm_head(ptr2)
+    domain: |
+      CUDA weight cache keys constructed in `crates/aprender-serve/src/gguf/cuda/clone_layer_weights.rs`
+      and consumed in `crates/aprender-serve/src/gguf/cuda/matmul.rs` (#9793).
+    codomain: String weight cache key uniquely identifying `(layer_idx, role, ptr)` or `lm_head`
+    postconditions:
+    - "For all valid 64-bit pointers, distinct (layer_idx, role, ptr) or lm_head slots map to distinct keys"
+    - "Inserting a key in the associative weight cache does not overwrite any distinct slot's entry"
+    lean_theorem: ProvableContracts.Theorems.GPU.CacheKeyParity.cacheKey_injective
+
 falsification_tests:
 - id: FALSIFY-CPU-GPU-001
   rule: greedy first-token argmax matches between GPU default and --no-gpu on canonical 7B teacher
@@ -577,6 +593,12 @@ falsification_tests:
   prediction: "on_cuda_load_error returns Err (with the measured cosine) for a forced gate failure, Ok(true) for an unforced one, and Ok(false) for any non-gate error"
   test: "cargo test -p apr-cli --lib on_cuda_load_error"
   if_fails: "a forced --gpu silently downgrades to CPU after a parity-gate failure, or an unrelated CUDA error is swallowed as a gate verdict (R-0b, #2971)"
+
+- id: FALSIFY-CPU-GPU-017
+  rule: "CUDA layer-weight and LM-head cache keys are injective across layer, role, and pointer"
+  prediction: "cuda_layer_weight_cache_key and cuda_lm_head_cache_key produce distinct formatted keys across layers, all 8 roles, distinct pointers, and lm_head"
+  test: "cargo test -p aprender-serve --lib test_cuda_layer_weight_cache_key_injectivity"
+  if_fails: "separate Q/K/V or FFN weight clones alias in the CUDA weight cache on recycled heap addresses"
 
 proof_obligations:
 - id: ACVGOP-INV-001

@@ -123,9 +123,8 @@ impl DBSCAN {
     #[allow(clippy::unused_self)]
     fn euclidean_distance(&self, x: &Matrix<f32>, i: usize, j: usize) -> f32 {
         let n_features = x.shape().1;
-        let row_i: Vec<f32> = (0..n_features).map(|k| x.get(i, k)).collect();
-        let row_j: Vec<f32> = (0..n_features).map(|k| x.get(j, k)).collect();
-        crate::nn::functional::euclidean_distance(&row_i, &row_j)
+        let row = |r: usize| &x.as_slice()[r * n_features..(r + 1) * n_features];
+        crate::nn::functional::euclidean_distance(row(i), row(j))
     }
 
     /// Expands a cluster from a core point.
@@ -139,6 +138,12 @@ impl DBSCAN {
     ) {
         labels[point] = cluster_id;
 
+        // Points already queued in `neighbors`, which grows to the cluster size
+        let mut queued = vec![false; labels.len()];
+        for &neighbor in neighbors.iter() {
+            queued[neighbor] = true;
+        }
+
         let mut i = 0;
         while i < neighbors.len() {
             let neighbor = neighbors[i];
@@ -151,7 +156,8 @@ impl DBSCAN {
                 let neighbor_neighbors = self.region_query(x, neighbor);
                 if neighbor_neighbors.len() >= self.min_samples {
                     for &nn in &neighbor_neighbors {
-                        if !neighbors.contains(&nn) {
+                        if !queued[nn] {
+                            queued[nn] = true;
                             neighbors.push(nn);
                         }
                     }
@@ -208,3 +214,7 @@ impl UnsupervisedEstimator for DBSCAN {
 #[cfg(test)]
 #[path = "tests_dbscan_contract.rs"]
 mod tests_dbscan_contract;
+
+#[cfg(test)]
+#[path = "tests_dbscan_reference.rs"]
+mod tests_dbscan_reference;

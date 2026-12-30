@@ -11,7 +11,29 @@
 use crate::event::{Event, GestureState, PointerId, PointerType, TouchId};
 use crate::geometry::Point;
 use std::collections::HashMap;
+#[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
+#[cfg(all(target_arch = "wasm32", feature = "browser-time"))]
+use web_time::{Duration, Instant};
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
+type GestureTime = Instant;
+#[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+type GestureTime = Duration;
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
+#[inline]
+fn duration_between(later: GestureTime, earlier: GestureTime) -> Duration {
+    later.saturating_duration_since(earlier)
+}
+
+#[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+#[inline]
+fn duration_between(later: GestureTime, earlier: GestureTime) -> Duration {
+    later.saturating_sub(earlier)
+}
 
 /// Configuration for gesture recognition.
 #[derive(Debug, Clone)]
@@ -58,21 +80,29 @@ pub struct TouchPoint {
     /// Previous position.
     pub previous_position: Point,
     /// When the touch started.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
     pub start_time: Instant,
+    /// When the touch started (caller-supplied monotonic timestamp).
+    #[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+    pub start_time: Duration,
     /// Pressure (0.0-1.0).
     pub pressure: f32,
 }
 
 impl TouchPoint {
-    /// Create a new touch point.
+    /// Create a new touch point stamped with the ambient clock.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
     pub fn new(id: TouchId, position: Point, pressure: f32) -> Self {
-        let now = Instant::now();
+        Self::with_time(id, position, pressure, Instant::now())
+    }
+
+    fn with_time(id: TouchId, position: Point, pressure: f32, start_time: GestureTime) -> Self {
         Self {
             id,
             start_position: position,
             current_position: position,
             previous_position: position,
-            start_time: now,
+            start_time,
             pressure,
         }
     }
@@ -94,7 +124,8 @@ impl TouchPoint {
         self.current_position - self.previous_position
     }
 
-    /// Get duration since touch started.
+    /// Get duration since touch started using the ambient clock.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
     pub fn duration(&self) -> Duration {
         self.start_time.elapsed()
     }
@@ -134,7 +165,7 @@ pub enum RecognizedGesture {
 #[derive(Debug, Clone)]
 struct LastTap {
     position: Point,
-    time: Instant,
+    time: GestureTime,
     count: u8,
 }
 
@@ -143,6 +174,9 @@ struct LastTap {
 pub struct GestureRecognizer {
     /// Configuration.
     config: GestureConfig,
+    /// Anchor instant for converting caller-provided `Duration` timestamps.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
+    epoch: Instant,
     /// Active touch points.
     touches: HashMap<TouchId, TouchPoint>,
     /// Currently recognized gesture.
@@ -154,7 +188,7 @@ pub struct GestureRecognizer {
     /// Last tap info for double-tap detection.
     last_tap: Option<LastTap>,
     /// Velocity tracking for pan.
-    velocity_samples: Vec<(Point, Instant)>,
+    velocity_samples: Vec<(Point, GestureTime)>,
 }
 
 impl GestureRecognizer {
@@ -167,6 +201,8 @@ impl GestureRecognizer {
     pub fn with_config(config: GestureConfig) -> Self {
         Self {
             config,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
+            epoch: Instant::now(),
             touches: HashMap::new(),
             current_gesture: RecognizedGesture::None,
             initial_pinch_distance: None,
@@ -174,6 +210,18 @@ impl GestureRecognizer {
             last_tap: None,
             velocity_samples: Vec::new(),
         }
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
+    #[inline]
+    fn to_gesture_time(&self, now: Duration) -> GestureTime {
+        self.epoch + now
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+    #[inline]
+    fn to_gesture_time(&self, now: Duration) -> GestureTime {
+        now
     }
 
     /// Get the current gesture configuration.
@@ -191,27 +239,47 @@ impl GestureRecognizer {
         self.touches.get(&id)
     }
 
-    /// Process an event and return any recognized gesture.
+    /// Process an event using the ambient clock and return any recognized gesture.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
     pub fn process(&mut self, event: &Event) -> Option<Event> {
+        self.process_with_time(event, Instant::now())
+    }
+
+    /// Process an event with an explicit caller-supplied monotonic timestamp.
+    ///
+    /// Works identically on native and bare `wasm32` targets without requiring
+    /// `browser-time` or inventing synthetic wall-clock ticks.
+    pub fn process_at(&mut self, event: &Event, now: Duration) -> Option<Event> {
+        let ts = self.to_gesture_time(now);
+        self.process_with_time(event, ts)
+    }
+
+    fn process_with_time(&mut self, event: &Event, now: GestureTime) -> Option<Event> {
         match event {
             Event::TouchStart {
                 id,
                 position,
                 pressure,
-            } => self.on_touch_start(*id, *position, *pressure),
+            } => self.on_touch_start(*id, *position, *pressure, now),
             Event::TouchMove {
                 id,
                 position,
                 pressure,
-            } => self.on_touch_move(*id, *position, *pressure),
-            Event::TouchEnd { id, position } => self.on_touch_end(*id, *position),
+            } => self.on_touch_move(*id, *position, *pressure, now),
+            Event::TouchEnd { id, position } => self.on_touch_end(*id, *position, now),
             Event::TouchCancel { id } => self.on_touch_cancel(*id),
             _ => None,
         }
     }
 
-    fn on_touch_start(&mut self, id: TouchId, position: Point, pressure: f32) -> Option<Event> {
-        let touch = TouchPoint::new(id, position, pressure);
+    fn on_touch_start(
+        &mut self,
+        id: TouchId,
+        position: Point,
+        pressure: f32,
+        now: GestureTime,
+    ) -> Option<Event> {
+        let touch = TouchPoint::with_time(id, position, pressure, now);
         self.touches.insert(id, touch);
 
         // Reset gesture state when new touch starts
@@ -222,31 +290,37 @@ impl GestureRecognizer {
         None
     }
 
-    fn on_touch_move(&mut self, id: TouchId, position: Point, pressure: f32) -> Option<Event> {
+    fn on_touch_move(
+        &mut self,
+        id: TouchId,
+        position: Point,
+        pressure: f32,
+        now: GestureTime,
+    ) -> Option<Event> {
         {
             let touch = self.touches.get_mut(&id)?;
             touch.update(position, pressure);
         }
 
         match self.touches.len() {
-            1 => self.recognize_single_finger_move(),
+            1 => self.recognize_single_finger_move(now),
             2 => self.recognize_two_finger_move(),
             _ => None,
         }
     }
 
-    fn on_touch_end(&mut self, id: TouchId, _position: Point) -> Option<Event> {
+    fn on_touch_end(&mut self, id: TouchId, _position: Point, now: GestureTime) -> Option<Event> {
         let touch = self.touches.remove(&id)?;
 
         // Check for tap if this was the last touch
         if self.touches.is_empty() {
-            let duration = touch.duration();
+            let duration = duration_between(now, touch.start_time);
             let distance = touch.total_distance();
 
             if duration.as_millis() < u128::from(self.config.tap_timeout_ms)
                 && distance < self.config.tap_slop
             {
-                return self.handle_tap(touch.start_position);
+                return self.handle_tap(touch.start_position, now);
             }
 
             // End any active gesture
@@ -282,13 +356,13 @@ impl GestureRecognizer {
         self.initial_rotation_angle = angle;
     }
 
-    fn recognize_single_finger_move(&mut self) -> Option<Event> {
+    fn recognize_single_finger_move(&mut self, now: GestureTime) -> Option<Event> {
         let touch = self.touches.values().next()?;
         let distance = touch.total_distance();
 
         if distance >= self.config.pan_threshold {
             let delta = touch.delta();
-            let velocity = self.calculate_velocity();
+            let velocity = self.calculate_velocity(now);
 
             let state = match &self.current_gesture {
                 RecognizedGesture::Pan { .. } => GestureState::Changed,
@@ -374,11 +448,9 @@ impl GestureRecognizer {
         }
     }
 
-    fn handle_tap(&mut self, position: Point) -> Option<Event> {
-        let now = Instant::now();
-
+    fn handle_tap(&mut self, position: Point, now: GestureTime) -> Option<Event> {
         let count = if let Some(last) = &self.last_tap {
-            if now.duration_since(last.time).as_millis() < u128::from(self.config.double_tap_ms)
+            if duration_between(now, last.time).as_millis() < u128::from(self.config.double_tap_ms)
                 && position.distance(&last.position) < self.config.tap_slop
             {
                 last.count + 1
@@ -447,12 +519,10 @@ impl GestureRecognizer {
         (p2.y - p1.y).atan2(p2.x - p1.x)
     }
 
-    fn calculate_velocity(&mut self) -> Point {
-        let now = Instant::now();
-
+    fn calculate_velocity(&mut self, now: GestureTime) -> Point {
         // Keep only recent samples (last 100ms)
         self.velocity_samples
-            .retain(|(_, time)| now.duration_since(*time).as_millis() < 100);
+            .retain(|(_, time)| duration_between(now, *time).as_millis() < 100);
 
         if let Some(touch) = self.touches.values().next() {
             self.velocity_samples.push((touch.current_position, now));
@@ -465,7 +535,7 @@ impl GestureRecognizer {
         let (first_pos, first_time) = self.velocity_samples.first().expect("checked len >= 2");
         let (last_pos, last_time) = self.velocity_samples.last().expect("checked len >= 2");
 
-        let dt = last_time.duration_since(*first_time).as_secs_f32();
+        let dt = duration_between(*last_time, *first_time).as_secs_f32();
         if dt < 0.001 {
             return Point::ORIGIN;
         }
@@ -476,16 +546,28 @@ impl GestureRecognizer {
         )
     }
 
-    /// Check if a long press has occurred.
+    /// Check if a long press has occurred using the ambient clock.
     /// Call this periodically (e.g., from a timer) to detect long press.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
     pub fn check_long_press(&mut self) -> Option<Event> {
+        self.check_long_press_with_time(Instant::now())
+    }
+
+    /// Check if a long press has occurred at an explicit caller-supplied monotonic timestamp.
+    pub fn check_long_press_at(&mut self, now: Duration) -> Option<Event> {
+        let ts = self.to_gesture_time(now);
+        self.check_long_press_with_time(ts)
+    }
+
+    fn check_long_press_with_time(&mut self, now: GestureTime) -> Option<Event> {
         if self.touches.len() != 1 {
             return None;
         }
 
         let touch = self.touches.values().next()?;
 
-        if touch.duration().as_millis() >= u128::from(self.config.long_press_ms)
+        if duration_between(now, touch.start_time).as_millis()
+            >= u128::from(self.config.long_press_ms)
             && touch.total_distance() < self.config.tap_slop
             && matches!(self.current_gesture, RecognizedGesture::None)
         {
@@ -524,6 +606,9 @@ pub struct PointerGestureRecognizer {
     pointers: HashMap<PointerId, PointerInfo>,
     /// Configuration.
     config: GestureConfig,
+    /// Anchor instant for converting caller-provided `Duration` timestamps.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
+    epoch: Instant,
     /// Primary pointer ID.
     primary_pointer: Option<PointerId>,
 }
@@ -540,7 +625,11 @@ pub struct PointerInfo {
     /// Current position.
     pub current_position: Point,
     /// Start time.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
     pub start_time: Instant,
+    /// Start time (caller-supplied monotonic timestamp).
+    #[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+    pub start_time: Duration,
     /// Is primary pointer.
     pub is_primary: bool,
     /// Pressure (0.0-1.0).
@@ -558,8 +647,22 @@ impl PointerGestureRecognizer {
         Self {
             pointers: HashMap::new(),
             config,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
+            epoch: Instant::now(),
             primary_pointer: None,
         }
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
+    #[inline]
+    fn to_gesture_time(&self, now: Duration) -> GestureTime {
+        self.epoch + now
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(feature = "browser-time")))]
+    #[inline]
+    fn to_gesture_time(&self, now: Duration) -> GestureTime {
+        now
     }
 
     /// Get the gesture configuration.
@@ -577,8 +680,19 @@ impl PointerGestureRecognizer {
         self.primary_pointer.and_then(|id| self.pointers.get(&id))
     }
 
-    /// Process a pointer event.
+    /// Process a pointer event using the ambient clock.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "browser-time"))]
     pub fn process(&mut self, event: &Event) -> Option<Event> {
+        self.process_with_time(event, Instant::now())
+    }
+
+    /// Process a pointer event with an explicit caller-supplied monotonic timestamp.
+    pub fn process_at(&mut self, event: &Event, now: Duration) -> Option<Event> {
+        let ts = self.to_gesture_time(now);
+        self.process_with_time(event, ts)
+    }
+
+    fn process_with_time(&mut self, event: &Event, now: GestureTime) -> Option<Event> {
         match event {
             Event::PointerDown {
                 pointer_id,
@@ -593,7 +707,7 @@ impl PointerGestureRecognizer {
                     pointer_type: *pointer_type,
                     start_position: *position,
                     current_position: *position,
-                    start_time: Instant::now(),
+                    start_time: now,
                     is_primary: *is_primary,
                     pressure: *pressure,
                 };

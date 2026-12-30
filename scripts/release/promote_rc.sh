@@ -12,7 +12,8 @@
 # commit, which step 6 below guarantees. Only the asset NAME changes:
 #
 #   1. read the rc release: a prerelease, carrying all eighteen assets
-#      (scripts/check_release_assets.sh), its tag resolved to a commit
+#      (scripts/check_release_assets.sh), its tag resolved to a commit; that commit has a green
+#      FULL run of ci.yml (sha_checks.sh --full), or nothing below happens
 #   2. download every asset and verify each tarball against its .sha256; a missing
 #      .sha256 or a mismatch refuses
 #   3. stage each tarball under its final name (`-vX.Y.Z-rc.N-` -> `-vX.Y.Z-`), with
@@ -168,6 +169,30 @@ self_test() {
     rm -f -- "$w/good.out2/pv-$final-x86_64-unknown-linux-musl.tar.gz.sha256"
     row 1 "states 'missing'" "read-back: a missing final .sha256 fails" readback "$w/manifest" "$w/good.out2"
 
+    # promote() itself, with GitHub stubbed: the real sha_checks.sh reads the stand-in gh
+    echo "$PROG self-test: the full run, before anything of the final is made"
+    local c=0123456789abcdef0123456789abcdef01234567 here
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || return 2
+    mkdir -p "$w/root/scripts/release" && cp "$here/sha_checks.sh" "$w/root/scripts/release/" \
+        && : > "$w/root/scripts/check_release_assets.sh" || return 2
+    stubbed() ( # <dry 0|1>
+        ROOT="$w/root"
+        api() {
+            case "$1 $2" in
+                "GET releases?per_page=100") printf '[{"tag_name":"%s","draft":false,"prerelease":true}]' "$rc" ;;
+                "GET releases/tags/"*) return 1 ;;
+                "GET git/ref/tags/$rc") printf '{"object":{"type":"commit","sha":"%s"}}' "$c" ;;
+                *) printf '%s %s\n' "$1" "$2" >> "$w/writes"; return 1 ;;
+            esac
+        }
+        download_assets() { cp -- "$w/good"/* "$2/"; }
+        GH_TOKEN=stub GH="$here/fake_gh_full_run.sh" promote "$rc" "$1" "$w/pw"
+    )
+    FAKE_FULL_RUN="@sha=$c;schedule" row 0 "--dry-run: nothing written" "a green full run on the rc's commit: the dry run passes" stubbed 1
+    FAKE_FULL_RUN="@sha=$c;push" row 1 "no green full CI run" "only a green quick run on the rc's commit refuses" stubbed 1
+    FAKE_FULL_RUN="@sha=$c;schedule x86-main=SKIPPED" row 1 "no green full CI run" "a full run with a skipped job refuses a real promotion" stubbed 0
+    [ ! -s "$w/writes" ] && echo "  ok   a refused promotion writes nothing" || { echo "  FAIL a refused promotion called: $(cat "$w/writes")"; fail=1; }
+
     if [ "$fail" -eq 0 ]; then echo "$PROG self-test: PASS"; return 0; fi
     echo "$PROG self-test: FAIL"; return 1
 }
@@ -182,10 +207,9 @@ api() { # METHOD PATH [JSON] — prints the body; fails on a non-2xx
         curl -sSf -X "$m" -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" "$API/$p"
     fi
 }
-json() { local code=$1; shift; python3 -c "import json,sys; d=json.load(sys.stdin); $code" "$@"; }
 download_assets() { # RELEASE_JSON DIR — fails closed: an unparseable or empty listing is an error
     local id name list
-    list=$(printf '%s' "$1" | json 'print("\n".join(map(lambda a: str(a["id"]) + "\t" + a["name"], d["assets"])))') || return 1
+    list=$(printf '%s' "$1" | jq -re '.assets | if type == "array" then . else error("assets not array") end | map((.id // error("no id") | tostring) + "\t" + (.name | if type == "string" then . else error("no name") end)) | join("\n")') || return 1
     [ -n "$list" ] || { echo "$PROG: the release lists no assets" >&2; return 1; }
     while IFS=$'\t' read -r id name; do
         curl -sSfL -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" \
@@ -194,30 +218,32 @@ download_assets() { # RELEASE_JSON DIR — fails closed: an unparseable or empty
 }
 
 promote() {
-    local rc=$1 dry=$2 work=$3 final rel commit tag_json rid out f drafts body
+    local rc=$1 dry=$2 work=$3 final rel commit tag_json rid out f drafts body payload
     final=$(final_of "$rc")
     [ -n "$final" ] || { echo "$PROG: usage: '$rc' is not vX.Y.Z-rc.N" >&2; exit 2; }
     TOKEN=${GH_TOKEN:-${GITHUB_TOKEN:-}}
     [ -n "$TOKEN" ] || env_die "no GH_TOKEN/GITHUB_TOKEN"
-    command -v python3 > /dev/null && command -v sha256sum > /dev/null || env_die "needs python3 and sha256sum"
+    command -v jq > /dev/null && command -v sha256sum > /dev/null || env_die "needs jq and sha256sum"
 
     # 1. the rc
     # by listing: an rc is a DRAFT until rc_fleet_stage.sh has it on every fleet host (#4327),
     # and releases/tags/ never returns a draft -- a still-draft rc must be refused by name
-    rel=$(api GET "releases?per_page=100" | json 'print(json.dumps(next(r for r in d if r["tag_name"] == sys.argv[1])))' "$rc") \
+    rel=$(api GET "releases?per_page=100" | jq -ce --arg rc "$rc" 'first(.[] | select(.tag_name == $rc))') \
         || env_die "cannot read release $rc (not among the newest 100 releases)"
-    [ "$(printf '%s' "$rel" | json 'print(d["draft"])')" = False ] || die "refuse: $rc is still a DRAFT -- it is not on every fleet host yet (scripts/release/rc_fleet_stage.sh $rc --publish, #4327)"
-    [ "$(printf '%s' "$rel" | json 'print(d["prerelease"])')" = True ] || die "refuse: $rc is not a prerelease"
+    [ "$(printf '%s' "$rel" | jq -r 'if .draft == false then "false" else "true" end')" = false ] || die "refuse: $rc is still a DRAFT -- it is not on every fleet host yet (scripts/release/rc_fleet_stage.sh $rc --publish, #4327)"
+    [ "$(printf '%s' "$rel" | jq -r 'if .prerelease == true then "true" else "false" end')" = true ] || die "refuse: $rc is not a prerelease"
     if api GET "releases/tags/$final" > /dev/null 2>&1; then die "refuse: release $final already exists (a draft from a failed run is deleted by hand, after reading it)"; fi
-    drafts=$(api GET "releases?per_page=100" | json 'print(" ".join(map(lambda r: str(r["id"]), filter(lambda r: r["draft"] and r["tag_name"] == sys.argv[1], d))))' "$final") \
+    drafts=$(api GET "releases?per_page=100" | jq -re --arg final "$final" 'if type == "array" then . else error("releases not array") end | [.[] | select(.draft == true and .tag_name == $final) | (.id | tostring)] | join(" ")') \
         || env_die "cannot list releases"
     [ -z "$drafts" ] || die "refuse: draft release(s) $drafts of $final already exist: read them and delete them by hand"
     tag_json=$(api GET "git/ref/tags/$rc") || env_die "cannot read tag $rc"
-    commit=$(printf '%s' "$tag_json" | json 'o=d["object"]; print(o["sha"] if o["type"]=="commit" else "TAG:"+o["url"])')
+    commit=$(printf '%s' "$tag_json" | jq -re '.object | if .type == "commit" then (.sha | strings) else "TAG:" + (.url | strings) end') || env_die "cannot read tag $rc"
     if [ "${commit#TAG:}" != "$commit" ]; then
-        commit=$(curl -sSf -H "Authorization: Bearer $TOKEN" "${commit#TAG:}" | json 'print(d["object"]["sha"])') || env_die "cannot dereference $rc"
+        commit=$(curl -sSf -H "Authorization: Bearer $TOKEN" "${commit#TAG:}" | jq -re '.object.sha | strings') || env_die "cannot dereference $rc"
     fi
     echo "$PROG: $rc is commit $commit"
+    # $final is made on this commit below: it needs a green FULL run of ci.yml on exactly it.
+    bash "$ROOT/scripts/release/sha_checks.sh" --full "$commit" || die "refuse: $commit ($rc) has no green full CI run, so no $final"
     bash "$ROOT/scripts/check_release_assets.sh" "$rc" || die "refuse: $rc does not carry every asset"
 
     # 2 + 3. download, verify, stage
@@ -233,9 +259,12 @@ promote() {
 Every asset is the byte-identical rc asset, renamed; each .sha256 states the rc's hash. The tarball's top directory keeps the rc label.
 
 Commit: $commit"
-    out=$(api POST releases "$(python3 -c 'import json,sys; print(json.dumps({"tag_name": sys.argv[1], "target_commitish": sys.argv[2], "name": sys.argv[1], "draft": True, "prerelease": False, "body": sys.argv[3]}))' "$final" "$commit" "$body")") \
+    payload=$(jq -cn --arg tag "$final" --arg sha "$commit" --arg body "$body" \
+        '{tag_name: $tag, target_commitish: $sha, name: $tag, draft: true, prerelease: false, body: $body}') \
+        || die "could not build draft release payload for $final"
+    out=$(api POST releases "$payload") \
         || die "could not create the draft release $final"
-    rid=$(printf '%s' "$out" | json 'print(d["id"])')
+    rid=$(printf '%s' "$out" | jq -re '.id | numbers // strings') || die "could not read draft release id for $final"
     for f in "$work/final"/*; do
         curl -sSf -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
             --data-binary @"$f" "$UPLOADS/releases/$rid/assets?name=${f##*/}" > /dev/null \
@@ -250,7 +279,7 @@ Commit: $commit"
 
     # 6. publish, then the tag must be the rc's commit
     api PATCH "releases/$rid" '{"draft":false,"make_latest":"true"}' > /dev/null || die "publish of draft $rid failed"
-    [ "$(api GET "git/ref/tags/$final" | json 'print(d["object"]["sha"])')" = "$commit" ] \
+    [ "$(api GET "git/ref/tags/$final" | jq -re '.object.sha | strings')" = "$commit" ] \
         || die "published, but tag $final does not point at $commit: inspect before announcing"
     echo "$PROG: PROMOTED $rc -> $final at $commit"
 }

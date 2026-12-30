@@ -82,7 +82,7 @@ RUN cargo install bashrs --locked || echo "bashrs install optional"
 RUN cargo install probador --locked || echo "probador install optional"
 
 # Install renacer for structured tracing
-RUN cargo install renacer --locked || echo "renacer install optional"
+RUN cargo install aprender-profile --locked || echo "aprender-profile install optional"
 
 # Renacer environment configuration
 ENV RENACER_TRACE=1

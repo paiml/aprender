@@ -11,6 +11,7 @@ use super::{
 };
 use crate::crc32::crc32;
 use crate::f16::f32_to_f16;
+use crate::le_bytes::{f32s_to_f16_le_bytes, f32s_to_le_bytes};
 use std::io::Write;
 
 /// APR v2 format writer
@@ -52,22 +53,17 @@ impl AprV2Writer {
 
     /// Add f32 tensor
     pub fn add_f32_tensor(&mut self, name: impl Into<String>, shape: Vec<usize>, data: &[f32]) {
-        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        self.add_tensor(name, TensorDType::F32, shape, bytes);
+        self.add_tensor(name, TensorDType::F32, shape, f32s_to_le_bytes(data));
     }
 
-    /// ALB-099: Add f32 tensor from owned Vec — pre-allocated byte conversion.
-    /// Uses capacity-hinted Vec + extend_from_slice instead of flat_map + collect.
+    /// ALB-099: Add f32 tensor from owned Vec, which is freed once it is converted.
     pub fn add_tensor_f32_owned(
         &mut self,
         name: impl Into<String>,
         shape: Vec<usize>,
         data: Vec<f32>,
     ) {
-        let mut bytes = Vec::with_capacity(data.len() * 4);
-        for &f in &data {
-            bytes.extend_from_slice(&f.to_le_bytes());
-        }
+        let bytes = f32s_to_le_bytes(&data);
         drop(data);
         self.add_tensor(name, TensorDType::F32, shape, bytes);
     }
@@ -77,11 +73,7 @@ impl AprV2Writer {
     /// This provides true 2x compression over f32 storage with minimal precision loss
     /// for inference workloads. Uses IEEE 754 half-precision format.
     pub fn add_f16_tensor(&mut self, name: impl Into<String>, shape: Vec<usize>, data: &[f32]) {
-        let bytes: Vec<u8> = data
-            .iter()
-            .flat_map(|&f| f32_to_f16(f).to_le_bytes())
-            .collect();
-        self.add_tensor(name, TensorDType::F16, shape, bytes);
+        self.add_tensor(name, TensorDType::F16, shape, f32s_to_f16_le_bytes(data));
     }
 
     /// Add Q8 tensor (8-bit symmetric quantization)

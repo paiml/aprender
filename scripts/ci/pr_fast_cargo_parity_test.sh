@@ -8,6 +8,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 t="$(mktemp -d "${TMPDIR:-/tmp}/pr-fast-parity.XXXXXX")"; trap 'rm -rf -- "${t:?}"' EXIT
 pass=0 fail=0
+# the memory the script watches while the check runs beside: a small planted figure, never this machine's own
+export PR_FAST_MEMSTAT="$t/memstat"; printf 'anon 1\n' > "$PR_FAST_MEMSTAT"
 ok() { pass=$((pass + 1)); }
 no() { fail=$((fail + 1)); echo "FAIL $*"; }
 
@@ -235,5 +237,223 @@ run_plan compute-bin 'aprender-compute dep bin\n' '' || no "compute-bin: pr_fast
 expect_call compute-bin 'nextest run --profile ci -p aprender-compute --bins --locked --no-tests=pass'
 absent compute-bin 'test -p aprender-compute --bins --locked'
 
+# cases 36-39 (#7073): a DIRECTLY changed apr-cli owes the root e2e tests, which start the built `apr`, in the same call ALL
+# mode makes, after its own integration tests. The planner cannot list them: tests.txt drops targets with required-features.
+E2E='test -p aprender --tests --locked'
+run_plan apr-direct 'apr-cli direct bin,lib,test\naprender dep bin,lib,test\n' 'apr-cli cli_commands\n' || no "apr-direct: pr_fast_cargo.sh failed"
+expect_call apr-direct 'test -p apr-cli --test cli_commands --locked'
+expect_call apr-direct "$E2E"
+run_plan apr-direct-no-tests 'apr-cli direct bin,lib\naprender dep bin,lib,test\n' '' || no "apr-direct-no-tests: pr_fast_cargo.sh failed"
+expect_call apr-direct-no-tests "$E2E"
+run_plan apr-dep 'aprender-serve direct lib,test\napr-cli dep bin,lib,test\naprender dep bin,lib,test\n' "$TESTS_OK" || no "apr-dep: pr_fast_cargo.sh failed"
+absent apr-dep "$E2E"
+# a failing e2e run fails the script
+cat > "$t/bin-red" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" != 'test -p aprender --tests --locked' ] || exit 101
+STUB
+mkdir -p "$t/redbin"; mv -- "$t/bin-red" "$t/redbin/cargo"; chmod +x "$t/redbin/cargo"
+if PATH="$t/redbin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-apr-direct" > "$t/run-e2e-red.log" 2>&1; then
+  no "a failing root e2e run exited 0"
+else ok; fi
+
+# cases 40-41: the tests pr-fast starts call jq (apr-cli's canaries), so the pr-fast image must carry it. Planted: a jq that
+# does not run. The script refuses by name, before any cargo call.
+mkdir -p "$t/nojq"; printf '#!/bin/sh\nexit 127\n' > "$t/nojq/jq"; chmod +x "$t/nojq/jq"
+: > "$t/calls-nojq.txt"
+if CALLS="$t/calls-nojq.txt" PATH="$t/nojq:$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$P" > "$t/run-nojq.log" 2>&1; then
+  no "a container without jq exited 0"
+elif grep -qF 'no jq in this container' "$t/run-nojq.log"; then ok
+else no "a container without jq failed for another reason: $(cat "$t/run-nojq.log")"; fi
+if [ -s "$t/calls-nojq.txt" ]; then no "a container without jq still ran cargo: $(cat "$t/calls-nojq.txt")"; else ok; fi
+
+# cases 42-54 (#7073): pr-fast runs on a `cp -a` copy of the checkout. Every file of a copy looks changed to git until the
+# index is refreshed, so the script refreshes the index of the copy once, and never the index of any other tree.
+# Planted: a seat's own checkout, its copy, and a copy of a linked worktree, whose `.git` is a file that points back.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+planted_git() { git -C "$1" -c user.name=t -c user.email=t@example.invalid "${@:2}"; }
+# stale: the file is the same and its stat data is not what the index holds (diff-files reads stat data only)
+stale() { ! git -C "$1" diff-files --quiet; }
+index_of() { cksum < "$(git -C "$1" rev-parse --absolute-git-dir)/index"; }
+in_tree() { # $1 name, $2 the tree the script runs in, $3 the folder it is told is the copy
+  : > "$t/calls-$1.txt"
+  (cd "$2" && CALLS="$t/calls-$1.txt" PR_FAST_COPY_DIR="$3" PATH="$t/bin:$PATH" bash "$here/pr_fast_cargo.sh" "$P") > "$t/run-$1.log" 2>&1
+}
+expect() { # $1 what, the rest: a command that must succeed
+  local what="$1"; shift
+  if "$@"; then ok; else no "$what"; fi
+}
+top="$(cd "$t" && pwd -P)"
+git init -q --template= "$top/seat"
+echo one > "$top/seat/a.txt"; touch -d '2020-01-01' "$top/seat/a.txt"
+planted_git "$top/seat" add a.txt; planted_git "$top/seat" commit -q -m planted
+
+cp -a "$top/seat" "$top/copy"
+expect "planted: the copy must start stale" stale "$top/copy"
+before="$(index_of "$top/seat")"
+in_tree copy "$top/copy" "$top/copy" || no "copy: the script failed: $(tail -n 5 "$t/run-copy.log")"
+if stale "$top/copy"; then no "copy: the index of the copy was not refreshed"; else ok; fi
+expect "copy: the seat's index changed" [ "$(index_of "$top/seat")" = "$before" ]
+
+# the seat's own checkout is not the copy
+touch -d '2021-01-01' "$top/seat/a.txt"
+before="$(index_of "$top/seat")"
+in_tree own "$top/seat" "$top/copy" || no "own: the script failed: $(tail -n 5 "$t/run-own.log")"
+expect "own: the index of the seat's checkout changed" [ "$(index_of "$top/seat")" = "$before" ]
+expect "own: the log does not say the index was left" grep -qF 'git index not refreshed' "$t/run-own.log"
+
+# a copy of a linked worktree: its `.git` file names a folder inside the seat's repository
+planted_git "$top/seat" worktree add -q "$top/linked" -b other
+cp -a "$top/linked" "$top/linked-copy"
+before="$(index_of "$top/linked")"
+in_tree linked "$top/linked-copy" "$top/linked-copy" || no "linked: the script failed: $(tail -n 5 "$t/run-linked.log")"
+expect "linked: an index inside the seat's repository changed" [ "$(index_of "$top/linked")" = "$before" ]
+
+# a GIT_INDEX_FILE from outside does not move the refresh to another index
+cp -a "$top/seat" "$top/copy-env"
+before="$(index_of "$top/seat")"
+GIT_INDEX_FILE="$top/seat/.git/index" in_tree env "$top/copy-env" "$top/copy-env" || no "env: the script failed"
+expect "env: the seat's index changed" [ "$(index_of "$top/seat")" = "$before" ]
+if stale "$top/copy-env"; then no "env: the index of the copy was not refreshed"; else ok; fi
+
+# git fails (a lock is left in the copy): the run goes on as before and says so
+cp -a "$top/seat" "$top/copy-locked"; : > "$top/copy-locked/.git/index.lock"
+in_tree locked "$top/copy-locked" "$top/copy-locked" || no "locked: a failed refresh stopped the run"
+expect "locked: no warning in the log" grep -qF '::warning::pr-fast: git could not refresh' "$t/run-locked.log"
+expect "locked: cargo did not run" [ -s "$t/calls-locked.txt" ]
+
+# the folder the script takes for the copy is the folder the workflow copies to
+expect "ci.yml no longer runs pr-fast in /tmp/workspace" grep -qF 'cd /tmp/workspace; exec bash scripts/ci/pr_fast_cargo.sh' "$here/../../.github/workflows/ci.yml"
+expect "the script's copy folder is not /tmp/workspace" grep -qF 'PR_FAST_COPY_DIR:-/tmp/workspace' "$here/pr_fast_cargo.sh"
+
+# cases 55-: the check of all targets runs beside clippy and the test build. It is still the same check and its failure
+# still reds the job. It is read where it stood: in ALL before the first test, in SOME before the integration steps.
+# The stub's check is slow (1 s), so "not waited for" shows.
+mkdir -p "$t/sidebin"
+cat > "$t/sidebin/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALLS"
+case "$1" in
+  check)   # CHECK_HANGS: the check beside (it has --jobs) stays that many seconds, until something stops it
+    if [ -n "${CHECK_HANGS:-}" ] && [[ " $* " == *" --jobs "* ]]; then echo check-said-early; echo "$$" > "$CALLS.pid"; sleep "$CHECK_HANGS"; fi
+    sleep 1; echo "check-output target=${CARGO_TARGET_DIR:-unset}"; printf 'check-done\n' >> "$CALLS"; if [[ " $* " == *" --jobs "* ]]; then echo "${SAYS:-}"; else CHECK_RC="${ALONE_RC:-${CHECK_RC:-0}}"; fi; exit "${CHECK_RC:-0}" ;;
+  clippy) echo "clippy target=${CARGO_TARGET_DIR:-unset}"
+    if [ -n "${CHECK_HANGS:-}" ] && [ "${CLIPPY_RC:-0}" -ne 0 ]; then for _ in $(seq 300); do [ -s "$CALLS.pid" ] && break; sleep 0.1; done; fi
+    exit "${CLIPPY_RC:-0}" ;;
+esac
+STUB
+chmod +x "$t/sidebin/cargo"
+GPU='--exclude aprender-gpu --exclude aprender-cuda-edge'
+side() { # $1 name, $2 mode, $3 crates.txt, $4 check's exit code, $5 clippy's exit code; returns the script's exit code
+  local d="$t/plan-$1"
+  mkdir -p "$d"; echo "$2" > "$d/mode.txt"; printf '%b' "$3" > "$d/crates.txt"; : > "$d/tests.txt"; : > "$t/calls-$1.txt"
+  CALLS="$t/calls-$1.txt" CHECK_RC="$4" CLIPPY_RC="$5" CARGO_TARGET_DIR="$t/tgt" PATH="$t/sidebin:$PATH" \
+    bash "$here/pr_fast_cargo.sh" "$d" > "$t/run-$1.log" 2>&1
+}
+line_of() { grep -nE -- "$2" "$t/calls-$1.txt" | head -n 1 | cut -d: -f1 || true; } # no such line: empty, not an exit
+CRATES_LIB='aprender-serve dep lib\naprender-core dep lib\n'
+CRATES_TESTONLY='aprender-serve dep test\n'
+for m in ALL SOME; do
+  if side "green-$m" "$m" "$CRATES_LIB" 0 0; then ok; else no "green $m: $(cat "$t/run-green-$m.log")"; fi
+  # the first step that must wait for the check, and what a failed check must therefore stop
+  if [ "$m" = ALL ]; then next='^nextest run ' stops='^nextest run |^test -p aprender --tests'
+  else next=' --tests --no-run' stops=' --tests --no-run|^test -p aprender --tests'; fi
+  done_at="$(line_of "green-$m" '^check-done$')" run_at="$(line_of "green-$m" "$next")"
+  if [ -n "$done_at" ] && [ -n "$run_at" ] && [ "$done_at" -lt "$run_at" ]; then ok
+  else no "$m: the next step started before the check had ended: $(cat "$t/calls-green-$m.txt")"; fi
+  if grep -qxF "check-output target=$t/tgt/pr-fast-check" "$t/run-green-$m.log" && grep -qxF "clippy target=$t/tgt" "$t/run-green-$m.log"; then ok
+  else no "$m: the check needs its own target dir and its output in the log: $(cat "$t/run-green-$m.log")"; fi
+  rc=0; side "red-$m" "$m" "$CRATES_LIB" 101 0 || rc=$?
+  if [ "$rc" -eq 101 ]; then ok; else no "$m: a failed check must exit 101, got $rc: $(cat "$t/run-red-$m.log")"; fi
+  if grep -qE -- "$stops" "$t/calls-red-$m.txt"; then no "$m: a step after a failed check ran: $(cat "$t/calls-red-$m.txt")"
+  else ok; fi
+  if grep -q '^check-output ' "$t/run-red-$m.log"; then ok; else no "$m: a failed check's output is missing from the log"; fi
+  rc=0; side "clippy-red-$m" "$m" "$CRATES_LIB" 0 7 || rc=$?
+  if [ "$rc" -eq 7 ]; then ok; else no "$m: a failed clippy must keep its exit code 7, got $rc"; fi
+done
+expect_call green-ALL "check --workspace $GPU --all-targets --locked --jobs 4"
+expect_call green-ALL "test --workspace $GPU --lib --bins --locked --no-run"
+expect_call green-SOME 'check -p aprender-serve -p aprender-core --all-targets --locked --jobs 4'
+rc=0; side testonly-red SOME "$CRATES_TESTONLY" 101 0 || rc=$?
+if [ "$rc" -eq 101 ]; then ok; else no "a plan with no lib or bin: a failed check must exit 101, got $rc: $(cat "$t/run-testonly-red.log")"; fi
+
+# the brake: too much memory stops the check beside, and it runs again alone, before the tests; its verdict still counts.
+# With no memory.stat to watch it runs only alone. "Alone" is the call without --jobs.
+ALONE="check --workspace $GPU --all-targets --locked"
+printf 'anon 30000000000\n' > "$t/memstat-full"
+for want in 0 101; do
+  rc=0; PR_FAST_MEMSTAT="$t/memstat-full" CHECK_HANGS=60 side "braked-$want" ALL "$CRATES_LIB" "$want" 0 || rc=$?
+  if [ "$rc" -eq "$want" ] && grep -q '^brake: ' "$t/run-braked-$want.log"; then ok
+  else no "braked, check exit $want: got $rc: $(cat "$t/run-braked-$want.log")"; fi
+  expect_call "braked-$want" "$ALONE"
+  done_at="$(line_of "braked-$want" '^check-done$')" run_at="$(line_of "braked-$want" '^nextest run ')"
+  if [ "$want" -eq 0 ]; then
+    if [ -n "$done_at" ] && [ -n "$run_at" ] && [ "$done_at" -lt "$run_at" ]; then ok
+    else no "braked: the tests did not wait for the check run alone: $(cat "$t/calls-braked-0.txt")"; fi
+  elif [ -z "$run_at" ]; then ok
+  else no "braked and failed: the tests ran: $(cat "$t/calls-braked-$want.txt")"; fi
+done
+printf 'file 1\n' > "$t/memstat-no-anon"
+for f in no-such-file memstat-no-anon; do
+  if PR_FAST_MEMSTAT="$t/$f" side "$f" ALL "$CRATES_LIB" 0 0; then ok; else no "$f: $(cat "$t/run-$f.log")"; fi
+  expect_call "$f" "$ALONE"
+  absent "$f" "$ALONE --jobs 4"
+done
+
+# a setsid that is late: the brake's first kill hits no group, and it has to try again
+real_setsid="$(command -v setsid)"
+mkdir -p "$t/slowbin"
+printf '#!/bin/sh\nsleep 3\nexec %s "$@"\n' "$real_setsid" > "$t/slowbin/setsid"
+chmod +x "$t/slowbin/setsid"
+rc=0; PATH="$t/slowbin:$PATH" PR_FAST_MEMSTAT="$t/memstat-full" CHECK_HANGS=60 side late-group ALL "$CRATES_LIB" 0 0 || rc=$?
+if [ "$rc" -eq 0 ]; then ok; else no "late setsid: exit $rc: $(cat "$t/run-late-group.log")"; fi
+expect_call late-group "$ALONE"
+
+# a red step while the check runs beside: its exit code stays, what the check said is shown, and the check is stopped
+gone() { # $1 a pid: true once that process has ended (a zombie has ended)
+  local s
+  for _ in $(seq 50); do
+    s="$(awk '{ print $3 }' "/proc/$1/stat" 2>/dev/null || true)"
+    case "$s" in ''|Z|X) return 0 ;; esac
+    sleep 0.2
+  done
+  return 1
+}
+rc=0; CHECK_HANGS=60 side trapped ALL "$CRATES_LIB" 0 7 || rc=$?
+if [ "$rc" -eq 7 ] && grep -qx check-said-early "$t/run-trapped.log"; then ok
+else no "red clippy beside a running check: exit $rc: $(cat "$t/run-trapped.log")"; fi
+if [ -s "$t/calls-trapped.txt.pid" ] && gone "$(cat "$t/calls-trapped.txt.pid")"; then ok; else no "the check beside outlived a red step"; fi
+
+# the two groups together: the index of the copy (cases 42-54) is refreshed before the check beside starts. With a git
+# that is slow to refresh, a check started first, or while the refresh runs, would see the stale index.
+real_git="$(command -v git)"
+mkdir -p "$t/ordbin"
+printf '#!/bin/sh\ncase " $* " in *" update-index "*) sleep 2 ;; esac\nexec %s "$@"\n' "$real_git" > "$t/ordbin/git"
+printf '#!/bin/sh\n[ "$1" != check ] || { git diff-files --quiet && echo fresh || echo stale; } >> "$SEEN"\n' > "$t/ordbin/cargo"
+chmod +x "$t/ordbin/git" "$t/ordbin/cargo"
+cp -a "$top/seat" "$top/copy-order"
+expect "order: the copy must start stale" stale "$top/copy-order"
+(cd "$top/copy-order" && SEEN="$t/seen-order" PR_FAST_COPY_DIR="$top/copy-order" PATH="$t/ordbin:$PATH" bash "$here/pr_fast_cargo.sh" "$P") > "$t/run-order.log" 2>&1 || no "order: the script failed: $(tail -n 5 "$t/run-order.log")"
+expect "order: the check beside did not see a refreshed index: $(cat "$t/seen-order" 2>&1)" [ "$(cat "$t/seen-order")" = fresh ]
+
+# job 160045497563: with no toolchain installed every cargo call installs it, and two at once break each other; so does this stub
+mkdir -p "$t/tcbin"; cat > "$t/tcbin/cargo" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$TC/calls"; [ -e "$TC/done" ] && exit 0; mkdir "$TC/busy" 2>/dev/null || { echo overlap >> "$TC/calls"; exit 1; }
+sleep 1; [ -z "${TC_FAILS:-}" ] || exit 1; : > "$TC/done"; rmdir "$TC/busy"
+STUB
+chmod +x "$t/tcbin/cargo"
+fresh() { mkdir "$t/tc-$2"; TC="$t/tc-$2" BUILD_PERF_MARKS_FILE="$t/tc-$2/marks" PATH="$t/tcbin:$PATH" bash "$here/pr_fast_cargo.sh" "$t/plan-green-$1" > "$t/tc-$2/log" 2>&1; }
+for m in ALL SOME; do
+  if fresh "$m" "$m" && ! grep -qx overlap "$t/tc-$m/calls"; then ok; else no "toolchain $m: two installs at once: $(cat "$t/tc-$m/log")"; fi
+  expect "toolchain $m: the first cargo call is not the install" [ "$(head -n 1 "$t/tc-$m/calls")" = --version ]
+  expect "toolchain $m: no time marks of its own before the check" [ "$(awk '/rustup|check_start/ { printf "%s ", $2 }' "$t/tc-$m/marks")" = 'rustup_start rustup_end check_start ' ]
+done
+if ! TC_FAILS=1 fresh ALL fails && grep -qF '::error::rustup could not' "$t/tc-fails/log" && ! grep -qE '^(check|clippy) ' "$t/tc-fails/calls"; then ok; else no "toolchain: a failed install did not end the step"; fi
+# a killed compiler leaves cargo at 101 (the three texts measured in the job's image): only the run alone counts; a plain error is red at once
+for s in 'sccache: Compiler killed by signal 9' 'sccache: Compile terminated by signal 9' '(signal: 9, SIGKILL: kill)'; do
+  if SAYS="$s" ALONE_RC=0 side oom ALL "$CRATES_LIB" 101 0 && grep -qxF -- "$ALONE" "$t/calls-oom.txt"; then ok; else no "killed compiler [$s]: no run alone: $(cat "$t/run-oom.log")"; fi; done
+rc=0; SAYS='error[E0308]: mismatched types' ALONE_RC=0 side plain ALL "$CRATES_LIB" 101 0 || rc=$?; if [ "$rc" -eq 101 ] && ! grep -qxF -- "$ALONE" "$t/calls-plain.txt"; then ok; else no "an ordinary compile error must be red at once, got $rc"; fi
 echo "parity: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -13,6 +13,7 @@ use std::time::Instant;
 
 /// Evaluate all Cross-Platform & API checks.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = super::helpers::enter_scan_cache();
     vec![
         check_linux_compatibility(project_path),
         check_macos_windows_compatibility(project_path),
@@ -164,16 +165,8 @@ pub fn check_numpy_api_coverage(project_path: &Path) -> CheckItem {
     ];
 
     let mut found_ops = 0;
-    if let Ok(entries) = glob::glob(&format!("{}/src/**/*.rs", project_path.display())) {
-        for entry in entries.flatten() {
-            if let Ok(content) = std::fs::read_to_string(&entry) {
-                for op in &numpy_ops {
-                    if content.contains(op) {
-                        found_ops += 1;
-                    }
-                }
-            }
-        }
+    for file in super::helpers::scan_src(project_path).iter() {
+        found_ops += numpy_ops.iter().filter(|op| file.contains(op)).count();
     }
 
     let coverage = (found_ops as f64 / numpy_ops.len() as f64 * 100.0) as u32;
@@ -199,6 +192,8 @@ pub fn check_numpy_api_coverage(project_path: &Path) -> CheckItem {
 
 /// CP-05: sklearn Estimator Coverage
 pub fn check_sklearn_coverage(project_path: &Path) -> CheckItem {
+    // Each estimator is looked up in every source file, twice. Read the files once.
+    let _scan_cache = super::helpers::enter_scan_cache();
     let start = Instant::now();
     let mut item = CheckItem::new(
         "CP-05",

@@ -8,12 +8,18 @@ use super::super::import::load_model_config_from_json;
 fn test_should_skip_quantization_embedding_gh219() {
     // GH-88: Embeddings are NO LONGER skipped. GGUF files quantize them,
     // and realizar's GPU kernel requires Q4K weight tensors.
-    assert!(!should_skip_quantization("model.embed_tokens.weight", 100_000));
+    assert!(!should_skip_quantization(
+        "model.embed_tokens.weight",
+        100_000
+    ));
     assert!(!should_skip_quantization("token_embd.weight", 100_000));
     assert!(!should_skip_quantization("wte.weight", 100_000));
     assert!(!should_skip_quantization("wpe.weight", 100_000));
     assert!(!should_skip_quantization("word_embeddings.weight", 100_000));
-    assert!(!should_skip_quantization("position_embedding.weight", 100_000));
+    assert!(!should_skip_quantization(
+        "position_embedding.weight",
+        100_000
+    ));
 }
 
 #[test]
@@ -25,14 +31,26 @@ fn test_should_skip_quantization_lm_head_gh219() {
 
 #[test]
 fn test_should_skip_quantization_bias_gh219() {
-    assert!(should_skip_quantization("model.layers.0.self_attn.q_proj.bias", 4096));
-    assert!(should_skip_quantization("model.layers.0.mlp.gate_proj.bias", 4096));
+    assert!(should_skip_quantization(
+        "model.layers.0.self_attn.q_proj.bias",
+        4096
+    ));
+    assert!(should_skip_quantization(
+        "model.layers.0.mlp.gate_proj.bias",
+        4096
+    ));
 }
 
 #[test]
 fn test_should_skip_quantization_norm_gh219() {
-    assert!(should_skip_quantization("model.layers.0.input_layernorm.weight", 4096));
-    assert!(should_skip_quantization("model.layers.0.post_attention_layernorm.weight", 4096));
+    assert!(should_skip_quantization(
+        "model.layers.0.input_layernorm.weight",
+        4096
+    ));
+    assert!(should_skip_quantization(
+        "model.layers.0.post_attention_layernorm.weight",
+        4096
+    ));
     assert!(should_skip_quantization("blk.0.attn_norm.weight", 4096));
     assert!(should_skip_quantization("layer_norm.weight", 4096));
     assert!(should_skip_quantization("model.norm.weight", 4096));
@@ -41,7 +59,10 @@ fn test_should_skip_quantization_norm_gh219() {
 #[test]
 fn test_should_skip_quantization_small_tensor_gh219() {
     // Tensors with <1024 elements should be skipped
-    assert!(should_skip_quantization("model.layers.0.self_attn.q_proj.weight", 1023));
+    assert!(should_skip_quantization(
+        "model.layers.0.self_attn.q_proj.weight",
+        1023
+    ));
     assert!(should_skip_quantization("some_weight", 100));
     assert!(should_skip_quantization("small_tensor", 0));
 }
@@ -185,11 +206,7 @@ fn test_infer_q4k_single_tensor_norm_weight_gh219() {
         intermediate_size: None,
     };
 
-    infer_q4k_single_tensor(
-        &mut cfg,
-        "model.layers.0.input_layernorm.weight",
-        &[4096],
-    );
+    infer_q4k_single_tensor(&mut cfg, "model.layers.0.input_layernorm.weight", &[4096]);
     assert_eq!(cfg.hidden_size, Some(4096));
 }
 
@@ -271,21 +288,20 @@ fn test_infer_q4k_single_tensor_kv_and_q_heads_gh219() {
         intermediate_size: None,
     };
 
-    // k_proj: kv_dim=512, hidden=4096 → num_kv_heads = 512/64 = 8
+    // Head counts are never guessed from shape / 64 (must come from explicit config)
     infer_q4k_single_tensor(
         &mut cfg,
         "model.layers.0.self_attn.k_proj.weight",
         &[512, 4096],
     );
-    assert_eq!(cfg.num_kv_heads, Some(8));
+    assert_eq!(cfg.num_kv_heads, None);
 
-    // q_proj: q_dim=4096 → num_heads = 4096/64 = 64
     infer_q4k_single_tensor(
         &mut cfg,
         "model.layers.0.self_attn.q_proj.weight",
         &[4096, 4096],
     );
-    assert_eq!(cfg.num_heads, Some(64));
+    assert_eq!(cfg.num_heads, None);
 }
 
 #[test]
@@ -340,8 +356,8 @@ fn test_build_q4k_metadata_basic_gh219() {
         intermediate_size: Some(11008),
     };
 
-    let metadata = build_q4k_metadata(&cfg, 7_000_000_000);
-    assert_eq!(metadata.model_type, "qwen2");
+    let metadata = build_q4k_metadata(&cfg, None, 7_000_000_000);
+    assert_eq!(metadata.model_type, "unknown");
     assert_eq!(metadata.hidden_size, Some(4096));
     assert_eq!(metadata.vocab_size, Some(32000));
     assert_eq!(metadata.num_layers, Some(32));
@@ -349,10 +365,10 @@ fn test_build_q4k_metadata_basic_gh219() {
     assert_eq!(metadata.num_kv_heads, Some(8));
     assert_eq!(metadata.intermediate_size, Some(11008));
     assert_eq!(metadata.param_count, 7_000_000_000);
-    assert_eq!(metadata.max_position_embeddings, Some(32768));
-    assert_eq!(metadata.rope_theta, Some(1000000.0));
-    assert_eq!(metadata.rope_type, Some(2)); // NEOX style
-    assert_eq!(metadata.rms_norm_eps, Some(1e-6));
+    assert_eq!(metadata.max_position_embeddings, None);
+    assert_eq!(metadata.rope_theta, None);
+    assert_eq!(metadata.rope_type, None);
+    assert_eq!(metadata.rms_norm_eps, None);
     assert!(metadata.quantization.is_some());
     let quant = metadata.quantization.unwrap();
     assert_eq!(quant.quant_type, "q4_k");
@@ -371,11 +387,11 @@ fn test_build_q4k_metadata_empty_config_gh219() {
         intermediate_size: None,
     };
 
-    let metadata = build_q4k_metadata(&cfg, 0);
+    let metadata = build_q4k_metadata(&cfg, None, 0);
     assert!(metadata.hidden_size.is_none());
     assert!(metadata.vocab_size.is_none());
     assert_eq!(metadata.param_count, 0);
-    assert_eq!(metadata.architecture, Some("qwen2".to_string()));
+    assert_eq!(metadata.architecture, None);
 }
 
 // ============================================================================
@@ -448,6 +464,5 @@ fn test_sanitize_hf_json_mamba2_config_gh268() {
 // ============================================================================
 // GH-265: Config.json key aliasing for legacy architectures
 // ============================================================================
-
 
 include!("pure_functions_config_gpt2.rs");

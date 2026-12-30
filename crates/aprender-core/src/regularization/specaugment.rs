@@ -56,38 +56,11 @@ impl SpecAugment {
         let mut result = spec.to_vec();
         let mut rng = rand::rng();
 
-        // Apply frequency masks
         for _ in 0..self.num_freq_masks {
-            let f = rng.random_range(0..=self.freq_mask_param.min(freq_bins));
-            let f0 = rng.random_range(0..freq_bins.saturating_sub(f).max(1));
-
-            for freq in f0..f0 + f {
-                if freq < freq_bins {
-                    for t in 0..time_steps {
-                        let idx = freq * time_steps + t;
-                        if idx < result.len() {
-                            result[idx] = self.mask_value;
-                        }
-                    }
-                }
-            }
+            self.draw_freq_mask(&mut result, &mut rng, freq_bins, time_steps);
         }
-
-        // Apply time masks
         for _ in 0..self.num_time_masks {
-            let t = rng.random_range(0..=self.time_mask_param.min(time_steps));
-            let t0 = rng.random_range(0..time_steps.saturating_sub(t).max(1));
-
-            for time in t0..t0 + t {
-                if time < time_steps {
-                    for freq in 0..freq_bins {
-                        let idx = freq * time_steps + time;
-                        if idx < result.len() {
-                            result[idx] = self.mask_value;
-                        }
-                    }
-                }
-            }
+            self.draw_time_mask(&mut result, &mut rng, freq_bins, time_steps);
         }
 
         result
@@ -100,19 +73,7 @@ impl SpecAugment {
         let mut rng = rand::rng();
 
         for _ in 0..self.num_freq_masks {
-            let f = rng.random_range(0..=self.freq_mask_param.min(freq_bins));
-            let f0 = rng.random_range(0..freq_bins.saturating_sub(f).max(1));
-
-            for freq in f0..f0 + f {
-                if freq < freq_bins {
-                    for t in 0..time_steps {
-                        let idx = freq * time_steps + t;
-                        if idx < result.len() {
-                            result[idx] = self.mask_value;
-                        }
-                    }
-                }
-            }
+            self.draw_freq_mask(&mut result, &mut rng, freq_bins, time_steps);
         }
 
         result
@@ -125,22 +86,56 @@ impl SpecAugment {
         let mut rng = rand::rng();
 
         for _ in 0..self.num_time_masks {
-            let t = rng.random_range(0..=self.time_mask_param.min(time_steps));
-            let t0 = rng.random_range(0..time_steps.saturating_sub(t).max(1));
+            self.draw_time_mask(&mut result, &mut rng, freq_bins, time_steps);
+        }
 
-            for time in t0..t0 + t {
-                if time < time_steps {
-                    for freq in 0..freq_bins {
-                        let idx = freq * time_steps + time;
-                        if idx < result.len() {
-                            result[idx] = self.mask_value;
-                        }
+        result
+    }
+
+    /// Draw one frequency mask and write it into `result`.
+    fn draw_freq_mask(
+        &self,
+        result: &mut [f32],
+        rng: &mut impl Rng,
+        freq_bins: usize,
+        time_steps: usize,
+    ) {
+        let f = rng.random_range(0..=self.freq_mask_param.min(freq_bins));
+        let f0 = rng.random_range(0..=freq_bins - f);
+
+        for freq in f0..f0 + f {
+            if freq < freq_bins {
+                for t in 0..time_steps {
+                    let idx = freq * time_steps + t;
+                    if idx < result.len() {
+                        result[idx] = self.mask_value;
                     }
                 }
             }
         }
+    }
 
-        result
+    /// Draw one time mask and write it into `result`.
+    fn draw_time_mask(
+        &self,
+        result: &mut [f32],
+        rng: &mut impl Rng,
+        freq_bins: usize,
+        time_steps: usize,
+    ) {
+        let t = rng.random_range(0..=self.time_mask_param.min(time_steps));
+        let t0 = rng.random_range(0..=time_steps - t);
+
+        for time in t0..t0 + t {
+            if time < time_steps {
+                for freq in 0..freq_bins {
+                    let idx = freq * time_steps + time;
+                    if idx < result.len() {
+                        result[idx] = self.mask_value;
+                    }
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -203,6 +198,8 @@ impl RandAugment {
     ///
     /// * `n` - Number of augmentations to apply
     /// * `m` - Magnitude (0-30)
+    ///
+    /// The default set holds `Sharpness`, which has no effect today.
     #[must_use]
     pub fn new(n: usize, m: usize) -> Self {
         Self {
@@ -221,8 +218,24 @@ impl RandAugment {
     }
 
     /// Set custom augmentation types.
+    ///
+    /// # Panics
+    ///
+    /// On `ShearX`, `ShearY`, `Sharpness`, `Posterize`, `Solarize` and
+    /// `Equalize`: they are not supported yet and leave the image unchanged.
     #[must_use]
     pub fn with_augmentations(mut self, augs: Vec<AugmentationType>) -> Self {
+        use AugmentationType::{Brightness, Contrast, Identity, Rotate, TranslateX, TranslateY};
+        for aug in &augs {
+            assert!(
+                matches!(
+                    aug,
+                    Identity | Rotate | TranslateX | TranslateY | Brightness | Contrast
+                ),
+                "augmentation {aug:?} is not supported yet; use Identity, Rotate, \
+                 TranslateX, TranslateY, Brightness or Contrast"
+            );
+        }
         self.augmentations = augs;
         self
     }
@@ -250,6 +263,14 @@ impl RandAugment {
     }
 
     /// Apply a single augmentation to image data (simplified).
+    ///
+    /// `ShearX`, `ShearY`, `Sharpness`, `Posterize`, `Solarize` and `Equalize`
+    /// have no effect today: the image is returned unchanged.
+    ///
+    /// # Panics
+    ///
+    /// For a translation, on a non-empty image whose length is not a multiple
+    /// of `h * w`.
     ///
     /// # Arguments
     ///
@@ -289,10 +310,12 @@ impl RandAugment {
                 }
             }
             AugmentationType::TranslateX => {
+                Self::check_whole_channels(image.len(), h, w);
                 let shift = ((mag - 0.5) * w as f32 * 0.3) as i32;
                 Self::shift_horizontal(&mut result, h, w, shift);
             }
             AugmentationType::TranslateY => {
+                Self::check_whole_channels(image.len(), h, w);
                 let shift = ((mag - 0.5) * h as f32 * 0.3) as i32;
                 Self::shift_vertical(&mut result, h, w, shift);
             }
@@ -309,8 +332,19 @@ impl RandAugment {
         result
     }
 
+    /// A translation moves whole `h`x`w` channels; an empty image stays empty.
+    fn check_whole_channels(len: usize, h: usize, w: usize) {
+        let valid = len == 0
+            || h.checked_mul(w)
+                .is_some_and(|plane| plane > 0 && len % plane == 0);
+        assert!(
+            valid,
+            "image of {len} values does not hold whole {h}x{w} channels"
+        );
+    }
+
     fn shift_horizontal(data: &mut [f32], h: usize, w: usize, shift: i32) {
-        if shift == 0 {
+        if data.is_empty() || shift == 0 {
             return;
         }
         let channels = data.len() / (h * w);
@@ -329,7 +363,7 @@ impl RandAugment {
     }
 
     fn shift_vertical(data: &mut [f32], h: usize, w: usize, shift: i32) {
-        if shift == 0 {
+        if data.is_empty() || shift == 0 {
             return;
         }
         let channels = data.len() / (h * w);

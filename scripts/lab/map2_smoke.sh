@@ -122,13 +122,13 @@ if [ "$MODE" = planted ]; then
 fi
 unset CARGO_ENCODED_RUSTFLAGS
 # const-random (pulled in by ahash via arrow-array, with the bundle feature) bakes random constants into
-# each wasm32 build unless seeded, so trueno_viz.wasm size flaps run to run. A fixed seed pins them. Kept so a later bundle smoke stays reproducible.
+# each wasm32 build unless seeded, so trueno_viz_web.wasm size flaps run to run. A fixed seed pins them. Kept so a later bundle smoke stays reproducible.
 export CONST_RANDOM_SEED="apr-map-wasm32"
 export CARGO_TARGET_DIR="$ROOT/target"
 export RUSTFLAGS="--cfg getrandom_backend=\"custom\" --remap-path-prefix=$REPO=/src --remap-path-prefix=$HOME/.cargo=/cargo"
 env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS -u CARGO_PROFILE_RELEASE_LTO \
     nice -n 10 cargo build --target wasm32-unknown-unknown --release \
-    -p aprender-viz --features geo,wasm --lib
+    -p aprender-viz --features geo,wasm --example trueno_viz_web
 # The wasm-bindgen CLI must match the Cargo.lock crate version exactly. It is taken from the
 # wasm-pack cache on this host; nothing is installed.
 want="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)"
@@ -141,7 +141,7 @@ case "$ROOT/$OUT" in
     "$HOME"/map2-7510/pkg-*) rm -rf "${ROOT:?}/${OUT:?}" ;;
     *) echo "refusing to clear '$ROOT/$OUT'" >&2; exit 1 ;;
 esac
-nice -n 10 "$wbg" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/trueno_viz.wasm" \
+nice -n 10 "$wbg" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/examples/trueno_viz_web.wasm" \
     --target web --out-dir "$ROOT/$OUT" --out-name map2_smoke
 git reset -q --hard FETCH_HEAD
 echo "REMOTE built=$OUT mode=$MODE wasm_bindgen=$want restored_tree_dirty=$(git status --porcelain | wc -l)"

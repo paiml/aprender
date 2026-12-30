@@ -747,9 +747,10 @@ mod tests {
     /// → §50.4 step 5f.6 (populate-coverage cascade).
     #[test]
     fn falsify_qwen2_0_5b_named_parameters_count_matches_hf() {
-        use super::super::Transformer;
+        use super::super::{init::with_zero_init, Transformer};
         let config = TransformerConfig::qwen2_0_5b();
-        let model = Transformer::new(&config);
+        // Only the parameter count is read, so skip ~500M random draws.
+        let model = with_zero_init(|| Transformer::new(&config));
         let params = model.named_parameters();
         let actual = params.len();
         let expected = 2 + 24 * 12; // embed + norm + 24 layers × 12 params
@@ -775,10 +776,11 @@ mod tests {
     /// lookup hits real init keys.
     #[test]
     fn falsify_qwen2_0_5b_layers_expose_qkv_biases_when_use_bias_true() {
-        use super::super::Transformer;
+        use super::super::{init::with_zero_init, Transformer};
         let config = TransformerConfig::qwen2_0_5b();
         assert!(config.use_bias, "qwen2_0_5b config must declare use_bias=true");
-        let model = Transformer::new(&config);
+        // Only the parameter names are read, so skip ~500M random draws.
+        let model = with_zero_init(|| Transformer::new(&config));
         let params = model.named_parameters();
         let names: std::collections::BTreeSet<&str> =
             params.iter().map(|(name, _)| name.as_str()).collect();

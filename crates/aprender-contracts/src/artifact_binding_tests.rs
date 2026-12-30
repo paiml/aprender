@@ -169,3 +169,47 @@ fn pv_lint_surfaces_artifact_sha256_mismatch_as_pv_ent_002() {
         rep_schema.findings
     );
 }
+
+/// The answer as it was computed before: the whole file in memory, then hashed.
+fn report_by_reading_whole_file(path: &Path, rel: &str) -> Result<ArtifactBindingReport, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read artifact `{rel}`: {e}"))?;
+    if bytes.is_empty() {
+        return Err(format!("artifact `{rel}` is empty (0 bytes)"));
+    }
+    Ok(ArtifactBindingReport {
+        path: path.to_path_buf(),
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        byte_len: bytes.len(),
+    })
+}
+
+#[test]
+fn hashing_in_chunks_equals_hashing_the_whole_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let art = dir.path().join("model.bin");
+    // The copy buffer of the standard library has 8192 bytes, a SHA-256 block has 64.
+    for len in [0, 1, 63, 64, 65, 8191, 8192, 8193, 16_384, 300_001] {
+        let bytes: Vec<u8> = (0..len).map(|i: usize| (i * i / 7 + i) as u8).collect();
+        std::fs::write(&art, &bytes).unwrap();
+        let whole = report_by_reading_whole_file(&art, "model.bin");
+        let sha = whole.as_ref().map_or(HELLO_SHA, |r| r.sha256.as_str());
+        let zeros = "0".repeat(64);
+        for (field, want) in [
+            (String::new(), whole.clone()),
+            (format!("artifact_sha256: {sha}\n"), whole.clone()),
+            (
+                format!("artifact_sha256: '{zeros}'\n"),
+                whole.clone().and_then(|r| {
+                    Err(format!(
+                        "artifact_sha256 mismatch for `model.bin`: expected {zeros}, got {}",
+                        r.sha256
+                    ))
+                }),
+            ),
+        ] {
+            let yaml = format!("artifact: model.bin\n{field}");
+            let got = verify_contract_artifact(dir.path(), &yaml);
+            assert_eq!(got, want.map(Some), "len {len}, {yaml}");
+        }
+    }
+}

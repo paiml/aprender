@@ -99,7 +99,7 @@ pub enum PachaCommand {
     /// Clean up old/unused models
     Prune {
         /// Days since last access (default: 30)
-        #[arg(short, long, default_value = "30")]
+        #[arg(long, default_value = "30")]
         days: u64,
 
         /// Dry run (show what would be removed)

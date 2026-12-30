@@ -1,12 +1,14 @@
 //! BPE (Byte Pair Encoding) tokenizer implementation.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use super::config::{Normalization, TokenizerConfig};
 use super::error::{Result, TokenizerError};
+use super::merge_index::MergeIndex;
 use super::traits::{TokenId, Tokenizer};
 
 /// BPE (Byte Pair Encoding) tokenizer
@@ -21,6 +23,9 @@ pub struct BPETokenizer {
     merges: Vec<(String, String)>,
     /// Whether the tokenizer is trained
     trained: bool,
+    /// Built from `merges` and `vocab` on the first encode; training clears it
+    #[serde(skip)]
+    merge_index: OnceLock<MergeIndex>,
 }
 
 impl BPETokenizer {
@@ -32,11 +37,13 @@ impl BPETokenizer {
             id_to_token_map: HashMap::new(),
             merges: Vec::new(),
             trained: false,
+            merge_index: OnceLock::new(),
         }
     }
 
     /// Initialize vocabulary with special tokens and bytes
     fn init_vocab(&mut self) {
+        self.merge_index = OnceLock::new();
         let mut id: TokenId = 0;
 
         // Add special tokens
@@ -63,6 +70,19 @@ impl BPETokenizer {
                 id += 1;
             }
         }
+    }
+
+    /// The id of the token a merge yields: the token's own id when the string is
+    /// already in the vocabulary (a second training run rebuilds the strings of the
+    /// first), else the next free id, `vocab.len()`.
+    fn merged_token_id(&mut self, merged: String) -> TokenId {
+        if let Some(&id) = self.vocab.get(&merged) {
+            return id;
+        }
+        let id = self.vocab.len() as TokenId;
+        self.vocab.insert(merged.clone(), id);
+        self.id_to_token_map.insert(id, merged);
+        id
     }
 
     /// Get pair frequencies from tokenized corpus
@@ -118,7 +138,9 @@ impl BPETokenizer {
         text.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    /// Apply all learned merges
+    /// Apply all learned merges, one pass per rule. This is the definition that
+    /// `MergeIndex::encode` is tested against.
+    #[cfg(test)]
     fn apply_merges(&self, mut tokens: Vec<String>) -> Vec<String> {
         for (a, b) in &self.merges {
             let merged = format!("{a}{b}");
@@ -287,7 +309,14 @@ impl BPETokenizer {
             merges.push((left, right));
         }
 
-        Ok(Self { config, vocab, id_to_token_map, merges, trained: true })
+        Ok(Self {
+            config,
+            vocab,
+            id_to_token_map,
+            merges,
+            trained: true,
+            merge_index: OnceLock::new(),
+        })
     }
 }
 
@@ -301,18 +330,13 @@ impl Tokenizer for BPETokenizer {
             return Err(TokenizerError::NotTrained);
         }
 
-        let tokens = self.to_bytes(&self.preprocess(text));
-        let tokens = self.apply_merges(tokens);
-
         let unk_id = *self
             .vocab
             .get(&self.config.special_tokens.unk)
             .expect("UNK token must exist in trained vocabulary");
 
-        let ids: Vec<TokenId> =
-            tokens.iter().map(|t| *self.vocab.get(t).unwrap_or(&unk_id)).collect();
-
-        Ok(ids)
+        let index = self.merge_index.get_or_init(|| MergeIndex::new(&self.merges, &self.vocab));
+        Ok(index.encode(self.preprocess(text).as_bytes(), unk_id))
     }
 
     fn decode(&self, ids: &[TokenId]) -> Result<String> {
@@ -509,9 +533,7 @@ pub(crate) fn train_fast(tok: &mut BPETokenizer, corpus: &[&str]) -> Result<()> 
         let a_str = tok.id_to_token_map[&a].clone();
         let b_str = tok.id_to_token_map[&b].clone();
         let merged_str = format!("{a_str}{b_str}");
-        let new_id: TokenId = tok.vocab.len() as TokenId;
-        tok.vocab.insert(merged_str.clone(), new_id);
-        tok.id_to_token_map.insert(new_id, merged_str);
+        let new_id = tok.merged_token_id(merged_str);
         tok.merges.push((a_str, b_str));
         merges_emitted += 1;
 
@@ -704,9 +726,7 @@ pub(crate) fn train_naive_reference(tok: &mut BPETokenizer, corpus: &[&str]) -> 
         };
 
         let merged = format!("{}{}", pair_str.0, pair_str.1);
-        let new_id: TokenId = tok.vocab.len() as TokenId;
-        tok.vocab.insert(merged.clone(), new_id);
-        tok.id_to_token_map.insert(new_id, merged.clone());
+        tok.merged_token_id(merged.clone());
         tok.merges.push(pair_str.clone());
         tok.merge_pair(&mut tokenized, &pair_str, &merged);
     }
@@ -760,6 +780,99 @@ mod tests {
         let decoded = tokenizer.decode(&encoded).expect("encoding should succeed");
 
         assert_eq!(decoded, text);
+    }
+
+    /// `encode` as it was: every rule in turn, over a list of strings.
+    fn encode_by_passes(tok: &BPETokenizer, text: &str) -> Vec<TokenId> {
+        let unk = tok.vocab[&tok.config.special_tokens.unk];
+        let tokens = tok.apply_merges(tok.to_bytes(&tok.preprocess(text)));
+        tokens.iter().map(|t| *tok.vocab.get(t).unwrap_or(&unk)).collect()
+    }
+
+    fn xorshift(state: &mut u32) -> u32 {
+        *state ^= *state << 13;
+        *state ^= *state >> 17;
+        *state ^= *state << 5;
+        *state
+    }
+
+    /// Text over the first `letters` letters, so that few letters give many overlaps.
+    fn random_text(state: &mut u32, len: usize, letters: u32) -> String {
+        (0..len).map(|_| char::from(b'a' + (xorshift(state) % letters) as u8)).collect()
+    }
+
+    #[test]
+    fn encode_matches_one_pass_per_rule_on_trained_merges() {
+        let mut state = 0x1234_5678;
+        for letters in [1, 2, 4, 26] {
+            let docs: Vec<String> =
+                (0..20).map(|_| random_text(&mut state, 200, letters)).collect();
+            let docs: Vec<&str> = docs.iter().map(String::as_str).collect();
+            let config = TokenizerConfig::bpe().with_vocab_size(400).with_min_frequency(1);
+            let mut tok = BPETokenizer::new(config);
+            tok.train(&docs).expect("training should succeed");
+            assert!(!tok.merges().is_empty());
+            for len in (0..40).chain([200, 1000]) {
+                let text = random_text(&mut state, len, letters);
+                let got = tok.encode(&text).expect("encoding should succeed");
+                assert_eq!(got, encode_by_passes(&tok, &text), "{letters} letters: {text}");
+            }
+            let mixed = "naïve \u{1F600} e\u{0301}\n\t\0aab";
+            assert_eq!(tok.encode(mixed).expect("ok"), encode_by_passes(&tok, mixed));
+        }
+    }
+
+    /// Rule lists that training never makes but a merges.txt can hold: a pair listed
+    /// twice, a rule placed before the ones that make its parts, one string built from
+    /// different splits, results missing from the vocabulary.
+    #[test]
+    fn encode_matches_one_pass_per_rule_on_arbitrary_merges() {
+        let mut state = 0x0BAD_CAFE;
+        let mut merged_something = 0;
+        for round in 0..400 {
+            let mut tok = BPETokenizer::new(TokenizerConfig::bpe());
+            tok.init_vocab();
+            tok.trained = true;
+            let mut pool: Vec<String> = ["61", "62", "63"].map(String::from).to_vec();
+            for _ in 0..xorshift(&mut state) % 25 {
+                let a = pool[xorshift(&mut state) as usize % pool.len()].clone();
+                let b = pool[xorshift(&mut state) as usize % pool.len()].clone();
+                let merged = format!("{a}{b}");
+                if merged.len() <= 12 {
+                    pool.push(merged.clone());
+                }
+                if !xorshift(&mut state).is_multiple_of(5) {
+                    let id = tok.vocab.len() as TokenId;
+                    tok.vocab.entry(merged).or_insert(id);
+                }
+                let at = xorshift(&mut state) as usize % (tok.merges.len() + 1);
+                tok.merges.insert(at, (a, b));
+            }
+            if round % 2 == 0 {
+                tok.merges.extend_from_within(..);
+            }
+            for len in [0, 1, 2, 3, 5, 8, 13, 40, 120] {
+                let text = random_text(&mut state, len, 3);
+                let want = encode_by_passes(&tok, &text);
+                merged_something += usize::from(want.len() < len);
+                let got = tok.encode(&text).expect("encoding should succeed");
+                assert_eq!(got, want, "round {round}: {text} with {:?}", tok.merges);
+            }
+        }
+        assert!(merged_something > 1000, "only {merged_something} texts had a merge");
+    }
+
+    #[test]
+    fn training_again_replaces_the_merge_index() {
+        let config = TokenizerConfig::bpe().with_vocab_size(280).with_min_frequency(1);
+        let mut tok = BPETokenizer::new(config);
+        tok.train(&["abababab"]).expect("training should succeed");
+        let _ = tok.encode("abab xyxy").expect("encoding should succeed");
+        let rules_before = tok.merges().len();
+        tok.train(&["xyxyxyxy"]).expect("training should succeed");
+        assert!(tok.merges().len() > rules_before);
+        let got = tok.encode("abab xyxy").expect("encoding should succeed");
+        assert_eq!(got, encode_by_passes(&tok, "abab xyxy"));
     }
 
     #[test]
@@ -1097,6 +1210,79 @@ mod tests {
                  algorithm — got {ratio:.2}× (naive={naive_secs:.3}s, fast={fast_secs:.3}s)"
             );
         }
+    }
+
+    /// The ids of a trained vocabulary: each token has one, no two share one, and
+    /// `id_to_token` is the inverse of `token_to_id`.
+    fn assert_ids_distinct(tok: &BPETokenizer, what: &str) {
+        let mut ids: Vec<TokenId> = tok.vocab().values().copied().collect();
+        ids.sort_unstable();
+        let before = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), before, "{what}: two tokens share an id");
+        assert_eq!(tok.id_to_token_map.len(), tok.vocab().len(), "{what}: id map size");
+        for (token, id) in tok.vocab() {
+            assert_eq!(tok.id_to_token(*id), Some(token.as_str()), "{what}: id {id}");
+        }
+    }
+
+    /// FND-20261224-train-bpe-id-collision: when a merge yields a string that is
+    /// already a token, training gave the string the fresh id `vocab.len()`, which does
+    /// not grow, so the next new token got the same id. Training again on more text
+    /// keeps the vocabulary and the merges of the first run, so its first merges rebuild
+    /// tokens that are already there.
+    #[test]
+    fn bpe_training_gives_every_token_its_own_id() {
+        let mut state = 0x5EED_0001u32;
+        let mut reused = 0usize;
+        for round in 0..200 {
+            let letters = 2 + round % 3;
+            let docs = |state: &mut u32| -> Vec<String> {
+                (0..2 + xorshift(state) % 8)
+                    .map(|_| {
+                        let len = 1 + (xorshift(state) % 14) as usize;
+                        random_text(state, len, letters)
+                    })
+                    .collect()
+            };
+            let first = docs(&mut state);
+            let second = docs(&mut state);
+            let first: Vec<&str> = first.iter().map(String::as_str).collect();
+            let second: Vec<&str> = second.iter().map(String::as_str).collect();
+            let mut fast = BPETokenizer::new(
+                TokenizerConfig::bpe().with_vocab_size(261 + 20).with_min_frequency(1),
+            );
+            let mut naive = BPETokenizer::new(
+                TokenizerConfig::bpe().with_vocab_size(261 + 20).with_min_frequency(1),
+            );
+            super::train_fast(&mut fast, &first).expect("fast train");
+            super::train_naive_reference(&mut naive, &first).expect("naive train");
+            assert_ids_distinct(&fast, &format!("fast, round {round}: {first:?}"));
+            assert_ids_distinct(&naive, &format!("naive, round {round}: {first:?}"));
+            let rules = fast.merges().len();
+            fast.config.vocab_size += 20;
+            naive.config.vocab_size += 20;
+            super::train_fast(&mut fast, &second).expect("fast train again");
+            super::train_naive_reference(&mut naive, &second).expect("naive train again");
+            let what = format!("round {round}: {first:?} then {second:?}");
+            assert_ids_distinct(&fast, &format!("fast, {what}"));
+            assert_ids_distinct(&naive, &format!("naive, {what}"));
+            assert_eq!(fast.merges(), naive.merges(), "{what}");
+            assert_eq!(fast.vocab(), naive.vocab(), "{what}");
+            reused += fast.merges()[rules..]
+                .iter()
+                .filter(|(a, b)| {
+                    fast.merges()[..rules]
+                        .iter()
+                        .any(|(c, d)| format!("{a}{b}") == format!("{c}{d}"))
+                })
+                .count();
+            for doc in first.iter().chain(&second) {
+                let ids = fast.encode(doc).expect("encode");
+                assert_eq!(fast.decode(&ids).expect("decode"), *doc, "{what}");
+            }
+        }
+        assert!(reused > 20, "only {reused} merges rebuilt an existing token");
     }
 }
 

@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-train-lora = "0.29"
+aprender-train-lora = "0.83"
 ```
 
 ## Links

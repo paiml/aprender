@@ -147,6 +147,8 @@ fn run_neon_kernel(
     d: (usize, usize),
     out: &mut [f32],
 ) -> Result<()> {
+    #[cfg(test)]
+    neon_dispatch_tests::note_rows(d.1);
     use super::{
         neon_q40_matvec4 as q40, neon_q4k_matvec4 as q4k, neon_q5k_matvec4 as q5k,
         neon_q6k_matvec4 as q6k, neon_q80_matvec4 as q80,
@@ -249,6 +251,18 @@ pub(super) fn neon_matvec4_parallel_into<F: QuantBlockFormat>(
     out: &mut [f32],
 ) -> Option<Result<()>> {
     neon_matvec4_parallel_with::<F, _>(w, acts, d, out, run_neon_kernel)
+}
+
+/// The NEON kernels hold no threads of their own: from `PARALLEL_THRESHOLD` rows on, give each
+/// rayon task one midi-tile. A tile is a multiple of 4 rows, so rows group as in one whole call.
+#[cfg(test)]
+fn neon_matvec4_tiles<F: QuantBlockFormat>(
+    w: &[u8],
+    acts: &[f32],
+    (in_dim, out_dim): (usize, usize),
+    out: &mut [f32],
+) -> Option<Result<()>> {
+    neon_matvec4_parallel_into::<F>(w, acts, (in_dim, out_dim), out)
 }
 
 /// Generic parallel fused matrix-vector multiply for any blocked quantization format.

@@ -13,7 +13,10 @@ trueno-viz = { version = "0.1", features = ["wasm"] }
 Build:
 
 ```bash
-wasm-pack build --target web
+cargo build -p aprender-viz --example trueno_viz_web --features wasm \
+    --target wasm32-unknown-unknown --release
+wasm-bindgen target/wasm32-unknown-unknown/release/examples/trueno_viz_web.wasm \
+    --target web --out-dir pkg --out-name trueno_viz
 ```
 
 ## JavaScript Integration

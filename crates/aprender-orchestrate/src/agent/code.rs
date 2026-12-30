@@ -1025,6 +1025,24 @@ fn assemble_system_prompt(
     out
 }
 
+/// Count the tracked files under `dir`'s repository whose work-tree content differs from the
+/// index. `None` when git is missing or `dir` is not in a repository.
+///
+/// git reads a file only when its index entry looks stale. Copying a checkout, as a container
+/// layer or a CI workspace does, changes the ctime and inode of every file, so with the default
+/// settings git would read the whole tree to count a few changes. The two settings make it judge
+/// by size and whole-second mtime, which a copy that preserves times keeps. An edit that keeps the
+/// size and also puts the old mtime back is not counted. The number is only a hint in the prompt.
+fn git_dirty_file_count(dir: &Path) -> Option<usize> {
+    let output = std::process::Command::new("git")
+        .args(["-c", "core.checkStat=minimal", "-c", "core.trustctime=false"])
+        .args(["diff", "--name-only", "--no-color"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).lines().count())
+}
+
 /// Gather project context — git info, file stats, language.
 fn gather_project_context() -> String {
     let mut ctx = String::new();
@@ -1039,16 +1057,9 @@ fn gather_project_context() -> String {
             ctx.push_str(&format!("Git branch: {branch}\n"));
         }
     }
-    if let Ok(output) =
-        std::process::Command::new("git").args(["diff", "--stat", "--no-color"]).output()
-    {
-        if output.status.success() {
-            let diff = String::from_utf8_lossy(&output.stdout);
-            let dirty_count = diff.lines().count().saturating_sub(1);
-            if dirty_count > 0 {
-                ctx.push_str(&format!("Dirty files: {dirty_count}\n"));
-            }
-        }
+    let dirty_count = git_dirty_file_count(Path::new(".")).unwrap_or(0);
+    if dirty_count > 0 {
+        ctx.push_str(&format!("Dirty files: {dirty_count}\n"));
     }
 
     let mut rs_count = 0u32;

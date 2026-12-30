@@ -94,10 +94,11 @@ proof_obligations:
   property: Eval mode uses running stats
   formal: BN_eval(x) uses mu_run/sigma_run, not batch statistics
   applies_to: all
+  # Not proved: the theorem says that eval and train differ when the means differ; it does not say what eval reads.
   lean:
     theorem: BatchNorm.batchnorm_eval_ne_train
     module: ProvableContracts.BatchNorm
-    status: proved
+    status: wip
     depends_on:
     - BatchNorm.batchVar_nonneg
     - Real.sqrt_pos_of_pos
@@ -115,8 +116,8 @@ verification_summary:
   total_obligations: 5
   l2_property_tested: 5
   l3_kani_proved: 3
-  l4_lean_proved: 4
-  l4_sorry_count: 0
+  l4_lean_proved: 3
+  l4_sorry_count: 1
   l4_not_applicable: 1
   mathlib_imports: true
   lean_proved_obligations:

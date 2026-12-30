@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-rand = "0.29"
+aprender-rand = "0.83"
 ```
 
 ## Links

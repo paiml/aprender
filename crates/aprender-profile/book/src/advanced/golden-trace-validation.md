@@ -37,6 +37,19 @@ renacer validate --baseline ./golden -- echo "hello"
 **Exit code 0**: Validation passed
 **Exit code 1**: Regression detected
 
+### What is compared
+
+- The order and number of system calls made by the main thread.
+- The mean time per system call, unless `--ignore-timing` is set.
+
+Arguments and return values are **not** compared, so `echo hi` and `echo bye` give the same trace. Calls made only because of thread scheduling (`futex`, `sched_yield`, `restart_syscall`) are left out, because their number changes from run to run. `--strict` includes them.
+
+A trace also depends on the machine: a different C library or kernel can add or remove calls. Record the baseline on the machine type that checks it.
+
+### Baselines from 0.82.0 and earlier
+
+Those releases wrote baselines with no system calls in them, and every comparison passed. Such a baseline is now refused with exit code 3. Record it again with `--generate`.
+
 ## Exit Codes
 
 | Code | Constant | Meaning |
@@ -64,7 +77,7 @@ renacer validate --baseline ./golden --strict -- ./myapp
 
 ### Ignore Timing
 
-For behavioral-only validation (ignoring performance):
+Timing depends on machine load: the mean of one call can move several times over between two identical runs. In CI, use `--ignore-timing`:
 
 ```bash
 # Only compare syscall sequences, ignore timing
@@ -265,6 +278,7 @@ The validator compares syscall sequences index-by-index:
 1. **Length check**: Different lengths = mismatch
 2. **Syscall number check**: Different syscall at same index = mismatch
 3. **Order sensitivity**: Strict ordering by default
+4. **Scheduler calls**: `futex`, `sched_yield` and `restart_syscall` are skipped unless `--strict` is set
 
 Mismatch types:
 - `DIFFERENT`: Different syscall at same position

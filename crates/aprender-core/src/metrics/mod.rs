@@ -206,13 +206,29 @@ pub fn inertia(data: &Matrix<f32>, centroids: &Matrix<f32>, labels: &[usize]) ->
     let mut total = 0.0;
 
     for (i, &label) in labels.iter().enumerate() {
-        let point = data.row(i);
-        let centroid = centroids.row(label);
-        let diff = &point - &centroid;
-        total += diff.norm_squared();
+        total += squared_distance(row_slice(data, i), row_slice(centroids, label));
     }
 
     total
+}
+
+/// Row `i` of `data`, without a copy.
+fn row_slice(data: &Matrix<f32>, i: usize) -> &[f32] {
+    let cols = data.n_cols();
+    &data.as_slice()[i * cols..(i + 1) * cols]
+}
+
+/// Sum of the squared differences, added in column order.
+fn squared_distance(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len(), "Vector lengths must match");
+    a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
+}
+
+/// Mean of the values, added in order; `None` if there are none.
+fn mean_of(values: impl Iterator<Item = f32>) -> Option<f32> {
+    let mut count = 0_usize;
+    let sum: f32 = values.inspect(|_| count += 1).sum();
+    (count > 0).then(|| sum / count as f32)
 }
 
 /// Computes the mean distance from a point to other points in the same cluster.
@@ -229,23 +245,15 @@ fn mean_intra_cluster_distance(
     cluster: usize,
     labels: &[usize],
 ) -> Option<f32> {
-    let point = data.row(point_idx);
-    let distances: Vec<f32> = labels
-        .iter()
-        .enumerate()
-        .filter(|&(j, &label)| j != point_idx && label == cluster)
-        .map(|(j, _)| {
-            let other = data.row(j);
-            (&point - &other).norm()
-        })
-        .collect();
-
-    if distances.is_empty() {
-        // Singleton cluster: sklearn assigns silhouette 0 to this sample.
-        None
-    } else {
-        Some(distances.iter().sum::<f32>() / distances.len() as f32)
-    }
+    let point = row_slice(data, point_idx);
+    // Singleton cluster: sklearn assigns silhouette 0 to this sample.
+    mean_of(
+        labels
+            .iter()
+            .enumerate()
+            .filter(|&(j, &label)| j != point_idx && label == cluster)
+            .map(|(j, _)| squared_distance(point, row_slice(data, j)).sqrt()),
+    )
 }
 
 /// Computes the minimum mean distance from a point to points in other clusters.
@@ -256,7 +264,7 @@ fn min_inter_cluster_distance(
     labels: &[usize],
     n_clusters: usize,
 ) -> f32 {
-    let point = data.row(point_idx);
+    let point = row_slice(data, point_idx);
     let mut min_mean = f32::INFINITY;
 
     for other_cluster in 0..n_clusters {
@@ -264,18 +272,13 @@ fn min_inter_cluster_distance(
             continue;
         }
 
-        let distances: Vec<f32> = labels
+        let distances = labels
             .iter()
             .enumerate()
             .filter(|&(_, &label)| label == other_cluster)
-            .map(|(j, _)| {
-                let other = data.row(j);
-                (&point - &other).norm()
-            })
-            .collect();
+            .map(|(j, _)| squared_distance(point, row_slice(data, j)).sqrt());
 
-        if !distances.is_empty() {
-            let mean_dist = distances.iter().sum::<f32>() / distances.len() as f32;
+        if let Some(mean_dist) = mean_of(distances) {
             min_mean = min_mean.min(mean_dist);
         }
     }
@@ -375,6 +378,9 @@ mod tests_ranking_contract;
 
 #[cfg(test)]
 mod f32_bits_tests;
+
+#[cfg(test)]
+mod clustering_bits_tests;
 pub use classification::{fbeta_score, jaccard_score};
 
 /// Remaps cluster labels to a dense `0..k` range based on the set of DISTINCT

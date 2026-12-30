@@ -516,4 +516,156 @@ mod tests {
         };
         assert_ne!(s1, s3);
     }
+
+    /// A terminal that knows what the renderer sends: cursor moves, styles and text.
+    /// A cell is its symbol and the styles set since the last reset; the right half of
+    /// a wide symbol is an empty string.
+    struct Screen {
+        width: usize,
+        cells: Vec<(String, String)>,
+        cursor: usize,
+        style: String,
+    }
+
+    impl Screen {
+        fn new(width: u16, height: u16) -> Self {
+            let cells = vec![(" ".to_string(), String::new()); usize::from(width * height)];
+            Self {
+                width: width.into(),
+                cells,
+                cursor: 0,
+                style: String::new(),
+            }
+        }
+
+        fn receive(&mut self, bytes: &[u8]) {
+            let text = std::str::from_utf8(bytes).unwrap();
+            let mut parts = text.split("\x1b[");
+            self.print(parts.next().unwrap());
+            for part in parts {
+                let end = part.find(|c: char| c.is_ascii_alphabetic()).unwrap();
+                let (args, rest) = part.split_at(end);
+                match &rest[..1] {
+                    "H" => {
+                        let (y, x) = args.split_once(';').unwrap();
+                        let (y, x): (usize, usize) = (y.parse().unwrap(), x.parse().unwrap());
+                        self.cursor = (y - 1) * self.width + x - 1;
+                    }
+                    "m" if args == "0" => self.style.clear(),
+                    "m" => self.style.push_str(&format!("{args};")),
+                    other => panic!("unknown sequence {args}{other}"),
+                }
+                self.print(&rest[1..]);
+            }
+        }
+
+        fn print(&mut self, text: &str) {
+            for c in text.chars() {
+                let symbol = c.to_string();
+                let wide =
+                    Cell::new(&symbol, Color::WHITE, Color::BLACK, Modifiers::NONE).width() > 1;
+                self.put(symbol);
+                if wide {
+                    self.put(String::new());
+                }
+            }
+        }
+
+        fn put(&mut self, symbol: String) {
+            let at = self.cursor;
+            // Overwriting one half of a wide symbol blanks the other.
+            if self.cells[at].0.is_empty() && !symbol.is_empty() {
+                self.cells[at - 1].0 = " ".to_string();
+            }
+            if self.cells.get(at + 1).is_some_and(|next| next.0.is_empty()) {
+                self.cells[at + 1].0 = " ".to_string();
+            }
+            self.cells[at] = (symbol, self.style.clone());
+            self.cursor += 1;
+        }
+    }
+
+    use super::super::cell_buffer::Cell;
+
+    /// Sending only the changed cells leaves the screen of a full redraw, frame after frame.
+    #[test]
+    fn test_changed_cells_give_the_screen_of_a_full_redraw() {
+        const SYMBOLS: [&str; 6] = [" ", "a", "b", "\u{e9}", "\u{4e16}", "\u{2588}"];
+        const COLORS: [Color; 3] = [Color::WHITE, Color::RED, Color::GREEN];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let (width, height) = (9, 4);
+        let mut screen = Screen::new(width, height);
+        let mut renderer = DiffRenderer::with_color_mode(ColorMode::TrueColor);
+        let mut shown: Option<CellBuffer> = None;
+        let (mut sent, mut full) = (0, 0);
+        for _ in 0..500 {
+            // A new buffer per frame, with most of the last frame drawn again.
+            let mut buffer = CellBuffer::new(width, height);
+            for y in 0..height {
+                for x in 0..width {
+                    let old = shown.as_ref().and_then(|s| s.get(x, y).cloned());
+                    if let Some(old) = old.filter(|_| next(12) > 0) {
+                        buffer.set(x, y, old);
+                        continue;
+                    }
+                    let symbol = SYMBOLS[next(if x + 1 < width { 6 } else { 4 })];
+                    let style = Modifiers::from_bits(next(3) as u8);
+                    buffer.update(x, y, symbol, COLORS[next(3)], Color::TRANSPARENT, style);
+                }
+            }
+            for y in 0..height {
+                for x in 1..width {
+                    let wide = buffer.get(x - 1, y).unwrap().width() > 1;
+                    let half = buffer.get(x, y).unwrap().is_continuation();
+                    if wide && next(4) > 0 {
+                        buffer.get_mut(x, y).unwrap().make_continuation();
+                    } else if half && !wide {
+                        buffer.set(x, y, Cell::default());
+                    }
+                }
+            }
+            let mut output = Vec::new();
+            match &shown {
+                Some(shown) => {
+                    buffer.mark_changed_from(shown);
+                    sent += renderer.flush(&mut buffer, &mut output).unwrap();
+                }
+                None => {
+                    renderer.render_full(&mut buffer, &mut output).unwrap();
+                }
+            }
+            screen.receive(&output);
+
+            let mut expected = Screen::new(width, height);
+            let mut output = Vec::new();
+            full += DiffRenderer::with_color_mode(ColorMode::TrueColor)
+                .render_full(&mut buffer, &mut output)
+                .unwrap();
+            expected.receive(&output);
+            assert_eq!(screen.cells, expected.cells);
+            shown = Some(buffer);
+        }
+        assert!(sent * 3 < full, "{sent} of {full} cells sent");
+    }
+
+    #[test]
+    fn test_nothing_is_sent_for_an_equal_frame_and_all_for_another_size() {
+        let frame = |width| {
+            let mut buffer = CellBuffer::new(width, 5);
+            buffer.update(5, 2, "X", Color::RED, Color::BLACK, Modifiers::NONE);
+            buffer
+        };
+        let mut renderer = DiffRenderer::new();
+        let mut buffer = frame(10);
+        buffer.mark_changed_from(&frame(10));
+        assert_eq!(renderer.flush(&mut buffer, &mut Vec::new()).unwrap(), 0);
+        buffer.mark_changed_from(&frame(11));
+        assert_eq!(renderer.flush(&mut buffer, &mut Vec::new()).unwrap(), 50);
+    }
 }

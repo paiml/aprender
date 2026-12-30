@@ -7,13 +7,18 @@
 //! (`gguf_router_auth_tests`, 401 without the key, 200 with it); this guard
 //! proves every starter goes through that same gate, by reading the source of
 //! the serve module: each `create_router_with_config(` code line must sit
-//! inside an `auth::layer(` call (within the three lines before it).
+//! inside an `auth::layer(` or `auth::gated(` call (within the three lines before it).
 
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 const NEEDLE: &str = "create_router_with_config(";
-const GATE: &str = "auth::layer(";
+/// `gated` is `layer` with the type the one start asks for.
+const GATES: [&str; 2] = ["auth::layer(", "auth::gated("];
 const WINDOW: usize = 3;
+
+fn gates(code: &str) -> bool {
+    GATES.iter().any(|gate| code.contains(gate))
+}
 
 /// 1-based line numbers of `create_router_with_config(` calls in `src` that
 /// are not wrapped in `auth::layer(`. Comment lines and the `use` imports are
@@ -27,7 +32,7 @@ fn ungated_sites(src: &str) -> Vec<usize> {
             continue;
         }
         let start = i.saturating_sub(WINDOW);
-        if !lines[start..i].iter().any(|l| l.contains(GATE)) {
+        if !lines[start..i].iter().any(|l| gates(l)) {
             out.push(i + 1);
         }
     }
@@ -83,7 +88,7 @@ fn every_serve_router_is_built_behind_the_auth_gate() {
         }
         let src = std::fs::read_to_string(&path).expect("read source");
         scanned += 1;
-        found_gated_call |= src.contains(NEEDLE) && src.contains(GATE);
+        found_gated_call |= src.contains(NEEDLE) && gates(&src);
         for line in ungated_sites(&src) {
             bad.push(format!("{}:{line}", path.display()));
         }
@@ -196,7 +201,7 @@ impl HelperScope {
         if body.contains("try_from_config_and_env(config.api_key") {
             self.saw_config_gate = true;
         }
-        if body.contains(GATE) {
+        if gates(body) {
             self.saw_auth_layer = true;
         }
     }
@@ -461,6 +466,70 @@ fn every_serve_startup_site_threads_config_api_key() {
     assert!(
         bad.is_empty(),
         "serve startup site bypasses config.api_key or auth::layer (FX-14):\n{}",
+        bad.join("\n")
+    );
+}
+
+/// 1-based line numbers of shipping code that gives a router to a socket itself. Only
+/// `auth.rs` does, in `serve`, which takes an `auth::Gated` and nothing else.
+fn own_serve_sites(src: &str) -> Vec<usize> {
+    shipping_lines(src)
+        .into_iter()
+        .filter(|(_, line)| {
+            let code = line.trim_start();
+            !code.starts_with("//")
+                && (code.contains("axum::serve")
+                    || (code.starts_with("use axum::{") && code.contains("serve")))
+        })
+        .map(|(lineno, _)| lineno)
+        .collect()
+}
+
+#[test]
+fn own_serve_sites_case_table() {
+    let cases: &[(&str, &str, usize)] = &[
+        ("a call", "axum::serve(listener, app).await", 1),
+        ("an import", "use axum::serve;", 1),
+        ("an import in a list", "use axum::{routing::get, serve};", 1),
+        ("comment", "// axum::serve(listener, app)", 0),
+        (
+            "the one start",
+            "super::auth::serve(listener, app, stop())",
+            0,
+        ),
+    ];
+    for (name, src, want) in cases {
+        assert_eq!(own_serve_sites(src).len(), *want, "case `{name}`: {src}");
+    }
+}
+
+#[test]
+fn only_auth_rs_gives_a_router_to_a_socket() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/commands/serve");
+    let mut in_auth = 0usize;
+    let mut bad = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("read serve dir") {
+        let path = entry.expect("dir entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") || name.starts_with("tests") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("read source");
+        let sites = own_serve_sites(&src);
+        if name == "auth.rs" {
+            in_auth += sites.len();
+        } else {
+            bad.extend(
+                sites
+                    .iter()
+                    .map(|line| format!("{}:{line}", path.display())),
+            );
+        }
+    }
+    assert_eq!(in_auth, 1, "auth.rs starts a server in one place");
+    assert!(
+        bad.is_empty(),
+        "a server is started outside auth::serve:\n{}",
         bad.join("\n")
     );
 }

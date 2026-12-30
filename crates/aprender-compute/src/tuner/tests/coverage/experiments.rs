@@ -288,7 +288,7 @@ fn test_brick_tuner_from_json_invalid() {
 #[test]
 fn test_brick_tuner_apr_roundtrip() {
     let tuner = BrickTuner::new();
-    let dir = std::env::temp_dir().join("trueno_test_apr_roundtrip");
+    let dir = crate::tuner::tests::unique_temp_path("exp_apr_roundtrip");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("test_tuner.apr");
 
@@ -302,7 +302,7 @@ fn test_brick_tuner_apr_roundtrip() {
 
 #[test]
 fn test_brick_tuner_load_apr_bad_magic() {
-    let dir = std::env::temp_dir().join("trueno_test_bad_magic");
+    let dir = crate::tuner::tests::unique_temp_path("exp_bad_magic");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("bad_magic.apr");
 
@@ -319,7 +319,7 @@ fn test_brick_tuner_load_apr_bad_magic() {
 #[test]
 fn test_brick_tuner_load_apr_crc_mismatch() {
     let tuner = BrickTuner::new();
-    let dir = std::env::temp_dir().join("trueno_test_crc_mismatch");
+    let dir = crate::tuner::tests::unique_temp_path("exp_crc_mismatch");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("bad_crc.apr");
 
@@ -355,7 +355,7 @@ fn test_data_collector_apr_roundtrip() {
         hardware_id: "test-hw".to_string(),
     });
 
-    let dir = std::env::temp_dir().join("trueno_test_collector_apr");
+    let dir = crate::tuner::tests::unique_temp_path("exp_collector_apr");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("test_collector.apr");
 
@@ -369,7 +369,7 @@ fn test_data_collector_apr_roundtrip() {
 
 #[test]
 fn test_data_collector_load_apr_bad_magic() {
-    let dir = std::env::temp_dir().join("trueno_test_collector_bad_magic");
+    let dir = crate::tuner::tests::unique_temp_path("exp_collector_bad_magic");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("bad.apr");
     std::fs::write(&path, b"XXXXABCD").expect("write");

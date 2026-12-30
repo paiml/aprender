@@ -64,7 +64,7 @@ check_spec_contract_sync() {
 }
 
 check_empty_scorecard() {
-    local contract="$1" work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}" td out_md rows wasm_rows nm_rows
+    local contract="$1" work_base="${TMPDIR:-${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}}" td out_md rows wasm_rows nm_rows
     mkdir -p "$work_base"
     td="$(mktemp -d "${work_base}/d12-empty.XXXXXX")"
     trap 'rm -rf -- "${td:-}"' RETURN
@@ -82,7 +82,7 @@ check_empty_scorecard() {
 self_test_d12() {
     local spec="$REPO_ROOT/docs/specifications/v0.79.0-speed-parity-spec.md"
     local contract="$REPO_ROOT/contracts/hardware-parity-matrix-v1.yaml"
-    local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}" td rc=0
+    local work_base="${TMPDIR:-${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}}" td rc=0
     check_spec_contract_sync "$spec" "$contract"
     check_empty_scorecard "$contract"
     mkdir -p "$work_base"

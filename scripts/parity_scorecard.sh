@@ -81,7 +81,7 @@ build_scorecard() {
         die "anti-vacuity: 0 JSON receipts found in $receipt_dir"
     fi
 
-    local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}"
+    local work_base="${TMPDIR:-${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}}"
     mkdir -p "$work_base"
     local merged
     merged=$(mktemp "${work_base}/scorecard-merged.XXXXXX")
@@ -146,7 +146,7 @@ build_scorecard() {
 }
 
 run_verify_scorecard() {
-    local work_base="${TMPDIR:-/mnt/nvme-raid0/tmp}"
+    local work_base="${TMPDIR:-${RUNNER_TEMP:-/mnt/nvme-raid0/tmp}}"
     mkdir -p "$work_base"
     local td
     td=$(mktemp -d "${work_base}/scorecard-verify.XXXXXX")

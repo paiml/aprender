@@ -12,7 +12,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-train-wasm = "0.29"
+aprender-train-wasm = "0.83"
 ```
 
 ## Links

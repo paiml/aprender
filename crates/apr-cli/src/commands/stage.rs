@@ -42,7 +42,8 @@ fn check_logits_real(model: &OwnedQuantizedModel) -> StageResult {
             // PMAT-112 validation: check for NaN/Inf
             let has_nan = logits.iter().any(|x| x.is_nan());
             let has_inf = logits.iter().any(|x| x.is_infinite());
-            let logits_valid = !has_nan && !has_inf && !logits.is_empty();
+            let all_zero = logits_are_all_zero(&logits);
+            let logits_valid = !has_nan && !has_inf && !logits.is_empty() && !all_zero;
 
             let details = if has_nan {
                 "FAIL: NaN detected in logits".to_string()
@@ -50,6 +51,8 @@ fn check_logits_real(model: &OwnedQuantizedModel) -> StageResult {
                 "FAIL: Inf detected in logits".to_string()
             } else if logits.is_empty() {
                 "FAIL: Empty logits".to_string()
+            } else if all_zero {
+                "FAIL: all logits are zero".to_string()
             } else {
                 let min = logits.iter().copied().fold(f32::INFINITY, f32::min);
                 let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -96,7 +99,8 @@ fn check_sampler_real(model: &OwnedQuantizedModel) -> StageResult {
             let has_nan = probs.iter().any(|x| x.is_nan());
             let has_inf = probs.iter().any(|x| x.is_infinite());
 
-            let passed = softmax_valid && !has_nan && !has_inf;
+            let passed =
+                softmax_valid && !has_nan && !has_inf && !logits.is_empty() && !logits_are_all_zero(&logits);
 
             let details = if has_nan {
                 "FAIL: NaN in softmax".to_string()

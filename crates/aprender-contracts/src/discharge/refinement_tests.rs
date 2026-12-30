@@ -16,6 +16,7 @@ fn model(module: &str, model_of: &str, kind: Kind) -> Model {
         model_of: model_of.into(),
         kind,
         evidence: "e".into(),
+        test: None,
     }
 }
 
@@ -93,7 +94,7 @@ fn a_model_grants_its_level_only_when_it_resolves_and_names_a_tree_module() {
     );
     assert_eq!(l4_modules(&j), BTreeSet::from([SM.to_string()]));
 
-    let tw = judge(
+    let mut tw = judge(
         &[model(
             SM,
             "trueno::softmax::softmax_row",
@@ -102,8 +103,24 @@ fn a_model_grants_its_level_only_when_it_resolves_and_names_a_tree_module() {
         &tree(),
         resolver,
     );
+    // The owner's decision of 2026-12-23: resolving is not enough for level 3, the test has to be good.
+    assert_eq!(tw[0].level(), None, "no test, no level");
+    assert_eq!(
+        tw[0].claim(),
+        0,
+        "a record that names no test claims nothing"
+    );
+    tw[0].model.test = Some("crates/x/src/t.rs::f".into());
+    assert_eq!(tw[0].level(), None, "a test `judge` did not check");
+    assert_eq!(tw[0].claim(), 3);
+    tw[0].tested = Ok(());
     assert_eq!(tw[0].level(), Some(3));
     assert!(l4_modules(&tw).is_empty(), "test_witnessed is L3, never L4");
+
+    let r = rec(
+        r#"models: [{ module: a.lean, model_of: "c::f", relation: { kind: test_witnessed, evidence: e, test: " crates/x/src/t.rs::f " } }]"#,
+    );
+    assert_eq!(r.models[0].test.as_deref(), Some("crates/x/src/t.rs::f"));
 }
 
 #[test]
@@ -167,4 +184,26 @@ fn deleting_a_model_of_removes_exactly_that_modules_credit() {
         g.theorems.is_empty(),
         "discharged with no model_of is not L4"
     );
+}
+
+/// One closure keeps what it parsed for its later paths; the answers are those of a new closure per path.
+#[test]
+fn the_workspace_resolver_answers_each_path_as_a_fresh_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ont/code-bound");
+    let mut shared = workspace_resolver(&root);
+    let mut found = 0;
+    for path in [
+        "kern::nn::functional::softmax",
+        "kern::nn::functional::no_such_function",
+        "kern::nn::forward",
+        "kern::nope::f",
+        "kern::helper",
+        "bare",
+    ] {
+        let mut fresh = workspace_resolver(&root);
+        let answer = shared(path);
+        found += usize::from(answer.is_ok());
+        assert_eq!(answer, fresh(path), "{path}");
+    }
+    assert_eq!(found, 3);
 }

@@ -91,6 +91,9 @@ jobs:
                 python3 scripts/nightly_manifest.py gate --sha "$NIGHTLY_SHA" --prev prev-manifest.json)
           echo "decision=$d" >> "$GITHUB_OUTPUT"
           echo "### nightly gate for \`${NIGHTLY_SHA:0:9}\`: **$d**" >> "$GITHUB_STEP_SUMMARY"
+      - name: night commit ${{ steps.gate.outputs.sha }}
+        if: steps.gate.outputs.decision == 'build' || steps.gate.outputs.decision == 'reused'
+        run: echo "the lanes and the train read this step's name"
     if: ((github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'nightly'))
     permissions:
       contents: read
@@ -117,6 +120,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
+      - name: Assert HEAD is ${{ needs.gate.outputs.sha }}
+        env:
+          REF: ${{ needs.gate.outputs.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: Build inside rust:1.93.0-bullseye (glibc 2.31 floor)
         id: build
         run: |
@@ -382,13 +389,46 @@ jobs:
             dist-darwin/apr-aarch64-apple-darwin.tar.gz.sha256
     permissions:
       contents: write
+  # The night commit for the lanes on their own crons (#7073): `night commit <sha>` of tonight's scheduled gate. Empty when
+  # none is named: the lanes then measure their run's own commit, and the train counts them for that commit only.
+  night-c:
+    name: night commit
+    if: >-
+      github.ref == 'refs/heads/main' && (
+      (github.event_name == 'schedule' && (github.event.schedule == '30 20 * * *' || github.event.schedule == '15 22 * * *' || github.event.schedule == '17 22 * * *' || github.event.schedule == '30 22 * * *' || github.event.schedule == '17 23 * * *')) ||
+      (github.event_name == 'workflow_dispatch' && contains(fromJSON('["deep","examples","models","release-gates"]'), inputs.lane)))
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    outputs:
+      c: ${{ steps.c.outputs.c }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: A gh config dir this user can write (the runner's /opt/ci-gh is unreadable)
+        run: |
+          mkdir -p "$RUNNER_TEMP/gh-config"
+          echo "GH_CONFIG_DIR=$RUNNER_TEMP/gh-config" >> "$GITHUB_ENV"
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rc=0
+          c=$(LANES_NIGHT_ONLY=1 bash scripts/release/lanes_pick_c.sh c "$GITHUB_REPOSITORY" "" schedule "$GITHUB_SHA") || rc=$?
+          # 4: tonight's 20:00 gate has named no commit. Any other failure means GitHub was not read: say so where a person looks.
+          case $rc in 0) ;; 4) c="" ;; *) c=""; echo "::warning::the night commit was not read (exit $rc): the lanes check their own commit, the train reads not measured" ;; esac
+          echo "c=$c" >> "$GITHUB_OUTPUT"
+      - name: night commit ${{ steps.c.outputs.c }}
+        run: echo "the train reads this step's name"
   deep-doctests:
+    needs: [night-c]
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.night-c.outputs.c || github.sha }}
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -399,9 +439,9 @@ jobs:
             } >> "$GITHUB_ENV"
             mkdir -p "$HOME/data/sccache"
           fi
-      - name: Assert HEAD is ${{ github.sha }}
+      - name: Assert HEAD is ${{ needs.night-c.outputs.c || github.sha }}
         env:
-          REF: ${{ github.sha }}
+          REF: ${{ needs.night-c.outputs.c || github.sha }}
         run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: Host-cause falsifier (deep TMPDIR, conleche elan run, ladder decline;
         run: bash scripts/release/falsify_red_nightlies.sh && bash scripts/release/falsify_red_nightlies.sh --mutants
@@ -425,16 +465,17 @@ jobs:
           name: deep-doctests-log
           path: deep/deep-doctests.log
           if-no-files-found: error
-    if: ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep'))
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep')) }}
     permissions:
       contents: read
   deep-nodefault:
+    needs: [night-c]
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.night-c.outputs.c || github.sha }}
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -445,9 +486,9 @@ jobs:
             } >> "$GITHUB_ENV"
             mkdir -p "$HOME/data/sccache"
           fi
-      - name: Assert HEAD is ${{ github.sha }}
+      - name: Assert HEAD is ${{ needs.night-c.outputs.c || github.sha }}
         env:
-          REF: ${{ github.sha }}
+          REF: ${{ needs.night-c.outputs.c || github.sha }}
         run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: TMPDIR on the checkout disk, not the host /tmp (framework16 /tmp is 28 GiB; falsify_red_nightlies.sh)
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -475,16 +516,17 @@ jobs:
           name: deep-nodefault-log
           path: deep/deep-nodefault.log
           if-no-files-found: error
-    if: ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep'))
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep')) }}
     permissions:
       contents: read
   deep-bins-smoke:
+    needs: [night-c]
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.night-c.outputs.c || github.sha }}
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -495,9 +537,9 @@ jobs:
             } >> "$GITHUB_ENV"
             mkdir -p "$HOME/data/sccache"
           fi
-      - name: Assert HEAD is ${{ github.sha }}
+      - name: Assert HEAD is ${{ needs.night-c.outputs.c || github.sha }}
         env:
-          REF: ${{ github.sha }}
+          REF: ${{ needs.night-c.outputs.c || github.sha }}
         run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: TMPDIR on the checkout disk, not the host /tmp (framework16 /tmp is 28 GiB; falsify_red_nightlies.sh)
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -507,7 +549,7 @@ jobs:
         run: bash scripts/release/deep_bins_smoke.sh --self-test
       - name: Every workspace [[bin]] builds and answers --version at this commit
         env:
-          SHA: ${{ github.sha }}
+          SHA: ${{ needs.night-c.outputs.c || github.sha }}
         run: |
           set -euo pipefail
           mkdir -p deep
@@ -537,16 +579,17 @@ jobs:
           if-no-files-found: error
       - name: apr-cli builds with --no-default-features (#7294; nightly LAB, never a PR job)
         run: setsid --wait bash scripts/check_apr_cli_no_default_features.sh
-    if: ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep'))
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '30 20 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'deep')) }}
     permissions:
       contents: read
   examples:
+    needs: [night-c]
     runs-on: [self-hosted, Linux, X64, clean-room, yoga]
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.night-c.outputs.c || github.sha }}
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -557,9 +600,9 @@ jobs:
             } >> "$GITHUB_ENV"
             mkdir -p "$HOME/data/sccache"
           fi
-      - name: Assert HEAD is ${{ github.sha }}
+      - name: Assert HEAD is ${{ needs.night-c.outputs.c || github.sha }}
         env:
-          REF: ${{ github.sha }}
+          REF: ${{ needs.night-c.outputs.c || github.sha }}
         run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: dogfood_examples.sh case table (hermetic, scratch workspace)
         run: bash scripts/dogfood_examples.sh --selftest
@@ -578,10 +621,11 @@ jobs:
           name: examples-ledger
           path: evidence/dogfood/*/examples.tsv
           if-no-files-found: error
-    if: ((github.event_name == 'schedule' && github.event.schedule == '30 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'examples'))
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '30 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'examples')) }}
     permissions:
       contents: read
   models-evidence:
+    needs: [night-c]
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 25
     env:
@@ -602,17 +646,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          ref: ${{ needs.night-c.outputs.c || github.sha }}
       - name: The producer's case table, before it is trusted
         run: setsid --wait bash scripts/release/models_nightly.sh --self-test
       - name: Relay the GPU-host measurement of this commit
         id: relay
         env:
           PLANT_RED: ${{ inputs.plant_red }}
+          NIGHT_C: ${{ needs.night-c.outputs.c }}
         run: |
           plant=()
           case "$PLANT_RED" in true) plant=(--plant-red) ;; esac
           # crux: release day's own call (CRUX smoke), the measure the release ships on (#5147)
-          setsid --wait bash scripts/release/models_nightly.sh --relay --measure crux --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/models-relay" "${plant[@]}"
+          setsid --wait bash scripts/release/models_nightly.sh --relay --measure crux --commit "${NIGHT_C:-$GITHUB_SHA}" --out "$RUNNER_TEMP/models-relay" "${plant[@]}"
       - name: Keep the verified crux receipts (models-crux)
         if: steps.relay.outputs.bundle != ''
         uses: actions/upload-artifact@v7
@@ -621,19 +667,26 @@ jobs:
           path: ${{ steps.relay.outputs.bundle }}
           if-no-files-found: error
           retention-days: 30
-    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && inputs.lane == 'models'))
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && inputs.lane == 'models')) }}
     permissions:
       contents: read
   models:
     name: models
-    needs: models-evidence
-    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && inputs.lane == 'models')) && (needs.models-evidence.outputs.state == 'green' || needs.models-evidence.outputs.state == 'red')
+    needs: [models-evidence, night-c]
+    if: ${{ !cancelled() && needs.models-evidence.result == 'success' && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && inputs.lane == 'models')) && (needs.models-evidence.outputs.state == 'green' || needs.models-evidence.outputs.state == 'red') }}
     runs-on: [self-hosted, Linux, X64, clean-room]
     timeout-minutes: 15
     env:
       STATE: ${{ needs.models-evidence.outputs.state }}
       REASON: ${{ needs.models-evidence.outputs.reason }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.night-c.outputs.c || github.sha }}
+      - name: Assert HEAD is ${{ needs.night-c.outputs.c || github.sha }}
+        env:
+          REF: ${{ needs.night-c.outputs.c || github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: The models lane verdict
         run: |
           echo "models lane: $STATE -- $REASON"
@@ -684,16 +737,17 @@ jobs:
             --evidence "$BUNDLE" --out "$RUNNER_TEMP/models-tickets.tsv"
           cat -- "$RUNNER_TEMP/models-tickets.tsv"
   milestone:
+    needs: [night-c]
     runs-on: [self-hosted, X64, Linux, clean-room, intel]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.night-c.outputs.c || github.sha }}
           fetch-depth: 0
-      - name: Assert HEAD is ${{ github.sha }}
+      - name: Assert HEAD is ${{ needs.night-c.outputs.c || github.sha }}
         env:
-          REF: ${{ github.sha }}
+          REF: ${{ needs.night-c.outputs.c || github.sha }}
         run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: check_milestone_cut.sh <train> --must-carry (autopilot cut_tag, before the carry)
         env:
@@ -719,21 +773,22 @@ jobs:
             1) echo "::error::milestone $train holds open must-carry issue(s) (rc=1)"; exit 1 ;;
             *) echo "::error::milestone $train could not be judged (rc=$rc): Unknown is not a pass"; exit 1 ;;
           esac
-    if: ((github.event_name == 'schedule' && github.event.schedule == '15 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-gates'))
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '15 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-gates')) }}
     permissions:
       contents: read
       issues: read
       pull-requests: read
   preflight:
+    needs: [night-c]
     runs-on: [self-hosted, X64, Linux, clean-room, intel]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
-      - name: Assert HEAD is ${{ github.sha }}
+          ref: ${{ needs.night-c.outputs.c || github.sha }}
+      - name: Assert HEAD is ${{ needs.night-c.outputs.c || github.sha }}
         env:
-          REF: ${{ github.sha }}
+          REF: ${{ needs.night-c.outputs.c || github.sha }}
         run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: check_publish_preflight.sh --graph-only (R2 + R6)
         run: |
@@ -741,7 +796,7 @@ jobs:
           rc=0
           setsid --wait bash scripts/check_publish_preflight.sh --graph-only || rc=$?
           [ "$rc" -eq 0 ] || { echo "::error::publish preflight --graph-only refused rc=$rc (1 = a rule refused, 2 = could not answer)"; exit 1; }
-    if: ((github.event_name == 'schedule' && github.event.schedule == '15 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-gates'))
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '15 22 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-gates')) }}
     permissions:
       contents: read
       issues: read
@@ -941,7 +996,7 @@ jobs:
       - run: bash scripts/release/release_lanes.sh --mutants
       - run: bash scripts/release/falsify_worktree_prune.sh --self-test
       - run: bash scripts/release/falsify_worktree_prune.sh --mutants
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -951,7 +1006,7 @@ jobs:
     uses: ./.github/workflows/nightly-gpu.yml
     with:
       ref: ${{ needs.pick.outputs.c }}
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' }}
     permissions:
       contents: read
       actions: write
@@ -1020,7 +1075,7 @@ jobs:
           INFRA_TOKEN: ${{ secrets.INFRA_ACTIONS_READ }}
           LANES_REF: ${{ needs.pick.outputs.c }}
         run: bash scripts/release/release_lanes.sh measure cleanroom-cpu
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' && needs.case-table.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -1066,7 +1121,7 @@ jobs:
         run: git worktree prune && git worktree add --detach "$RUNNER_TEMP/lanes-c" "$REF"
       - id: m
         run: bash scripts/release/release_lanes.sh measure publish-dryrun "$RUNNER_TEMP/lanes-c"
-    if: (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal')))
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' && github.event.schedule == '17 23 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-lanes')) || ((github.event_name == 'schedule' && github.event.schedule == '20 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.lane == 'release-rehearsal'))) && needs.pick.result == 'success' && needs.case-table.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -1160,6 +1215,46 @@ jobs:
       checks: read
       issues: read
       pull-requests: read
+  lanes-ran:
+    name: every release lane job ran
+    # A skipped job is not red, so a night could end green with its lanes never run. On the two release
+    # schedules this job is red, naming each lane job that neither succeeded nor failed. readiness is NOT
+    # listed: it waits for the dogfood-receipt artifact, which no workflow uploads today.
+    needs: [pick, case-table, b2-gpu-at-c, measure-cleanroom-gpu, cleanroom-gpu, measure-cleanroom-cpu, cleanroom-cpu, measure-publish-dryrun, publish-dryrun, rehearsal-pick, rehearsal-models, rehearse]
+    if: always() && github.event_name == 'schedule' && (github.event.schedule == '17 23 * * *' || github.event.schedule == '20 5 * * *')
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: A lane job that was skipped or cancelled is not a pass
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          LANES: >-
+            pick=${{ needs.pick.result }}
+            case-table=${{ needs.case-table.result }}
+            b2-gpu-at-c=${{ needs.b2-gpu-at-c.result }}
+            measure-cleanroom-gpu=${{ needs.measure-cleanroom-gpu.result }}
+            cleanroom-gpu=${{ needs.cleanroom-gpu.result }}
+            measure-cleanroom-cpu=${{ needs.measure-cleanroom-cpu.result }}
+            cleanroom-cpu=${{ needs.cleanroom-cpu.result }}
+            measure-publish-dryrun=${{ needs.measure-publish-dryrun.result }}
+            publish-dryrun=${{ needs.publish-dryrun.result }}
+          REHEARSAL: >-
+            rehearsal-pick=${{ needs.rehearsal-pick.result }}
+            rehearsal-models=${{ needs.rehearsal-models.result }}
+            rehearse=${{ needs.rehearse.result }}
+        run: |
+          rows=$LANES
+          [ "$SCHEDULE" != '20 5 * * *' ] || rows="$rows $REHEARSAL"
+          bad=0
+          for row in $rows; do
+            case "$row" in
+              *=success | *=failure) ;;
+              *) echo "::error::lane job ${row%=*} did not finish (result '${row#*=}'): not a pass"; bad=1 ;;
+            esac
+          done
+          exit "$bad"
   assets-check:
     name: Rehearsal tag, and the rehearsal is still the release's build
     runs-on: [self-hosted, Linux, X64, clean-room]
@@ -1193,7 +1288,11 @@ jobs:
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: The workflow is binary-release.yml's build, regenerated, and cannot upload
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
+      - name: The night's jobs are binary-release.yml's build, regenerated, and cannot upload
         run: |
           set -euo pipefail
           curl -sSfL -o "$RUNNER_TEMP/yq" https://github.com/mikefarah/yq/releases/download/v4.52.2/yq_linux_amd64
@@ -1220,12 +1319,12 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             image: rust:1.93.0-bookworm
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: x86_64-unknown-linux-gnu
             image: rust:1.93.0-bullseye
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-musl
             image: rust:1.93.0-bookworm
             host: gx10
@@ -1395,8 +1494,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -1564,8 +1663,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga", "ephemeral", "docker"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10", "ephemeral", "docker"]'
@@ -1618,7 +1717,12 @@ jobs:
           git show "FETCH_HEAD:scripts/release/stamp_rc_version.sh" > "$RUNNER_TEMP/stamp_rc_version.sh"
           bash "$RUNNER_TEMP/stamp_rc_version.sh" "$GITHUB_WORKSPACE" "$TAG"
       - name: Preflight — this box has the tools this job assumes
-        run: bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+        run: |
+          if [ "${{ matrix.host }}" = "gx10" ]; then
+            bash scripts/ci_self_hosted_preflight.sh --cuda --need docker objdump
+          else
+            bash scripts/ci_self_hosted_preflight.sh --need docker objdump
+          fi
       - name: Build apr with --features cuda inside rust:1.93.0-bullseye (glibc 2.31 floor)
         run: |
           DOCKER=docker; docker ps >/dev/null 2>&1 || DOCKER="sudo -n docker"
@@ -1654,12 +1758,13 @@ jobs:
           cp "$CACHE/target/${{ matrix.target }}/release/apr" "target/${{ matrix.target }}/release/apr"
           grep -aqF "$APR_SHA" "target/${{ matrix.target }}/release/apr" || { echo "::error::apr binary does not embed its commit $APR_SHA"; exit 1; }
           GLIBC=$(cat "$CACHE/target/BUILDER_GLIBC"); RUSTC=$(cat "$CACHE/target/BUILDER_RUSTC")
-          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; nvidia-smi -L | head -1
+          GPU_LINE=$(command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L | head -1 || echo "none (PTX/dlopen build on ${{ matrix.host }})")
+          echo "builder glibc: $GLIBC"; echo "builder rustc: $RUSTC"; echo "$GPU_LINE"
           {
             echo "### apr (cuda) ${{ matrix.target }} built on ${{ matrix.host }} inside rust:1.93.0-bullseye"
             echo "- toolchain: $RUSTC"
             echo "- glibc floor of this asset (the container's): $GLIBC"
-            echo "- device present on the builder host: $(nvidia-smi -L | head -1)"
+            echo "- device present on the builder host: $GPU_LINE"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Prove the cuda feature is in the artifact
         run: |
@@ -1720,8 +1825,8 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            host: yoga
-            labels: '["self-hosted", "Linux", "X64", "cuda", "yoga"]'
+            host: intel
+            labels: '["self-hosted", "Linux", "X64", "clean-room", "release"]'
           - target: aarch64-unknown-linux-gnu
             host: gx10
             labels: '["self-hosted", "Linux", "ARM64", "cuda", "gx10"]'
@@ -1912,6 +2017,12 @@ jobs:
           done
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ needs.assets-check.outputs.tag }}"
+          [ -n "$TAG" ] || { echo "::error::No tag resolved"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then
@@ -1922,12 +2033,6 @@ jobs:
             } >> "$GITHUB_ENV"
             mkdir -p "$HOME/data/sccache"
           fi
-      - name: Resolve release tag
-        id: tag
-        run: |
-          TAG="${{ needs.assets-check.outputs.tag }}"
-          [ -n "$TAG" ] || { echo "::error::No tag resolved"; exit 1; }
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - name: Checkout at tag
         uses: actions/checkout@v7
         with:
@@ -2032,6 +2137,10 @@ jobs:
           if [ "$bad" -ne 0 ]; then exit 1; fi
           echo "no upload credential here: no GH_TOKEN, GITHUB_TOKEN, registry token, OIDC request token, cargo credential file or config token"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Assert HEAD is ${{ github.sha }}
+        env:
+          REF: ${{ github.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: Fetch the kept checksums
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -2223,7 +2332,7 @@ jobs:
       actions: read
   readiness:
     needs: readiness-inputs
-    if: ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.outputs.ok == 'yes'
+    if: ${{ !cancelled() && !failure() && ((github.event_name == 'schedule' && (github.event.schedule == '17 22 * * *' || github.event.schedule == '17 23 * * *')) || (github.event_name == 'workflow_dispatch' && (inputs.lane == 'readiness' || inputs.lane == 'models'))) && needs.readiness-inputs.result == 'success' && needs.readiness-inputs.outputs.ok == 'yes' }}
     runs-on: [self-hosted, X64, Linux, clean-room, intel]
     timeout-minutes: 120
     env:
@@ -2235,6 +2344,10 @@ jobs:
           ref: ${{ needs.readiness-inputs.outputs.sha }}
           fetch-depth: 0
           clean: false
+      - name: Assert HEAD is ${{ needs.readiness-inputs.outputs.sha }}
+        env:
+          REF: ${{ needs.readiness-inputs.outputs.sha }}
+        run: bash scripts/release/release_lanes.sh assert-head "$REF"
       - name: Enable sccache (when present on runner)
         run: |
           if command -v sccache >/dev/null 2>&1; then

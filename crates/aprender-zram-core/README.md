@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-zram-core = "0.29"
+aprender-zram-core = "0.83"
 ```
 
 ## Links

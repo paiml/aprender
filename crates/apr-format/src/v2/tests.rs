@@ -615,3 +615,35 @@ fn forged_tensor_count_reserves_nothing_proportional() {
         );
     }
 }
+
+/// One model gives one file: a `HashMap` iterates in a different order in every instance,
+/// so `custom` must not reach the metadata JSON in map order.
+#[test]
+fn same_metadata_writes_the_same_bytes() {
+    let write = |keys: &mut dyn Iterator<Item = u32>| {
+        let mut metadata = AprV2Metadata::new("test");
+        metadata.hidden_size = Some(8);
+        for i in keys {
+            metadata
+                .custom
+                .insert(format!("key.{i:02}"), serde_json::json!({ "n": i }));
+        }
+        let mut writer = AprV2Writer::new(metadata);
+        writer.add_f32_tensor("w", vec![2], &[1.0, 2.0]);
+        writer.write().expect("write")
+    };
+    let forward = write(&mut (0..20));
+    assert_eq!(forward, write(&mut (0..20).rev()));
+
+    let json = String::from_utf8(
+        AprV2Reader::from_bytes(&forward)
+            .expect("read")
+            .metadata()
+            .to_json()
+            .expect("json"),
+    )
+    .expect("utf-8");
+    let at = |key: &str| json.find(key).expect("key present");
+    assert!(at("\"hidden_size\"") < at("\"key.00\""), "{json}");
+    assert!((1..20).all(|i| at(&format!("key.{:02}", i - 1)) < at(&format!("key.{i:02}"))));
+}

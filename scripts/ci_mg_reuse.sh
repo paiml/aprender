@@ -593,9 +593,26 @@ STUB
   wire mg-reuse 'PBEFORE: ${{ github.event.before }}'
   wire mg-reuse-self-test 'bash scripts/ci_mg_reuse.sh --self-test'
   wire x86-main 'needs: [mg-reuse]'
-  wire x86-main "if: \${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}"
+  # #7073: coverage runs on a hand start and a v* tag, not on a clock run. The block of x86-main's section step that says
+  # which event the sections see, run as ci.yml carries it; it must stand before the sections start.
+  wire x86-main 'CLOCK_RUN: ${{ github.event.inputs.clock }}'
+  local clk; clk=$(awk '/# --- CLOCK-EVENT-BEGIN/{f=1} f{sub(/^ +/, ""); print} /# --- CLOCK-EVENT-END/{f=0}' "$wf" 2> /dev/null)
+  ckrow() { # ckrow NAME EVT CLOCK_RUN WANT: the event name the sections see
+    local got; got=$(EVT="$2" CLOCK_RUN="$3" GITHUB_EVENT_NAME="$2" bash -c "set -e; $clk"$'\n''printf %s "$GITHUB_EVENT_NAME"' 2>&1) || got="rc $?"
+    if [ -n "$clk" ] && [ "$got" = "$4" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL $1: the sections see '$got', want '$4'"; fi
+  }
+  ckrow clock-run-owes-no-coverage workflow_dispatch true schedule
+  ckrow hand-start-keeps-coverage workflow_dispatch false workflow_dispatch
+  ckrow unset-input-is-a-hand-start workflow_dispatch "" workflow_dispatch
+  ckrow tag-push-keeps-coverage push true push
+  local before_run; before_run=$(job x86-main); before_run=${before_run%%fat_driver.py run*}
+  if [[ $before_run == *"CLOCK-EVENT-END"* ]]; then pass=$((pass + 1)); else
+    fail=$((fail + 1)); echo "FAIL wiring: the CLOCK-EVENT block does not stand before x86-main's first section start"; fi
+  local x86_if="if: \${{ !cancelled() && needs.mg-reuse.outputs.x86 != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}"
+  wire x86-main "$x86_if"
   wire determinism 'needs: [mg-reuse, x86-main]'  # T42: determinism also waits on x86-main
-  wire determinism "if: \${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}"
+  local det_if="if: \${{ !cancelled() && needs.mg-reuse.outputs.det != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}"
+  wire determinism "$det_if"
   # Q6 quorum, C324: mac-check is LAB and left ci.yml (nightly.yml now). The `mac` key is
   # still computed above; ci.yml must neither run the job nor export the key.
   if [ -z "$(job mac-check)" ]; then pass=$((pass + 1)); else
@@ -604,7 +621,8 @@ STUB
     fail=$((fail + 1)); echo "FAIL wiring: mg-reuse still exports mac, which no ci.yml job reads"; else pass=$((pass + 1)); fi
   wire x86-main-advisories "if: \${{ !cancelled() && needs.mg-reuse.outputs.x86 == '1' && github.event.pull_request.draft != true }}"
   wire x86-main-advisories "github.event.pull_request.draft != true }}"
-  wire workspace-test-shard "needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.event.pull_request.draft != true }}"
+  local shard_if="needs.mg-reuse-wt.outputs.wt != '1' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && github.event.pull_request.draft != true }}"
+  wire workspace-test-shard "$shard_if"
   wire pr-light "if: \${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}"
   # PMAT-6169: pr-x64 is a variable-selected OPTION; the runs-on line is compared EXACT. PR_LIGHT_POOL == 'pr-x64' picks the
   # X64 pr-x64 pool, anything else (unset, today) keeps the tier2 pool (ci.yml pr-light, PR-only fallback).
@@ -806,7 +824,7 @@ STUB
     fail=$((fail + 1)); echo "FAIL mutant mgshape-unreadable: an unreadable workflow passed green (fails open)"; fi
   mgmut mg-if-old-merge_group "mg-reuse if names merge_group" "s/^    if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'/    if: github.event_name == 'merge_group' || (github.event_name == 'push' \&\& github.ref == 'refs\/heads\/main')/"
   mgmut mg-if-removed-string-elsewhere "is not the push-only key" "/^    if: github.event_name == 'push' && github.ref == 'refs\/heads\/main'/{s/.*/    # if: github.event_name == 'push' \&\& github.ref == 'refs\/heads\/main'/}"
-  mgmut x86-main-if-loses-cancelled "job x86-main needs mg-reuse but its if lacks" "s/!cancelled\(\) && needs.mg-reuse.outputs.x86 != .1. && \(github.event_name == .push. \|\| github.event_name == .schedule.\) && github.event.pull_request.draft != true/needs.mg-reuse.outputs.x86 != '1'/"
+  mgmut x86-main-if-loses-cancelled "job x86-main needs mg-reuse but its if lacks" "s/!cancelled\(\) && needs.mg-reuse.outputs.x86 != .1. && \(github.event_name == .push. \|\| github.event_name == .schedule. \|\| \(github.event_name == .workflow_dispatch. && github.ref == .refs\/heads\/main.\)\) && github.event.pull_request.draft != true/needs.mg-reuse.outputs.x86 != '1'/"
   mgmut determinism-if-loses-cancelled "job determinism needs mg-reuse but its if lacks" '/^  determinism:$/,/^    runs-on:/{s/^    if: \$\{\{ !cancelled\(\) && /    if: ${{ /}'
   mgmut x86-main-needs-lookalike "job x86-main no longer needs mg-reuse" '/^  x86-main:$/,/^    if:/{s/^    needs: \[mg-reuse\]$/    needs: [mg-reuse-self-test]/}'
   mgmut x86-main-drops-needs "job x86-main no longer needs mg-reuse" '/^  x86-main:$/,/^    if:/{/^    needs: \[mg-reuse\]$/d}'
@@ -817,6 +835,16 @@ STUB
   mgmut ran-marker-drops-shard-needs "workspace-test-ran does not need workspace-test-shard" '/^  workspace-test-ran:$/,/^    runs-on:/{/^    needs: \[workspace-test-shard\]$/d}'
   mgmut ran-marker-if-drops-shard-result "workspace-test-ran if lacks the shard success clause" "/^  workspace-test-ran:\$/,/^    runs-on:/{s/ \&\& needs.workspace-test-shard.result == 'success'//}"
   mgmut mg-reuse-wt-leaves-clean-room "mg-reuse-wt is not on the plain clean-room lane" '/^  mg-reuse-wt:$/,/^    timeout-minutes:/{s/clean-room\]/mq]/}'
+
+  # #7073: a hand start on main tests like the nightly. Without that part, each of the three pinned rows must be RED. One case.
+  local hj hv red=0
+  for hj in x86-main:x86_if determinism:det_if workspace-test-shard:shard_if; do
+    hv=${hj#*:} hj=${hj%:*}
+    sed -E "/^  $hj:\$/,/^    if:/s/ \|\| \(github.event_name == .workflow_dispatch. && github.ref == .refs\/heads\/main.\)//" "$wf" > "$T/hand-mut.yml"
+    if ! cmp -s "$wf" "$T/hand-mut.yml" && (wf="$T/hand-mut.yml"; fail=0; wire "$hj" "${!hv}" > /dev/null; [ "$fail" = 1 ]); then
+      red=$((red + 1)); else echo "FAIL mutant $hj-loses-hand-start: its wire row stayed green"; fi
+  done
+  if [ "$red" = 3 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
 
   # Positive control for wire itself: one job of more than 64 KiB (a pipe buffer) whose
   # wanted line comes first. A pipe from job into grep -q takes SIGPIPE on this every

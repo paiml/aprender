@@ -4,6 +4,7 @@
 # 12 lines, so a stale proposal is measurable. Covers aprender#6604 #6628 #6629
 # #6637 #6638 #6639 #6636 (spec-sweep rows "Status PROPOSED", epic #6809).
 # Usage: check_spec_proposed_dated.sh [specs-dir]   rc 0 green, 1 violations, 2 scanned 0 files.
+case "${1:-}" in -h|--help) printf "Usage: %s (options: see the comment at the top)\n" "$0"; exit 2 ;; esac
 set -u
 dir="${1:-docs/specifications}"
 scanned=0 proposed=0 bad=0

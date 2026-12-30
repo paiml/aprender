@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-tensor = "0.29"
+aprender-tensor = "0.83"
 ```
 
 ## Links

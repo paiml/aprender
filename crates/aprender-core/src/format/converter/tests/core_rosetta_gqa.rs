@@ -223,7 +223,7 @@ mod tests_rosetta003_gqa_roundtrip {
         tensors.insert("output.weight".into(), (vec![0.0; 4], vec![2, 2]));
         tensors.insert("output_norm.weight".into(), (vec![0.0; 4], vec![2, 2]));
 
-        let mapped = map_tensor_names(&tensors, Architecture::Qwen2);
+        let mapped = map_tensor_names(tensors.clone(), Architecture::Qwen2);
 
         assert!(mapped.contains_key("model.layers.0.self_attn.q_proj.weight"));
         assert!(mapped.contains_key("model.layers.0.self_attn.k_proj.weight"));
@@ -283,7 +283,7 @@ mod tests_rosetta003_gqa_roundtrip {
             tensors.insert((*name).to_string(), (vec![0.0; 4], vec![2, 2]));
         }
 
-        let mapped = map_tensor_names(&tensors, Architecture::Qwen2);
+        let mapped = map_tensor_names(tensors.clone(), Architecture::Qwen2);
 
         for (gguf, hf) in gguf_names.iter().zip(expected_hf_names.iter()) {
             assert!(

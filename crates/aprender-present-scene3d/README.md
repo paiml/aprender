@@ -8,7 +8,7 @@ Part of the [Aprender](https://github.com/paiml/aprender) monorepo.
 
 ```toml
 [dependencies]
-aprender-present-scene3d = "0.82"
+aprender-present-scene3d = "0.83"
 ```
 
 ## Links

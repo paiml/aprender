@@ -54,10 +54,11 @@ pub fn run_apr_inference(
         let mapped = MappedAprModel::from_path(model_path).map_err(|e| {
             crate::error::RealizarError::FormatError { reason: format!("APR load failed: {e}") }
         })?;
-        let model = OwnedQuantizedModel::from_apr(&mapped).map_err(|e| {
+        let mut model = OwnedQuantizedModel::from_apr(&mapped).map_err(|e| {
             crate::error::RealizarError::FormatError { reason: format!("APR→GGUF failed: {e}") }
         })?;
 
+        model.materialize_aprq8_lm_head_for_gpu();
         // PMAT-785: fail-closed quant gate before GPU-resident construction. An APR
         // model carrying a quant type without a verified GPU GEMV kernel would be
         // silently decoded as Q4_K on the GPU → garbage. Fall through to the CPU

@@ -40,7 +40,7 @@
 //! `module_mentioned`, `runnable_example` — all valid Rust identifiers, none a
 //! Rust test) is never consulted.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -206,7 +206,7 @@ pub(crate) fn run_strict_test_binding_gate(
     let mut total_refs = 0usize;
     let mut missing = 0usize;
 
-    let index = scan_source_index(project_root);
+    let mut resolver = CitationResolver::new(scan_source_index(project_root));
 
     for (stem, contract) in contracts {
         for ft in &contract.falsification_tests {
@@ -214,7 +214,7 @@ pub(crate) fn run_strict_test_binding_gate(
                 let kind = classify_binding(&raw);
                 for cited in cited_names(kind, &raw) {
                     total_refs += 1;
-                    if index.resolves(&cited) {
+                    if resolver.resolves(&cited) {
                         continue;
                     }
                     missing += 1;
@@ -419,7 +419,30 @@ pub(crate) struct SourceIndex {
     pub(crate) modules: HashSet<String>,
 }
 
-impl SourceIndex {
+/// Answers whether a citation resolves against a [`SourceIndex`].
+struct CitationResolver {
+    index: SourceIndex,
+    /// Every indexed name, one per line, so one substring search asks all of them at once. A cited
+    /// name and an indexed name are both a single identifier, so no match can span two lines.
+    names: String,
+    /// Citations answered so far. Contracts cite the same missing test more than once.
+    answered: HashMap<String, bool>,
+}
+
+impl CitationResolver {
+    fn new(index: SourceIndex) -> Self {
+        let mut names = String::new();
+        for name in index.test_fns.iter().chain(&index.modules) {
+            names.push_str(name);
+            names.push('\n');
+        }
+        Self {
+            index,
+            names,
+            answered: HashMap::new(),
+        }
+    }
+
     /// True iff `cargo test <cited>` would select at least one real test.
     ///
     /// `cargo test` treats its filter as a SUBSTRING of each test's full
@@ -433,12 +456,26 @@ impl SourceIndex {
     /// contract run a real test?", so the check follows cargo. A citation that
     /// is a substring of nothing — `MUTANT_this_test_fn_does_not_exist_anywhere`
     /// — still fails, which is the property the gate exists for.
-    pub(crate) fn resolves(&self, cited: &str) -> bool {
-        if self.test_fns.contains(cited) || self.modules.contains(cited) {
+    fn resolves(&mut self, cited: &str) -> bool {
+        if self.index.test_fns.contains(cited) || self.index.modules.contains(cited) {
             return true;
         }
-        self.test_fns.iter().any(|f| f.contains(cited))
-            || self.modules.iter().any(|m| m.contains(cited))
+        if let Some(&answer) = self.answered.get(cited) {
+            return answer;
+        }
+        let answer = self.is_part_of_a_name(cited);
+        self.answered.insert(cited.to_string(), answer);
+        answer
+    }
+
+    /// `names.contains(cited)`, run by the `regex` crate, which hands a plain literal to its
+    /// vectorized substring searcher. The dev profile optimizes that searcher, while the standard
+    /// library's is compiled with this crate, unoptimized in a test build.
+    fn is_part_of_a_name(&self, cited: &str) -> bool {
+        regex::Regex::new(&regex::escape(cited)).map_or_else(
+            |_| self.names.contains(cited),
+            |literal| literal.is_match(&self.names),
+        )
     }
 }
 
@@ -507,67 +544,76 @@ fn scan_test_fns(dir: &Path, index: &mut SourceIndex) {
             scan_test_fns(&path, index);
         } else if path.extension().is_some_and(|e| e == "rs") {
             if let Ok(content) = std::fs::read_to_string(&path) {
-                harvest_test_fns(&content, &mut index.test_fns);
-                harvest_module_names(&content, &mut index.modules);
+                harvest_source(&content, index);
             }
         }
     }
 }
 
-/// Walk a Rust source string and insert the names of declared modules.
+/// Walk a Rust source string and index the fns annotated as tests and the declared modules.
 ///
-/// Matches `mod x;`, `mod x {`, and their `pub` / `pub(crate)` forms. A module
-/// name is a legal `cargo test` filter segment (see [`SourceIndex`]).
-pub(crate) fn harvest_module_names(content: &str, mods: &mut HashSet<String>) {
-    for line in content.lines() {
-        let t = line.trim();
-        if t.starts_with("//") {
-            continue;
-        }
-        let rest = t
-            .strip_prefix("pub(crate) mod ")
-            .or_else(|| t.strip_prefix("pub(super) mod "))
-            .or_else(|| t.strip_prefix("pub mod "))
-            .or_else(|| t.strip_prefix("mod "));
-        let Some(rest) = rest else { continue };
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        if !name.is_empty() {
-            mods.insert(name);
-        }
-    }
-}
-
-/// Walk a Rust source string and insert names of fns annotated as tests.
-pub(crate) fn harvest_test_fns(content: &str, tests: &mut HashSet<String>) {
-    // Trailing-window pattern: track recent attribute lines and match against
-    // the next `fn ...` we see. This is line-based (handles 99%+ of cases) and
-    // doesn't require a real parser.
+/// Trailing-window pattern: track recent attribute lines and match against the next `fn ...` we
+/// see. This is line-based (handles 99%+ of cases) and doesn't require a real parser.
+///
+/// The first byte of a line decides which rules can apply to it, and for most lines that is none.
+/// The tree holds 4.5 million lines, so everything else is asked only of the lines that can match.
+fn harvest_source(content: &str, index: &mut SourceIndex) {
     let mut last_was_test_attr = false;
     for line in content.lines() {
-        let t = strip_attribute_comment(line.trim());
-        if t.is_empty() || t.starts_with("//") {
-            continue;
-        }
-        if is_test_attribute(t) {
-            last_was_test_attr = true;
-            continue;
-        }
-        // Other attributes between `#[test]` and `fn` — keep flag.
-        if t.starts_with("#[") && t.ends_with(']') {
-            continue;
-        }
-        // Identify `fn <name>(...)` declarations.
-        if let Some(name) = parse_fn_name(t) {
-            if is_test_fn(&name, last_was_test_attr) {
-                tests.insert(name);
+        let t = line.trim();
+        match t.as_bytes().first() {
+            // A blank line or a comment leaves the flag as it is.
+            None => continue,
+            Some(b'/') if t.starts_with("//") => continue,
+            Some(b'#') => {
+                last_was_test_attr = flag_after_attribute(t, last_was_test_attr);
+                continue;
             }
+            // `pub ...`, `mod ...`, `async fn ...`, `fn ...`
+            Some(b'p' | b'm' | b'a' | b'f') => index_declaration(t, last_was_test_attr, index),
+            Some(_) => {}
         }
         // A fn line, or any other non-attribute line, resets the flag.
         last_was_test_attr = false;
     }
+}
+
+/// Index the module or the test fn that the line `t` declares, if it declares one.
+fn index_declaration(t: &str, preceded_by_test_attr: bool, index: &mut SourceIndex) {
+    if let Some(name) = declared_module(t) {
+        index.modules.insert(name.to_string());
+    } else if let Some(name) = parse_fn_name(t) {
+        if is_test_fn(name, preceded_by_test_attr) {
+            index.test_fns.insert(name.to_string());
+        }
+    }
+}
+
+/// The "a test attribute came before" flag after the line `t`, which starts with `#`.
+fn flag_after_attribute(t: &str, flag: bool) -> bool {
+    let t = strip_attribute_comment(t);
+    // Other attributes between `#[test]` and `fn` keep the flag.
+    is_test_attribute(t) || (flag && t.starts_with("#[") && t.ends_with(']'))
+}
+
+/// The module a line declares: `mod x;`, `mod x {`, and their `pub` / `pub(crate)` /
+/// `pub(super)` forms. A module name is a legal `cargo test` filter segment (see
+/// [`SourceIndex`]).
+fn declared_module(t: &str) -> Option<&str> {
+    let rest = t
+        .strip_prefix("pub(crate) mod ")
+        .or_else(|| t.strip_prefix("pub(super) mod "))
+        .or_else(|| t.strip_prefix("pub mod "))
+        .or_else(|| t.strip_prefix("mod "))?;
+    leading_name(rest)
+}
+
+/// The run of name characters `rest` opens with, or `None` when it opens with anything else.
+fn leading_name(rest: &str) -> Option<&str> {
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
 }
 
 /// `#[test] // why` is still `#[test]`. Without the cut, the line fails both
@@ -609,7 +655,7 @@ fn is_test_attribute(line: &str) -> bool {
         || t.starts_with("#[proptest(")
 }
 
-fn parse_fn_name(line: &str) -> Option<String> {
+fn parse_fn_name(line: &str) -> Option<&str> {
     let t = line.trim();
     let rest = if let Some(r) = t.strip_prefix("pub async fn ") {
         r
@@ -622,21 +668,170 @@ fn parse_fn_name(line: &str) -> Option<String> {
     } else {
         t.strip_prefix("fn ")?
     };
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
+    leading_name(rest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schema::{Contract, FalsificationTest, Metadata};
+
+    fn harvest_test_fns(content: &str, tests: &mut HashSet<String>) {
+        let mut index = SourceIndex::default();
+        harvest_source(content, &mut index);
+        tests.extend(index.test_fns);
+    }
+
+    fn harvest_module_names(content: &str, mods: &mut HashSet<String>) {
+        let mut index = SourceIndex::default();
+        harvest_source(content, &mut index);
+        mods.extend(index.modules);
+    }
+
+    /// The harvest as it was first written: every rule asked of every line, in two walks.
+    fn harvest_rule_by_rule(content: &str) -> (HashSet<String>, HashSet<String>) {
+        fn name_of(rest: &str) -> String {
+            rest.chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect()
+        }
+        let (mut tests, mut mods) = (HashSet::new(), HashSet::new());
+        let mut flag = false;
+        for line in content.lines() {
+            let t = strip_attribute_comment(line.trim());
+            if t.is_empty() || t.starts_with("//") {
+                continue;
+            }
+            if is_test_attribute(t) {
+                flag = true;
+                continue;
+            }
+            if t.starts_with("#[") && t.ends_with(']') {
+                continue;
+            }
+            let declared = [
+                "pub async fn ",
+                "pub(crate) fn ",
+                "pub fn ",
+                "async fn ",
+                "fn ",
+            ]
+            .iter()
+            .find_map(|p| t.strip_prefix(*p));
+            let name = declared.map(name_of).unwrap_or_default();
+            if !name.is_empty() && is_test_fn(&name, flag) {
+                tests.insert(name);
+            }
+            flag = false;
+        }
+        for line in content.lines() {
+            let t = line.trim();
+            let declared = ["pub(crate) mod ", "pub(super) mod ", "pub mod ", "mod "]
+                .iter()
+                .find_map(|p| t.strip_prefix(*p));
+            let name = declared.map(name_of).unwrap_or_default();
+            if !t.starts_with("//") && !name.is_empty() {
+                mods.insert(name);
+            }
+        }
+        (tests, mods)
+    }
+
+    #[test]
+    fn harvest_in_one_walk_equals_every_rule_on_every_line() {
+        let awkward = "
+#[test]
+
+// a comment keeps the flag
+#[doc = \"why\"] // so does an attribute with a comment
+fn after_blank_comment_and_attribute() {}
+fn not_a_test_the_flag_is_spent() {}
+#[test]
+#![allow(dead_code)]
+fn inner_attribute_resets_the_flag() {}
+#[test]
+#[cfg(any(
+    unix,
+))]
+fn a_split_attribute_resets_the_flag() {}
+#[test]
+#[cfg(any(unix))] fn same_line_as_an_attribute() {}
+fn follows_the_line_above() {}
+#[test]
+/ not a comment
+fn a_lone_slash_resets_the_flag() {}
+  #[tokio::test(flavor = \"multi_thread\")]
+  pub async fn indented_and_async() {}
+#[test]
+pub(super) fn a_visibility_the_rules_do_not_list() {}
+#[rstest(a, b)]
+pub(crate) fn listed_visibility() {}
+#[test]
+mod between { fn inline() {} }
+fn after_a_module() {}
+#[test]
+fn r#raw() {}
+#[test]
+fn (no_name) {}
+fn test_\u{e9}t\u{e9}() {}
+async fn prop_async() {}
+pub(crate) mod inner_mod;
+pub(super) mod outer_mod {
+pub(in crate::x) mod unlisted;
+mod r#raw_mod;
+mod \u{e9}t\u{e9};
+mod;
+modern();
+/* mod in_block_comment; */
+#[path = \"x.rs\"] mod on_an_attribute_line;
+\u{e9}
+\r
+fn test_last_line_without_a_newline() {}";
+        // This file is real source, and its fixtures hold every shape the tests above name.
+        for content in [awkward, include_str!("strict_test_binding.rs"), ""] {
+            let mut index = SourceIndex::default();
+            harvest_source(content, &mut index);
+            let (tests, mods) = harvest_rule_by_rule(content);
+            assert_eq!(index.test_fns, tests);
+            assert_eq!(index.modules, mods);
+        }
+        // Not vacuous: the awkward text holds names of both kinds.
+        let (tests, mods) = harvest_rule_by_rule(awkward);
+        assert!(tests.contains("after_blank_comment_and_attribute"));
+        assert!(!tests.contains("inner_attribute_resets_the_flag"));
+        assert!(mods.contains("inner_mod") && !mods.contains("unlisted"));
+    }
+
+    /// One search over the joined names, and a remembered answer, equal a search per name.
+    #[test]
+    fn a_citation_resolves_as_if_every_name_were_searched() {
+        let set = |names: &[&str]| -> HashSet<String> {
+            names.iter().map(|n| (*n).to_string()).collect()
+        };
+        let index = SourceIndex {
+            test_fns: set(&["accepts_summary_names_the_real_surface", "alpha", "beta"]),
+            modules: set(&["ollama", "gamma_tests"]),
+        };
+        let (fns, mods) = (index.test_fns.clone(), index.modules.clone());
+        let mut resolver = CitationResolver::new(index);
+        for cited in [
+            "alpha",
+            "accepts_summary",
+            "lam",
+            "gamma",
+            "gamma_tests",
+            "alphabeta",
+            "betaalpha",
+            "alpha*",
+            "MUTANT_no_such_test",
+        ] {
+            let one_by_one = fns.iter().chain(&mods).any(|name| name.contains(cited));
+            // Asked twice: the second answer comes from memory.
+            assert_eq!(resolver.resolves(cited), one_by_one, "{cited}");
+            assert_eq!(resolver.resolves(cited), one_by_one, "{cited} again");
+        }
+        assert!(!CitationResolver::new(SourceIndex::default()).resolves("alpha"));
+    }
 
     // ------------------------------------------------------------------
     // classify_binding — the decision function (#2465)

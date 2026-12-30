@@ -286,7 +286,7 @@ impl OwnedQuantizedModel {
     /// M32d — Single-token incremental forward for Qwen3-MoE with KV cache.
     ///
     /// Mirrors the structure of `forward_single_with_cache` (the dense
-    /// reference at `debug.rs:441`) EXCEPT at the FFN block, where this
+    /// reference at `ffn_block.rs`) EXCEPT at the FFN block, where this
     /// function calls `moe_ffn_forward_layer` per layer instead of the
     /// dense gate/up/down dispatch. The attention block (QKV projection,
     /// per-head Q/K RMSNorm, RoPE, cache append, GQA-aware attention,
@@ -318,6 +318,35 @@ impl OwnedQuantizedModel {
     /// (10-30× throughput speedup vs full-prefill-per-token; target ≥ 5
     /// tok/s on Qwen3-Coder-30B-A3B-Instruct-Q4_K_M).
     pub fn forward_single_qwen3_moe_with_cache(
+        &self,
+        token_id: u32,
+        cache: &mut OwnedQuantizedKVCache,
+        position: usize,
+        moe_layers: &[Qwen3MoeQuantizedLayer],
+        num_experts: usize,
+        num_experts_per_tok: usize,
+        moe_intermediate: usize,
+        data: &[u8],
+    ) -> Result<Vec<f32>> {
+        let hidden = self.forward_layers_qwen3_moe_with_cache(
+            token_id,
+            cache,
+            position,
+            moe_layers,
+            num_experts,
+            num_experts_per_tok,
+            moe_intermediate,
+            data,
+        )?;
+        // Final norm + LM head — reuses the dense helper unchanged
+        self.single_cache_final_output(&hidden, position, self.config.constraints.uses_rmsnorm())
+    }
+
+    /// The part of [`Self::forward_single_qwen3_moe_with_cache`] that advances `cache` by one
+    /// token: embedding and every layer. Returns the last layer's hidden state, before the final
+    /// norm. A prompt token whose logits nobody reads needs no more than this.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn forward_layers_qwen3_moe_with_cache(
         &self,
         token_id: u32,
         cache: &mut OwnedQuantizedKVCache,
@@ -499,8 +528,6 @@ impl OwnedQuantizedModel {
 
         // Advance cache position after processing all layers
         cache.advance();
-
-        // Final norm + LM head — reuses the dense helper unchanged
-        self.single_cache_final_output(&hidden, position, use_rmsnorm)
+        Ok(hidden)
     }
 }

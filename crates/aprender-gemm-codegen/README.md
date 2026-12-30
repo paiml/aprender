@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-gemm-codegen = "0.29"
+aprender-gemm-codegen = "0.83"
 ```
 
 ## Links

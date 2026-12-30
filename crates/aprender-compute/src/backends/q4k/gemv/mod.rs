@@ -11,6 +11,7 @@ mod avx2;
 #[cfg(target_arch = "x86_64")]
 mod avx512;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::{SUPER_BLOCK_BYTES, SUPER_BLOCK_SIZE};
 
 // Re-export public API (preserves exact public surface)
@@ -82,7 +83,7 @@ pub fn matmul_q4k_f32_dispatch(
     // #2567 made the non-x86 `matmul_q4k_f32_parallel` really parallel, but its only
     // caller sat inside the x86_64 block above, so aarch64 kept running the serial
     // kernel below. The dead function surfaced only when gx10 began running lint.
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "wasm32")))]
     {
         if out_dim * in_dim >= 8_000_000 {
             return matmul_q4k_f32_parallel(q4k_data, input, out_dim, in_dim);
@@ -247,7 +248,7 @@ fn matmul_q4k_f32_parallel(
 /// kernel would cut the per-byte work the threads are dividing. Both are
 /// larger changes; this one is the structural defect, fixed, with the number
 /// stated rather than rounded up.
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "wasm32")))]
 fn matmul_q4k_f32_parallel(
     q4k_data: &[u8],
     input: &[f32],

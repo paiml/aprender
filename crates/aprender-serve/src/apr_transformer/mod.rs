@@ -52,7 +52,10 @@ use dequant::{
     dequantize_apr_q4_native, dequantize_apr_q8_native, dequantize_q4_k_apr, dequantize_q6_k_apr,
     dequantize_q8_0_apr, f16_to_f32,
 };
-use helpers::{matmul_q4k_rowmajor, matmul_q6k_rowmajor, simd_add_weighted, simd_dot_f32};
+use helpers::{
+    matmul_q4k_rowmajor, matmul_q6k_rowmajor, simd_add_weighted, simd_add_weighted_rows,
+    simd_dot_f32, simd_dot_rows,
+};
 pub use loader::{
     AprQuantizationType, MmapAprTransformer, QuantizedAprTransformer, APR_TRANSFORMER_HEADER_SIZE,
 };

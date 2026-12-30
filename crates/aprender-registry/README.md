@@ -76,7 +76,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-registry = "0.75"
+aprender-registry = "0.83"
 ```
 
 Or install the CLI:
@@ -190,7 +190,7 @@ Enable all features:
 
 ```toml
 [dependencies]
-aprender-registry = { version = "0.75", features = ["full"] }
+aprender-registry = { version = "0.83", features = ["full"] }
 ```
 
 ## Benchmarks

@@ -7,6 +7,9 @@
 //!
 //! `--leanchecker` is NON-fresh: it re-checks the tree's own .olean files and trusts the Mathlib .oleans they
 //! import. `--fresh` replays Mathlib and is the nightly's (PVL-F7). `formalization.yaml` `scope` says so.
+//!
+//! `check` (module `cached`) asks Lake that the build is current and keeps a clean accept in the verdict cache
+//! ([`provable_contracts::discharge::cache`]). `run` does neither: it has just built the tree, and it always measures.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -19,6 +22,9 @@ use provable_contracts::discharge::summary::{self, LOG_FILE};
 use provable_contracts::discharge::{self, CheckOpts, Report, Tree, AXIOMS_FILE};
 
 use crate::cli::DischargeAction;
+
+#[path = "discharge_cached.rs"]
+mod cached;
 
 /// Nothing could be judged. Exit 2.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,13 +73,14 @@ pub fn run(action: DischargeAction) -> Res {
             leanchecker_cpu_quota_pct,
             leanchecker_unscoped,
             comparator,
+            no_cache,
             lake_timeout,
         } => {
             let opts = CheckOpts {
                 strict,
                 validate_formalization,
             };
-            let r = discharge::check(&lean_dir, &contracts, opts);
+            let (r, naming) = discharge::check_naming(&lean_dir, &contracts, opts);
             let lc = leanchecker.then_some(Leanchecker::from_flags(
                 leanchecker_timeout,
                 leanchecker_ulimit_v,
@@ -82,14 +89,17 @@ pub fn run(action: DischargeAction) -> Res {
                 leanchecker_cpu_quota_pct,
                 leanchecker_unscoped,
             ));
-            finish_with(
-                Lake::new(lake_timeout),
-                r,
-                &lean_dir,
+            let plan = cached::Plan {
                 no_lake,
                 comparator,
-                lc,
-            )
+                leanchecker: lc,
+                // The re-check is there to doubt what earlier steps said, so it never starts from a stored verdict.
+                cache: (!no_cache && lc.is_none()).then(|| cached::Keyed {
+                    contracts: naming,
+                    flags: format!("{opts:?} comparator: {comparator}"),
+                }),
+            };
+            cached::finish(Lake::new(lake_timeout), r, &lean_dir, &plan)
         }
         DischargeAction::Run {
             lean_dir,
@@ -115,6 +125,11 @@ pub fn run(action: DischargeAction) -> Res {
                 leanchecker_unscoped,
             ),
         ),
+        DischargeAction::Gate {
+            contracts,
+            base,
+            lower,
+        } => super::proof_gate::run(&contracts, &base, lower),
         DischargeAction::LabelRatchet {
             lean_dir,
             contracts,
@@ -258,7 +273,6 @@ pub(crate) fn lean_steps(
     cmp: bool,
     lc: Option<Leanchecker>,
 ) {
-    let open = |r: &Report| !r.reject && r.decline.is_none();
     if open(r) && !no_lake {
         elaborate(lake, lean_dir, r);
     }
@@ -270,6 +284,11 @@ pub(crate) fn lean_steps(
             recheck(lake, lean_dir, lc, r);
         }
     }
+}
+
+/// Nothing has failed or declined yet.
+fn open(r: &Report) -> bool {
+    !r.reject && r.decline.is_none()
 }
 
 fn finish_with(
@@ -439,59 +458,165 @@ fn elaborate(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
                 "FAIL  lake env lean {AXIOMS_FILE} exited {:?}",
                 o.status.code()
             ));
-            r.lines.extend(
-                text.lines()
-                    .filter(|l| l.contains("error"))
-                    .take(20)
-                    .map(|l| format!("  {l}")),
-            );
+            r.lines.extend(errors(&text));
             r.reject = true;
         }
     }
 }
 
-/// `lake env lean --run scripts/Comparator.lean Challenge/*.lean` (PVL-001 EV-7b): the script MEASURES, one NDJSON
-/// row per challenge, and [`comparator::judge_rows`] judges. No Challenge file, no script or no `lake` declines;
-/// a Challenge file that does not elaborate, or output that is not rows, rejects: its rows were never judged.
-fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
+/// The first 20 error lines of `text`, indented.
+fn errors(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| l.contains("error"))
+        .take(20)
+        .map(|l| format!("  {l}"))
+        .collect()
+}
+
+/// Challenge files per `Comparator.lean` process. The process keeps every file it has elaborated until it ends,
+/// about 3 GB each (measured: 20 files 61.1 GB, 21 files 64.0 GB, under a 68.7 GB cap), so 4 is about 12 GB.
+const COMPARATOR_GROUP_FILES: usize = 4;
+
+/// `lake env lean --run scripts/Comparator.lean Challenge/*.lean` (PVL-001 EV-7b), a few files per start
+/// ([`rows_in_groups`]): the script MEASURES, one NDJSON row per challenge, and [`comparator::judge_rows`] judges
+/// the rows of all starts at once against the roots of all files. No Challenge file, no script or no `lake`
+/// declines; a Challenge file that does not elaborate, or output that is not rows, rejects: its rows were never
+/// judged. `Some` holds what the self-test and all starts printed, when every one of them ran to its end.
+fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) -> Option<cached::Printed> {
     let files = comparator::challenge_files(lean_dir);
     if files.is_empty() {
         r.decline = Some(format!(
             "comparator: no {CHALLENGE_DIR}/*.lean under {} -- EV-7a writes them; nothing to compare",
             lean_dir.display()
         ));
-        return;
+        return None;
     }
     if !lean_dir.join(COMPARATOR).is_file() {
         r.decline = Some(format!(
             "comparator: {} does not exist -- not a verdict",
             lean_dir.join(COMPARATOR).display()
         ));
-        return;
+        return None;
     }
-    if !self_test(lake, lean_dir, r) {
-        return;
+    // Read before the self-test, so that the tested script is the one that judges: a Challenge file's code runs
+    // while it is elaborated, and could rewrite the script for a later start.
+    let script = match std::fs::read(lean_dir.join(COMPARATOR)) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            r.lines.push(format!(
+                "FAIL  comparator: {COMPARATOR} could not be read: {e}"
+            ));
+            r.reject = true;
+            return None;
+        }
+    };
+    let self_test = self_test(lake, lean_dir, r)?;
+    let (rows, printed) = rows_in_groups(lake, lean_dir, &files, &script, r)?;
+    judge_rows(&rows, lean_dir, &files, r);
+    Some(cached::Printed {
+        self_test,
+        rows: printed,
+    })
+}
+
+/// One comparator start per [`COMPARATOR_GROUP_FILES`] files, one after the other, their rows and outputs joined. The
+/// starts share one `--lake-timeout`. `None` judges nothing: a start failed ([`one_start`]); or the script is no
+/// longer the tested one, or no time is left, so the next start is not made; or, in a run of several starts, one
+/// printed no row (a run of one start is left to the judge: it declines, or rejects the declared roots); or the
+/// files compared are not as many as the directory holds afterwards.
+fn rows_in_groups(
+    lake: Lake<'_>,
+    lean_dir: &Path,
+    files: &[std::path::PathBuf],
+    script: &[u8],
+    r: &mut Report,
+) -> Option<(Vec<comparator::Row>, String)> {
+    let groups = files.chunks(COMPARATOR_GROUP_FILES);
+    let starts = groups.len();
+    let deadline = Instant::now() + Duration::from_secs(lake.timeout_s);
+    let (mut rows, mut printed, mut compared) = (Vec::new(), String::new(), 0);
+    for (i, group) in groups.enumerate() {
+        let part = if starts > 1 {
+            format!("start {}/{starts}, ", i + 1)
+        } else {
+            String::new()
+        };
+        let what = format!(
+            "lake env lean --run {COMPARATOR} ({part}{} file(s))",
+            group.len()
+        );
+        if std::fs::read(lean_dir.join(COMPARATOR)).ok().as_deref() != Some(script) {
+            r.lines.push(format!(
+                "FAIL  comparator: {COMPARATOR} changed since it was read for the self-test -- {what} not started"
+            ));
+            r.reject = true;
+            return None;
+        }
+        if Instant::now() >= deadline {
+            r.lines.push(format!(
+                "FAIL  {what} timed out after {}s -- no time was left to start it; a hang is RED, not a wait",
+                lake.timeout_s
+            ));
+            r.reject = true;
+            return None;
+        }
+        let (found, text) = one_start(lake, lean_dir, group, &what, deadline, r)?;
+        if found.is_empty() && starts > 1 {
+            r.lines.push(format!(
+                "FAIL  {what} printed no row -- its files were not compared"
+            ));
+            r.reject = true;
+            return None;
+        }
+        compared += group.len();
+        rows.extend(found);
+        printed.push_str(&text);
+        if !printed.ends_with('\n') {
+            printed.push('\n');
+        }
     }
-    let what = format!("lake env lean --run {COMPARATOR} ({} file(s))", files.len());
+    let on_disk = comparator::challenge_files(lean_dir).len();
+    if compared != on_disk {
+        r.lines.push(format!(
+            "FAIL  comparator: {compared} of {on_disk} Challenge file(s) compared"
+        ));
+        r.reject = true;
+        return None;
+    }
+    r.lines.push(format!(
+        "ok    lake env lean --run {COMPARATOR} ({compared} file(s))"
+    ));
+    Some((rows, printed))
+}
+
+/// One start of the comparator over `files`: its rows and what it printed, or `None` with the reason in `r` -- a time-out, a `lake`
+/// that could not be run (a decline), an exit other than 0, or output that is not rows.
+fn one_start(
+    lake: Lake<'_>,
+    lean_dir: &Path,
+    files: &[std::path::PathBuf],
+    what: &str,
+    deadline: Instant,
+    r: &mut Report,
+) -> Option<(Vec<comparator::Row>, String)> {
     let mut args: Vec<&OsStr> = ["env", "lean", "--run", COMPARATOR]
         .map(OsStr::new)
         .to_vec();
     args.extend(files.iter().map(|f| f.as_os_str()));
-    let out = match lake.run(&args, lean_dir) {
+    let out = match lake.run_until(&args, lean_dir, Some(deadline)) {
         Ok(Bounded::Done(o)) => o,
         Ok(Bounded::TimedOut(pgid)) => {
-            r.lines.push(lake.timed_out(&what, pgid));
+            r.lines.push(lake.timed_out(what, pgid));
             r.reject = true;
-            return;
+            return None;
         }
         Err(e) => {
             r.decline = Some(format!(
                 "lake could not be run ({e}): the comparator did not run"
             ));
-            return;
+            return None;
         }
     };
-    let stdout = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         r.lines.push(format!(
             "FAIL  {what} exited {} -- a Challenge file did not elaborate; its rows were withheld",
@@ -499,74 +624,92 @@ fn compare(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) {
         ));
         r.lines.extend(tail(&String::from_utf8_lossy(&out.stderr)));
         r.reject = true;
-        return;
+        return None;
     }
-    match comparator::parse_rows(&stdout) {
-        Ok(rows) => {
-            r.lines.push(format!("ok    {what}"));
-            let mut c = comparator::judge_rows(&rows, r);
-            match comparator::expected_roots(lean_dir, &files) {
-                Ok(roots) => comparator::cross_check(&rows, &roots, &mut c, r),
-                Err(e) => {
-                    r.lines.push(format!(
-                        "FAIL  comparator: a Challenge file could not be read, its roots were never counted: {e}"
-                    ));
-                    r.reject = true;
-                }
-            }
-            r.challenges = Some(c);
-        }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    match comparator::parse_rows(&text) {
+        Ok(rows) => Some((rows, text)),
         Err(e) => {
             r.lines.push(format!("FAIL  {what}: {e}"));
             r.reject = true;
+            None
         }
     }
+}
+
+/// The rows of every Challenge file, judged against the roots the `files` declare.
+fn judge_rows(
+    rows: &[comparator::Row],
+    lean_dir: &Path,
+    files: &[std::path::PathBuf],
+    r: &mut Report,
+) {
+    let mut c = comparator::judge_rows(rows, r);
+    match comparator::expected_roots(lean_dir, files) {
+        Ok(roots) => comparator::cross_check(rows, &roots, &mut c, r),
+        Err(e) => {
+            r.lines.push(format!(
+                "FAIL  comparator: a Challenge file could not be read, its roots were never counted: {e}"
+            ));
+            r.reject = true;
+        }
+    }
+    r.challenges = Some(c);
 }
 
 /// The FIPS 180-4 vectors `Comparator.lean --self-test` checks: "", "abc" and the two-block 448-bit message.
 const FIPS_VECTORS: usize = 3;
 
 /// `lake env lean --run scripts/Comparator.lean --self-test` (#4238), before any row is trusted: the pure-Lean
-/// sha256 against the FIPS vectors, then the defeq controls. A regressed sha256 still hashes consistently, so the
+/// sha256 against the FIPS vectors, then the defeq and axiom controls, and the axiom command of `Axioms.lean`. A regressed sha256 still hashes consistently, so the
 /// rows alone cannot catch it. rc != 0, a timeout, or fewer than [`FIPS_VECTORS`] `ok … sha256` lines rejects --
 /// a self-test that checked nothing is not a pass.
-fn self_test(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) -> bool {
+fn self_test(lake: Lake<'_>, lean_dir: &Path, r: &mut Report) -> Option<String> {
     let what = format!("lake env lean --run {COMPARATOR} --self-test");
     let o = match lake.run(
-        &["env", "lean", "--run", COMPARATOR, "--self-test"],
+        &[
+            "env",
+            "lean",
+            "--run",
+            COMPARATOR,
+            "--self-test",
+            AXIOMS_FILE,
+        ],
         lean_dir,
     ) {
         Ok(Bounded::Done(o)) => o,
         Ok(Bounded::TimedOut(pgid)) => {
             r.lines.push(lake.timed_out(&what, pgid));
             r.reject = true;
-            return false;
+            return None;
         }
         Err(e) => {
             r.decline = Some(format!(
                 "lake could not be run ({e}): the comparator did not run (nor its self-test)"
             ));
-            return false;
+            return None;
         }
     };
-    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    judge_self_test(&what, raw_exit(o.status), &stdout, &stderr, r).then_some(stdout)
+}
+
+/// The self-test's exit and output: [`self_test`]'s verdict.
+fn judge_self_test(what: &str, rc: i32, stdout: &str, stderr: &str, r: &mut Report) -> bool {
     let vectors = stdout
         .lines()
         .filter(|l| l.starts_with("ok") && l.contains(" sha256 "))
         .count();
-    if o.status.success() && vectors >= FIPS_VECTORS {
+    if rc == 0 && vectors >= FIPS_VECTORS {
         r.lines
             .push(format!("ok    {what} ({vectors} FIPS vectors)"));
         return true;
     }
     r.lines.push(format!(
-        "FAIL  {what} exited {} with {vectors}/{FIPS_VECTORS} FIPS vectors ok -- the statement hash is not trusted",
-        raw_exit(o.status)
+        "FAIL  {what} exited {rc} with {vectors}/{FIPS_VECTORS} FIPS vectors ok -- the statement hash is not trusted"
     ));
-    r.lines.extend(tail(&format!(
-        "{stdout}{}",
-        String::from_utf8_lossy(&o.stderr)
-    )));
+    r.lines.extend(tail(&format!("{stdout}{stderr}")));
     r.reject = true;
     false
 }
@@ -622,10 +765,21 @@ impl Lake<'_> {
     /// group is SIGKILLed by the child's own PID (pgid == pid) -- never by pattern -- so a `lean` under `lake env`
     /// dies with it. The deadline also bounds the output drain: a grandchild holding a pipe cannot stall it.
     fn run<S: AsRef<OsStr>>(self, args: &[S], dir: &Path) -> std::io::Result<Bounded> {
+        self.run_until(args, dir, None)
+    }
+
+    /// [`Self::run`] with a deadline that several calls share; `None`: `timeout_s` from this call's start.
+    fn run_until<S: AsRef<OsStr>>(
+        self,
+        args: &[S],
+        dir: &Path,
+        deadline: Option<Instant>,
+    ) -> std::io::Result<Bounded> {
         let mut child = self.spawn(args, dir)?;
         let pgid = child.id();
         let rx = drain_pipes(&mut child);
-        let deadline = Instant::now() + Duration::from_secs(self.timeout_s);
+        let deadline =
+            deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(self.timeout_s));
         let Some(status) = wait_until(&mut child, deadline)? else {
             return Ok(kill_group(&mut child, pgid));
         };
@@ -931,6 +1085,7 @@ mod tests {
             leanchecker_cpu_quota_pct: LEANCHECKER_CPU_QUOTA_PCT,
             leanchecker_unscoped: false,
             comparator: false,
+            no_cache: true,
             lake_timeout: LAKE_TIMEOUT_S,
         })
     }
@@ -975,7 +1130,7 @@ mod tests {
         gen(&lean, &contracts, false).expect("write");
         let text = std::fs::read_to_string(lean.join(AXIOMS_FILE)).expect("written");
         assert!(
-            text.contains("`ProvableContracts.Gelu.gelu_bound"),
+            text.contains("\n  ProvableContracts.Gelu.gelu_bound\n"),
             "{text}"
         );
         gen(&lean, &contracts, true).expect("fresh");
@@ -1989,6 +2144,29 @@ mod tests {
                 r.lines
             );
         }
+    }
+
+    /// The starts share one limit: with none of it left, no start is made, and that is the time-out's red.
+    #[test]
+    fn a_start_with_no_time_left_is_not_made_and_rejects() {
+        let (d, lean, _) = tree();
+        let bin = comparator_lake(d.path(), &lean, 0, "", "");
+        let files = comparator::challenge_files(&lean);
+        let script = std::fs::read(lean.join(COMPARATOR)).expect("r");
+        let mut r = Report::default();
+        let lake = Lake {
+            bin: &bin,
+            timeout_s: 0,
+        };
+        assert!(rows_in_groups(lake, &lean, &files, &script, &mut r).is_none());
+        assert!(r.reject && r.decline.is_none(), "{:?}", r.lines);
+        assert!(
+            r.lines
+                .iter()
+                .any(|l| l.contains("timed out after 0s -- no time was left")),
+            "{:?}",
+            r.lines
+        );
     }
 
     /// Kills the ETXTBSY guard in `Lake::spawn`: a script whose write fd is held open fails exec with 26 until the

@@ -4,7 +4,8 @@ shaped as crates/apr-cli prints them, with ONE defect switched on by FAKE_APR_MO
   good | fellback (run+chat+code ran on cpu after asking for gpu) | noneedle (answers without the needle)
   | refuse (a pre-load capacity refusal at >= 8192 tokens) | noclose (a think block never closes)
   | undercount (the tokenizer is denser than the producer's first guess: 1 token per 6 chars)
-  | codenull (apr code's envelope carries backend null: nothing was measured).
+  | codenull (apr code's envelope carries backend null: nothing was measured)
+  | unnamed (serve's GET /v1/models lists no model).
 fellback covers code too: since #3719 its envelope reports the device its serve child ran on."""
 import http.server, json, os, sys
 
@@ -73,13 +74,21 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
     def do_GET(self):
+        if self.path == "/":  # the route index apr serve answers with
+            return self._send(200, {"service": "apr serve", "routes": ["POST /v1/chat/completions"]})
+        if self.path == "/v1/models":
+            data = [] if MODE == "unnamed" else ([{"id": None}] if MODE == "null-id" else [{"id": 'fake-"served"\\q4' if MODE == "quote-id" else "fake-served-q4"}])
+            return self._send(200, {"data": data})
         self._send(200, {"status": "ok"})
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        want = 'fake-"served"\\q4' if MODE == "quote-id" else "fake-served-q4"
+        if req.get("model") != want:  # as apr serve: 404 for a name it does not serve (#7073)
+            return self._send(404, {"error": "Model '%s' not found (this server is serving '%s')" % (req.get("model"), want)})
         on = (req.get("chat_template_kwargs") or {}).get("enable_thinking")
         try:
-            tok, text = answer(req["messages"][0]["content"], "on" if on else "off")
+            tok, text = answer((req.get("messages") or [{"content": req.get("prompt", "")}])[0]["content"], "on" if on else "off")
         except SystemExit:
             return self._send(503, {"error": "GPU capacity refused: = 29612 MiB, against 24000 MiB free of 24564 MiB"})
         self._send(200, {"choices": [{"message": {"role": "assistant", "content": text}}],

@@ -1,3 +1,76 @@
+/// Weights below which one thread over the whole tensor beats a rayon dispatch.
+const SUPER_BLOCK_PARALLEL_MIN_WEIGHTS: usize = 32 * 1024;
+
+/// Rows one task sums side by side. Each row must add its products left to right to keep its
+/// bits, one add waiting for the last; eight independent sums keep the adders busy.
+const SUPER_BLOCK_ROWS_PER_TASK: usize = 8;
+
+/// `dst[row] = dot(W[row], x)` for a weight stored as `B`-byte super-blocks of 256 values
+/// (Q2_K, Q3_K): rows run in parallel and decode one super-block at a time.
+///
+/// Small tensors, rows that do not start on a super-block, and buffers that do not hold every
+/// row take the `whole`-tensor path and get its result or error.
+fn super_block_matvec_into<const B: usize>(
+    data: &[u8],
+    x: &[f32],
+    dst: &mut [f32],
+    decode: impl Fn(&[u8; B], &mut [f32; 256]) + Sync,
+    whole: impl FnOnce(&[u8]) -> Result<Vec<f32>>,
+) -> Result<()> {
+    use rayon::prelude::*;
+
+    let in_dim = x.len();
+    let blocks_per_row = in_dim / 256;
+    let (blocks, tail) = data.as_chunks::<B>();
+    let holds_every_row = tail.is_empty() && blocks.len() >= blocks_per_row * dst.len();
+    let small = in_dim * dst.len() < SUPER_BLOCK_PARALLEL_MIN_WEIGHTS;
+    if small || !in_dim.is_multiple_of(256) || !holds_every_row {
+        return whole_tensor_matvec_into(&whole(data)?, x, dst);
+    }
+    let rows_dot = |(task, slots): (usize, &mut [f32])| {
+        // `Sum`'s own start value (-0.0 or 0.0, it changed between releases), so that a row
+        // of negative zeros still sums to the same bits as `whole_tensor_matvec_into`.
+        let start: f32 = std::iter::empty::<f32>().sum();
+        let mut sums = [start; SUPER_BLOCK_ROWS_PER_TASK];
+        let mut values = [[0.0f32; 256]; SUPER_BLOCK_ROWS_PER_TASK];
+        for (b, xs) in x.as_chunks::<256>().0.iter().enumerate() {
+            for (r, row_values) in values.iter_mut().enumerate().take(slots.len()) {
+                let row = task * SUPER_BLOCK_ROWS_PER_TASK + r;
+                decode(&blocks[row * blocks_per_row + b], row_values);
+            }
+            for (i, x) in xs.iter().enumerate() {
+                for (sum, row_values) in sums.iter_mut().zip(&values) {
+                    *sum += row_values[i] * x;
+                }
+            }
+        }
+        slots.copy_from_slice(&sums[..slots.len()]);
+    };
+    dst.par_chunks_mut(SUPER_BLOCK_ROWS_PER_TASK)
+        .enumerate()
+        .for_each(rows_dot);
+    Ok(())
+}
+
+/// `dst[row] = dot(W[row], x)` over an already dequantized, row-major weight.
+fn whole_tensor_matvec_into(weights_f32: &[f32], x: &[f32], dst: &mut [f32]) -> Result<()> {
+    let (in_dim, out_dim) = (x.len(), dst.len());
+    if weights_f32.len() < in_dim * out_dim {
+        return Err(RealizarError::InvalidShape {
+            reason: format!(
+                "dequantized weight has {} values, needs {} for {out_dim}x{in_dim}",
+                weights_f32.len(),
+                in_dim * out_dim
+            ),
+        });
+    }
+    for (row, slot) in dst.iter_mut().enumerate() {
+        let w = &weights_f32[row * in_dim..(row + 1) * in_dim];
+        *slot = w.iter().zip(x.iter()).map(|(a, b)| a * b).sum();
+    }
+    Ok(())
+}
+
 impl OwnedQuantizedModel {
     /// Fused matmul into pre-allocated output buffer
     pub(crate) fn fused_matmul_into(
@@ -106,8 +179,8 @@ impl OwnedQuantizedModel {
     /// The IQ formats (IQ2_XXS/IQ2_S/IQ3_XXS/IQ3_S/IQ4_XS) that real unsloth
     /// GGUFs ship, plus Q2_K/Q3_K, used to fall through to the K-quant matcher
     /// and come back as `owned_fused_matmul … got type 16`. They are correct
-    /// here, not fast: one row is dequantized into a 256-element scratch at a
-    /// time and dotted with the activation.
+    /// here, not fast: each row, on some rayon worker, is dequantized 256 values
+    /// at a time into a scratch and dotted with the activation.
     pub(crate) fn dequant_fallback_matmul(
         input: &[f32],
         weight: &OwnedQuantizedTensor,
@@ -128,26 +201,22 @@ impl OwnedQuantizedModel {
                     out_dim,
                     dst,
                 )?;
+            } else if weight.qtype == crate::gguf::types::GGUF_TYPE_Q2_K {
+                super_block_matvec_into(
+                    &weight.data,
+                    x,
+                    dst,
+                    crate::quantize::q2_k_super_block,
+                    crate::quantize::dequantize_q2_k,
+                )?;
             } else {
-                // Q2_K / Q3_K: dequantize the tensor once per call and dot.
-                let weights_f32 = if weight.qtype == crate::gguf::types::GGUF_TYPE_Q2_K {
-                    crate::quantize::dequantize_q2_k(&weight.data)?
-                } else {
-                    crate::quantize::dequantize_q3_k(&weight.data)?
-                };
-                if weights_f32.len() < in_dim * out_dim {
-                    return Err(RealizarError::InvalidShape {
-                        reason: format!(
-                            "dequantized weight has {} values, needs {} for {out_dim}x{in_dim}",
-                            weights_f32.len(),
-                            in_dim * out_dim
-                        ),
-                    });
-                }
-                for (row, slot) in dst.iter_mut().enumerate() {
-                    let w = &weights_f32[row * in_dim..(row + 1) * in_dim];
-                    *slot = w.iter().zip(x.iter()).map(|(a, b)| a * b).sum();
-                }
+                super_block_matvec_into(
+                    &weight.data,
+                    x,
+                    dst,
+                    crate::quantize::q3_k_super_block,
+                    crate::quantize::dequantize_q3_k,
+                )?;
             }
         }
         Ok(output)

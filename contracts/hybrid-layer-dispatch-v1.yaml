@@ -18,7 +18,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Hybrid_Dispatch
+    lean_theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_dispatch_partition
   linear_associativity:
     formula: (V @ K^T) @ Q == V @ (K^T @ Q)
     domain: Conformable matrices
@@ -27,7 +27,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Linear_Associativity
+    lean_theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.matmul_assoc
   linear_no_softmax:
     formula: linear_attn(Q, K, V) != softmax(Q @ K^T) @ V
     domain: Linear attention path
@@ -36,7 +36,7 @@ equations:
     preconditions:
     - x.iter().all(|v| v.is_finite())
     - x.len() > 0
-    lean_theorem: Theorems.Linear_No_Softmax
+    lean_theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.linear_no_softmax
   linear_shapes:
     formula: K_dim = n_k * d_k, V_dim = n_v * d_v
     domain: n_k may != n_v, d_k may != d_v
@@ -46,7 +46,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Linear_Shapes
+    lean_theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.linear_shapes_asymmetric
   head_grouping:
     formula: n_v % n_k == 0
     domain: n_v >= n_k
@@ -55,7 +55,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Head_Grouping
+    lean_theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.head_grouping_exact
   conv1d_causal:
     formula: len(causal_conv1d(x, kernel_size=k)) == len(x)
     domain: x ∈ ℝ^T, padding = k - 1
@@ -65,38 +65,62 @@ equations:
     preconditions:
     - a.len() > 0
     - b.len() > 0
-    lean_theorem: Theorems.Conv1D_Causal
+    lean_theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_length
 proof_obligations:
 - id: HL-INV-001
   type: invariant
   property: Exhaustive partition
   formal: len(layer_types) == L, each entry in {attention, linear}
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_dispatch_partition
+    module: ProvableContracts.Theorems.Inference.HybridLayerDispatch
+    status: proved
 - id: HL-INV-002
   type: invariant
   property: Matrix associativity
   formal: (A @ B) @ C == A @ (B @ C) within numerical tolerance
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.matmul_assoc
+    module: ProvableContracts.Theorems.Inference.HybridLayerDispatch
+    status: proved
 - id: HL-INV-003
   type: invariant
   property: Head grouping exact
   formal: n_v % n_k == 0 for valid configs
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.head_grouping_exact
+    module: ProvableContracts.Theorems.Inference.HybridLayerDispatch
+    status: proved
 - id: HL-INV-004
   type: invariant
   property: Residual shape preservation
   formal: O_proj output dim == hidden_dim
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.residual_shape_preservation
+    module: ProvableContracts.Theorems.Inference.HybridLayerDispatch
+    status: proved
 - id: HL-INV-005
   type: invariant
   property: Conv1d causal output length
   formal: output_len == input_len with padding = kernel_size - 1
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_length
+    module: ProvableContracts.Theorems.Inference.HybridLayerDispatch
+    status: proved
 - id: HL-EQ-006
   type: equivalence
   property: SIMD linear attention equivalence
   tolerance: 0.0
   applies_to: simd
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_layer_simd_linear_attn_equiv
+    module: ProvableContracts.Theorems.Inference.HybridLayerDispatch
+    status: proved
 falsification_tests:
 - id: FALSIFY-HL-001
   rule: Exhaustive partition
@@ -122,6 +146,7 @@ falsification_tests:
   rule: Conv1d causal
   prediction: Padded conv1d preserves sequence length
   test: proptest with random sequences and kernel sizes
+  test_harness: cargo test -p aprender-serve --lib gdn_conv_ring_matches_causal_conv1d_channel_outer
   if_fails: Padding calculation error
 - id: FALSIFY-HL-006
   rule: SIMD linear attention equivalence

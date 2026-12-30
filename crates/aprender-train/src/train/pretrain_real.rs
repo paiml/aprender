@@ -22,6 +22,7 @@
 use crate::models::llama_370m::Llama370MConfig;
 use crate::train::pretrain::{CheckpointFn, EpochArtifact, StepFn, ValFn};
 use crate::train::transformer_trainer::{LMBatch, TransformerTrainConfig, TransformerTrainer};
+use crate::transformer::init::with_zero_init;
 use crate::transformer::{ModelArchitecture, Transformer, TransformerConfig};
 use crate::Tensor;
 use std::cell::RefCell;
@@ -604,8 +605,9 @@ pub fn build_shared_trainer(lr: f32, seq_length: usize, seed: u64) -> SharedTrai
 /// Behaviour:
 ///   init = None  → identical to `build_shared_trainer` (Llama370M from-scratch
 ///                  baseline; INV-ARCH-370M-001 enforced).
-///   init = Some  → builds a trainer with the EXTRACTED arch, validates the
-///                  family, loads tensors from the APR file, populates them.
+///   init = Some  → validates the family, loads and checks the tensors from the
+///                  APR file, builds a trainer with the EXTRACTED arch and
+///                  populates it.
 ///                  INV-ARCH-370M-001 is NOT enforced (the arch is whatever the
 ///                  init APR has, e.g. 0.5B / 1.5B / 7B).
 ///
@@ -637,33 +639,57 @@ pub fn build_shared_trainer_with_init(
         validate_pretrain_init_arch_compatible(cfg)?;
     }
 
+    // Read and check the init file before building the model. The file is what
+    // can be wrong, and a 0.5B model takes about 2 GB and many seconds to build.
+    let init_tensors = init_path.map(load_checked_init_tensors).transpose()?;
+
     let model_cfg = build_transformer_config(init_arch);
     let mut train_cfg = TransformerTrainConfig::new(model_cfg);
     train_cfg.lr = lr;
     train_cfg.max_seq_len = seq_length;
     train_cfg.seed = seed;
-    let mut trainer = TransformerTrainer::new(train_cfg);
 
     // Note: INV-ARCH-370M-001 (param-count band check) lives in
     // `build_shared_trainer` (the from-scratch CLI path). The polymorphic
     // builder is shape-agnostic by design — `build_transformer_config(init)`
     // returns whatever the init APR has (0.5B, 1.5B, 7B, etc), so a single
     // hardcoded band check would fire-fail on every non-Llama370M init.
-
-    if let Some(path) = init_path {
-        let tensors = load_init_tensors_from_apr(path)?;
-        // SPEC §86 / INV-INIT-ARCH-MATCH-001 — fail-fast on the §86
-        // silent-failure pattern (pre-P0-K APR with wrong arch stamp +
-        // mismatched tensor names → random-init fallback at val_loss ≈ 8.6).
-        // Read the raw metadata.architecture string here (init_arch.hf_architecture
-        // is None for pre-P0-K APRs, which is precisely the §86 case — so the
-        // TransformerConfig isn't sufficient).
-        let raw_metadata_arch = read_apr_metadata_architecture_string(path);
-        validate_init_arch_matches_tensor_evidence(raw_metadata_arch.as_deref(), &tensors)?;
-        populate_trainer_from_init_tensors(trainer.model_mut(), &tensors)?;
-    }
+    let trainer = match &init_tensors {
+        Some(tensors) => trainer_from_init_tensors(train_cfg, tensors)?,
+        None => TransformerTrainer::new(train_cfg),
+    };
 
     Ok(Rc::new(RefCell::new(trainer)))
+}
+
+/// Load the `--init` tensors and check that they match the file's own arch claim.
+fn load_checked_init_tensors(
+    path: &Path,
+) -> Result<BTreeMap<String, (Vec<f32>, Vec<usize>)>, String> {
+    let tensors = load_init_tensors_from_apr(path)?;
+    // SPEC §86 / INV-INIT-ARCH-MATCH-001 — fail-fast on the §86
+    // silent-failure pattern (pre-P0-K APR with wrong arch stamp +
+    // mismatched tensor names → random-init fallback at val_loss ≈ 8.6).
+    // Read the raw metadata.architecture string here (init_arch.hf_architecture
+    // is None for pre-P0-K APRs, which is precisely the §86 case — so the
+    // TransformerConfig isn't sufficient).
+    let raw_metadata_arch = read_apr_metadata_architecture_string(path);
+    validate_init_arch_matches_tensor_evidence(raw_metadata_arch.as_deref(), &tensors)?;
+    Ok(tensors)
+}
+
+/// Build a trainer whose weights all come from `tensors`.
+///
+/// The model starts at zero instead of random. No start value can survive:
+/// `populate_trainer_from_init_tensors` returns Err unless it replaces every
+/// named parameter, and on Err the model is dropped here.
+fn trainer_from_init_tensors(
+    train_cfg: TransformerTrainConfig,
+    tensors: &BTreeMap<String, (Vec<f32>, Vec<usize>)>,
+) -> Result<TransformerTrainer, String> {
+    let mut trainer = with_zero_init(|| TransformerTrainer::new(train_cfg));
+    populate_trainer_from_init_tensors(trainer.model_mut(), tensors)?;
+    Ok(trainer)
 }
 
 /// SPEC §86 helper — read the raw `architecture` string from an APR v2
@@ -1059,6 +1085,51 @@ mod tests {
         );
     }
 
+    /// `--init` starts the model at zero instead of random. That is only safe if
+    /// the init file replaces every parameter, so both starts must end
+    /// bit-identical, with no parameter that lacks a name.
+    #[test]
+    fn init_from_zero_start_equals_init_from_random_start() {
+        let mut cfg = TransformerConfig::tiny();
+        cfg.use_bias = true;
+        let tensors = tensors_map_from_transformer(&Transformer::new(&cfg));
+        let train_cfg = TransformerTrainConfig::new(cfg);
+
+        let from_zero = trainer_from_init_tensors(train_cfg.clone(), &tensors)
+            .expect("the map covers every parameter");
+        let mut from_random = TransformerTrainer::new(train_cfg);
+        populate_trainer_from_init_tensors(from_random.model_mut(), &tensors)
+            .expect("the map covers every parameter");
+
+        let zero = from_zero.model().parameters();
+        let random = from_random.model().parameters();
+        assert_eq!(zero.len(), tensors.len(), "a parameter without a name would stay at zero");
+        assert_eq!(zero.len(), random.len());
+        for (z, r) in zero.iter().zip(&random) {
+            assert_eq!(z.data().mapv(f32::to_bits), r.data().mapv(f32::to_bits));
+            assert_eq!(z.requires_grad(), r.requires_grad());
+        }
+    }
+
+    /// A file that does not fit must give the same error from both starts.
+    #[test]
+    fn init_errors_are_the_same_from_zero_and_random_start() {
+        let cfg = TransformerConfig::tiny();
+        let mut tensors = tensors_map_from_transformer(&Transformer::new(&cfg));
+        tensors.remove("model.norm.weight").expect("the model has a final norm");
+        tensors.insert("model.embed_tokens.weight".to_string(), (vec![0.0; 7], vec![7]));
+        let train_cfg = TransformerTrainConfig::new(cfg);
+
+        let from_zero = trainer_from_init_tensors(train_cfg.clone(), &tensors)
+            .err()
+            .expect("two parameters do not fit");
+        let mut random = TransformerTrainer::new(train_cfg);
+        let from_random = populate_trainer_from_init_tensors(random.model_mut(), &tensors)
+            .expect_err("two parameters do not fit");
+        assert_eq!(from_zero, from_random);
+        assert!(from_zero.contains("failed for 2 parameter(s)"), "{from_zero}");
+    }
+
     /// `build_shared_trainer_with_init(None, None)` returns a trainer with
     /// the §24/§25 from-scratch Llama370M architecture (regression-free
     /// dispatch). Asserts the baseline shape via the (hidden, vocab) tuple
@@ -1067,8 +1138,10 @@ mod tests {
     /// param_count=322M vs assert range [366M, 374M]; tracked for follow-up).
     #[test]
     fn build_shared_trainer_with_init_none_uses_llama370m_shape() {
-        let trainer = build_shared_trainer_with_init(1.0e-4, 128, 42, None, None)
-            .expect("None case must succeed");
+        // Only a tensor length is read, so skip ~370M random draws.
+        let trainer =
+            with_zero_init(|| build_shared_trainer_with_init(1.0e-4, 128, 42, None, None))
+                .expect("None case must succeed");
         let model = trainer.borrow();
         // The baseline polymorphic dispatch produces a Llama370M-shaped model.
         // Embedding shape `vocab × hidden` is the cleanest non-stale check.

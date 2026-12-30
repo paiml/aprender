@@ -258,21 +258,33 @@ impl<'a> QMat<'a> {
         if let Some(res) = self.matvec_fused_q5k_q6k(x, &mut out) {
             return res.map(|()| out);
         }
+        self.matvec_cpu_fallback(x, &mut out)?;
+        Ok(out)
+    }
+
+    /// CPU row-decode fallback path for [`Self::matvec`].
+    #[doc(hidden)]
+    pub fn matvec_cpu_fallback(&self, x: &[f32], out: &mut [f32]) -> OpResult<()> {
+        if out.len() != self.rows {
+            return Err(format!(
+                "{}: output of {} values, matrix has {} rows",
+                self.name,
+                out.len(),
+                self.rows
+            ));
+        }
         let x = Vector::from_slice(x);
         out.par_iter_mut()
             .with_min_len(16)
             .enumerate()
             .try_for_each_init(
-                || vec![0.0; self.cols],
+                || Vector::from_vec(vec![0.0; self.cols]),
                 |buf, (index, o)| {
-                    self.decode_row(index, buf)?;
-                    *o = x
-                        .dot(&Vector::from_slice(buf))
-                        .map_err(|e| format!("{}: {e}", self.name))?;
+                    self.decode_row(index, buf.as_mut_slice())?;
+                    *o = x.dot(buf).map_err(|e| format!("{}: {e}", self.name))?;
                     Ok::<(), String>(())
                 },
-            )?;
-        Ok(out)
+            )
     }
 
     /// Decode row `index`, which the caller has checked, into `out`.
@@ -393,11 +405,7 @@ impl<'a> QExperts<'a> {
     /// # Errors
     /// As [`QMat::new`], but for anything other than three dims.
     pub fn new(name: &'a str, qtype: u32, dims: &[u64], bytes: &'a [u8]) -> OpResult<Self> {
-        let [experts, rows, cols] = *dims else {
-            return Err(format!(
-                "{name}: dims {dims:?} are not [experts, rows, cols]"
-            ));
-        };
+        let [experts, rows, cols] = Self::dims3(name, dims)?;
         let total_rows = experts
             .checked_mul(rows)
             .ok_or_else(|| format!("{name}: QExperts row count overflow ({experts} * {rows})"))?;
@@ -406,6 +414,32 @@ impl<'a> QExperts<'a> {
             all,
             experts: to_usize(name, experts)?,
         })
+    }
+
+    fn dims3(name: &str, dims: &[u64]) -> OpResult<[u64; 3]> {
+        dims.try_into()
+            .map_err(|_| format!("{name}: dims {dims:?} are not [experts, rows, cols]"))
+    }
+
+    /// The [`Self::shape`] a tensor of `dims` has, without its bytes: for a caller that reads
+    /// one expert at a time.
+    ///
+    /// # Errors
+    /// Refuses the storage type and the number of dims that [`Self::new`] refuses.
+    pub(crate) fn shape_of(name: &str, qtype: u32, dims: &[u64]) -> OpResult<[usize; 3]> {
+        let [experts, rows, cols] = Self::dims3(name, dims)?;
+        Dtype::from_ggml(name, qtype)?;
+        Ok([
+            to_usize(name, experts)?,
+            to_usize(name, rows)?,
+            to_usize(name, cols)?,
+        ])
+    }
+
+    /// `[experts, rows, cols]`.
+    #[must_use]
+    pub fn shape(&self) -> [usize; 3] {
+        [self.experts, self.all.rows / self.experts, self.all.cols]
     }
 
     /// How many experts the tensor holds.
@@ -727,6 +761,104 @@ mod tests {
         );
         let m = QMat::new(&loc.name, loc.qtype, &loc.dims, &bytes).unwrap();
         assert_eq!(m.matvec(&x).unwrap(), want);
+    }
+
+    #[test]
+    fn matvec_fallback_reuses_vector_buf_bit_exact() {
+        struct ResetGuard(bool);
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                SKIP_WASM_IN_TEST.with(|c| c.set(self.0));
+            }
+        }
+        let _guard = ResetGuard(SKIP_WASM_IN_TEST.with(|c| c.replace(true)));
+        let non_dyadic = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| (i as f32 + 1.0) / (i as f32 + 3.0) - 0.5)
+                .collect()
+        };
+        let f32_b: Vec<u8> = (0..64 * 37)
+            .flat_map(|i| ((i as f32 + 1.0) / (i as f32 + 7.0) - 0.3).to_le_bytes())
+            .collect();
+        let f16_b: Vec<u8> = (0..64).flat_map(|i| [0x11 + (i as u8 & 7), 0x38]).collect();
+        let mk_blk = |n: u8, m: u8, pay: u8| -> Vec<u8> {
+            (0..n)
+                .flat_map(|b| {
+                    [0x00, 0x38]
+                        .into_iter()
+                        .chain((0..pay).map(move |i| b.wrapping_mul(m).wrapping_add(i)))
+                })
+                .collect()
+        };
+        let raw_cases: [(u32, usize, usize, Vec<u8>); 6] = [
+            (F32, 64, 37, f32_b),
+            (1, 2, 32, f16_b),
+            (BF16, 2, 37, fixture(BF16, 3, 2, 37).bytes),
+            (Q8_0, 2, 64, fixture(Q8_0, 7, 2, 64).bytes),
+            (20, 2, 64, mk_blk(4, 11, 16)),
+            (23, 2, 256, mk_blk(2, 13, 134)),
+        ];
+        for (qtype, rows, cols, bytes) in raw_cases {
+            let m = QMat::new("dot_test", qtype, &[rows as u64, cols as u64], &bytes).unwrap();
+            let x = non_dyadic(cols);
+            let got = m.matvec(&x).unwrap();
+            let xv = Vector::from_slice(&x);
+            for r in 0..rows {
+                let want = xv.dot(&Vector::from_slice(&m.row(r).unwrap())).unwrap();
+                assert_eq!(got[r].to_bits(), want.to_bits(), "qtype={qtype} row={r}");
+            }
+        }
+        let z_bytes: Vec<u8> = [-0.0f32, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let zm = QMat::new("z", F32, &[1, 2], &z_bytes).unwrap();
+        let zx = [1.0f32, -1.0];
+        let want_z = Vector::from_slice(&zx)
+            .dot(&Vector::from_slice(&[-0.0f32, 0.0]))
+            .unwrap();
+        assert_eq!(zm.matvec(&zx).unwrap()[0].to_bits(), want_z.to_bits());
+    }
+
+    #[test]
+    fn matvec_cpu_fallback_refuses_out_not_one_slot_per_row() {
+        const SENTINEL: f32 = -7.25;
+        let rows = 4;
+        let cols = 3;
+        let bytes: Vec<u8> = (0..rows * cols)
+            .flat_map(|i| (i as f32 + 1.0).to_le_bytes())
+            .collect();
+        let m = QMat::new("out_test", F32, &[rows as u64, cols as u64], &bytes).unwrap();
+        let x = [0.5f32, -1.0, 2.0];
+        for len in [rows - 1, rows + 1, 0] {
+            let mut out = vec![SENTINEL; len];
+            let err = m
+                .matvec_cpu_fallback(&x, &mut out)
+                .expect_err("wrong out length must be refused");
+            assert_eq!(
+                err,
+                format!("out_test: output of {len} values, matrix has {rows} rows")
+            );
+            assert!(
+                out.iter().all(|v| v.to_bits() == SENTINEL.to_bits()),
+                "out must be untouched on refusal, len={len}"
+            );
+        }
+    }
+
+    #[test]
+    fn matvec_cpu_fallback_accepts_out_of_exactly_rows() {
+        let rows = 4;
+        let cols = 3;
+        let bytes: Vec<u8> = (0..rows * cols)
+            .flat_map(|i| (i as f32 + 1.0).to_le_bytes())
+            .collect();
+        let m = QMat::new("out_test", F32, &[rows as u64, cols as u64], &bytes).unwrap();
+        let x = [0.5f32, -1.0, 2.0];
+        let want = m.matvec(&x).unwrap();
+        let mut out = vec![0.0f32; rows];
+        m.matvec_cpu_fallback(&x, &mut out).unwrap();
+        assert_eq!(out, want);
     }
 }
 

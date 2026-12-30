@@ -20,10 +20,14 @@ mod mse;
 mod traits;
 mod weighted;
 
+#[cfg(test)]
+mod gradient_flow_tests;
+mod prediction_grad;
 pub use bce_with_logits::BCEWithLogitsLoss;
 pub use causal_lm::CausalLMLoss;
 pub use cross_entropy::CrossEntropyLoss;
 pub use mse::{HuberLoss, L1Loss, MSELoss, SmoothL1Loss};
+pub(crate) use prediction_grad::set_loss_grad;
 pub use traits::LossFn;
 pub use weighted::{SampleWeightedLoss, WeightedLoss};
 

@@ -12,6 +12,19 @@ mod tests {
     // =========================================================================
 
     #[test]
+    fn test_attention_rejects_a_deserialized_tensor_that_lacks_rows() {
+        let tensor = |json: &str| serde_json::from_str::<Tensor<f32>>(json).expect("json");
+        let attn = Attention::new(2).expect("valid head_dim");
+        let full = tensor(r#"{"data":[1.0,2.0,3.0,4.0],"shape":[2,2]}"#);
+        let short = tensor(r#"{"data":[1.0,2.0],"shape":[2,2]}"#);
+        let empty = tensor(r#"{"data":[],"shape":[0,2]}"#);
+
+        assert!(attn.forward(&full, &full, &full).is_ok());
+        assert!(attn.forward(&short, &full, &full).is_err());
+        assert!(attn.forward(&full, &empty, &empty).is_err());
+    }
+
+    #[test]
     fn test_attention_new() {
         let attn = Attention::new(64).expect("valid head_dim");
         assert_eq!(attn.head_dim, 64);
@@ -246,5 +259,89 @@ mod tests {
         // num_kv_heads=16 > num_heads=8 is invalid
         let result = MultiHeadAttention::new(512, 8, 16);
         assert!(result.is_err());
+    }
+
+    /// `forward` works a row at a time; the reference takes one score and one output
+    /// element at a time.
+    #[test]
+    fn test_attention_forward_equals_the_element_by_element_rule() {
+        let (head_dim, q_len, k_len) = (5, 3, 4);
+        let attn = Attention::new(head_dim).expect("valid");
+        let values = |n: usize, seed: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| ((i * 37 + seed * 11) % 29) as f32 * 0.07 - 1.0)
+                .collect()
+        };
+        let q = values(q_len * head_dim, 1);
+        let k = values(k_len * head_dim, 2);
+        let v = values(k_len * head_dim, 3);
+
+        let mut scores = Vec::new();
+        for i in 0..q_len {
+            for j in 0..k_len {
+                let mut dot = 0.0f32;
+                for d in 0..head_dim {
+                    dot += q[i * head_dim + d] * k[j * head_dim + d];
+                }
+                scores.push(dot * attn.scale);
+            }
+        }
+        let scores = Tensor::from_vec(vec![q_len, k_len], scores).expect("valid");
+        let weights = softmax(&scores).expect("softmax");
+        let mut want = Vec::new();
+        for i in 0..q_len {
+            for d in 0..head_dim {
+                let mut sum = 0.0f32;
+                for j in 0..k_len {
+                    sum += weights.data()[i * k_len + j] * v[j * head_dim + d];
+                }
+                want.push(sum.to_bits());
+            }
+        }
+
+        let tensor = |rows: usize, data: Vec<f32>| {
+            Tensor::from_vec(vec![rows, head_dim], data).expect("valid")
+        };
+        let output = attn
+            .forward(&tensor(q_len, q), &tensor(k_len, k), &tensor(k_len, v))
+            .expect("forward");
+        let got: Vec<u32> = output.data().iter().map(|x| x.to_bits()).collect();
+        assert_eq!(got, want);
+    }
+
+    /// The two laws about `0.0` that make `0.0 + Iterator::sum` equal to a sum that starts
+    /// from `0.0`. They are hypotheses of the Lean theorem `AttentionScores.scores_new_eq_old`.
+    #[test]
+    fn test_adding_zero_to_a_sum_equals_starting_from_zero() {
+        use std::hint::black_box;
+
+        let zero = black_box(0.0f32);
+        assert_eq!((zero + black_box(-0.0f32)).to_bits(), 0.0f32.to_bits());
+
+        let tiny = f32::from_bits(1);
+        let mut values = vec![f32::NAN, -f32::NAN, f32::from_bits(0x7fc0_1234)];
+        let (min, max) = (f32::MIN_POSITIVE, f32::MAX);
+        for v in [0.0, tiny, min, 0.1, 1.0, max, f32::INFINITY] {
+            values.extend([v, -v]);
+        }
+        for &x in &values {
+            for &y in &values {
+                let (x, y) = (black_box(x), black_box(y));
+                let after = zero + (x + y);
+                let before = (zero + x) + y;
+                // Rust does not fix the payload of a NaN result.
+                assert!(
+                    after.to_bits() == before.to_bits() || (after.is_nan() && before.is_nan()),
+                    "0.0 + ({x:?} + {y:?}): {after:?} != {before:?}"
+                );
+            }
+        }
+
+        // Every product is -0.0, so the plain sum is -0.0 and the loop from 0.0 is not.
+        let products = black_box([-0.0f32; 3]);
+        let sum: f32 = products.iter().sum();
+        let from_zero = products.iter().fold(0.0f32, |s, p| s + p);
+        assert_ne!(sum.to_bits(), from_zero.to_bits());
+        assert_eq!((0.0 + sum).to_bits(), from_zero.to_bits());
     }
 }

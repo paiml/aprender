@@ -16,6 +16,8 @@ const GENERATION: &[(&str, &str)] = &[
     ("POST /v1/batch/completions", "raw_batch"),
     ("POST /api/chat", "ollama_chat"),
     ("POST /api/generate", "ollama_generate"),
+    ("POST /v1/responses", "openai_responses"),
+    ("POST /v1/messages", "anthropic_messages"),
 ];
 
 /// `ORACLE_ROUTE_BY_KIND`.
@@ -23,6 +25,8 @@ const ORACLE_ROUTE_BY_KIND: &[(&str, &str)] = &[
     ("chat_messages", "POST /v1/chat/completions"),
     ("ollama_chat", "POST /v1/chat/completions"),
     ("ollama_generate", "POST /v1/chat/completions"),
+    ("openai_responses", "POST /v1/chat/completions"),
+    ("anthropic_messages", "POST /v1/chat/completions"),
     ("text_prompt", "POST /v1/completions"),
     ("raw_generate", "POST /v1/completions"),
     ("raw_sse", "POST /v1/completions"),
@@ -51,6 +55,14 @@ mod tests {
         }
         assert_eq!(
             oracle_route(&Val::str("POST /api/generate")),
+            Some("POST /v1/chat/completions")
+        );
+        assert_eq!(
+            oracle_route(&Val::str("POST /v1/responses")),
+            Some("POST /v1/chat/completions")
+        );
+        assert_eq!(
+            oracle_route(&Val::str("POST /v1/messages")),
             Some("POST /v1/chat/completions")
         );
         assert_eq!(oracle_route(&Val::str("GET /health")), None);

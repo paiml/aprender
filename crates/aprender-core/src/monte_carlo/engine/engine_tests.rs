@@ -181,6 +181,50 @@ fn test_convergence_budget() {
     assert!(result.n_paths() <= 10_000);
 }
 
+fn assert_same_diagnostics(a: &ConvergenceDiagnostics, b: &ConvergenceDiagnostics) {
+    assert_eq!(a.running_mean_history, b.running_mean_history);
+    assert_eq!(a.ess.to_bits(), b.ess.to_bits());
+    assert_eq!(a.mcse.to_bits(), b.mcse.to_bits());
+    assert_eq!(
+        a.relative_precision.to_bits(),
+        b.relative_precision.to_bits()
+    );
+}
+
+/// The kept returns give the diagnostics that a full re-scan of the paths gives
+/// at every 100-iteration checkpoint.
+#[test]
+fn test_diagnostics_equal_rescanning_all_paths() {
+    let model = ConstantGrowthModel {
+        initial: 100.0,
+        growth_rate: 0.05,
+    };
+    let horizon = TimeHorizon::years(1);
+    // Antithetic pairs: 100 iterations add 200 paths.
+    let engine = MonteCarloEngine::new(42)
+        .with_n_simulations(900)
+        .with_target_precision(0.0);
+    let result = engine.simulate(&model, &horizon);
+    let mut rescanned = ConvergenceDiagnostics::new();
+    for checkpoint in [200, 400, 600, 800, 900] {
+        rescanned.update(&result.paths[..checkpoint]);
+    }
+    assert_eq!(result.n_paths(), 900);
+    assert_same_diagnostics(&result.diagnostics, &rescanned);
+
+    let budget = Budget::Convergence {
+        patience: 3,
+        min_delta: 0.0,
+        max_simulations: 500,
+    };
+    let result = engine.simulate_with_budget(&model, &horizon, &budget);
+    let mut rescanned = ConvergenceDiagnostics::new();
+    for checkpoint in [200, 400, 500] {
+        rescanned.update(&result.paths[..checkpoint]);
+    }
+    assert_same_diagnostics(&result.diagnostics, &rescanned);
+}
+
 #[test]
 fn test_antithetic_variance_reduction() {
     let model = ConstantGrowthModel {

@@ -149,7 +149,7 @@ pub fn transpose(rows: usize, cols: usize, a: &[f32], b: &mut [f32]) -> Result<(
     #[cfg(feature = "parallel")]
     {
         const PARALLEL_THRESHOLD: usize = 1_000_000;
-        if expected >= PARALLEL_THRESHOLD {
+        if expected >= PARALLEL_THRESHOLD && strided_kernel_supported() {
             return transpose_parallel(rows, cols, a, b);
         }
     }
@@ -167,6 +167,19 @@ pub fn transpose(rows: usize, cols: usize, a: &[f32], b: &mut [f32]) -> Result<(
 
     transpose_scalar_impl(rows, cols, a, b);
     Ok(())
+}
+
+/// Whether this CPU can run `transpose_strided_avx2`. Only its x86-64 build needs AVX2.
+#[cfg(feature = "parallel")]
+fn strided_kernel_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
+    }
 }
 
 /// Parallel transpose: chunk A by row ranges, each thread transposes its strip.

@@ -27,12 +27,12 @@
 //! `QuantizedGGUFTransformer::from_gguf` MUST return
 //! `UnsupportedOperation { operation: "moe_forward_pass" }` whose
 //! `reason` field contains the literal contract id
-//! `"qwen3-moe-forward-v1"`. Otherwise (no GGUF cached on this host),
-//! the test prints "skipped" and exits 0 — fixture-absent is not a
-//! defect of the loader.
+//! `"qwen3-moe-forward-v1"`. Marked `#[ignore]` in default CI runs;
+//! when invoked with `--ignored` without the fixture (or `APR_QW3_MOE_GGUF`),
+//! the test panics loudly rather than silently skipping.
 
 use realizar::error::RealizarError;
-use realizar::gguf::{GGUFModel, QuantizedGGUFTransformer};
+use realizar::gguf::{MappedGGUFModel, QuantizedGGUFTransformer};
 
 use std::path::Path;
 
@@ -49,23 +49,32 @@ const CANONICAL_QWEN3_CODER_GGUF_PATHS: &[&str] = &[
 ];
 
 #[test]
+#[ignore = "requires cached 17.3 GB Qwen3-Coder-30B-A3B GGUF (APR_QW3_MOE_GGUF); run with --ignored"]
 fn f_qw3_moe_load_002b_live_qwen3_coder_returns_unsupported_op() {
-    let Some(gguf_path) = CANONICAL_QWEN3_CODER_GGUF_PATHS
-        .iter()
-        .find(|p| Path::new(p).exists())
-    else {
-        eprintln!(
-            "F-QW3-MOE-FORWARD-002b: skipped — no Qwen3-Coder GGUF cached at any of {:?}",
-            CANONICAL_QWEN3_CODER_GGUF_PATHS
+    let gguf_path = if let Ok(env_path) = std::env::var("APR_QW3_MOE_GGUF") {
+        assert!(
+            Path::new(&env_path).exists(),
+            "F-QW3-MOE-FORWARD-002b: APR_QW3_MOE_GGUF={env_path:?} does not exist"
         );
-        return;
+        env_path
+    } else {
+        CANONICAL_QWEN3_CODER_GGUF_PATHS
+            .iter()
+            .find(|p| Path::new(p).exists())
+            .map(|p| (*p).to_string())
+            .unwrap_or_else(|| {
+                panic!(
+                    "F-QW3-MOE-FORWARD-002b: no Qwen3-Coder GGUF cached at any of {:?} \
+                     (or APR_QW3_MOE_GGUF); refusing silent skip",
+                    CANONICAL_QWEN3_CODER_GGUF_PATHS
+                )
+            })
     };
 
     eprintln!("F-QW3-MOE-FORWARD-002b: probing live qwen3_moe load at {gguf_path}");
 
-    // Memory-map the GGUF (avoids 17 GB f32 expansion).
-    let bytes = std::fs::read(gguf_path).expect("read GGUF bytes");
-    let model = GGUFModel::from_bytes(&bytes).expect("parse GGUF header");
+    // Memory-map the GGUF (avoids copying 17+ GB into heap RAM).
+    let mapped = MappedGGUFModel::from_path(&gguf_path).expect("mmap GGUF");
 
     // M32c.2.1: load now SUCCEEDS via the dispatch to from_gguf_for_moe.
     // The contract-named refusal moved to forward time. We assert load
@@ -73,7 +82,7 @@ fn f_qw3_moe_load_002b_live_qwen3_coder_returns_unsupported_op() {
     // FFN fields are placeholders. Forward-time refusal is asserted
     // separately by the apr-cli `apr run` integration (manual /
     // FALSIFY-QW3-MOE-FORWARD-003 in M32c.2.2).
-    let transformer = QuantizedGGUFTransformer::from_gguf(&model, &bytes)
+    let transformer = QuantizedGGUFTransformer::from_gguf(&mapped.model, mapped.data())
         .expect("F-QW3-MOE-FORWARD-002b: M32c.2.1 load via from_gguf must succeed for qwen3_moe");
 
     assert!(

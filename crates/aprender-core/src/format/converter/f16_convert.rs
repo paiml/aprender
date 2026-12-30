@@ -156,6 +156,12 @@ pub(super) fn should_skip_quantization(name: &str, element_count: usize) -> bool
     name_matches_any(name, NORM_BIAS_PATTERNS) || element_count < 1024
 }
 
+/// #9749: Embeddings stay unquantized on Q4K import so non-256-aligned hidden sizes
+/// are not row-padded (untied `lm_head.weight` / `output.weight` remain Q4K-eligible).
+pub(super) fn is_embedding_tensor(name: &str) -> bool {
+    name.contains("embed") || name.contains("embd") || name.contains("wte")
+}
+
 /// GH-237: Write a tensor to the APR writer with correct dtype dispatch.
 ///
 /// Applies skip logic for sensitive tensors and dispatches to the correct
@@ -183,7 +189,8 @@ fn add_tensor_with_quantization(
             writer.add_q4_tensor(name, shape.to_vec(), data);
         }
         Some(QuantizationType::Q4K) if !should_skip => {
-            let q4k_bytes = quantize_q4_k(data);
+            // Rows are padded to whole super-blocks, the layout every matrix reader expects.
+            let q4k_bytes = quantize_q4_k_matrix_parallel(data, shape);
             writer.add_q4k_raw_tensor(name, shape.to_vec(), q4k_bytes);
         }
         // Skip quantization: norms, biases, small tensors → store as F32
@@ -244,8 +251,7 @@ fn save_safetensors_quantized(
     for (name, (data, shape)) in tensors {
         let (dtype_str, tensor_bytes) = if should_skip_quantization(name, data.len()) {
             // Sensitive tensors stay F32
-            let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-            ("F32", bytes)
+            ("F32", apr_format::f32s_to_le_bytes(data))
         } else {
             quantize_for_safetensors(data, quant)
         };
@@ -386,8 +392,8 @@ fn save_model_tensors_with_config(
         metadata.hidden_size = cfg.hidden_size;
         metadata.num_layers = cfg.num_layers;
         metadata.vocab_size = cfg.vocab_size;
-        metadata.num_heads = cfg.num_heads;
-        metadata.num_kv_heads = cfg.num_kv_heads;
+        // Never stamp guessed head counts (`hidden_size / 64` etc.): head_dim
+        // varies across architectures and must come from stated model config.
         metadata.intermediate_size = cfg.intermediate_size;
     }
 

@@ -22,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 use memmap2::Mmap;
 
 use super::config::GGUFConfig;
+use super::loader::ModelTokenizer;
 use super::quantized::{OwnedQuantizedLayer, OwnedQuantizedTensor};
 use super::types::GGUFModel;
 use crate::constrain::{ConstraintEnv, ConstraintError};
@@ -53,6 +54,8 @@ pub struct MappedGGUFModel {
     /// Indexing walks the whole vocabulary (248,320 tokens for Qwen3.5), so a server must not pay
     /// it per request. A refusal is kept too: the vocabulary never changes.
     constraint_env: OnceLock<std::result::Result<Arc<ConstraintEnv>, ConstraintError>>,
+    /// [`Self::encode`]'s tables, built on first use and kept: they hold the whole vocabulary.
+    tokenizer: OnceLock<Option<ModelTokenizer>>,
 }
 
 impl MappedGGUFModel {
@@ -135,7 +138,20 @@ impl MappedGGUFModel {
             mmap,
             host_memory_before_map,
             constraint_env: OnceLock::new(),
+            tokenizer: OnceLock::new(),
         })
+    }
+
+    /// [`GGUFModel::encode`], reading this model's vocabulary and merges on the first call only.
+    /// Like [`Self::constraint_env`], it takes the metadata as it was then.
+    ///
+    /// `None` when this GGUF has no tokenizer vocabulary.
+    #[must_use]
+    pub fn encode(&self, text: &str) -> Option<Vec<u32>> {
+        self.tokenizer
+            .get_or_init(|| ModelTokenizer::from_gguf(&self.model))
+            .as_ref()
+            .map(|tokenizer| tokenizer.encode(text))
     }
 
     /// Host RAM as measured just before this file was mapped (#4947). The map is

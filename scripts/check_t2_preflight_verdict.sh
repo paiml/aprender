@@ -17,6 +17,7 @@
 #
 #   check_t2_preflight_verdict.sh              run the verdict case table
 #   check_t2_preflight_verdict.sh --self-test  prove the case table can still turn RED
+case "${1:-}" in -h|--help) printf "Usage: %s [--self-test]\n" "$0"; exit 2 ;; esac
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 2
 SUBJECT="$ROOT/scripts/release/t2_preflight.sh"

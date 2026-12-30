@@ -709,3 +709,24 @@ proptest! {
         prop_assert!(dist >= 0.0);
     }
 }
+
+/// Terms of equal document frequency used to enter the vocabulary in hash order,
+/// so each training run gave other embeddings.
+#[test]
+fn tfidf_embedding_does_not_depend_on_the_run() {
+    let corpus = ["kiwi plum fig pear lime", "date nut plum corn bean", "oat rye plum pea leek"];
+    let embed = || {
+        let mut embedder = TfIdfEmbedder::new(5);
+        embedder.fit(&corpus);
+        corpus.map(|text| embedder.embed(text).unwrap())
+    };
+    let first = embed();
+    for _ in 0..20 {
+        assert_eq!(embed(), first);
+    }
+    // "plum" is the most frequent term, "bean" the first of the others by name
+    let mut embedder = TfIdfEmbedder::new(5);
+    embedder.fit(&corpus);
+    assert_eq!(embedder.embed("plum").unwrap(), [1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(embedder.embed("bean").unwrap(), [0.0, 1.0, 0.0, 0.0, 0.0]);
+}

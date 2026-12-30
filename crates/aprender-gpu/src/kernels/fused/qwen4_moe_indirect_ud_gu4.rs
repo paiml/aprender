@@ -34,8 +34,9 @@ fn load_k4_scales_mins(ctx: &mut KernelBuilder<'_>, sb_addr: VirtualReg, d: Virt
     for m in 0..8usize {
         let (sc_u32, mn_u32) = if m < 4 { (ctx.and_u32_imm(s[m], 0x3F), ctx.and_u32_imm(s[m + 4], 0x3F)) } else {
             let sc_lo = ctx.and_u32_imm(s[m + 4], 0x0F); let sc_hi0 = ctx.shr_u32_imm(s[m - 4], 6); let sc_hi = ctx.shl_u32_imm(sc_hi0, 4);
+            let sc = ctx.or_u32(sc_lo, sc_hi);
             let mn_lo = ctx.shr_u32_imm(s[m + 4], 4); let mn_hi0 = ctx.shr_u32_imm(s[m], 6); let mn_hi = ctx.shl_u32_imm(mn_hi0, 4);
-            (ctx.or_u32(sc_lo, sc_hi), ctx.or_u32(mn_lo, mn_hi))
+            (sc, ctx.or_u32(mn_lo, mn_hi))
         };
         let sc_f = ctx.cvt_f32_u32(sc_u32); let mn_f = ctx.cvt_f32_u32(mn_u32); out[m] = (ctx.mul_f32(d, sc_f), ctx.mul_f32(dmin, mn_f));
     }

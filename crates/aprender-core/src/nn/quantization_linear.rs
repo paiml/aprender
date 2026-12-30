@@ -3,6 +3,15 @@ use super::*;
 
 impl QuantizedLinear {
     /// Create quantized linear from float weights.
+    ///
+    /// Weights use the symmetric range of `config.bits`, whatever `config.symmetric` says.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
+    /// implemented, `config.bits` is outside `2..=8`, `in_features == 0`, lengths
+    /// mismatch, any weight or bias is non-finite, `weight_scale` underflows to `0.0`
+    /// for non-zero subnormal weights, or `in_features * 127 * 128` may overflow `i32`.
     pub fn from_float(
         weights: &[f32],
         bias: Option<&[f32]>,
@@ -10,24 +19,51 @@ impl QuantizedLinear {
         out_features: usize,
         config: &FakeQuantConfig,
     ) -> Self {
+        config.assert_not_learnable();
+        assert!(
+            (2..=8).contains(&config.bits),
+            "QuantizedLinear requires bits in 2..=8, got {}",
+            config.bits
+        );
+        assert!(
+            in_features > 0,
+            "QuantizedLinear requires in_features > 0, got 0"
+        );
+        assert!(
+            in_features.checked_mul(out_features) == Some(weights.len()),
+            "weights len {} != in_features ({in_features}) * out_features ({out_features})",
+            weights.len()
+        );
+        for (i, &w) in weights.iter().enumerate() {
+            assert!(w.is_finite(), "weight[{i}] must be finite, got {w}");
+        }
+        if let Some(b) = bias {
+            let n = b.len();
+            assert!(
+                n == out_features,
+                "bias len {n} != out_features ({out_features})"
+            );
+            for (i, &v) in b.iter().enumerate() {
+                assert!(v.is_finite(), "bias[{i}] must be finite, got {v}");
+            }
+        }
         // Compute weight scale
         let max_abs = weights.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
-        let (_, qmax) = config.quant_range();
+        let qmax = f32::from((1u8 << (config.bits - 1)) - 1);
         let weight_scale = if max_abs > 0.0 { max_abs / qmax } else { 1.0 };
+        assert!(
+            weight_scale.is_finite() && weight_scale > 0.0,
+            "weight_scale ({max_abs} / {qmax}) must be finite > 0, got {weight_scale}"
+        );
 
         // Quantize weights
         let weights_q: Vec<i8> = weights
             .iter()
-            .map(|&w| (w / weight_scale).round().clamp(-127.0, 127.0) as i8)
+            .map(|&w| (w / weight_scale).round().clamp(-qmax, qmax) as i8)
             .collect();
 
-        // Quantize bias (scaled by weight_scale * input_scale)
-        // For simplicity, assume input_scale = 1.0 initially
-        let bias_q = bias.map(|b| {
-            b.iter()
-                .map(|&v| (v / weight_scale).round() as i32)
-                .collect()
-        });
+        // The input scale is 1.0 until set_input_scale is called; overflowing bias waits.
+        let bias_q = Self::try_quantize_bias(bias, weight_scale, Self::bias_room(in_features));
 
         Self {
             weight_scale,
@@ -35,21 +71,86 @@ impl QuantizedLinear {
             output_scale: weight_scale,
             weights_q,
             bias_q,
+            bias_f32: bias.map(<[f32]>::to_vec),
             in_features,
             out_features,
         }
     }
 
+    fn try_quantize_bias(bias: Option<&[f32]>, scale: f32, room: i32) -> Option<Vec<i32>> {
+        let quant = |&v: &f32| {
+            let q = (v / scale).round();
+            (f64::from(q.abs()) <= f64::from(room)).then_some(q as i32)
+        };
+        bias?.iter().map(quant).collect()
+    }
+
+    /// `room` is what `i32` has left above the largest possible weighted sum.
+    fn quantize_bias(bias: Option<&[f32]>, scale: f32, room: i32) -> Option<Vec<i32>> {
+        let quant = |(i, &v): (usize, &f32)| {
+            let q = (v / scale).round();
+            assert!(
+                f64::from(q.abs()) <= f64::from(room),
+                "bias[{i}] = {v} / {scale} = {q} may overflow i32: at most {room} fits"
+            );
+            q as i32
+        };
+        bias.map(|b| b.iter().enumerate().map(quant).collect())
+    }
+
+    /// Refuses a layer whose sum may not fit `i32`: a term is at most 127 * 128.
+    fn bias_room(in_features: usize) -> i32 {
+        let max_features = i32::MAX / (127 * 128);
+        let n = i32::try_from(in_features).unwrap_or(i32::MAX);
+        assert!(
+            n <= max_features,
+            "{in_features} inputs may overflow i32: at most {max_features}"
+        );
+        i32::MAX - n * 127 * 128
+    }
+
     /// Set input scale (must be done after observing input statistics).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `scale` or `weight_scale * scale` is not finite and `> 0`,
+    /// or if a quantized bias plus the largest weighted sum may overflow `i32`.
     pub fn set_input_scale(&mut self, scale: f32) {
+        assert!(
+            scale.is_finite() && scale > 0.0,
+            "input_scale must be finite > 0, got {scale}"
+        );
+        let out = self.weight_scale * scale;
+        assert!(
+            out.is_finite() && out > 0.0,
+            "output_scale ({} * {scale}) must be finite > 0, got {out}",
+            self.weight_scale
+        );
+        let room = Self::bias_room(self.in_features);
+        self.bias_q = Self::quantize_bias(self.bias_f32.as_deref(), out, room);
         self.input_scale = scale;
-        self.output_scale = self.weight_scale * scale;
+        self.output_scale = out;
     }
 
     /// Perform quantized forward pass.
+    ///
+    /// Expects symmetric input (zero point 0); do not pass asymmetric `DynamicQuantizer` values.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `input.len()` is not a multiple of `in_features`, or if a bias
+    /// may overflow `i32` at the current output scale.
     #[allow(clippy::needless_range_loop)]
     #[must_use]
     pub fn forward_quantized(&self, input: &[i8]) -> Vec<i32> {
+        let (n, k) = (input.len(), self.in_features);
+        assert!(
+            n.is_multiple_of(k),
+            "input len {n} is not a multiple of in_features ({k})"
+        );
+        if let (None, Some(bias)) = (self.bias_q.as_ref(), self.bias_f32.as_deref()) {
+            let _ = Self::quantize_bias(Some(bias), self.output_scale, Self::bias_room(k));
+        }
         let batch_size = input.len() / self.in_features;
         let mut output = vec![0i32; batch_size * self.out_features];
 
@@ -62,7 +163,7 @@ impl QuantizedLinear {
                     acc += w * x;
                 }
                 if let Some(ref bias) = self.bias_q {
-                    acc += bias[o];
+                    acc = acc.saturating_add(bias[o]); // large for a tiny input scale
                 }
                 output[b * self.out_features + o] = acc;
             }
@@ -88,12 +189,36 @@ pub struct DynamicQuantizer {
 
 impl DynamicQuantizer {
     /// Create dynamic quantizer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.learnable` is `true`; learnable scale (LSQ) is not
+    /// implemented. Panics if `config.bits` is outside `2..=8` (symmetric) or
+    /// `1..=8` (asymmetric): the values are stored as `i8`.
     #[must_use]
     pub fn new(config: FakeQuantConfig) -> Self {
+        config.assert_not_learnable();
+        let min_bits = if config.symmetric { 2 } else { 1 };
+        assert!(
+            (min_bits..=8).contains(&config.bits),
+            "DynamicQuantizer requires bits in {min_bits}..=8, got {}",
+            config.bits
+        );
         Self { config }
     }
 
     /// Quantize tensor dynamically.
+    ///
+    /// Returns the values, the scale and the zero point. An asymmetric range
+    /// `0..=2^bits-1` is shifted down by `2^(bits-1)` to fit `i8`; the zero point
+    /// is shifted with it, so `dequantize` works unchanged.
+    ///
+    /// Do not feed asymmetric outputs to `QuantizedLinear::forward_quantized` (zero point 0 only).
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as `QuantObserver::observe`: any
+    /// non-finite element in `data` or a non-finite observed range.
     #[must_use]
     pub fn quantize(&self, data: &[f32]) -> (Vec<i8>, f32, f32) {
         let mut observer = QuantObserver::new(self.config.observer);
@@ -101,12 +226,17 @@ impl DynamicQuantizer {
         let (scale, zero_point) = observer.compute_qparams(&self.config);
 
         let (qmin, qmax) = self.config.quant_range();
+        let offset = if self.config.symmetric {
+            0.0
+        } else {
+            f32::from(1u8 << (self.config.bits - 1))
+        };
         let quantized: Vec<i8> = data
             .iter()
-            .map(|&x| (x / scale + zero_point).round().clamp(qmin, qmax) as i8)
+            .map(|&x| ((x / scale + zero_point).round().clamp(qmin, qmax) - offset) as i8)
             .collect();
 
-        (quantized, scale, zero_point)
+        (quantized, scale, zero_point - offset)
     }
 
     /// Dequantize back to float.

@@ -708,15 +708,15 @@ fn build_wgpu_bpe_tokenizer(
     })
 }
 
-/// FX-14: WGPU router assembly wrapped in `auth::layer` from `config.api_key` / env.
+/// FX-14: WGPU router assembly wrapped in `auth::gated` from `config.api_key` / env.
 #[cfg(feature = "wgpu")]
 fn gated_wgpu_router(
     wgpu_state: Arc<WgpuInferenceState>,
     config: &ServerConfig,
-) -> Result<axum::Router> {
+) -> Result<super::auth::Gated> {
     let auth_gate = super::auth::AuthGate::try_from_config_and_env(config.api_key.as_deref())
         .map_err(|reason| CliError::ValidationFailed(format!("{reason}; refusing to start")))?;
-    Ok(super::auth::layer(auth_gate, build_wgpu_router(wgpu_state)))
+    Ok(super::auth::gated(auth_gate, build_wgpu_router(wgpu_state)))
 }
 
 /// PMAT-339/923: Minimal axum router for WGPU inference.
@@ -807,7 +807,7 @@ fn build_wgpu_router(wgpu_state: Arc<WgpuInferenceState>) -> axum::Router {
 
 /// Bind the WGPU router and serve until the process is stopped.
 #[cfg(feature = "wgpu")]
-fn run_wgpu_server(app: axum::Router, config: &ServerConfig) -> Result<()> {
+fn run_wgpu_server(app: super::auth::Gated, config: &ServerConfig) -> Result<()> {
     let bind_addr = config.bind_addr();
     let runtime = tokio::runtime::Runtime::new()
         .map_err(|e| CliError::InferenceFailed(format!("Runtime: {e}")))?;
@@ -824,7 +824,7 @@ fn run_wgpu_server(app: axum::Router, config: &ServerConfig) -> Result<()> {
         );
         println!("  POST /v1/chat/completions - Chat completions (WGPU)");
         println!("  GET  /health              - Health check");
-        axum::serve(listener, app)
+        super::auth::serve(listener, app, std::future::pending())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Serve: {e}")))?;
         Ok::<(), CliError>(())
@@ -1191,7 +1191,52 @@ fn start_safetensors_server_with_fallback(model_path: &Path, config: &ServerConf
 // APR server handlers
 // ============================================================================
 
-/// Shared state for APR server endpoints (extracted from inline struct)
+/// The BPE tokenizer an APR file carries. Its tables hold every token and merge rule, so
+/// the server state shares one through an [`Arc`]: each request clones the state.
+#[cfg(feature = "inference")]
+pub(super) struct EmbeddedTokenizer {
+    bpe: realizar::apr::BpeTokenizer,
+    /// [`Self::logprobs_tokenizer`], built by the first request that needs it.
+    logprobs:
+        std::sync::OnceLock<std::result::Result<Arc<realizar::tokenizer::BPETokenizer>, String>>,
+}
+
+#[cfg(feature = "inference")]
+impl EmbeddedTokenizer {
+    fn new(bpe: realizar::apr::BpeTokenizer) -> Self {
+        Self {
+            bpe,
+            logprobs: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The same vocabulary as the tokenizer type the logprobs endpoint takes.
+    fn logprobs_tokenizer(
+        &self,
+    ) -> std::result::Result<Arc<realizar::tokenizer::BPETokenizer>, String> {
+        self.logprobs
+            .get_or_init(|| {
+                let tokens = &self.bpe.id_to_token;
+                let unk = tokens.first().map_or("<unk>", String::as_str);
+                realizar::tokenizer::BPETokenizer::new(tokens.clone(), vec![], unk)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            })
+            .clone()
+    }
+}
+
+#[cfg(feature = "inference")]
+impl std::ops::Deref for EmbeddedTokenizer {
+    type Target = realizar::apr::BpeTokenizer;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bpe
+    }
+}
+
+/// Shared state for APR server endpoints (extracted from inline struct). Every request
+/// clones it, so whatever grows with the model sits behind an [`Arc`].
 #[cfg(feature = "inference")]
 #[derive(Clone)]
 pub(super) struct AprServerState {
@@ -1206,7 +1251,7 @@ pub(super) struct AprServerState {
     is_transformer: bool,
     tokenizer: Option<SafeTensorsTokenizerInfo>,
     /// Embedded BPE tokenizer from APR file metadata (GGUF-imported models)
-    embedded_tokenizer: Option<realizar::apr::BpeTokenizer>,
+    embedded_tokenizer: Option<Arc<EmbeddedTokenizer>>,
     /// GH-283: Model name for request validation (derived from filename stem)
     model_name: String,
     /// PMAT-928 test seam ONLY: a scripted per-token text sequence used to drive
@@ -1548,7 +1593,7 @@ pub(super) fn load_apr_model_state(
         architecture,
         is_transformer,
         tokenizer: bpe_tokenizer,
-        embedded_tokenizer,
+        embedded_tokenizer: embedded_tokenizer.map(|bpe| Arc::new(EmbeddedTokenizer::new(bpe))),
         model_name,
         demo_scripted_tokens: None,
         stop_tokens,
@@ -1806,8 +1851,7 @@ fn start_apr_server(model_path: &Path, config: &ServerConfig) -> Result<()> {
 
         print_apr_cpu_banner(&bind_addr, is_transformer);
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+        super::auth::serve(listener, app, shutdown_signal())
             .await
             .map_err(|e| CliError::InferenceFailed(format!("Server error: {e}")))?;
 
@@ -1893,7 +1937,7 @@ fn try_apr_quantized_cpu(model_path: &Path, config: &ServerConfig) -> Result<()>
 pub(super) fn build_apr_cpu_router(
     state: AprServerState,
     auth_gate: super::auth::AuthGate,
-) -> axum::Router {
+) -> super::auth::Gated {
     use axum::{
         http::StatusCode,
         response::IntoResponse,
@@ -1984,7 +2028,7 @@ pub(super) fn build_apr_cpu_router(
         )
         .routes(super::ollama::ollama_stub_table())
         .finish();
-    super::auth::layer(auth_gate, router)
+    super::auth::gated(auth_gate, router)
 }
 
 /// PMAT-923 e2e test seam: build the REAL `apr serve` APR-CPU router with a
@@ -2010,7 +2054,7 @@ pub fn build_demo_apr_cpu_router_for_test() -> axum::Router {
         demo_scripted_tokens: None,
         stop_tokens: Arc::from([]),
     };
-    build_apr_cpu_router(state, super::auth::AuthGate::disabled())
+    build_apr_cpu_router(state, super::auth::AuthGate::disabled()).into_router()
 }
 
 /// PMAT-928 e2e test seam: build the REAL `apr serve` APR-CPU router whose
@@ -2042,13 +2086,18 @@ pub fn build_demo_streaming_apr_cpu_router_for_test() -> axum::Router {
         ]),
         stop_tokens: Arc::from([]),
     };
-    build_apr_cpu_router(state, super::auth::AuthGate::disabled())
+    build_apr_cpu_router(state, super::auth::AuthGate::disabled()).into_router()
 }
 
 include!("handler_apr_cpu_completion.rs");
 include!("handler_gpu_completion.rs");
+include!("handler_qwen4.rs");
 include!("server.rs");
 include!("server_embedding.rs");
+
+#[cfg(all(test, feature = "inference"))]
+#[path = "tests_router_key_every_router.rs"]
+mod tests_router_key_every_router;
 
 #[cfg(test)]
 mod serve_auth_falsifier_tests {

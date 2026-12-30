@@ -134,30 +134,32 @@ fn parse_model_source(model: &str) -> ServePlanSource {
         };
     }
 
-    // Bare org/repo: exactly one slash, no file extension, path doesn't exist locally
-    if model.contains('/') && !model.contains("..") {
-        let path = Path::new(model);
-        let has_model_ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|ext| {
-                matches!(
-                    ext.to_lowercase().as_str(),
-                    "gguf" | "apr" | "safetensors" | "bin" | "pt" | "onnx"
-                )
-            });
-
-        if !has_model_ext && !path.exists() {
-            let parts: Vec<&str> = model.split('/').collect();
-            if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
-                return ServePlanSource::HuggingFace {
-                    repo_id: model.to_string(),
-                };
-            }
-        }
+    if is_bare_repo(model) {
+        return ServePlanSource::HuggingFace {
+            repo_id: model.to_string(),
+        };
     }
 
     ServePlanSource::Local(PathBuf::from(model))
+}
+
+/// A bare `org/repo`: exactly one slash, no model file extension, and nothing on disk there.
+/// `serve run` uses this rule too, and also accepts URLs and short names, which `serve plan` does not.
+pub(crate) fn is_bare_repo(model: &str) -> bool {
+    if model.contains("..") || Path::new(model).exists() {
+        return false;
+    }
+    let has_model_ext = Path::new(model)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_lowercase().as_str(),
+                "gguf" | "apr" | "safetensors" | "bin" | "pt" | "onnx"
+            )
+        });
+    let parts: Vec<&str> = model.split('/').collect();
+    !has_model_ext && parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && *p != ".")
 }
 
 // ============================================================================

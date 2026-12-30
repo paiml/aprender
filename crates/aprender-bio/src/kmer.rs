@@ -48,26 +48,36 @@ pub fn canonical_kmers(seq: &[u8], k: u32) -> Result<CanonicalKmers, KmerError> 
     let code = |i: usize| (packed.bases_2bit()[i / 4] >> ((i % 4) * 2)) & 0b11;
     let masked = |i: usize| packed.non_acgt_mask()[i / 8] & (1 << (i % 8)) != 0;
 
-    let mut values = Vec::new();
-    let mut skipped = 0u64;
-    if seq.len() < k {
+    let windows = (seq.len() + 1).saturating_sub(k);
+    let unmasked_bases = seq.len() - packed.aux_bytes().len();
+    if unmasked_bases < k {
+        let (values, skipped) = (Vec::new(), windows as u64);
         return Ok(CanonicalKmers { values, skipped });
     }
-    for start in 0..=seq.len() - k {
-        if (start..start + k).any(masked) {
-            skipped += 1;
+    // Every unmasked window ends at an unmasked base of its own.
+    let mut values = Vec::with_capacity(windows.min(unmasked_bases));
+    let kmer_bits = (1u64 << (2 * k)) - 1;
+    // Both strands of the window that ends at `i`, and how many bases since the
+    // last masked one. What was read before a masked base has left both strands
+    // again once `unmasked` reaches `k`.
+    let mut forward = 0u64;
+    let mut reverse = 0u64;
+    let mut unmasked = 0usize;
+    for i in 0..seq.len() {
+        if masked(i) {
+            unmasked = 0;
             continue;
         }
-        let mut forward = 0u64;
-        let mut reverse = 0u64;
-        for i in start..start + k {
-            let c = u64::from(code(i));
-            forward = (forward << 2) | c;
-            // Complement of a 2-bit base is 3 - c (A<->T, C<->G).
-            reverse = (reverse >> 2) | ((3 - c) << (2 * (k - 1)));
+        let c = u64::from(code(i));
+        forward = ((forward << 2) | c) & kmer_bits;
+        // Complement of a 2-bit base is 3 - c (A<->T, C<->G).
+        reverse = (reverse >> 2) | ((3 - c) << (2 * (k - 1)));
+        unmasked += 1;
+        if unmasked >= k {
+            values.push(forward.min(reverse));
         }
-        values.push(forward.min(reverse));
     }
+    let skipped = (windows - values.len()) as u64;
     Ok(CanonicalKmers { values, skipped })
 }
 
@@ -101,6 +111,72 @@ mod tests {
                 other => other,
             })
             .collect()
+    }
+
+    /// The definition: encode every window on its own, both strands.
+    fn kmers_window_by_window(seq: &[u8], k: usize) -> CanonicalKmers {
+        let encode = |window: &[u8]| {
+            window.iter().fold(0u64, |acc, &b| {
+                (acc << 2) | b"ACGT".iter().position(|&x| x == b).expect("ACGT") as u64
+            })
+        };
+        let mut want = CanonicalKmers {
+            values: Vec::new(),
+            skipped: 0,
+        };
+        for window in seq.windows(k) {
+            if window.iter().any(|b| !b"ACGT".contains(b)) {
+                want.skipped += 1;
+            } else {
+                want.values
+                    .push(encode(window).min(encode(&revcomp(window))));
+            }
+        }
+        want
+    }
+
+    #[test]
+    fn rolling_strands_agree_with_every_window_encoded_on_its_own() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let mut seqs: Vec<Vec<u8>> = [
+            &b""[..],
+            b"N",
+            b"NN",
+            b"NACGTN",
+            b"ACNNGT",
+            b"NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+            b"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+            b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            b"acgtacgtacgtacgtacgtacgtacgtacgtacgtacgt",
+            b"ttgcaNNNACCGTTGACATGCAACGTTGCATCGATTACGGCATacgtnnTAGGCA",
+        ]
+        .map(<[u8]>::to_vec)
+        .to_vec();
+        // Without masked bases, with a few, with many, and with most of them masked.
+        for every in [u64::MAX, 40, 5, 1] {
+            for len in (0..70).chain([200, 500]) {
+                seqs.push(
+                    (0..len)
+                        .map(|_| match next(every) {
+                            0 if every > 1 || next(9) > 0 => b'N',
+                            _ => b"ACGT"[next(4) as usize],
+                        })
+                        .collect(),
+                );
+            }
+        }
+        for seq in &seqs {
+            for k in 1..=31u32 {
+                let got = canonical_kmers(seq, k).expect("valid k and sequence");
+                assert_eq!(got, kmers_window_by_window(seq, k as usize), "k={k}");
+            }
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub struct Tensor {
     grad: Rc<RefCell<Option<Array1<f32>>>>,
     backward_op: Option<Rc<dyn BackwardOp>>,
     requires_grad: bool,
+    born: u64,
 }
 
 impl Tensor {
@@ -31,6 +32,7 @@ impl Tensor {
             grad: Rc::new(RefCell::new(None)),
             backward_op: None,
             requires_grad,
+            born: super::backward::next_number(),
         }
     }
 
@@ -80,7 +82,12 @@ impl Tensor {
     pub fn accumulate_grad(&self, grad: Array1<f32>) {
         let mut grad_ref = self.grad.borrow_mut();
         if let Some(existing) = grad_ref.as_mut() {
-            *existing = &*existing + &grad;
+            if existing.len() == grad.len() {
+                *existing += &grad;
+            } else {
+                // Shapes that only broadcast together: keep the allocating sum.
+                *existing = &*existing + &grad;
+            }
         } else {
             *grad_ref = Some(grad);
         }
@@ -124,7 +131,11 @@ impl Tensor {
 
     /// Set backward operation
     pub fn set_backward_op(&mut self, op: Rc<dyn BackwardOp>) {
-        self.backward_op = Some(op);
+        self.backward_op = Some(super::backward::numbered(op));
+    }
+
+    pub(super) fn born(&self) -> u64 {
+        self.born
     }
 
     /// Get backward operation

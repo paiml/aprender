@@ -47,7 +47,8 @@ async fn gguf_serve_router_reports_store_name_and_rejects_unknown_model() {
         offload,
     )
     .expect("cpu state");
-    let app = build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled());
+    let app =
+        build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled()).into_router();
 
     let (status, models) = hit(app.clone(), Method::GET, "/v1/models", None).await;
     assert_eq!(status, StatusCode::OK, "{models}");
@@ -105,10 +106,20 @@ async fn gguf_serve_router_reports_store_name_and_rejects_unknown_model() {
 
 #[test]
 fn dispatch_run_threads_store_name_into_serve_config() {
-    let src = include_str!("../../../dispatch_run.rs");
+    // `model_name::resolve` finds the store name; dispatch_run.rs hands it to `dispatch_serve`.
+    let dispatch: String = include_str!("../../../dispatch_run.rs")
+        .split_whitespace()
+        .collect();
     assert!(
-        src.contains("store_name_for_path") && src.contains("model_name"),
+        dispatch.contains("let(path,model_name)=crate::commands::serve::model_name::resolve(")
+            && dispatch.contains("dispatch_serve(&path,model_name,"),
         "dispatch_run.rs must preserve store name into ServerConfig.model_name"
+    );
+    let resolver = include_str!("../model_name.rs");
+    assert!(
+        resolver.contains("store_name_for_path(&path)")
+            && resolver.contains("Some(arg.to_string())"),
+        "model_name.rs must return the store name with the path"
     );
 }
 
@@ -132,7 +143,8 @@ async fn build_gguf_router_overrides_path_stem_when_config_model_name_set() {
         .with_model_source(realizar::api::ModelSourceInfo::from_path(
             std::path::Path::new("/tmp/deadbeef.gguf"),
         ));
-    let app = build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled());
+    let app =
+        build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled()).into_router();
     let (status, models) = hit(app, Method::GET, "/v1/models", None).await;
     assert_eq!(status, StatusCode::OK, "{models}");
     assert_eq!(models["data"][0]["id"], store_name, "{models}");
@@ -150,7 +162,8 @@ async fn build_gguf_router_ignores_blank_config_model_name() {
             std::path::Path::new("/tmp/deadbeef.gguf"),
         ))
         .with_served_model_name(preserved);
-    let app = build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled());
+    let app =
+        build_gguf_router(state, &cfg, super::super::auth::AuthGate::disabled()).into_router();
     let (status, models) = hit(app, Method::GET, "/v1/models", None).await;
     assert_eq!(status, StatusCode::OK, "{models}");
     assert_eq!(models["data"][0]["id"], preserved, "{models}");

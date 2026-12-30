@@ -37,7 +37,11 @@ fn parse_expected_sha256(val: &serde_yaml::Value) -> Result<String, String> {
     }
 }
 
-fn read_verified_bytes(base_dir: &Path, rel: &str) -> Result<(PathBuf, Vec<u8>), String> {
+/// Checks that the artifact is a non-empty regular file inside `base_dir` and hashes it.
+///
+/// The file is read in small chunks: lint hashes artifacts on several threads at once,
+/// and a bound model file can be larger than the memory.
+fn hash_verified_file(base_dir: &Path, rel: &str) -> Result<ArtifactBindingReport, String> {
     let target = base_dir.join(rel);
     let meta = std::fs::symlink_metadata(&target)
         .map_err(|e| format!("artifact `{rel}` not readable: {e}"))?;
@@ -54,12 +58,18 @@ fn read_verified_bytes(base_dir: &Path, rel: &str) -> Result<(PathBuf, Vec<u8>),
     if !targ_c.starts_with(&base_c) {
         return Err(format!("artifact `{rel}` escapes contract directory"));
     }
-    let bytes =
-        std::fs::read(&targ_c).map_err(|e| format!("failed to read artifact `{rel}`: {e}"))?;
-    if bytes.is_empty() {
+    let mut hasher = Sha256::new();
+    let byte_len = std::fs::File::open(&targ_c)
+        .and_then(|mut file| std::io::copy(&mut file, &mut hasher))
+        .map_err(|e| format!("failed to read artifact `{rel}`: {e}"))?;
+    if byte_len == 0 {
         return Err(format!("artifact `{rel}` is empty (0 bytes)"));
     }
-    Ok((target, bytes))
+    Ok(ArtifactBindingReport {
+        path: target,
+        sha256: format!("{:x}", hasher.finalize()),
+        byte_len: usize::try_from(byte_len).unwrap_or(usize::MAX),
+    })
 }
 
 /// Verify optional `artifact:` and `artifact_sha256:` fields in a contract YAML against disk.
@@ -94,21 +104,17 @@ pub fn verify_contract_artifact(
             "artifact `{rel}` must be a safe relative path without '..' or root prefix"
         ));
     }
-    let (target, bytes) = read_verified_bytes(base_dir, rel)?;
-    let actual = format!("{:x}", Sha256::digest(&bytes));
+    let report = hash_verified_file(base_dir, rel)?;
     if let Some(sv) = sha_val {
         let expected = parse_expected_sha256(sv)?;
-        if actual != expected {
+        let actual = &report.sha256;
+        if *actual != expected {
             return Err(format!(
                 "artifact_sha256 mismatch for `{rel}`: expected {expected}, got {actual}"
             ));
         }
     }
-    Ok(Some(ArtifactBindingReport {
-        path: target,
-        sha256: actual,
-        byte_len: bytes.len(),
-    }))
+    Ok(Some(report))
 }
 
 #[cfg(test)]

@@ -80,6 +80,47 @@ impl Kernel for Qwen4Bf16GemvKernel {
     }
 }
 
+/// Runtime-shaped BF16 matrix-vector multiply (`out[r] = dot(W_bf16[r, 0..k], x[0..k])`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Qwen4Bf16Gemv1Kernel;
+
+#[rustfmt::skip]
+impl Kernel for Qwen4Bf16Gemv1Kernel {
+    fn name(&self) -> &str { "qwen4_bf16_gemv1" }
+    fn build_ptx(&self) -> PtxKernel {
+        PtxKernel::new(self.name())
+            .param(PtxType::U64, "w_bf16_ptr").param(PtxType::U64, "x_ptr").param(PtxType::U64, "out_ptr")
+            .param(PtxType::U32, "k_dim").param(PtxType::U32, "n_dim")
+            .shared_memory(128)
+            .build(|ctx| {
+                let row = ctx.special_reg(PtxReg::CtaIdX); let lane = ctx.special_reg(PtxReg::TidX);
+                let n_dim = ctx.load_param_u32("n_dim"); let k_dim = ctx.load_param_u32("k_dim");
+                let oob = ctx.setp_ge_u32(row, n_dim); ctx.branch_if(oob, "exit");
+                let w_ptr = ctx.load_param_u64("w_bf16_ptr"); let x_ptr = ctx.load_param_u64("x_ptr");
+                let row_el = ctx.mul_wide_u32_reg(row, k_dim); let row_off = ctx.mul_u64(row_el, 2);
+                let w_row = ctx.add_u64(w_ptr, row_off);
+                let lane4 = ctx.mul_u32(lane, 4); let lane_s = ctx.cvt_u64_u32(lane4);
+                let c16 = ctx.mov_u32_imm(16);
+                let acc = ctx.mov_f32_imm(0.0); let k = ctx.mov_u32_imm(0); ctx.add_u32_reg_inplace(k, lane);
+                ctx.label("k_loop");
+                let done = ctx.setp_ge_u32(k, k_dim); ctx.branch_if(done, "k_done");
+                let k2 = ctx.mul_wide_u32(k, 2); let wa = ctx.add_u64(w_row, k2);
+                let raw16 = ctx.ld_global_u16(wa); let u32_lo = ctx.cvt_u32_u16(raw16); let bits = ctx.shl_u32(u32_lo, c16);
+                ctx.st_shared_u32(lane_s, bits); let wv = ctx.ld_shared_f32(lane_s);
+                let k4 = ctx.mul_wide_u32(k, 4); let xa = ctx.add_u64(x_ptr, k4); let xv = ctx.ld_global_f32(xa);
+                ctx.fma_f32_inplace(acc, wv, xv);
+                ctx.add_u32_inplace(k, 32); ctx.branch("k_loop");
+                ctx.label("k_done");
+                let mut sum = acc;
+                for off in [16, 8, 4, 2, 1] { let other = ctx.shfl_down_f32(sum, off, 0xFFFF_FFFF); sum = ctx.add_f32(sum, other); }
+                let z0 = ctx.mov_u32_imm(0); let nl0 = ctx.setp_ne_u32(lane, z0); ctx.branch_if(nl0, "exit");
+                let out_ptr = ctx.load_param_u64("out_ptr"); let r4 = ctx.mul_wide_u32(row, 4); let oa = ctx.add_u64(out_ptr, r4);
+                ctx.st_global_f32(oa, sum);
+                ctx.label("exit"); ctx.ret();
+            })
+    }
+}
+
 #[rustfmt::skip]
 impl Kernel for Qwen4DeviceArgmaxKernel {
     fn name(&self) -> &str { "qwen4_device_argmax" }

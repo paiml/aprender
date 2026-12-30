@@ -14,7 +14,7 @@ cargo install aprender    # CLI binary
 
 ```toml
 [dependencies]
-aprender-fft = "0.29"
+aprender-fft = "0.83"
 ```
 
 ## Links

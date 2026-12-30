@@ -19,6 +19,8 @@ metadata:
     BatchedMatmul4dBackward, ReshapeForAttentionBackward, and
     ReshapeFromAttentionBackward on the tape, keeping the chain
     loss -> out_proj -> sdpa -> reshape -> {q,k,v}_proj unbroken.
+    Since then nn::functional::softmax records SoftmaxLastDimBackward itself,
+    so the attention softmax helper records no second step.
   references:
   - "crates/aprender-core/src/nn/transformer/positional_encoding.rs"
   - "crates/aprender-core/src/nn/transformer/mod.rs"

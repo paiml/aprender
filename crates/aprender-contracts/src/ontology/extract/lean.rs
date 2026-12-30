@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use crate::ontology::rdf::{iri, ont, Graph, Term, PROV_ENTITY, RDF_TYPE};
 use crate::proof_status::{camel_case, first_camel_word, LEAN_THEOREM_BASES};
 
+use super::pv_contract::Document;
+
 /// A `lean:*` vocabulary term.
 #[must_use]
 pub fn lean(name: &str) -> String {
@@ -244,6 +246,15 @@ pub fn emit(g: &mut Graph, s: &Statement, model_of: &[String]) {
 
 /// The statements of the tree under `contract_dir`'s parent, joined to the contracts that cite them, into `g`.
 pub fn extract(contract_dir: &Path, g: &mut Graph) -> LeanStats {
+    extract_docs(
+        &super::pv_contract::documents(contract_dir),
+        contract_dir,
+        g,
+    )
+}
+
+/// [`extract`] over a corpus already read.
+pub(crate) fn extract_docs(docs: &[Document], contract_dir: &Path, g: &mut Graph) -> LeanStats {
     let root_buf = super::repo_root(contract_dir);
     let root = root_buf.as_path();
     let mut stats = LeanStats::default();
@@ -261,8 +272,8 @@ pub fn extract(contract_dir: &Path, g: &mut Graph) -> LeanStats {
         statements.iter().map(Statement::accepted_names).collect();
     // contract stem → its references; reference → the statements it names
     let mut model_of: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-    for (stem, _rel, doc) in super::pv_contract::documents(contract_dir) {
-        for reference in references_of(&doc) {
+    for (stem, _rel, doc) in docs {
+        for reference in references_of(doc) {
             let mut hit = false;
             for (i, names) in accepted.iter().enumerate() {
                 if reference_matches(&reference, names) {

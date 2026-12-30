@@ -22,6 +22,7 @@ name = "presentar_widgets"
 presentar-core = { workspace = true }
 presentar-yaml = { workspace = true }
 serde = { workspace = true }
+web-time = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

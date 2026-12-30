@@ -14,6 +14,7 @@ use std::time::Instant;
 
 /// Evaluate all Performance & Waste checks.
 pub fn evaluate_all(project_path: &Path) -> Vec<CheckItem> {
+    let _scan_cache = super::helpers::enter_scan_cache();
     vec![
         check_pcie_rule(project_path),
         check_simd_speedup(project_path),

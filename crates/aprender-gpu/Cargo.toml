@@ -90,7 +90,11 @@ unsafe_code = "allow"
 [lib]
 name = "trueno_gpu"
 path = "src/lib.rs"
-crate-type = ["cdylib", "rlib"]
+# rlib only. A cdylib here would stop Cargo from pipelining this crate: it could not start until
+# every dependency had finished codegen, everything above it would wait too, and sccache would
+# never cache it. A wasm build asks for the cdylib by name:
+#   cargo rustc -p aprender-gpu --lib --crate-type cdylib --target wasm32-unknown-unknown --release --features wasm
+crate-type = ["rlib"]
 
 [[bench]]
 name = "ptx_gen"

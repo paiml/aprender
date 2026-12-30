@@ -12,9 +12,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-build-sha"
+version = "0.83.1"
+
+[[package]]
 name = "aprender-contracts"
-version = "0.82.0"
+version = "0.83.1"
 dependencies = [
+ "aprender-build-sha",
  "aprender-contracts-macros",
  "blake3",
  "proc-macro2",
@@ -29,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "aprender-contracts-macros"
-version = "0.82.0"
+version = "0.83.1"
 dependencies = [
  "proc-macro2",
  "quote",

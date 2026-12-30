@@ -1,4 +1,5 @@
 use super::*;
+use crate::ptop::app::TemperatureReading;
 
 // ============================================================================
 // NEW PANELS (F006-F014): GPU, Battery, Sensors, PSI, Connections, etc.
@@ -675,38 +676,31 @@ fn build_sensor_extra_info(
     }
 }
 
-/// Collect system components if not in deterministic mode.
-fn collect_sensor_components(deterministic: bool) -> (Option<sysinfo::Components>, f32) {
-    use sysinfo::{Component, Components};
-    if deterministic {
-        (None, 0.0_f32)
-    } else {
-        let comps = Components::new_with_refreshed_list();
-        let temp = comps
-            .iter()
-            .filter_map(Component::temperature)
-            .fold(0.0_f32, f32::max);
-        (Some(comps), temp)
-    }
+/// The highest temperature of `readings`, or 0.
+fn max_temperature(readings: &[TemperatureReading]) -> f32 {
+    readings
+        .iter()
+        .filter_map(|r| r.celsius)
+        .fold(0.0_f32, f32::max)
 }
 
-/// Draw temperature sensors from sysinfo Components.
+/// Draw temperature sensors.
 fn draw_temp_sensors(
     canvas: &mut dyn Canvas,
-    comps: &sysinfo::Components,
+    readings: &[TemperatureReading],
     inner: Rect,
     y: &mut f32,
     rows_used: &mut usize,
     max_rows: usize,
 ) {
-    for component in comps {
+    for reading in readings {
         if *rows_used >= max_rows {
             break;
         }
-        let Some(temp) = component.temperature() else {
+        let Some(temp) = reading.celsius else {
             continue;
         };
-        let label_short: String = component.label().chars().take(12).collect();
+        let label_short: String = reading.label.chars().take(12).collect();
         let (indicator, color) = temp_indicator_color(temp);
         let text = format!("{indicator} {label_short:<12} {temp:>5.1}°C");
         draw_sensor_row(canvas, inner.x, *y, &text, color);
@@ -759,7 +753,8 @@ fn draw_health_sensors(
 
 /// F008: Sensors Panel - shows temperature sensors with health indicators
 pub(super) fn draw_sensors_panel(app: &App, canvas: &mut DirectTerminalCanvas<'_>, bounds: Rect) {
-    let (components, max_temp) = collect_sensor_components(app.deterministic);
+    let temperatures = (!app.deterministic).then(|| app.temperatures());
+    let max_temp = max_temperature(temperatures.unwrap_or_default());
     let sensor_health_data = app.snapshot_sensor_health.as_ref();
     let extra_info = build_sensor_extra_info(sensor_health_data);
     let title = format!("Sensors │ {max_temp:.0}°C{extra_info}");
@@ -774,7 +769,7 @@ pub(super) fn draw_sensors_panel(app: &App, canvas: &mut DirectTerminalCanvas<'_
     if inner.height < 1.0 {
         return;
     }
-    let Some(ref comps) = components else {
+    let Some(temperatures) = temperatures else {
         return;
     };
 
@@ -782,12 +777,19 @@ pub(super) fn draw_sensors_panel(app: &App, canvas: &mut DirectTerminalCanvas<'_
     let max_rows = inner.height as usize;
     let mut rows_used = 0;
 
-    draw_temp_sensors(canvas, comps, inner, &mut y, &mut rows_used, max_rows);
+    draw_temp_sensors(
+        canvas,
+        temperatures,
+        inner,
+        &mut y,
+        &mut rows_used,
+        max_rows,
+    );
     if let Some(health_data) = sensor_health_data {
         draw_health_sensors(canvas, health_data, inner, &mut y, &mut rows_used, max_rows);
     }
 
-    if comps.is_empty() && sensor_health_data.is_none() {
+    if temperatures.is_empty() && sensor_health_data.is_none() {
         draw_sensor_row(
             canvas,
             inner.x,
@@ -1404,17 +1406,12 @@ fn draw_sensor_compact_row(canvas: &mut dyn Canvas, x: f32, y: f32, label: &str,
 
 /// F009: Sensors Compact Panel - compact sensor display with dual-color bars
 pub(super) fn draw_sensors_compact_panel(
-    _app: &App,
+    app: &App,
     canvas: &mut DirectTerminalCanvas<'_>,
     bounds: Rect,
 ) {
-    use sysinfo::{Component, Components};
-
-    let components = Components::new_with_refreshed_list();
-    let max_temp = components
-        .iter()
-        .filter_map(Component::temperature)
-        .fold(0.0_f32, f32::max);
+    let temperatures = app.temperatures();
+    let max_temp = max_temperature(temperatures);
 
     let title = format!("Sensors │ {max_temp:.0}°C");
 
@@ -1432,16 +1429,15 @@ pub(super) fn draw_sensors_compact_panel(
     }
 
     let mut y = inner.y;
-    for component in components.iter().take(inner.height as usize) {
-        let label = component.label();
-        let Some(temp) = component.temperature() else {
+    for reading in temperatures.iter().take(inner.height as usize) {
+        let Some(temp) = reading.celsius else {
             continue;
         };
-        draw_sensor_compact_row(canvas, inner.x, y, label, temp);
+        draw_sensor_compact_row(canvas, inner.x, y, &reading.label, temp);
         y += 1.0;
     }
 
-    if components.is_empty() {
+    if temperatures.is_empty() {
         canvas.draw_text(
             "No sensors",
             Point::new(inner.x, inner.y),

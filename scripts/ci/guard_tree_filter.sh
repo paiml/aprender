@@ -10,7 +10,7 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${HERE%/*/*}"
 
 usage() {
-  printf 'usage: %s --decide [--event EVT] [--base BASE] [--head HEAD] [--repo DIR] | --plan | --self-test\n' "$PROG" >&2
+  printf 'usage: %s --decide [--event EVT] [--base BASE] [--head HEAD] [--repo DIR] | --plan | --ask-skipped | --self-test\n' "$PROG" >&2
   exit 2
 }
 
@@ -90,6 +90,10 @@ decide() {
   printf 'skip\n'
 }
 
+# What a skipped request is still asked: a new test that no lane runs is a product file. Called from here and not from
+# the step, because the step has `env:`, and guard_tree.sh reads a call there as "wired with arguments".
+ask_skipped() { bash "$REPO_ROOT/scripts/check_bin_cli_tests_wired.sh"; }
+
 self_test() {
   local td bad=0 n=0 got p o w c0 m d1 out_skip out_run sec_text="" ci_text=""
   local w_filter=0 w_self_sec=0 w_self_ci=0
@@ -144,6 +148,20 @@ self_test() {
   chk "git_pr_guard_input_runs" "run" "$(decide pull_request "$c0" HEAD "$w" 2>/dev/null)"
   chk "git_missing_base_runs" "run" "$(decide pull_request refs/heads/missing HEAD "$d1" 2>/dev/null)"
   chk "git_absent_repo_runs" "run" "$(decide pull_request origin/main HEAD "$td/absent" 2>/dev/null)"
+
+  # The step's own text from ci/sections.yml, run on the product-only request above, with stubs for what it calls.
+  awk '/guard_tree_filter\.sh --decide\)"/ { n = match($0, /[^ ]/); on = 1 }
+       on { m = match($0, /[^ ]/); if (m && m < n) exit; print substr($0, n) }' "$REPO_ROOT/ci/sections.yml" >"$td/step.sh"
+  mkdir -p "$d1/scripts/ci"
+  cp -- "$HERE/guard_tree_filter.sh" "$d1/scripts/ci/guard_tree_filter.sh"
+  printf 'echo full\n' >"$d1/scripts/ci_guards.sh"
+  printf 'echo asked; exit "${STUB_RC:-0}"\n' >"$d1/scripts/check_bin_cli_tests_wired.sh"
+  step() { local rc=0 text; text="$(cd -- "$d1" && env GITHUB_EVENT_NAME="$1" GITHUB_HEAD_REF=feat/prod STUB_RC="$2" bash -e "$td/step.sh" 2>/dev/null)" || rc=$?; printf '%s|rc=%s' "${text//$'\n'/|}" "$rc"; }
+  chk "skipped_request_is_asked_about_dark_tests" "skipped: no guard input changed|asked|rc=0" "$(step pull_request 0)"
+  chk "skipped_request_with_a_dark_test_is_red" "skipped: no guard input changed|asked|rc=1" "$(step pull_request 1)"
+  chk "a_full_run_is_not_asked_twice" "full|rc=0" "$(step push 1)"
+  # A call in that step would carry its `env:`, and guard_tree.sh then leaves the guard out of every full run.
+  chk "dark_test_guard_is_not_called_from_the_step_file" "0" "$(grep -c 'check_bin_cli_tests_wired' "$REPO_ROOT/ci/sections.yml" || true)"
   git -C "$w" checkout -q --orphan orph && git -C "$w" rm -rq --cached . >/dev/null 2>&1 || true
   printf 'x\n' > "$w/crates/a/src/lib.rs"; gcommit "$w" orph
   chk "git_no_merge_base_runs" "run" "$(decide pull_request "$c0" HEAD "$w" 2>/dev/null)"
@@ -169,14 +187,16 @@ mode="" evt="${GITHUB_EVENT_NAME:-}" base="origin/main" head="HEAD" repo=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --decide) mode="decide"; shift ;; --plan) mode="plan"; shift ;; --self-test) mode="self-test"; shift ;;
+    --ask-skipped) mode="ask"; shift ;;
     --event) [ "$#" -ge 2 ] || usage; evt="$2"; shift 2 ;; --base) [ "$#" -ge 2 ] || usage; base="$2"; shift 2 ;;
     --head) [ "$#" -ge 2 ] || usage; head="$2"; shift 2 ;; --repo) [ "$#" -ge 2 ] || usage; repo="$2"; shift 2 ;;
-    -h|--help) printf 'usage: %s --decide [--event EVT] [--base BASE] [--head HEAD] [--repo DIR] | --plan | --self-test\n' "$PROG"; exit 0 ;;
+    -h|--help) printf 'usage: %s --decide [--event EVT] [--base BASE] [--head HEAD] [--repo DIR] | --plan | --ask-skipped | --self-test\n' "$PROG"; exit 0 ;;
     *) usage ;;
   esac
 done
 case "$mode" in
   plan) plan_stdin ;;
+  ask) ask_skipped ;;
   decide) [ -n "$repo" ] || repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"; decide "$evt" "$base" "$head" "$repo" ;;
   self-test) self_test ;;
   *) usage ;;

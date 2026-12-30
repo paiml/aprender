@@ -131,6 +131,36 @@ fn test_collect_test_fns_extracts_name_correctly() {
     assert!(tests.contains("test_inside_body"));
 }
 
+#[test]
+fn test_collect_test_fn_names_equals_asking_every_line() {
+    let awkward = "fn test_first_line() {}
+    pub async fn test_indented() {} // fn test_second_on_the_line()
+fn prop_after() {} fn test_wins_over_prop() {}
+/* fn prop_only */ fn prop_twice_on_one_line() {}
+\"fn test_in_a_string\", \"fn prop_same_string\"
+fn test_
+fn test_\u{e9}t\u{e9}_\u{fc}ber() {} \u{1f980} fn test_crab() {}
+fn  test_two_spaces() {}
+fn tes
+t_split_over_lines() {}
+fn test_fn test_
+fn test_carriage_return\r
+fn helper() {}
+
+fn prop_last_line_without_a_newline";
+    // This file is real source with many fixtures of its own.
+    for content in [awkward, include_str!("gates_extended_tests.rs"), "", "\n"] {
+        let mut found = HashSet::new();
+        collect_test_fn_names(content, &mut found);
+        let line_by_line: HashSet<String> = content.lines().filter_map(test_fn_name).collect();
+        assert_eq!(found, line_by_line);
+    }
+    let mut found = HashSet::new();
+    collect_test_fn_names(awkward, &mut found);
+    assert!(found.contains("test_wins_over_prop") && !found.contains("prop_after"));
+    assert!(found.contains("prop_last_line_without_a_newline"));
+}
+
 // ---------------------------------------------------------------------------
 // run_verify_gate
 // ---------------------------------------------------------------------------

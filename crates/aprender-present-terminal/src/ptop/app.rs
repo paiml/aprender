@@ -3,6 +3,7 @@
 //! Mirrors ttop's app.rs - maintains system state and history.
 
 use crossterm::event::{KeyCode, KeyModifiers};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use sysinfo::{
@@ -836,9 +837,37 @@ pub struct App {
     pub snapshot_disk_entropy: Option<DiskEntropyData>,
     /// File analyzer data from last snapshot
     pub snapshot_file_analyzer: Option<FileAnalyzerData>,
+    /// Temperature sensors, read when first drawn after a snapshot
+    temperatures: OnceLock<Vec<TemperatureReading>>,
+}
+
+/// One temperature sensor; it may give no value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemperatureReading {
+    /// Name the sensor gives itself
+    pub label: String,
+    /// Value in degrees Celsius
+    pub celsius: Option<f32>,
+}
+
+/// List the temperature sensors of the machine; this opens files for each of them.
+fn read_temperatures() -> Vec<TemperatureReading> {
+    sysinfo::Components::new_with_refreshed_list()
+        .iter()
+        .map(|c| TemperatureReading {
+            label: c.label().to_string(),
+            celsius: c.temperature(),
+        })
+        .collect()
 }
 
 impl App {
+    /// Temperature sensors, read at most once per metrics snapshot, however many frames
+    /// are drawn from it.
+    pub fn temperatures(&self) -> &[TemperatureReading] {
+        self.temperatures.get_or_init(read_temperatures)
+    }
+
     /// Create new App with collectors initialized
     ///
     /// # Arguments
@@ -1033,6 +1062,7 @@ impl App {
             snapshot_disk_io: None,
             snapshot_disk_entropy: None,
             snapshot_file_analyzer: None,
+            temperatures: OnceLock::new(),
         };
 
         // In deterministic mode, populate with fixed data
@@ -1265,6 +1295,7 @@ impl App {
             .file_analyzer
             .as_ref()
             .map(|f| f.data().clone());
+        self.temperatures = OnceLock::new();
     }
 
     /// Update frame timing stats
@@ -1339,6 +1370,7 @@ impl App {
         self.snapshot_disk_io = snapshot.disk_io_data;
         self.snapshot_disk_entropy = snapshot.disk_entropy_data;
         self.snapshot_file_analyzer = snapshot.file_analyzer_data;
+        self.temperatures = OnceLock::new();
     }
 
     /// Build data availability context for display rules evaluation
@@ -2001,4 +2033,24 @@ fn detect_container() -> bool {
         || std::fs::read_to_string("/proc/1/cgroup")
             .map(|s| s.contains("docker") || s.contains("containerd"))
             .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every frame drawn from one snapshot reads the same list; the next snapshot drops it.
+    #[test]
+    fn temperatures_are_read_once_per_snapshot() {
+        let mut app = App::with_config_lightweight(true, PtopConfig::default());
+        let reading = TemperatureReading {
+            label: "not a sensor of this machine".to_string(),
+            celsius: Some(41.0),
+        };
+        assert_eq!(app.temperatures.set(vec![reading.clone()]), Ok(()));
+        assert_eq!(app.temperatures(), std::slice::from_ref(&reading));
+        assert_eq!(app.temperatures(), std::slice::from_ref(&reading));
+        app.apply_snapshot(MetricsSnapshot::empty());
+        assert!(!app.temperatures().contains(&reading));
+    }
 }

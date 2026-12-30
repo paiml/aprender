@@ -104,6 +104,7 @@ pub mod mmr;
 pub mod multivector;
 pub mod pipeline;
 pub mod preprocess;
+mod ranking;
 pub mod rerank;
 pub mod retrieve;
 #[cfg(feature = "sqlite")]

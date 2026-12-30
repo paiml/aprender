@@ -627,11 +627,10 @@ fn falsify_cpu_lora_qkv_bias_001_forward_parity() {
 }
 
 /// FALSIFY-CPU-LORA-QKV-BIAS-002: the bias fix must NOT sever LoRA gradient
-/// flow. `forward()`'s `add_bias` helper returns a Tensor with no backward op
-/// — using it on the LoRA path would orphan the A/B adapters from the
-/// autograd graph (PMAT-805 class: loss frozen, adapters never move). The fix
-/// uses the autograd-aware add_scaled; this falsifier proves training still
-/// learns WITH biases present.
+/// flow. `forward()` adds the biases with `add_row_bias`, which records a
+/// backward step; the LoRA path adds a non-trainable broadcast bias with the
+/// autograd-aware add_scaled. This falsifier proves training still learns WITH
+/// biases present.
 #[test]
 fn falsify_cpu_lora_qkv_bias_002_grad_flow_with_biases() {
     let mut model_config = TransformerConfig::tiny();

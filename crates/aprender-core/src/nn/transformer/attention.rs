@@ -1,4 +1,5 @@
 use super::attention_helpers::ALiBi;
+use super::positional_encoding::record_add_constant;
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
@@ -104,7 +105,9 @@ impl ALiBi {
             }
         }
 
-        Tensor::from_vec(output, shape)
+        let mut result = Tensor::from_vec(output, shape);
+        record_add_constant(scores, &mut result);
+        result
     }
 
     /// Get slopes for each head.

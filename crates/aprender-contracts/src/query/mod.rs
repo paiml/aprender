@@ -325,6 +325,9 @@ fn filter_min_level(entry: &types::ContractEntry, min_level: Option<&str>) -> bo
 }
 
 #[cfg(test)]
+#[path = "planted_tree_tests.rs"]
+mod planted_tree;
+#[cfg(test)]
 mod tests {
     include!("query_tests.rs");
 }

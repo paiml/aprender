@@ -4,9 +4,11 @@
 //! - GRU: Gated Recurrent Unit (Cho et al., 2014)
 //! - LSTM: Long Short-Term Memory (Hochreiter & Schmidhuber, 1997)
 
+use std::sync::Arc;
+
 use super::linear::Linear;
 use super::module::Module;
-use crate::autograd::Tensor;
+use crate::autograd::{is_grad_enabled, with_graph, GradFn, Tensor};
 
 /// Gated Recurrent Unit (GRU) layer.
 ///
@@ -76,15 +78,15 @@ impl GRU {
             None => Tensor::zeros(&[batch, self.hidden_size]),
         };
 
-        let mut outputs = Vec::with_capacity(seq_len * batch * self.hidden_size);
+        let mut steps = Vec::with_capacity(seq_len);
 
         for t in 0..seq_len {
             let xt = slice_timestep(x, t);
             h = self.forward_step(&xt, &h);
-            outputs.extend_from_slice(h.data());
+            steps.push(h.clone());
         }
 
-        let output = Tensor::new(&outputs, &[batch, seq_len, self.hidden_size]);
+        let output = stack_steps(&steps, batch, self.hidden_size);
         (output, h)
     }
 
@@ -162,31 +164,93 @@ fn add_tensors(a: &Tensor, b: &Tensor) -> Tensor {
 }
 
 fn mul_tensors(a: &Tensor, b: &Tensor) -> Tensor {
-    let data: Vec<f32> = a
-        .data()
-        .iter()
-        .zip(b.data())
-        .map(|(&x, &y)| x * y)
-        .collect();
-    Tensor::new(&data, a.shape())
+    a.mul(b)
 }
 
 fn sub_from_one(x: &Tensor) -> Tensor {
-    let data: Vec<f32> = x.data().iter().map(|&v| 1.0 - v).collect();
-    Tensor::new(&data, x.shape())
+    Tensor::ones(x.shape()).sub(x)
 }
 
 fn slice_timestep(x: &Tensor, t: usize) -> Tensor {
-    let batch = x.shape()[0];
-    let input_size = x.shape()[2];
-    let offset = t * input_size;
+    let (batch, seq_len, input_size) = (x.shape()[0], x.shape()[1], x.shape()[2]);
+    let picks = (0..batch).map(|b| (0, b * seq_len + t)).collect();
+    gather_rows(&[x], picks, input_size, &[batch, input_size])
+}
 
-    let mut data = Vec::with_capacity(batch * input_size);
-    for b in 0..batch {
-        let start = b * x.shape()[1] * input_size + offset;
-        data.extend_from_slice(&x.data()[start..start + input_size]);
+/// The hidden states in the order `[sample][step]`.
+fn stack_steps(steps: &[Tensor], batch: usize, hidden: usize) -> Tensor {
+    let picks = (0..batch)
+        .flat_map(|b| (0..steps.len()).map(move |t| (t, b)))
+        .collect();
+    let sources: Vec<&Tensor> = steps.iter().collect();
+    gather_rows(&sources, picks, hidden, &[batch, steps.len(), hidden])
+}
+
+/// Builds a tensor of `shape` from rows of `row` values: `picks[i]` names the
+/// source, and the row in it, that becomes row `i`.
+fn gather_rows(
+    sources: &[&Tensor],
+    picks: Vec<(usize, usize)>,
+    row: usize,
+    shape: &[usize],
+) -> Tensor {
+    let data: Vec<f32> = picks
+        .iter()
+        .flat_map(|&(s, r)| &sources[s].data()[r * row..(r + 1) * row])
+        .copied()
+        .collect();
+    let mut result = Tensor::from_vec(data, shape);
+    let wanted = || sources.iter().filter(|t| t.requires_grad_enabled());
+    if is_grad_enabled() && wanted().next().is_some() {
+        let shapes = sources
+            .iter()
+            .map(|t| t.requires_grad_enabled().then(|| t.shape().to_vec()))
+            .collect();
+        let grad_fn: Arc<dyn GradFn> = Arc::new(GatherBackward { shapes, picks, row });
+        result.requires_grad_(true);
+        result.set_grad_fn(grad_fn.clone());
+        with_graph(|graph| {
+            for &source in wanted() {
+                graph.register_tensor(source.clone());
+            }
+            let ids = wanted().map(|t| t.id()).collect();
+            graph.record(result.id(), grad_fn, ids);
+        });
     }
-    Tensor::new(&data, &[batch, input_size])
+    result
+}
+
+/// Backward step of [`gather_rows`]: each row goes back where it came from.
+struct GatherBackward {
+    /// `None` for a source that takes no gradient.
+    shapes: Vec<Option<Vec<usize>>>,
+    picks: Vec<(usize, usize)>,
+    row: usize,
+}
+
+impl GradFn for GatherBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        let zeros = |s: &Vec<usize>| vec![0.0; s.iter().product()];
+        let mut grads: Vec<Option<Vec<f32>>> =
+            self.shapes.iter().map(|s| s.as_ref().map(zeros)).collect();
+        let rows = grad_output.data().chunks(self.row.max(1));
+        for (from, &(s, r)) in rows.zip(&self.picks) {
+            if let Some(grad) = &mut grads[s] {
+                for (to, g) in grad[r * self.row..].iter_mut().zip(from) {
+                    *to += g;
+                }
+            }
+        }
+        grads
+            .into_iter()
+            .zip(&self.shapes)
+            .filter_map(|(grad, shape)| Some(Tensor::from_vec(grad?, shape.as_ref()?)))
+            .collect()
+    }
+
+    fn name(&self) -> &'static str {
+        "GatherBackward"
+    }
 }
 
 /// Bidirectional RNN wrapper.
@@ -290,33 +354,17 @@ impl std::fmt::Debug for Bidirectional {
 
 fn reverse_sequence(x: &Tensor) -> Tensor {
     let (batch, seq_len, features) = (x.shape()[0], x.shape()[1], x.shape()[2]);
-    let mut data = vec![0.0; batch * seq_len * features];
-
-    for b in 0..batch {
-        for t in 0..seq_len {
-            let src = b * seq_len * features + t * features;
-            let dst = b * seq_len * features + (seq_len - 1 - t) * features;
-            data[dst..dst + features].copy_from_slice(&x.data()[src..src + features]);
-        }
-    }
-    Tensor::new(&data, &[batch, seq_len, features])
+    let picks = (0..batch)
+        .flat_map(|b| (0..seq_len).rev().map(move |t| (0, b * seq_len + t)))
+        .collect();
+    gather_rows(&[x], picks, features, &[batch, seq_len, features])
 }
 
 fn concat_last_dim(a: &Tensor, b: &Tensor, batch: usize, seq_len: usize, hidden: usize) -> Tensor {
-    let out_size = hidden * 2;
-    let mut data = vec![0.0; batch * seq_len * out_size];
-
-    for ba in 0..batch {
-        for t in 0..seq_len {
-            let dst = ba * seq_len * out_size + t * out_size;
-            let src_a = ba * seq_len * hidden + t * hidden;
-            let src_b = ba * seq_len * hidden + t * hidden;
-
-            data[dst..dst + hidden].copy_from_slice(&a.data()[src_a..src_a + hidden]);
-            data[dst + hidden..dst + out_size].copy_from_slice(&b.data()[src_b..src_b + hidden]);
-        }
-    }
-    Tensor::new(&data, &[batch, seq_len, out_size])
+    let picks = (0..batch * seq_len)
+        .flat_map(|i| [(0, i), (1, i)])
+        .collect();
+    gather_rows(&[a, b], picks, hidden, &[batch, seq_len, hidden * 2])
 }
 
 /// Long Short-Term Memory (LSTM) layer.
@@ -413,17 +461,17 @@ impl LSTM {
             None => Tensor::zeros(&[batch, self.hidden_size]),
         };
 
-        let mut outputs = Vec::with_capacity(seq_len * batch * self.hidden_size);
+        let mut steps = Vec::with_capacity(seq_len);
 
         for t in 0..seq_len {
             let xt = slice_timestep(x, t);
             let (h_new, c_new) = self.forward_step(&xt, &h, &c);
             h = h_new;
             c = c_new;
-            outputs.extend_from_slice(h.data());
+            steps.push(h.clone());
         }
 
-        let output = Tensor::new(&outputs, &[batch, seq_len, self.hidden_size]);
+        let output = stack_steps(&steps, batch, self.hidden_size);
         (output, h, c)
     }
 

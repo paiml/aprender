@@ -410,3 +410,123 @@ fn render_b(lean: &Path, contracts: &Path) -> Result<Rendered, String> {
     let (lean, contracts) = (lean.to_path_buf(), contracts.to_path_buf());
     bounded(move || render(&lean, &contracts))
 }
+
+/// The rows of `stmts` for which `theorem t <stmt> := rfl` does not read back as `want(stmt)`.
+fn misread<'a>(
+    stmts: &[&'a str],
+    want: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'a str, Option<String>)> {
+    stmts
+        .iter()
+        .map(|s| {
+            let src = format!("theorem t {s} := rfl\n");
+            (*s, st(&src, 1, "theorem").map(|(_, text)| text))
+        })
+        .filter(|(s, got)| *got != want(s))
+        .collect()
+}
+
+/// A `let` or `have` in a statement takes one `:=` of its own; the statement ends at the one after.
+#[test]
+fn a_let_or_have_takes_its_own_colon_eq() {
+    let wrong = misread(
+        &[
+            ": let s : Nat := 1; s = 1",
+            "(p : Nat × Nat) : let ⟨a, b⟩ := p; (a, b) = p",
+            ": let f (x : Nat) := x + 1; f 0 = 1",
+            ": let a := 1; let b := a; b = 1",
+            ": let f := fun x : Nat => x; f 0 = 0",
+            ": have h : 0 < 1 := Nat.one_pos; True",
+            ": letI n : Nat := 1; n = 1",
+            ": haveI h : 0 < 1 := Nat.one_pos; True",
+            ": if let some x := some 1 then x = 1 else False",
+            ": let_fun x := 1; x = 1",
+            ": let_delayed x := 1; x = 1",
+            ": let_tmp x := 1; x = 1",
+        ],
+        |s| Some(s.to_string()),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A `let` on a line of its own has no `;`: the line break and the column end its value. On one line `x + 1 s`
+/// reads as an application, so the statement keeps its lines, the first one padded back to its column.
+#[test]
+fn a_let_on_its_own_line_keeps_the_layout() {
+    let src = "theorem t (x : Nat) : -- sum\n    let s := x + 1\n    s = x + 1 := by\n  simp\n";
+    assert_eq!(
+        st(src, 1, "theorem"),
+        Some((
+            String::new(),
+            "\n          (x : Nat) :\n    let s := x + 1\n    s = x + 1".into()
+        ))
+    );
+    // A blank first line needs no padding.
+    assert_eq!(
+        st(
+            "theorem t\n    : let s := 1\n    s = 1 := rfl\n",
+            1,
+            "theorem"
+        ),
+        Some((String::new(), "\n    : let s := 1\n    s = 1".into()))
+    );
+}
+
+/// The kept layout starts on a new line; the comparator still reads the root's name from the `theorem` line.
+#[test]
+fn a_laid_out_statement_still_names_its_root_for_the_comparator() {
+    let d = fixture();
+    std::fs::write(
+        d.path()
+            .join("lean/ProvableContracts/Theorems/Gelu/Bound.lean"),
+        "namespace ProvableContracts.Gelu\n\
+         theorem gelu_bound (x : Nat) :\n    let y := x\n    y = x := rfl\n\
+         end ProvableContracts.Gelu\n",
+    )
+    .expect("write");
+    let r = render_b(&d.path().join("lean"), &d.path().join("contracts")).expect("render");
+    let text = &r.files["Challenge/gelu-v1.lean"];
+    assert!(
+        text.contains("\n    let y := x\n    y = x := sorry\n"),
+        "{text}"
+    );
+    assert!(
+        crate::discharge::comparator::roots_in(text).contains("ProvableContracts.Gelu.gelu_bound"),
+        "{text}"
+    );
+}
+
+/// Where the reader cannot tell which `:=` closes the statement it declines, and `gen` names the theorem; it
+/// never writes a cut one.
+#[test]
+fn a_let_the_reader_cannot_follow_is_declined() {
+    let wrong = misread(
+        &[
+            // Written with equations the `let` has no `:=`, so the proof's is not its own.
+            ": let f : Nat → Nat | 0 => 1 | _ => 2; f 0 = 1",
+            // A block holds `:=` of other shapes, or none.
+            ": let n : Nat := by\n    obtain x := 1\n    exact x\n  n = 1",
+            ": Id.run (pure 1) = do let x ← pure 1; pure x",
+            ": let n := 1; calc n = n := rfl",
+            // An arm after a `let` may be the `let`'s own.
+            ": ∀ n : Nat, let m := match n with\n    | 0 => 1\n    | _ => 2\n  m = m",
+        ],
+        |_| None,
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A `let` inside brackets, a name that only begins with the word, and a block with no `let`: read as before.
+#[test]
+fn brackets_names_and_a_block_without_a_let_read_as_before() {
+    let wrong = misread(
+        &[
+            ": (let a := 1; a) = 1",
+            ": letter = have_x ∧ haveX = x.let",
+            ": «let» = `have",
+            ": id <| by exact True",
+        ],
+        |s| Some(s.to_string()),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

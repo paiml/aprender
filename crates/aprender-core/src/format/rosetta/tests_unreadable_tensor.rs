@@ -123,3 +123,158 @@ fn the_failure_names_the_tensor_and_says_why() {
         good.failures
     );
 }
+
+/// Tensors validated side by side give the report of the plain loop: same order, same
+/// numbers, same totals.
+#[test]
+fn parallel_validation_reports_what_one_tensor_at_a_time_does() {
+    use crate::format::gguf::{export_tensors_to_gguf, GgmlType, GgufReader, GgufTensor};
+    use crate::format::v2::{AprV2Metadata, AprV2Reader, AprV2Writer, TensorDType};
+    use crate::format::AprV2DequantExt;
+    use crate::serialization::safetensors::{save_safetensors, MappedSafeTensors};
+    use std::collections::BTreeMap;
+
+    let tensors: BTreeMap<String, (Vec<f32>, Vec<usize>)> = (0..40usize)
+        .map(|i| {
+            let (rows, cols) = (1 + i % 5, 40 + 7 * i);
+            let mut data: Vec<f32> = (0..rows * cols)
+                .map(|k| ((k * (i + 1)) as f32 * 0.13).sin() * 0.05)
+                .collect();
+            match i {
+                7 => data[3] = f32::NAN,
+                11 => data[5] = f32::NEG_INFINITY,
+                13 => data.fill(0.0),
+                _ => {}
+            }
+            (
+                format!("model.layers.{i}.mlp.up_proj.weight"),
+                (data, vec![rows, cols]),
+            )
+        })
+        .collect();
+    let bytes = |data: &[f32]| -> Vec<u8> { data.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let rosetta = RosettaStone::new();
+
+    let summary = |tensors: Vec<TensorValidation>, format, path: &std::path::Path| {
+        let mut report = ValidationReport {
+            format,
+            file_path: path.display().to_string(),
+            is_valid: true,
+            tensor_count: 0,
+            failed_tensor_count: 0,
+            total_nan_count: 0,
+            total_inf_count: 0,
+            all_zero_tensors: Vec::new(),
+            tensors: Vec::new(),
+            duration_ms: 0,
+        };
+        for tv in tensors {
+            report.tensor_count += 1;
+            report.failed_tensor_count += usize::from(!tv.is_valid);
+            report.is_valid &= tv.is_valid;
+            report.total_nan_count += tv.nan_count;
+            report.total_inf_count += tv.inf_count;
+            if tv.is_all_zeros() {
+                report.all_zero_tensors.push(tv.name.clone());
+            }
+            report.tensors.push(tv);
+        }
+        assert!(!report.is_valid && report.tensor_count >= 40);
+        assert_eq!((report.total_nan_count, report.total_inf_count), (1, 1));
+        assert_eq!(report.all_zero_tensors.len(), 1);
+        format!("{report:?}")
+    };
+
+    // GGUF
+    let path = dir.path().join("m.gguf");
+    let gguf: Vec<GgufTensor> = tensors
+        .iter()
+        .map(|(name, (data, shape))| GgufTensor {
+            name: name.clone(),
+            shape: shape.iter().rev().map(|&d| d as u64).collect(),
+            dtype: GgmlType::F32,
+            data: bytes(data),
+        })
+        .collect();
+    let mut out = Vec::new();
+    export_tensors_to_gguf(&mut out, &gguf, &[]).expect("write GGUF");
+    std::fs::write(&path, out).expect("write");
+    let reader = GgufReader::from_file(&path).expect("read");
+    let serial = reader
+        .tensors
+        .iter()
+        .map(|t| {
+            let (data, _) = reader.get_tensor_f32(&t.name).expect("decode");
+            rosetta.compute_tensor_validation(&t.name, &data)
+        })
+        .collect();
+    let report = rosetta.validate_gguf(&path).expect("validate");
+    assert_eq!(
+        format!("{report:?}"),
+        summary(serial, FormatType::Gguf, &path)
+    );
+
+    // SafeTensors
+    let path = dir.path().join("m.safetensors");
+    save_safetensors(&path, &tensors).expect("write");
+    let mapped = MappedSafeTensors::open(&path).expect("open");
+    let serial = mapped
+        .tensor_names()
+        .into_iter()
+        .map(|name| {
+            let data = mapped.get_tensor(name).expect("decode");
+            rosetta.compute_tensor_validation(name, &data)
+        })
+        .collect();
+    let report = rosetta.validate_safetensors(&path).expect("validate");
+    assert_eq!(
+        format!("{report:?}"),
+        summary(serial, FormatType::SafeTensors, &path)
+    );
+
+    // APR, with one tensor whose bytes do not fill its shape
+    let path = dir.path().join("m.apr");
+    let mut writer = AprV2Writer::new(AprV2Metadata::new("test"));
+    for (name, (data, shape)) in &tensors {
+        writer.add_tensor(name, TensorDType::F32, shape.clone(), bytes(data));
+    }
+    writer.add_tensor("a.cut.weight", TensorDType::F32, vec![4, 4], vec![0; 8]);
+    std::fs::write(&path, writer.write().expect("write")).expect("write");
+    let reader = AprV2Reader::from_bytes(&std::fs::read(&path).expect("read")).expect("parse");
+    let serial = reader
+        .tensor_index()
+        .iter()
+        .map(|entry| match entry.check_size() {
+            Err(e) => RosettaStone::unreadable_tensor_validation(&entry.name, &e.to_string()),
+            Ok(()) => rosetta.compute_tensor_validation_with_shape(
+                &entry.name,
+                &reader.get_tensor_as_f32(&entry.name).expect("decode"),
+                &entry.shape,
+            ),
+        })
+        .collect();
+    let report = rosetta.validate_apr(&path).expect("validate");
+    assert_eq!(
+        format!("{report:?}"),
+        summary(serial, FormatType::Apr, &path)
+    );
+}
+
+/// The groups that bound memory cover every tensor once, in order, whatever the sizes.
+#[test]
+fn validation_groups_cover_every_tensor_in_order() {
+    let limit = RosettaStone::ELEMENTS_IN_FLIGHT;
+    for sizes in [
+        vec![],
+        vec![0; 5],
+        vec![limit, limit, 1, usize::MAX, usize::MAX, 1, limit / 2, limit / 2, 1],
+    ] {
+        let seen = RosettaStone::validate_each(sizes.iter().copied(), |i| {
+            RosettaStone::unreadable_tensor_validation(&i.to_string(), "")
+        });
+        let names: Vec<String> = seen.into_iter().map(|t| t.name).collect();
+        let want: Vec<String> = (0..sizes.len()).map(|i| i.to_string()).collect();
+        assert_eq!(names, want);
+    }
+}

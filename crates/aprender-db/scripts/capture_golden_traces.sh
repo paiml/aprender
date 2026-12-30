@@ -1,7 +1,7 @@
 #!/bin/bash
 # Golden Trace Capture Script for trueno-db
 #
-# Captures syscall traces for trueno-db (GPU-first analytics database) examples using Renacer.
+# Captures syscall traces for trueno-db (GPU-first analytics database) examples using aprender-profile.
 # Generates 3 formats: JSON, summary statistics, and source-correlated traces.
 #
 # Usage: ./scripts/capture_golden_traces.sh
@@ -17,10 +17,10 @@ NC='\033[0m' # No Color
 # Configuration
 TRACES_DIR="golden_traces"
 
-# Ensure renacer is installed
-if ! command -v renacer &> /dev/null; then
-    echo -e "${YELLOW}Renacer not found. Installing from crates.io...${NC}"
-    cargo install renacer --version 0.6.2
+# Ensure aprender-profile is installed
+if ! command -v aprender-profile &> /dev/null; then
+    echo -e "${YELLOW}aprender-profile not found. Installing from crates.io...${NC}"
+    cargo install aprender-profile --locked
 fi
 
 # Build examples
@@ -41,15 +41,15 @@ echo ""
 echo -e "${GREEN}[1/3]${NC} Capturing: basic_usage"
 BINARY_PATH="./target/release/examples/basic_usage"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^trueno-db\|^Creating\|^Sample\|^Query\|^Results\|^  \|^-\|^✓\|^Backend" | \
     head -1 > "$TRACES_DIR/basic_usage.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/basic_usage.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/basic_usage_summary.txt"
 
-renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile -s --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^trueno-db\|^Creating\|^Sample\|^Query\|^Results\|^  \|^-\|^✓\|^Backend" | \
     head -1 > "$TRACES_DIR/basic_usage_source.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/basic_usage_source.json"
@@ -60,12 +60,12 @@ renacer -s --format json -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[2/3]${NC} Capturing: simd_acceleration"
 BINARY_PATH="./target/release/examples/simd_acceleration"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^trueno-db\|^Testing\|^Scalar\|^SIMD\|^Speedup\|^Results\|^  \|^-\|^✓" | \
     head -1 > "$TRACES_DIR/simd_acceleration.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/simd_acceleration.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/simd_acceleration_summary.txt"
 
 # ==============================================================================
@@ -74,12 +74,12 @@ renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
 echo -e "${GREEN}[3/3]${NC} Capturing: sql_query_interface"
 BINARY_PATH="./target/release/examples/sql_query_interface"
 
-renacer --format json -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --format json -- "$BINARY_PATH" 2>&1 | \
     grep -v "^trueno-db\|^Creating\|^SQL\|^SELECT\|^WHERE\|^Results\|^Query\|^  \|^-\|^✓\|^│" | \
     head -1 > "$TRACES_DIR/sql_query_interface.json" 2>/dev/null || \
     echo '{"version":"0.6.2","format":"renacer-json-v1","syscalls":[]}' > "$TRACES_DIR/sql_query_interface.json"
 
-renacer --summary --timing -- "$BINARY_PATH" 2>&1 | \
+aprender-profile --summary --timing -- "$BINARY_PATH" 2>&1 | \
     tail -n +2 > "$TRACES_DIR/sql_query_interface_summary.txt"
 
 # ==============================================================================
@@ -115,7 +115,7 @@ Compare new builds against golden traces:
 
 ```bash
 # Capture new trace
-renacer --format json -- ./target/release/examples/basic_usage > new_trace.json
+aprender-profile --format json -- ./target/release/examples/basic_usage > new_trace.json
 
 # Compare with golden
 diff golden_traces/basic_usage.json new_trace.json
@@ -143,7 +143,7 @@ Add to `.github/workflows/ci.yml`:
 ```yaml
 - name: Validate Performance
   run: |
-    renacer --format json -- ./target/release/examples/basic_usage > trace.json
+    aprender-profile --format json -- ./target/release/examples/basic_usage > trace.json
     # Compare against golden trace or run assertions
     cargo test --test golden_trace_validation
 ```
@@ -235,9 +235,9 @@ Renacer can detect:
 5. **Monitor Arrow/Parquet I/O** patterns for optimization opportunities
 
 Generated: $(date)
-Renacer Version: 0.6.2
 trueno-db Version: 0.3.1
 EOF
+echo "Recorded with: $(aprender-profile --version)" >> "$TRACES_DIR/ANALYSIS.md"
 
 # ==============================================================================
 # Summary

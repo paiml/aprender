@@ -365,6 +365,7 @@ impl OwnedQuantizedModel {
     /// # Errors
     /// Returns error if APR format is invalid or missing required tensors.
     pub fn from_apr(apr: &crate::apr::MappedAprModel) -> Result<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
         let t0 = std::time::Instant::now();
         let data = apr.data();
         let data_offset = apr.data_offset() as usize;
@@ -479,11 +480,14 @@ impl OwnedQuantizedModel {
             &["model.position_embedding.weight"],
         )?;
 
-        let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        eprintln!(
-            "[GH-175] OwnedQuantizedModel::from_apr: {} layers loaded in {:.1}ms",
-            num_layers, load_ms
-        );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "[GH-175] OwnedQuantizedModel::from_apr: {} layers loaded in {:.1}ms",
+                num_layers, load_ms
+            );
+        }
 
         Ok(Self {
             config,

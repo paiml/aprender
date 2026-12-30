@@ -262,8 +262,11 @@ mod record_tests {
 mod load_or_default_tests {
     use super::super::super::super::*;
 
+    static CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn load_or_default_returns_new_when_no_cache() {
+        let _guard = CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Ensure cache file does not exist
         let cache_path = BrickTuner::cache_path();
         let _ = std::fs::remove_file(&cache_path);
@@ -278,7 +281,7 @@ mod load_or_default_tests {
 
     #[test]
     fn load_or_default_returns_cached_when_version_matches() {
-        let dir = std::env::temp_dir().join("trueno_test_load_or_default_v_match");
+        let dir = crate::tuner::tests::unique_temp_path("gap_load_or_default_v_match");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create dir");
         let path = dir.join(format!("tuner_model_v{}.apr", BrickTuner::VERSION));
@@ -296,7 +299,7 @@ mod load_or_default_tests {
 
     #[test]
     fn load_or_default_returns_new_when_version_mismatch() {
-        let dir = std::env::temp_dir().join("trueno_test_load_or_default_v_mismatch");
+        let dir = crate::tuner::tests::unique_temp_path("gap_load_or_default_v_mismatch");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create dir");
         let path = dir.join("tuner_model.apr");
@@ -316,7 +319,7 @@ mod load_or_default_tests {
     #[test]
     fn load_or_default_returns_new_when_file_corrupt() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join("trueno_test_load_or_default_corrupt");
+        let dir = crate::tuner::tests::unique_temp_path("gap_load_or_default_corrupt");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create dir");
         let path = dir.join("tuner_model.apr");
@@ -346,6 +349,7 @@ mod load_or_default_tests {
 
     #[test]
     fn save_to_cache_and_load_or_default_roundtrip() {
+        let _guard = CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Save to cache location
         let tuner = BrickTuner::new();
         let save_result = tuner.save_to_cache();
@@ -370,7 +374,7 @@ mod brick_tuner_persistence_tests {
 
     #[test]
     fn save_and_load_apr_roundtrip() {
-        let dir = std::env::temp_dir().join("trueno_test_brick_tuner_apr");
+        let dir = crate::tuner::tests::unique_temp_path("gap_brick_tuner_apr");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create dir");
         let path = dir.join("tuner.apr");
@@ -388,7 +392,7 @@ mod brick_tuner_persistence_tests {
     #[test]
     fn load_apr_bad_magic() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join("trueno_test_brick_tuner_bad_magic");
+        let dir = crate::tuner::tests::unique_temp_path("gap_brick_tuner_bad_magic");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create dir");
         let path = dir.join("bad.apr");
@@ -409,7 +413,7 @@ mod brick_tuner_persistence_tests {
     #[test]
     fn load_apr_crc_mismatch() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join("trueno_test_brick_tuner_crc");
+        let dir = crate::tuner::tests::unique_temp_path("gap_brick_tuner_crc");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create dir");
         let path = dir.join("bad_crc.apr");

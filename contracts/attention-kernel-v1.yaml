@@ -54,7 +54,7 @@ proof_obligations:
 - id: ATT-BND-002
   type: bound
   property: Attention weights in (0,1)
-  formal: 0 < attn_{ij} < 1 for all i,j
+  formal: 0 < attn_{ij} < 1 for all i,j when there are at least 2 keys (a single key has weight 1)
   applies_to: all
   lean:
     theorem: Attention.attention_weights_bounded
@@ -94,10 +94,11 @@ proof_obligations:
   property: Scaling factor
   formal: Uses 1/√d_k scaling (not 1/d_k)
   applies_to: all
+  # Not proved: the theorem says (1/sqrt d)^2 = 1/d; it does not say that attention uses this factor.
   lean:
     theorem: Attention.scale_factor_sq
     module: ProvableContracts.Attention
-    status: proved
+    status: wip
     depends_on:
     - Real.sq_sqrt
     - Real.sqrt_pos
@@ -110,8 +111,8 @@ verification_summary:
   total_obligations: 5
   l2_property_tested: 5
   l3_kani_proved: 5
-  l4_lean_proved: 4
-  l4_sorry_count: 0
+  l4_lean_proved: 3
+  l4_sorry_count: 1
   l4_not_applicable: 1
 kernel_structure:
   phases:

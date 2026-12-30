@@ -99,6 +99,19 @@ pub type SafeTensorsMetadata = BTreeMap<String, TensorMetadata>;
 /// SafeTensors stores arbitrary string→string metadata under `__metadata__`.
 pub type UserMetadata = BTreeMap<String, String>;
 
+fn validate_safetensors_shape(name: &str, data_len: usize, shape: &[usize]) -> Result<(), String> {
+    let expected = shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| format!("Tensor '{name}' shape {shape:?} overflows usize"))?;
+    if data_len != expected {
+        return Err(format!(
+            "Tensor '{name}' has {data_len} elements but shape {shape:?} requires {expected}"
+        ));
+    }
+    Ok(())
+}
+
 /// Saves tensors to `SafeTensors` format.
 ///
 /// # Arguments
@@ -121,6 +134,7 @@ pub fn save_safetensors<P: AsRef<Path>>(
 
     // Process each tensor (BTreeMap already provides sorted iteration)
     for (name, (data, shape)) in tensors {
+        validate_safetensors_shape(name, data.len(), shape)?;
         // Calculate data offsets
         let start_offset = current_offset;
         let data_size = data.len() * 4; // F32 = 4 bytes
@@ -197,6 +211,7 @@ pub fn save_safetensors_with_metadata<P: AsRef<Path>>(
     let mut current_offset = 0;
 
     for (name, (data, shape)) in tensors {
+        validate_safetensors_shape(name, data.len(), shape)?;
         let start_offset = current_offset;
         let data_size = data.len() * 4;
         let end_offset = current_offset + data_size;
@@ -318,9 +333,7 @@ fn f32_to_f16_bits_rne(value: f32) -> u16 {
         let mask = (1u32 << shift) - 1;
         let low = significand & mask;
         let mut frac = significand >> shift;
-        if low > half || (low == half && (frac & 1) == 1) {
-            frac += 1;
-        }
+        frac += u32::from(low > half || (low == half && (frac & 1) == 1));
         return sign | (frac as u16);
     }
 
@@ -328,9 +341,7 @@ fn f32_to_f16_bits_rne(value: f32) -> u16 {
     let low = mantissa & 0x1FFF; // 13 discarded bits
     let half = 0x1000u32; // 2^12 = exact halfway
     let mut frac = mantissa >> 13;
-    if low > half || (low == half && (frac & 1) == 1) {
-        frac += 1;
-    }
+    frac += u32::from(low > half || (low == half && (frac & 1) == 1));
     // A mantissa carry-out (frac == 0x400) propagates into the exponent via the
     // `+` below; if that pushes the exponent to 0x1F the result is Inf, exactly
     // as half::f16 produces near the overflow boundary.
@@ -359,14 +370,14 @@ fn encode_tensor_for_dtype(data: &[f32], original_dtype: Option<&str>) -> (&'sta
     match original_dtype {
         Some("BF16") => ("BF16", f32_slice_to_bf16_bytes(data)),
         Some("F16") => ("F16", f32_slice_to_f16_bytes(data)),
-        Some("F32") | None => ("F32", data.iter().flat_map(|f| f.to_le_bytes()).collect()),
+        Some("F32") | None => ("F32", apr_format::f32s_to_le_bytes(data)),
         Some(unknown) => {
             eprintln!(
                 "[GH-439] encode_tensor_for_dtype: unknown dtype '{}' — \
                  falling back to F32. This may produce incorrect output.",
                 unknown
             );
-            ("F32", data.iter().flat_map(|f| f.to_le_bytes()).collect())
+            ("F32", apr_format::f32s_to_le_bytes(data))
         }
     }
 }
@@ -389,6 +400,7 @@ pub fn save_safetensors_typed<P: AsRef<Path>>(
     let mut current_offset = 0;
 
     for (name, (data, shape)) in tensors {
+        validate_safetensors_shape(name, data.len(), shape)?;
         let orig = original_dtypes.get(name).map(String::as_str);
         let (dtype_str, tensor_bytes) = encode_tensor_for_dtype(data, orig);
 
@@ -450,6 +462,7 @@ pub fn save_safetensors_with_metadata_typed<P: AsRef<Path>>(
     let mut current_offset = 0;
 
     for (name, (data, shape)) in tensors {
+        validate_safetensors_shape(name, data.len(), shape)?;
         let orig = original_dtypes.get(name).map(String::as_str);
         let (dtype_str, tensor_bytes) = encode_tensor_for_dtype(data, orig);
 
