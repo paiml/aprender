@@ -14,6 +14,9 @@ use crate::ontology::sparql::expr::{
 };
 use crate::ontology::sparql::parse::{BinOp, Expr, UnaryOp, XSD_DECIMAL};
 
+#[path = "eval_builtins.rs"]
+mod eval_builtins;
+
 type Row = BindingRow;
 pub(crate) type Scoped = BTreeMap<String, Term>;
 pub(crate) const XSD_FLOAT: &str = "http://www.w3.org/2001/XMLSchema#float";
@@ -86,7 +89,11 @@ pub(crate) fn eval_env(env: &mut ExprEnv<'_, '_>, expr: &Expr) -> Res<Option<Ter
                 .is_empty();
             Ok(Some(Term::boolean(if *negated { !hit } else { hit })))
         }
-        Expr::Builtin { .. } | Expr::Cast { .. } | Expr::Aggregate { .. } => Ok(None),
+        Expr::Builtin { func, args } => eval_builtins::eval_builtin(env, *func, args),
+        Expr::Cast { target, arg } => {
+            Ok(eval_env(env, arg)?.and_then(|v| eval_builtins::eval_cast(*target, &v)))
+        }
+        Expr::Aggregate { .. } => Ok(None),
     }
 }
 
