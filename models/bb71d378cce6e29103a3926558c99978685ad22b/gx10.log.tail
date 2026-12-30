@@ -1,0 +1,6 @@
+--- model capability ladder on gx10 (NVIDIA GB10, cc 12.1) apr=/home/noah/.cache/aprender-release/rel-0.83.1-1501424/target/release/apr sha=bb71d378cc version=0.83.1 ---
+    inventory: 21 model(s) matching *q4_k*.gguf,*q4k*.gguf,*q4_k*.apr,*q4k*.apr,*qwen2.5*.gguf,*qwen3.5*.gguf,*qwen2.5*.apr,*qwen3.5*.apr under /home/noah/models:/home/noah/.apr/models:/home/noah/.cache/apr/models
+  [N/A   ] qwen2-1.5b-q4km                not listed for gx10 (hosts: lambda)
+  [N/A   ] qwen3-1.7b-q4km                not listed for gx10 (hosts: lambda)
+  [N/A   ] qwen3-8b-q4km                  not listed for gx10 (hosts: lambda)
+decline: ENV the GPU was not exclusive for apr run qwen35-0.8b-q4km (cuda) -- gpu_exclusive_run: CONTENDED -- card never cleared in 1800s: 3703037, /home/noah/wt/ruchy-agy/bin/apr-7b-local-cuda 2251267, /home/noah/actions-runner-gx10/_work/aprender/aprender/target/release/apr  . Not a model verdict.
