@@ -1807,6 +1807,11 @@ pub enum LlmSubcommand {
         /// Use streaming responses (measures TTFT and TPOT).
         #[arg(long)]
         stream: bool,
+        /// Put a number in front of every prompt, a new one for each request,
+        /// so that no server can answer from its prompt cache. Use it to
+        /// compare two servers: one that caches would skip work the other does.
+        #[arg(long, conflicts_with = "band")]
+        vary_prompts: bool,
         /// Prompt profile: micro (10 in / 1 out), short (32/32),
         /// medium (128/128), long (512/256).
         ///

@@ -1,12 +1,14 @@
 # release_policy_block.awk -- strict reader of one indent-2 block of flat keys: `ladder.release_policy`
 # (see release_policy.sh) by default, or the block -v block=NAME names (release_entries).
 # -v keys="k1 k2 ..." : the keys the block must carry, each exactly once.
+# -v optional="k1 ..." : keys the block may carry (read when present), never required.
 # Prints "key<TAB>raw value" per key. On anything it cannot read it prints "ERR<TAB>reason" and
 # exits 2. No block at all: no output, exit 0.
 BEGIN {
     if (block == "") block = "release_policy"
     if (block !~ /^[a-z_]+$/) { print "ERR\tblock name '" block "' is not [a-z_]+"; bad = 1; exit }
     n = split(keys, k, " "); for (i = 1; i <= n; i++) ok[k[i]] = 1
+    m = split(optional, o, " "); for (i = 1; i <= m; i++) ok[o[i]] = 1
 }
 # A key line naming the block at any other indent, or with anything after the colon, is not
 # "no block": it is a block this reader cannot read.

@@ -62,6 +62,7 @@ equations:
     - "clip_grad_norm: post_norm <= pre_norm pointwise"
     - "clip_grad_norm: post_norm <= max_norm + 1e-6"
     - "clip_grad_norm: pre_norm <= max_norm -> gradients unchanged"
+    lean_theorem: ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_grad_norm_nonneg_and_empty_distinct
 
   grad_history_schema:
     formula: |
@@ -81,6 +82,7 @@ equations:
     - "num_steps == len(records)"
     - "clipping_non_expansive == false on any record where grad_norm_clipped > grad_norm"
     - "max_exceeds_cap == true when --max-grad-norm set and any grad_norm_clipped > cap + 1e-6"
+    lean_theorem: ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_history_report_num_steps
 
   grad_spike_detection:
     formula: |
@@ -93,6 +95,7 @@ equations:
     - "k < window -> NotEnoughHistory"
     - "grad_norm[k] > multiplier * rolling_median_window(k) <-> Spike"
     - "grad_norm[k] <= multiplier * rolling_median_window(k) <-> NoSpike"
+    lean_theorem: ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_spike_detection_iff
 
 falsification_tests:
 - id: FALSIFY-CRUX-F-09-001
@@ -101,6 +104,7 @@ falsification_tests:
   test: |
     apr grad-norm --history-file /tmp/hist.json --json | jq -e '.all_non_negative == true'
   if_fails: "At least one step record missing grad_norm or had negative/non-finite grad_norm"
+  test_harness: "cargo test -p aprender-core --lib l2_norm_of_3_4_is_5"
   evidence_discharged_by:
     classifier_path: crates/aprender-core/src/metrics/grad_norm.rs
     sub_claim: "compute_grad_norm_l2 rejects empty/NaN/Inf; analyze_history sets all_non_negative"
@@ -124,6 +128,7 @@ falsification_tests:
     apr grad-norm --history-file /tmp/hist.json --max-grad-norm 1.0 --json | \
       jq -e '.max_exceeds_cap == false'
   if_fails: "grad_norm_clipped exceeded max_grad_norm threshold — clipping not applied correctly"
+  test_harness: "cargo test -p aprender-core --lib clip_scales_down_to_cap"
   evidence_discharged_by:
     classifier_path: crates/aprender-core/src/metrics/grad_norm.rs
     sub_claim: "clip_grad_norm enforces post_norm <= max_norm + 1e-6; analyze_history surfaces max_exceeds_cap"
@@ -143,6 +148,7 @@ falsification_tests:
     apr grad-norm --history-file /tmp/hist.json --json | \
       jq -e '.clipping_non_expansive == true'
   if_fails: "grad_norm_clipped > grad_norm — clipping amplified gradient (impossible under L2 projection)"
+  test_harness: "cargo test -p aprender-core --lib clip_identity_when_below_cap"
   evidence_discharged_by:
     classifier_path: crates/aprender-core/src/metrics/grad_norm.rs
     sub_claim: "clip_grad_norm rescales by max_norm/pre <= 1 so post_norm <= pre_norm pointwise"
@@ -163,6 +169,7 @@ falsification_tests:
     apr grad-norm --history-file /tmp/spike-hist.json --spike-window 16 \
       --spike-multiplier 10.0 --json | jq -e '.num_spikes >= 1'
   if_fails: "injected spike did not register in num_spikes aggregate (rolling-median detector broken)"
+  test_harness: "cargo test -p aprender-core --lib spike_detected_on_10x_spike"
   evidence_discharged_by:
     classifier_path: crates/aprender-core/src/metrics/grad_norm.rs
     sub_claim: "detect_grad_spike flags Spike iff grad_norm[k] > multiplier * rolling_median_window(k)"
@@ -184,6 +191,7 @@ falsification_tests:
     # `total_steps` to compare against until the hook lands.
     true
   if_fails: "emitted step-record count disagrees with total_steps summary field — missing or duplicated steps"
+  test_harness: "cargo test -p aprender-core --lib analyze_history_detects_spike_and_checks_invariants"
   evidence_discharged_by:
     classifier_path: crates/aprender-core/src/metrics/grad_norm.rs
     sub_claim: "analyze_history.num_steps == len(records) for the supplied JSON; live total_steps comparison requires training-loop hook"
@@ -198,22 +206,44 @@ proof_obligations:
 - id: CF0EFDC-INV-001
   type: invariant
   property: "compute_grad_norm_l2 >= 0.0 and finite for any finite input; distinct variant for empty/NaN/Inf"
+  lean:
+    theorem: ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_grad_norm_nonneg_and_empty_distinct
+    status: proved
 - id: CF0EFDC-INV-002
   type: invariant
   property: "clip_grad_norm: post_norm <= pre_norm pointwise (non-expansive)"
+  lean:
+    theorem: ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_clip_non_expansive
+    status: proved
 - id: CF0EFDC-INV-003
   type: invariant
   property: "clip_grad_norm: post_norm <= max_norm + 1e-6 when max_norm > 0"
+  lean:
+    theorem: ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_clip_respects_cap
+    status: proved
 - id: CF0EFDC-INV-004
   type: invariant
   property: "detect_grad_spike: Spike iff grad_norm[k] > multiplier * rolling_median_window(k)"
+  lean:
+    theorem: ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_spike_detection_iff
+    status: proved
 - id: CF0EFDC-INV-005
   type: invariant
   property: "--history-file CLI flag reaches analyze_history and surfaces 8 aggregate keys in --json"
+  lean:
+    theorem: none
+    status: not-applicable
+    reason: >-
+      CLI argument parsing (--history-file), filesystem I/O, and 8-key JSON serialization in
+      apr grad-norm are runtime CLI/I/O properties outside Lean; grad_norm::run is unit-tested
+      below and full 8-key --json subprocess output is tested in
+      crates/apr-cli/tests/falsification_crux_f_09.rs::falsify_crux_f_09_json_emits_aggregate_keys.
+      The underlying history-report invariants are proved in cf09_history_report_num_steps.
+    test: crates/apr-cli/src/commands/grad_norm.rs::well_formed_but_empty_history_is_still_a_validation_failure
 
 verification_summary:
   total_obligations: 5
-  proven: 0
+  proven: 4
   tested: 5
   status: partial
 

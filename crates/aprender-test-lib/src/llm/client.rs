@@ -134,6 +134,10 @@ pub struct ServerTimings {
     /// Prompt tokens processed in the prefill phase.
     #[serde(default)]
     pub prompt_n: Option<u64>,
+    /// Prompt tokens the server took from its prompt cache instead of
+    /// processing them. llama.cpp reports it; absent means "not reported".
+    #[serde(default)]
+    pub cache_n: Option<u64>,
     /// Wall-clock milliseconds the server spent in prefill.
     #[serde(default)]
     pub prompt_ms: Option<f64>,
@@ -530,6 +534,8 @@ pub struct LlmClient {
     base_url: String,
     client: reqwest::Client,
     model: String,
+    /// The next request's number, when every request gets its own prompt.
+    vary: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
 }
 
 #[cfg(feature = "llm")]
@@ -548,6 +554,7 @@ impl LlmClient {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client,
             model: model.into(),
+            vary: None,
         }
     }
 
@@ -561,7 +568,37 @@ impl LlmClient {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client,
             model: model.into(),
+            vary: None,
         }
+    }
+
+    /// Give every request its own prompt, so that no server can answer from a
+    /// prompt cache what another has to compute.
+    ///
+    /// The number goes in FRONT of the first message, because a cache reuses
+    /// the longest common beginning. Clones share the count, and it starts at
+    /// the clock, so neither a warm-up nor a later run repeats a prompt.
+    #[must_use]
+    pub fn with_varied_prompts(mut self) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let start = u64::try_from(now % 10_u128.pow(16)).unwrap_or(0);
+        self.vary = Some(std::sync::Arc::new(start.into()));
+        self
+    }
+
+    /// The request's messages, numbered when prompts are varied: 16 digits
+    /// always, so every prompt grows alike; last digit first, so neighbours
+    /// differ from their first digit on.
+    fn varied(&self, messages: &[ChatMessage]) -> Vec<ChatMessage> {
+        let mut messages = messages.to_vec();
+        if let (Some(next), Some(first)) = (&self.vary, messages.first_mut()) {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 10_u64.pow(16);
+            let digits: String = format!("{n:016}").chars().rev().collect();
+            first.content = format!("{digits}\n{}", first.content);
+        }
+        messages
     }
 
     /// Returns the base URL.
@@ -593,6 +630,7 @@ impl LlmClient {
                 request.model.clone()
             },
             stream,
+            messages: self.varied(&request.messages),
             // PP-27: a streamed request ALWAYS asks for the terminal usage
             // frame, and a non-streamed one never carries the field (OpenAI
             // rejects `stream_options` without `stream: true`). Derived from
@@ -1785,5 +1823,10 @@ mod tests {
         // #4954: llama.cpp reports no phase edges; they read as absent.
         assert_eq!(t.load_ms, None);
         assert_eq!(t.first_token_ms, None);
+        assert_eq!(t.cache_n, Some(0));
     }
 }
+
+#[cfg(all(test, feature = "llm"))]
+#[path = "client_vary_tests.rs"]
+mod vary_tests;

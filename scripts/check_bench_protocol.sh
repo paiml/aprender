@@ -132,6 +132,14 @@ undeclared_placeholders() { # undeclared_placeholders <pin-file>
     printf '%s' "${bad# }"
 }
 
+# Every bench command must give each request its own prompt: with one repeated
+# prompt the server that caches is measured on work it does not do.
+# Prints the number of commands without the option; fails when it finds none.
+unvaried_benches() { # unvaried_benches <file>
+    sed -e 's/^[[:space:]]*#.*//' "$1" | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta' \
+        | awk '/test llm bench/ { n++; if ($0 !~ /--vary-prompts([^a-z-]|$)/) bad++ } END { print bad + 0; exit n == 0 }'
+}
+
 # ---------------------------------------------------------------------------
 selftest() {
     printf -- '--- benchmark fairness protocol -------------------------------------\n'
@@ -174,6 +182,20 @@ selftest() {
     ph_row 'a brace outside a command is ignored' OK \
         'prompt_id = "essay-{nope}"\nharness_command = "x {c}"'
 
+    printf '\nevery bench command varies its prompts\n'
+    vary_row() { # vary_row <name> <expected count or NONE> <file-body>
+        local got
+        printf '%b\n' "$3" > "$CBP_TD/lane.sh"
+        got=$(unvaried_benches "$CBP_TD/lane.sh") || got=NONE
+        if [ "$got" = "$2" ]; then printf 'ok    %-46s %s\n' "$1" "$got"
+        else printf 'FAIL  %-46s %s, expected %s\n' "$1" "$got" "$2"; rc=1; fi
+    }
+    vary_row 'both lanes vary'               0 'apr test llm bench \\\\\n  --stream --vary-prompts\napr test llm bench --vary-prompts --stream'
+    vary_row 'one lane repeats its prompt'   1 'apr test llm bench \\\\\n  --stream --vary-prompts\napr test llm bench \\\\\n  --stream'
+    vary_row 'a comment does not count'      1 '# --vary-prompts\napr test llm bench --stream'
+    vary_row 'another option does not count' 1 'apr test llm bench --vary-prompts-not'
+    vary_row 'no bench command at all'       NONE 'apr serve run'
+
     printf '\nthe required set is not vacuous\n'
     local n_req=0 key
     for key in $REQUIRED; do n_req=$((n_req + 1)); done
@@ -208,6 +230,17 @@ gate() {
     else
         printf 'ok    all protocol keys are declared\n'
     fi
+
+    # THE SAME WORK ON BOTH SIDES: the declaration and the script that runs it.
+    local f n
+    for f in "$DECL" scripts/parity_host_receipt.sh; do
+        if n=$(unvaried_benches "$f") && [ "$n" -eq 0 ]; then
+            printf 'ok    every bench command in %s varies its prompts\n' "$f"
+        else
+            printf 'FAIL  %s: %s bench command(s) without --vary-prompts; a prompt cache on one\n' "$f" "${n:-no}"
+            printf '      side then answers what the other side computes\n'; rc=1
+        fi
+    done
 
     # The RETIRED lane may not come back without a decision. Asserted, not
     # assumed: a key silently re-added would otherwise pass every check here.
