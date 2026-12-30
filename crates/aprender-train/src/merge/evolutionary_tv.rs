@@ -57,8 +57,9 @@ fn scale_deltas(
         let mut scaled = HashMap::with_capacity(names.len());
         for name in names {
             let delta = model[name].data() - base[name].data();
+            let delta_non_finite = delta.iter().any(|v| !v.is_finite());
             let adj = base[name].data() + &(delta * scale);
-            if delta.iter().any(|v| !v.is_finite()) || adj.iter().any(|v| !v.is_finite()) {
+            if delta_non_finite || adj.iter().any(|v| !v.is_finite()) {
                 return Err(MergeError::InvalidConfig(format!(
                     "Non-finite scaled delta for parameter {name}"
                 )));
