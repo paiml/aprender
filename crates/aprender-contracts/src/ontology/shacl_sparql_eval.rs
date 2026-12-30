@@ -5,10 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ontology::index::TripleIndex;
 use crate::ontology::path::{eval_path, PathError, PropertyPath};
 use crate::ontology::rdf::{Term, XSD_BOOLEAN, XSD_STRING};
-use crate::ontology::shacl_core_eval::{DEFAULT_MAX_DEPTH, DEFAULT_PATH_MAX_STEPS};
+use crate::ontology::shacl_core_eval::{
+    validate_core, CoreConstraint as EvalConstraint, CoreEvalError, CoreNodeKind, CoreShape,
+    DEFAULT_MAX_DEPTH, DEFAULT_PATH_MAX_STEPS,
+};
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_parse_rdf::{
-    ComponentParam, CoreConstraint, CustomComponent, RdfShape, RdfShapeGraph, SparqlConstraintSpec,
+    parse_rdf_shapes, ComponentParam, CoreConstraint, CustomComponent, NodeKind, RdfShape,
+    RdfShapeGraph, RdfShapeParseError, SparqlConstraintSpec,
 };
 use crate::ontology::shacl_report::{ValidationReport, ValidationResult};
 use crate::ontology::shacl_targets::resolve_targets;
@@ -463,3 +467,172 @@ fn param_combinations(
     }
     Ok(combos)
 }
+
+/// Unified failure returned by [`validate_shacl_full`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShaclFullError {
+    #[error("shape parse error: {0}")]
+    Parse(#[from] RdfShapeParseError),
+    #[error("SHACL Core evaluation error: {0}")]
+    Core(#[from] CoreEvalError),
+    #[error("SHACL-SPARQL evaluation error: {0}")]
+    Sparql(#[from] ShaclSparqlError),
+}
+impl ShaclFullError {
+    /// Exit code in the PVSHACL-001 fail-closed lattice (`2` Malformed, `3` Refused).
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
+        match self {
+            Self::Sparql(e) => e.exit_code(),
+            Self::Parse(_) | Self::Core(_) => EXIT_MALFORMED,
+        }
+    }
+}
+
+/// Parse `shapes` as RDF and evaluate both W3C SHACL 1.0 Core and SHACL-SPARQL rules into one
+/// canonical [`ValidationReport`].
+///
+/// # Errors
+/// Returns [`ShaclFullError`] with exit-lattice code `2` (malformed/budget) or `3` (refused).
+pub fn validate_shacl_full(
+    data: &TripleIndex,
+    shapes: &TripleIndex,
+) -> Result<ValidationReport, ShaclFullError> {
+    let parsed = parse_rdf_shapes(shapes)?;
+    let core_shapes: Vec<CoreShape> = parsed
+        .shapes
+        .values()
+        .map(|s| to_core_shape(shapes, &parsed, s))
+        .collect();
+    let mut report = validate_core(data, &core_shapes)?;
+    let sparql_report = validate_sparql(data, shapes, &parsed, SparqlLimits::default())?;
+    report.results.extend(sparql_report.results);
+    report.canonicalize();
+    Ok(report)
+}
+
+fn u64_to_usize(n: u64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+fn convert_node_kind(nk: NodeKind) -> CoreNodeKind {
+    match nk {
+        NodeKind::Iri => CoreNodeKind::Iri,
+        NodeKind::Literal => CoreNodeKind::Literal,
+        NodeKind::BlankNode => CoreNodeKind::BlankNode,
+        NodeKind::BlankNodeOrIri => CoreNodeKind::BlankNodeOrIri,
+        NodeKind::BlankNodeOrLiteral => CoreNodeKind::BlankNodeOrLiteral,
+        NodeKind::IriOrLiteral => CoreNodeKind::IriOrLiteral,
+    }
+}
+fn qvs_siblings(graph: &RdfShapeGraph, prop_id: &Term, own_qvs: &Term) -> Vec<Term> {
+    let parents = graph.shapes.values().filter(|parent| {
+        parent
+            .constraints
+            .iter()
+            .any(|c| matches!(c, CoreConstraint::Property(id) if id == prop_id))
+    });
+    let sibs: BTreeSet<Term> = parents
+        .flat_map(|p| p.constraints.iter())
+        .filter_map(|c| match c {
+            CoreConstraint::Property(sid) => graph.shapes.get(sid),
+            _ => None,
+        })
+        .flat_map(|ps| ps.constraints.iter())
+        .filter_map(|pc| match pc {
+            CoreConstraint::QualifiedValueShape { shape, .. } if shape != own_qvs => {
+                Some(shape.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    sibs.into_iter().collect()
+}
+fn to_core_shape(idx: &TripleIndex, graph: &RdfShapeGraph, s: &RdfShape) -> CoreShape {
+    CoreShape {
+        id: s.id.clone(),
+        targets: s.targets.clone(),
+        path: s.path.clone(),
+        path_term: shape_result_path(idx, s),
+        deactivated: s.deactivated,
+        severity: s.severity,
+        message: s.messages.first().cloned(),
+        constraints: s
+            .constraints
+            .iter()
+            .map(|c| convert_constraint(graph, &s.id, c))
+            .collect(),
+    }
+}
+fn convert_constraint(graph: &RdfShapeGraph, sid: &Term, c: &CoreConstraint) -> EvalConstraint {
+    convert_value_constraint(c).unwrap_or_else(|| convert_shape_constraint(graph, sid, c))
+}
+fn convert_value_constraint(c: &CoreConstraint) -> Option<EvalConstraint> {
+    use CoreConstraint as P;
+    use EvalConstraint as E;
+    Some(match c {
+        P::Class(t) => E::Class(t.clone()),
+        P::Datatype(d) => E::Datatype(d.clone()),
+        P::NodeKind(nk) => E::NodeKind(convert_node_kind(*nk)),
+        P::MinCount(n) => E::MinCount(u64_to_usize(*n)),
+        P::MaxCount(n) => E::MaxCount(u64_to_usize(*n)),
+        P::MinExclusive(t) => E::MinExclusive(t.clone()),
+        P::MinInclusive(t) => E::MinInclusive(t.clone()),
+        P::MaxExclusive(t) => E::MaxExclusive(t.clone()),
+        P::MaxInclusive(t) => E::MaxInclusive(t.clone()),
+        P::MinLength(n) => E::MinLength(u64_to_usize(*n)),
+        P::MaxLength(n) => E::MaxLength(u64_to_usize(*n)),
+        P::Pattern { pattern, flags } => E::Pattern {
+            pattern: pattern.clone(),
+            flags: flags.clone(),
+        },
+        P::LanguageIn(ls) => E::LanguageIn(ls.clone()),
+        P::UniqueLang(b) => E::UniqueLang(*b),
+        _ => return None,
+    })
+}
+fn convert_shape_constraint(
+    graph: &RdfShapeGraph,
+    sid: &Term,
+    c: &CoreConstraint,
+) -> EvalConstraint {
+    use CoreConstraint as P;
+    use EvalConstraint as E;
+    match c {
+        P::Equals(p) => E::Equals(p.clone()),
+        P::Disjoint(p) => E::Disjoint(p.clone()),
+        P::LessThan(p) => E::LessThan(p.clone()),
+        P::LessThanOrEquals(p) => E::LessThanOrEquals(p.clone()),
+        P::Not(t) => E::Not(t.clone()),
+        P::And(v) => E::And(v.clone()),
+        P::Or(v) => E::Or(v.clone()),
+        P::Xone(v) => E::Xone(v.clone()),
+        P::Node(t) => E::Node(t.clone()),
+        P::Property(t) => E::Property(t.clone()),
+        P::QualifiedValueShape {
+            shape,
+            min,
+            max,
+            disjoint,
+        } => E::QualifiedValueShape {
+            shape: shape.clone(),
+            min_count: min.map(u64_to_usize),
+            max_count: max.map(u64_to_usize),
+            disjoint: *disjoint,
+            siblings: if *disjoint {
+                qvs_siblings(graph, sid, shape)
+            } else {
+                Vec::new()
+            },
+        },
+        P::Closed { ignored } => E::Closed {
+            ignored_properties: ignored.clone(),
+        },
+        P::HasValue(t) => E::HasValue(t.clone()),
+        P::In(v) => E::In(v.clone()),
+        _ => unreachable!("handled by convert_value_constraint"),
+    }
+}
+
+#[cfg(test)]
+#[path = "shacl_sparql_eval_tests.rs"]
+mod tests;
