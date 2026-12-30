@@ -52,41 +52,37 @@ aprender-data quality score --profile code-translation code.parquet
 
 ## Improving Data Quality
 
-### Recipe 1: Clean with aprender
+### Recipe 1: Clean with `aprender-data`
 
-[aprender](https://github.com/paiml/aprender) provides ML-focused data cleaning:
+[`aprender-data`](https://github.com/paiml/aprender) provides built-in deduplication and text-quality filtering:
 
 ```bash
-# Install aprender
-cargo install aprender
+# Install aprender-data CLI
+cargo install aprender-data --features cli
 
-# Clean dataset with ML-aware transforms
-aprender clean input.parquet --output cleaned.parquet \
-    --remove-nulls \
-    --deduplicate \
-    --validate-types \
-    --normalize-text
+# Deduplicate and filter low-quality text rows
+aprender-data dedup input.parquet --output deduped.parquet
+aprender-data filter-text deduped.parquet --output cleaned.parquet
 
 # Verify improvement
 aprender-data quality score cleaned.parquet
 ```
 
-### Recipe 2: Augment with entrenar
+### Recipe 2: Balance and Split Training Data with `apr`
 
-[entrenar](https://github.com/paiml/entrenar) provides training-focused transforms:
+Training pipelines use `aprender-train` (library crate `entrenar`, which does not ship a standalone `entrenar` binary). CLI data preparation and training workflows live in `apr` (`apr-cli`):
 
 ```bash
-# Install entrenar
-cargo install entrenar
+# Install the apr CLI
+cargo install apr-cli
 
-# Augment dataset for training
-entrenar augment input.parquet --output augmented.parquet \
-    --balance-classes \
-    --add-noise 0.1 \
-    --synthetic-samples 1000
+# Audit, balance classes, and split JSONL training data
+apr data audit train.jsonl
+apr data balance train.jsonl --strategy oversample --output balanced.jsonl
+apr data split balanced.jsonl --output ./splits
 
 # Verify quality maintained
-aprender-data quality score augmented.parquet
+aprender-data quality score balanced.jsonl
 ```
 
 ### Recipe 3: Full Pipeline
@@ -108,8 +104,9 @@ echo "Initial quality: $INITIAL%"
 if (( $(echo "$INITIAL < 70" | bc -l) )); then
     echo "ERROR: Initial quality too low. Cleaning required."
 
-    echo "=== Step 2: Clean with aprender ==="
-    aprender clean "$INPUT" --output /tmp/cleaned.parquet
+    echo "=== Step 2: Clean with aprender-data ==="
+    aprender-data dedup "$INPUT" --output /tmp/deduped.parquet
+    aprender-data filter-text /tmp/deduped.parquet --output /tmp/cleaned.parquet
 
     echo "=== Step 3: Validate cleaning ==="
     CLEANED=$(aprender-data quality score /tmp/cleaned.parquet --json | jq '.score')
@@ -208,10 +205,10 @@ publisher.upload_readme_validated_sync(&readme_content)?;
 ```
 ERROR: Quality score 72% below 85% threshold
 
-Fix: Run aprender clean to address issues:
-  - Remove null values: aprender clean --remove-nulls
-  - Fix duplicates: aprender clean --deduplicate
-  - Validate types: aprender clean --validate-types
+Fix: Run aprender-data / apr data commands to address issues:
+  - Remove duplicates: aprender-data dedup input.parquet -o deduped.parquet
+  - Filter low-quality text: aprender-data filter-text deduped.parquet -o cleaned.parquet
+  - Audit & balance JSONL classes: apr data audit train.jsonl && apr data balance train.jsonl -o balanced.jsonl
 ```
 
 ### "Invalid task_categories"
