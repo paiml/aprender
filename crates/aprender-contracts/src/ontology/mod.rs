@@ -5,6 +5,7 @@
 //! - [`extract`] — extractors: each entity type becomes RDF (§3.7; ONT-4b implements `pv_contract`).
 //! - [`index`] — immutable SPO/POS/OSP triple index, `rdfs:subClassOf*` closure, and cycle-safe RDF lists (PVSHACL-001).
 //! - [`owl`] — Σ as OWL 2 EL functional syntax, in-house, and its told-closure TBox, advisory (§3.8; ONT-2c).
+//! - [`path`] — W3C SHACL 1.0 §2.3.1 property path AST, RDF parser, and cycle-safe evaluator (PVSHACL-001).
 //! - [`readme`] — published READMEs and manifest URLs point at the monorepo, never an archived repo (#5382).
 //! - [`rdf`] — the deterministic graph and its N-Triples writer (R-15; no blank nodes).
 //! - `run_memo` — what one lint run has already read, shared by its gates (documents, contracts, bindings).
@@ -28,6 +29,7 @@ pub mod liskov;
 pub mod measured_sets;
 pub mod ntriples;
 pub mod owl;
+pub mod path;
 pub mod rdf;
 pub(crate) mod rdf_datatypes;
 pub mod readme;
