@@ -37,9 +37,44 @@
 //! ```
 
 use crate::primitives::Vector;
-use rand::Rng;
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+/// Random number generator for HNSW layer assignment.
+///
+/// Uses a deterministic [`ChaCha20Rng`] when constructed with a non-zero seed,
+/// or thread-local [`rand::rngs::ThreadRng`] when `seed == 0.0` (or after
+/// deserialization, where RNG state is skipped).
+#[derive(Debug)]
+enum HnswRng {
+    Seeded(ChaCha20Rng),
+    Thread(rand::rngs::ThreadRng),
+}
+
+impl Default for HnswRng {
+    fn default() -> Self {
+        Self::Thread(rand::rng())
+    }
+}
+
+impl HnswRng {
+    fn from_seed(seed: f64) -> Self {
+        if seed == 0.0 {
+            Self::Thread(rand::rng())
+        } else {
+            Self::Seeded(ChaCha20Rng::seed_from_u64(seed.to_bits()))
+        }
+    }
+
+    fn random_unit_f64(&mut self) -> f64 {
+        match self {
+            Self::Seeded(rng) => rng.random_range(0.0..1.0),
+            Self::Thread(rng) => rng.random_range(0.0..1.0),
+        }
+    }
+}
 
 /// HNSW index for approximate nearest neighbor search.
 ///
@@ -70,8 +105,8 @@ pub struct HNSWIndex {
     /// is intentionally not serializable. HELIX-IDEA-001 Phase 1
     /// (`PersistentHnsw`) relies on this skip: the graph and node
     /// table round-trip exactly while RNG state regenerates lazily.
-    #[serde(skip, default = "rand::rng")]
-    rng: rand::rngs::ThreadRng,
+    #[serde(skip, default)]
+    rng: HnswRng,
 }
 
 /// Node in the HNSW graph.
@@ -102,7 +137,7 @@ impl HNSWIndex {
     /// let index = HNSWIndex::new(16, 200, 0.0);
     /// ```
     #[must_use]
-    pub fn new(m: usize, ef_construction: usize, _seed: f64) -> Self {
+    pub fn new(m: usize, ef_construction: usize, seed: f64) -> Self {
         Self {
             m,
             max_m0: 2 * m,
@@ -111,7 +146,7 @@ impl HNSWIndex {
             nodes: Vec::new(),
             item_to_node: HashMap::new(),
             entry_point: None,
-            rng: rand::rng(),
+            rng: HnswRng::from_seed(seed),
         }
     }
 
@@ -292,7 +327,7 @@ impl HNSWIndex {
     ///
     /// Uses exponential decay: P(layer = l) ~ exp(-l / ml)
     fn random_layer(&mut self) -> usize {
-        let r: f64 = self.rng.random_range(0.0..1.0);
+        let r: f64 = self.rng.random_unit_f64();
         (-r.ln() * self.ml).floor() as usize
     }
 
@@ -375,34 +410,53 @@ impl HNSWIndex {
             }
 
             // Explore neighbors
-            if layer < self.nodes[curr].connections.len() {
-                for &neighbor in &self.nodes[curr].connections[layer] {
-                    if visited.insert(neighbor) {
-                        let neighbor_dist = Self::distance(query, &self.nodes[neighbor].vector);
-
-                        if neighbor_dist < worst_best_dist || best.len() < ef {
-                            candidates.push((neighbor, neighbor_dist));
-                            best.push((neighbor, neighbor_dist));
-
-                            // Sort by distance (ascending)
-                            candidates.sort_by(|a, b| {
-                                b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
-                            });
-                            best.sort_by(|a, b| {
-                                a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)
-                            });
-
-                            // Keep only ef best
-                            if best.len() > ef {
-                                best.truncate(ef);
-                            }
-                        }
-                    }
-                }
+            if let Some(neighbors) = self.nodes[curr].connections.get(layer) {
+                self.relax_layer_neighbors(
+                    query,
+                    neighbors,
+                    ef,
+                    worst_best_dist,
+                    &mut visited,
+                    &mut candidates,
+                    &mut best,
+                );
             }
         }
 
         best.into_iter().map(|(idx, _)| idx).collect()
+    }
+
+    /// Visit unvisited neighbors of the current node and update candidate/best lists.
+    #[allow(clippy::too_many_arguments)]
+    fn relax_layer_neighbors(
+        &self,
+        query: &Vector<f64>,
+        neighbors: &[usize],
+        ef: usize,
+        worst_best_dist: f64,
+        visited: &mut HashSet<usize>,
+        candidates: &mut Vec<(usize, f64)>,
+        best: &mut Vec<(usize, f64)>,
+    ) {
+        for &neighbor in neighbors {
+            if !visited.insert(neighbor) {
+                continue;
+            }
+            let neighbor_dist = Self::distance(query, &self.nodes[neighbor].vector);
+            if neighbor_dist >= worst_best_dist && best.len() >= ef {
+                continue;
+            }
+            candidates.push((neighbor, neighbor_dist));
+            best.push((neighbor, neighbor_dist));
+
+            // Sort by distance (candidates descending for pop(), best ascending)
+            candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            best.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+            if best.len() > ef {
+                best.truncate(ef);
+            }
+        }
     }
 
     /// Search a single layer for nearest neighbors to a node.

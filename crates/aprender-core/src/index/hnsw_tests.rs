@@ -341,3 +341,68 @@ fn distance_in_one_pass_has_the_bits_of_three_passes() {
         );
     }
 }
+
+fn build_seeded_corpus(seed: f64) -> HNSWIndex {
+    let mut index = HNSWIndex::new(4, 16, seed);
+    for i in 0..64usize {
+        let f = i as f64;
+        let vec = Vector::from_slice(&[
+            (f * 0.37).sin(),
+            (f * 0.73).cos(),
+            ((f + 1.0) * 0.19).sin(),
+            ((f + 2.0) * 0.53).cos(),
+        ]);
+        index.add(format!("doc-{i:02}"), vec);
+    }
+    index
+}
+
+#[test]
+fn test_seeded_index_is_deterministic() {
+    // Issue #9890: same non-zero seed and insertions produce identical graph and search results.
+    let a = build_seeded_corpus(42.0);
+    let b = build_seeded_corpus(42.0);
+
+    assert_eq!(a.entry_point, b.entry_point);
+    assert_eq!(a.nodes.len(), b.nodes.len());
+    for (na, nb) in a.nodes.iter().zip(b.nodes.iter()) {
+        assert_eq!(na.item_id, nb.item_id);
+        assert_eq!(na.connections, nb.connections);
+    }
+
+    for q in [
+        Vector::from_slice(&[0.5, 0.5, 0.5, 0.5]),
+        Vector::from_slice(&[-0.3, 0.8, -0.2, 0.1]),
+        Vector::from_slice(&[0.1, -0.9, 0.4, -0.6]),
+    ] {
+        let ra = a.search(&q, 10);
+        let rb = b.search(&q, 10);
+        assert_eq!(ra.len(), rb.len());
+        for ((ia, da), (ib, db)) in ra.iter().zip(rb.iter()) {
+            assert_eq!(ia, ib);
+            assert_eq!(da.to_bits(), db.to_bits());
+        }
+    }
+}
+
+#[test]
+fn test_different_seeds_produce_different_layer_assignments() {
+    let a = build_seeded_corpus(42.0);
+    let b = build_seeded_corpus(99.0);
+    let layers_a: Vec<usize> = a.nodes.iter().map(|n| n.connections.len()).collect();
+    let layers_b: Vec<usize> = b.nodes.iter().map(|n| n.connections.len()).collect();
+    assert_ne!(
+        layers_a, layers_b,
+        "distinct non-zero seeds must produce distinct layer assignments"
+    );
+}
+
+#[test]
+fn test_zero_seed_keeps_thread_rng_behavior() {
+    let mut index = HNSWIndex::new(8, 50, 0.0);
+    assert!(matches!(index.rng, HnswRng::Thread(_)));
+    index.add("a", Vector::from_slice(&[1.0, 0.0]));
+    index.add("b", Vector::from_slice(&[0.0, 1.0]));
+    let res = index.search(&Vector::from_slice(&[0.9, 0.1]), 1);
+    assert_eq!(res[0].0, "a");
+}
