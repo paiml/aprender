@@ -22,12 +22,37 @@ pub fn read(
     texts: Texts,
     blanks: &mut BlankAllocator,
 ) -> Result<(Graph, String), String> {
+    read_with_case(path, texts, blanks, false)
+}
+
+/// Like [`read`], but accepts `.ttl`/`.nt` extensions case-insensitively (e.g. `.TTL`, `.NT`).
+pub fn read_any_case(
+    path: &Path,
+    texts: Texts,
+    blanks: &mut BlankAllocator,
+) -> Result<(Graph, String), String> {
+    read_with_case(path, texts, blanks, true)
+}
+
+fn read_with_case(
+    path: &Path,
+    texts: Texts,
+    blanks: &mut BlankAllocator,
+    case_insensitive_ext: bool,
+) -> Result<(Graph, String), String> {
     let name = path.display().to_string();
     let named = |why: String| format!("{name}: {why}");
     let place = place(path).map_err(named)?;
     let iri = file_iri(&place)
         .ok_or_else(|| named("the path is not UTF-8, or has a control character".into()))?;
-    let source = match path.extension().and_then(OsStr::to_str) {
+    let ext = path.extension().and_then(OsStr::to_str).map(|s| {
+        if case_insensitive_ext {
+            s.to_ascii_lowercase()
+        } else {
+            s.to_owned()
+        }
+    });
+    let source = match ext.as_deref() {
         Some("ttl") => Source::Turtle(Some(&iri)),
         Some("nt") => Source::NTriples,
         _ => return Err(named("neither a .ttl nor a .nt file".into())),

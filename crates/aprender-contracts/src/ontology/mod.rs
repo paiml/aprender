@@ -55,6 +55,7 @@ pub mod shapes_logic;
 pub mod shapes_strict;
 pub mod sigma;
 pub mod sparql;
+pub mod stats;
 pub mod turtle;
 mod turtle_cursor;
 pub mod turtle_parse;
