@@ -1,0 +1,63 @@
+{
+  "schema": "pvhf-heldout-manifest/v1",
+  "version": "1.0.0",
+  "suites": [
+    {
+      "id": "w3c-shacl-heldout",
+      "tier": "tier_a",
+      "item_count": 42,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "description": "W3C SHACL 1.0 Core + SPARQL held-out validation tasks (Tier A)"
+    },
+    {
+      "id": "bashrs-traps-500",
+      "tier": "tier_a",
+      "item_count": 500,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "description": "500 bashrs shell lint and quoting trap tasks (Tier A)"
+    },
+    {
+      "id": "ruchy-parity-300",
+      "tier": "tier_a",
+      "item_count": 300,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "description": "300 ruchy compiler/runtime parity tasks (Tier A)"
+    },
+    {
+      "id": "vericontest",
+      "tier": "tier_b",
+      "item_count": 100,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "description": "VeriContest formal verification benchmark tasks (Tier B)"
+    },
+    {
+      "id": "dalek-lean-bench",
+      "tier": "tier_b",
+      "item_count": 120,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "description": "dalek-lean-bench Lean 4 theorem proving tasks (Tier B)"
+    },
+    {
+      "id": "livecodebench-v6-hard",
+      "tier": "tier_b",
+      "item_count": 180,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "cutoff": "2025-04",
+      "description": "LiveCodeBench v6 Hard post-April-2025 cutoff coding tasks (Tier B)"
+    },
+    {
+      "id": "mmlu-pro",
+      "tier": "tier_c",
+      "item_count": 1000,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "description": "MMLU-Pro held-out multi-domain reasoning control (Tier C)"
+    },
+    {
+      "id": "gpqa-diamond",
+      "tier": "tier_c",
+      "item_count": 198,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "description": "GPQA Diamond graduate-level science reasoning control (Tier C)"
+    }
+  ]
+}

@@ -26,9 +26,12 @@
 //! ```
 
 pub mod classification;
+pub mod contamination;
+pub mod deterministic_runner;
 pub mod drift;
 pub mod evaluator;
 pub mod generative;
+pub mod heldout_manifest;
 pub mod retrain;
 
 // Re-export basic drift types from monitor for backward compatibility
@@ -55,3 +58,15 @@ pub use generative::{
     bleu_score, ndcg_at_k, pass_at_k, perplexity, real_time_factor_inverse, rouge_l, rouge_n,
     word_error_rate,
 };
+
+// Re-export PVHF-001 H1 contamination firewall, held-out manifest, and deterministic runner
+pub use contamination::{
+    normalize_tokens, ContaminationConfig, ContaminationError, ContaminationFirewall,
+    ContaminationReport, ExactNgramMatch, HeldoutDoc, NearDuplicateMatch,
+    DEFAULT_JACCARD_THRESHOLD, DEFAULT_MINHASH_PERMS, DEFAULT_NGRAM_SIZE, FALSIFY_HF_003_EXIT_CODE,
+};
+pub use deterministic_runner::{
+    run_deterministic_eval, DeterministicEvalConfig, DeterministicEvalReceipt, EvalRunnerError,
+    EvalTask, SuiteScore, TaskEvalOutcome,
+};
+pub use heldout_manifest::{sha256_hex, EvalTier, HeldoutManifest, HeldoutSuite, ManifestError};
