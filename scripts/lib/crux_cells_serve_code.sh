@@ -176,7 +176,7 @@ serve_routes_cell() {
   local sweep_tmo=$(( TMO * (${#pids[@]} + ${#spids[@]} + 1) * ${SWEEP_ROUTES_MAX:-14} ))
   CELL_TMO=$sweep_tmo cell_add "$cell" "$d/apr-sweep" bash -c "$CRUX_WITH_SERVED_MODEL" served-model "http://127.0.0.1:$pa" \
     "$d/served-model.why" python3 scripts/lib/crux_serve_routes.py sweep --url "http://127.0.0.1:$pa" \
-    --out-dir "$d/apr" --device "apr serve $APR_BE" --no-completions-seed "${render[@]}" "${common[@]}"
+    --out-dir "$d/apr" --device "apr serve $APR_BE" "${render[@]}" "${common[@]}"
   if [ "$HAVE_LLAMA" = 1 ]; then
     # #3962 B4: every oracle route, not only chat -- apr's raw routes are judged against llama's
     # /v1/completions on the byte-identical rendered prompt (--render-url: llama renders for itself).
