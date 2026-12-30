@@ -20,6 +20,7 @@
 pub mod q4k;
 pub mod q6k;
 pub mod scalar;
+pub mod verify_ir;
 
 #[cfg(target_arch = "x86_64")]
 pub mod sse2;
