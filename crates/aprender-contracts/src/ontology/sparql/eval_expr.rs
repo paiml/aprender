@@ -149,22 +149,35 @@ fn eval_binary(env: &mut ExprEnv<'_, '_>, op: BinOp, l: &Expr, r: &Expr) -> Res<
     Ok(match op {
         BinOp::Eq => tri_to_term(rdf_equal(&lv, &rv)),
         BinOp::NotEq => tri_to_term(rdf_equal(&lv, &rv).not()),
-        BinOp::Lt => compare_terms(&lv, &rv).map(|o| Term::boolean(o == Ordering::Less)),
-        BinOp::LtEq => compare_terms(&lv, &rv).map(|o| Term::boolean(o != Ordering::Greater)),
-        BinOp::Gt => compare_terms(&lv, &rv).map(|o| Term::boolean(o == Ordering::Greater)),
-        BinOp::GtEq => compare_terms(&lv, &rv).map(|o| Term::boolean(o != Ordering::Less)),
+        BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => eval_ord_op(op, &lv, &rv),
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => eval_num_op(op, &lv, &rv),
         BinOp::And | BinOp::Or => None,
     })
 }
 
-pub(crate) fn eval_num_op(op: BinOp, lhs: &Term, rhs: &Term) -> Option<Term> {
-    fn valid(t: &Term) -> Option<(&str, &str)> {
-        let (v, d) = t.as_literal()?;
-        let l = d.strip_prefix(XSD_NS)?;
-        (is_numeric_local(l) && rdf_datatypes::literal(v, d).is_ok()).then_some((v, l))
+fn valid_num(t: &Term) -> Option<(&str, &str)> {
+    let (v, d) = t.as_literal()?;
+    let l = d.strip_prefix(XSD_NS)?;
+    (is_numeric_local(l) && rdf_datatypes::literal(v, d).is_ok()).then_some((v, l))
+}
+
+fn eval_ord_op(op: BinOp, lv: &Term, rv: &Term) -> Option<Term> {
+    if let Some(o) = compare_terms(lv, rv) {
+        return Some(Term::boolean(match op {
+            BinOp::Lt => o == Ordering::Less,
+            BinOp::LtEq => o != Ordering::Greater,
+            BinOp::Gt => o == Ordering::Greater,
+            _ => o != Ordering::Less,
+        }));
     }
-    let ((lv, ll), (rv, rl)) = (valid(lhs)?, valid(rhs)?);
+    let ((l, _), (r, _)) = (valid_num(lv)?, valid_num(rv)?);
+    let has_nan =
+        parse_xsd_f64(l).is_some_and(f64::is_nan) || parse_xsd_f64(r).is_some_and(f64::is_nan);
+    has_nan.then(|| Term::boolean(false))
+}
+
+pub(crate) fn eval_num_op(op: BinOp, lhs: &Term, rhs: &Term) -> Option<Term> {
+    let ((lv, ll), (rv, rl)) = (valid_num(lhs)?, valid_num(rhs)?);
     let lit = |value, dt: &str| {
         Some(Term::Literal {
             value,
@@ -207,6 +220,9 @@ pub(crate) fn eval_num_op(op: BinOp, lhs: &Term, rhs: &Term) -> Option<Term> {
 }
 
 fn eval_in(env: &mut ExprEnv<'_, '_>, e: &Expr, list: &[Expr], neg: bool) -> Res<Option<Term>> {
+    if list.is_empty() {
+        return Ok(Some(Term::boolean(neg)));
+    }
     let Some(lhs) = eval_env(env, e)? else {
         return Ok(None);
     };

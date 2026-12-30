@@ -1,14 +1,18 @@
 //! PVSHACL-001 C4b (#10091, #8039) — SPARQL 1.1 built-in function and XSD cast dispatch.
 
-use super::{ebv_opt, eval_env, tri_to_term, ExprEnv, XSD_FLOAT};
+use super::{ebv_opt, eval_env, ExprEnv, XSD_FLOAT};
 use crate::ontology::rdf::{Term, XSD_DOUBLE, XSD_INTEGER, XSD_STRING};
 use crate::ontology::rdf_datatypes;
+use crate::ontology::shapes::XSD_NS;
 use crate::ontology::sparql::eval::Res;
-use crate::ontology::sparql::expr::{self, effective_boolean_value, TriBool};
+use crate::ontology::sparql::expr::{
+    self, is_integer_local, is_numeric_local, parse_xsd_bool, parse_xsd_f64, TriBool,
+};
 use crate::ontology::sparql::parse::{
     BuiltinFunc as B, CastType, Expr, RDF_LANG_STRING, XSD_DECIMAL,
 };
 const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
+const XSD_DAY_TIME_DURATION: &str = "http://www.w3.org/2001/XMLSchema#dayTimeDuration";
 type Env<'a, 'b> = ExprEnv<'a, 'b>;
 fn lit(v: impl Into<String>, d: &str) -> Term {
     Term::Literal {
@@ -127,8 +131,8 @@ fn eval_extra(f: B, v: &[Term]) -> Option<Term> {
     match f {
         B::Lang => v.first()?.as_literal().map(|_| Term::string("")),
         B::Langmatches => {
-            let (a, b) = (v.first()?.as_literal()?.0, v.get(1)?.as_literal()?.0);
-            Some(Term::boolean(lang_matches(a, b)))
+            let ((a, da), (b, db)) = (v.first()?.as_literal()?, v.get(1)?.as_literal()?);
+            (da == XSD_STRING && db == XSD_STRING).then(|| Term::boolean(lang_matches(a, b)))
         }
         B::Strdt => {
             let ((s, d), dt) = (v.first()?.as_literal()?, v.get(1)?.as_iri()?);
@@ -164,26 +168,140 @@ fn eval_dt(f: B, term: &Term) -> Option<Term> {
         B::Minutes => int(tp.get(1)?),
         B::Seconds => Some(lit(*tp.get(2)?, XSD_DECIMAL)),
         B::Tz => Some(Term::string(tz)),
-        B::Timezone => (!tz.is_empty()).then(|| Term::string(tz)),
+        B::Timezone => tz_to_duration(tz).map(|dur| lit(dur, XSD_DAY_TIME_DURATION)),
         _ => None,
     }
 }
+fn tz_to_duration(tz: &str) -> Option<String> {
+    if tz.is_empty() {
+        return None;
+    }
+    if tz == "Z" {
+        return Some("PT0S".into());
+    }
+    let sign = if tz.starts_with('-') { "-" } else { "" };
+    let (h, m) = tz.get(1..)?.split_once(':')?;
+    let (hh, mm) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+    if hh == 0 && mm == 0 {
+        return Some("PT0S".into());
+    }
+    let mut out = format!("{sign}PT");
+    if hh > 0 {
+        out.push_str(&format!("{hh}H"));
+    }
+    if mm > 0 {
+        out.push_str(&format!("{mm}M"));
+    }
+    Some(out)
+}
 pub(crate) fn eval_cast(target: CastType, val: &Term) -> Option<Term> {
-    let dt = match target {
-        CastType::String => return expr::str_fn(val),
-        CastType::Boolean => return tri_to_term(effective_boolean_value(val)),
-        CastType::Integer => XSD_INTEGER,
-        CastType::Decimal => XSD_DECIMAL,
-        CastType::Float => XSD_FLOAT,
-        CastType::Double => XSD_DOUBLE,
-        CastType::DateTime => XSD_DATETIME,
-    };
-    let raw = expr::str_fn(val)?;
-    let s = raw.as_literal()?.0;
-    let s = if target == CastType::Integer {
-        s.split('.').next()?
-    } else {
-        s
-    };
-    rdf_datatypes::literal(s, dt).ok().map(|()| lit(s, dt))
+    match target {
+        CastType::String => expr::str_fn(val),
+        CastType::Boolean => cast_bool(val),
+        CastType::Integer => cast_integer(val),
+        CastType::Decimal => cast_decimal(val),
+        CastType::Float => cast_float(val, XSD_FLOAT),
+        CastType::Double => cast_float(val, XSD_DOUBLE),
+        CastType::DateTime => {
+            let (v, d) = val.as_literal()?;
+            if d != XSD_STRING && d != XSD_DATETIME {
+                return None;
+            }
+            rdf_datatypes::literal(v, XSD_DATETIME)
+                .ok()
+                .map(|()| lit(v.trim(), XSD_DATETIME))
+        }
+    }
+}
+fn cast_bool(val: &Term) -> Option<Term> {
+    let (v, d) = val.as_literal()?;
+    let l = d.strip_prefix(XSD_NS)?;
+    match l {
+        "boolean" | "string" => parse_xsd_bool(v).map(Term::boolean),
+        _ if is_numeric_local(l) && rdf_datatypes::literal(v, d).is_ok() => {
+            let nz = if is_integer_local(l) {
+                let s = v.trim();
+                !s.strip_prefix(['+', '-'])
+                    .unwrap_or(s)
+                    .bytes()
+                    .all(|b| b == b'0')
+            } else {
+                parse_xsd_f64(v).is_some_and(|x| !x.is_nan() && x != 0.0)
+            };
+            Some(Term::boolean(nz))
+        }
+        _ => None,
+    }
+}
+fn cast_integer(val: &Term) -> Option<Term> {
+    let (v, d) = val.as_literal()?;
+    let l = d.strip_prefix(XSD_NS)?;
+    match l {
+        "boolean" => parse_xsd_bool(v).map(|b| lit(if b { "1" } else { "0" }, XSD_INTEGER)),
+        "string" => rdf_datatypes::literal(v, XSD_INTEGER)
+            .ok()
+            .map(|()| lit(v.trim(), XSD_INTEGER)),
+        _ if is_integer_local(l) && rdf_datatypes::literal(v, d).is_ok() => {
+            Some(lit(v.trim(), XSD_INTEGER))
+        }
+        "decimal" if rdf_datatypes::literal(v, d).is_ok() => {
+            let t = v.trim();
+            let whole = t.split_once('.').map_or(t, |(w, _)| w);
+            let n = if whole.is_empty() || whole == "+" || whole == "-" {
+                0
+            } else {
+                whole.parse::<i128>().ok()?
+            };
+            Some(lit(n.to_string(), XSD_INTEGER))
+        }
+        "float" | "double" if rdf_datatypes::literal(v, d).is_ok() => {
+            let x = parse_xsd_f64(v)?;
+            if !x.is_finite() {
+                return None;
+            }
+            let s = format!("{:.0}", x.trunc());
+            let s = if s == "-0" { "0".into() } else { s };
+            rdf_datatypes::literal(&s, XSD_INTEGER)
+                .ok()
+                .map(|()| lit(s, XSD_INTEGER))
+        }
+        _ => None,
+    }
+}
+fn cast_decimal(val: &Term) -> Option<Term> {
+    let (v, d) = val.as_literal()?;
+    let l = d.strip_prefix(XSD_NS)?;
+    match l {
+        "boolean" => parse_xsd_bool(v).map(|b| lit(if b { "1" } else { "0" }, XSD_DECIMAL)),
+        "string" | "decimal" => rdf_datatypes::literal(v, XSD_DECIMAL)
+            .ok()
+            .map(|()| lit(v.trim(), XSD_DECIMAL)),
+        _ if is_integer_local(l) && rdf_datatypes::literal(v, d).is_ok() => {
+            Some(lit(v.trim(), XSD_DECIMAL))
+        }
+        "float" | "double" if rdf_datatypes::literal(v, d).is_ok() => {
+            let x = parse_xsd_f64(v)?;
+            if !x.is_finite() {
+                return None;
+            }
+            let s = if x == 0.0 { "0".into() } else { x.to_string() };
+            rdf_datatypes::literal(&s, XSD_DECIMAL)
+                .ok()
+                .map(|()| lit(s, XSD_DECIMAL))
+        }
+        _ => None,
+    }
+}
+fn cast_float(val: &Term, dt: &str) -> Option<Term> {
+    let (v, d) = val.as_literal()?;
+    let l = d.strip_prefix(XSD_NS)?;
+    if l == "boolean" {
+        return parse_xsd_bool(v).map(|b| lit(if b { "1" } else { "0" }, dt));
+    }
+    if l == "string" || (is_numeric_local(l) && rdf_datatypes::literal(v, d).is_ok()) {
+        return rdf_datatypes::literal(v, dt)
+            .ok()
+            .map(|()| lit(v.trim(), dt));
+    }
+    None
 }
