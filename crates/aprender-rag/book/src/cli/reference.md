@@ -1,14 +1,14 @@
 # CLI Reference
 
-The `trueno-rag` CLI provides indexing, querying, transcription, and evaluation capabilities.
+The `aprender-rag` CLI (`aprender-rag-cli` crate) provides indexing, querying, transcription, and evaluation capabilities.
 
 ## Installation
 
 ```bash
-cargo install trueno-rag-cli
+cargo install aprender-rag-cli
 
 # Or build from source
-cargo build --release -p trueno-rag-cli
+cargo build --release -p aprender-rag-cli
 ```
 
 ## Subcommands
@@ -157,7 +157,7 @@ aprender-rag info
 The evaluation pipeline requires the `eval` feature:
 
 ```bash
-cargo build --release -p trueno-rag-cli --features eval
+cargo build --release -p aprender-rag-cli --features eval
 ```
 
 ### `eval sample`

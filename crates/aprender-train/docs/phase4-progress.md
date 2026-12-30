@@ -30,7 +30,7 @@ This report documents the implementation following the LLaMA integration spec Ph
 - **Purpose:** Basic syscall-level profiling with function timing
 - **Command:**
   ```bash
-  renacer --function-time --source --stats-extended -- \
+  aprender-profile --function-time --source --stats-extended -- \
     cargo run --release --example llama2-train --config examples/llama2/configs/124m.toml --epochs 1
   ```
 - **Output:** Function profiling summary showing hot paths and I/O bottlenecks
@@ -39,7 +39,7 @@ This report documents the implementation following the LLaMA integration spec Ph
 - **Purpose:** OTLP tracing with export to Jaeger
 - **Command:**
   ```bash
-  renacer --otlp-endpoint http://localhost:4317 \
+  aprender-profile --otlp-endpoint http://localhost:4317 \
     --otlp-service-name llama-training \
     --trace-compute \
     --trace-compute-threshold 100 \
@@ -53,7 +53,7 @@ This report documents the implementation following the LLaMA integration spec Ph
 - **Purpose:** ML-based anomaly detection with KMeans clustering
 - **Command:**
   ```bash
-  renacer --ml-anomaly \
+  aprender-profile --ml-anomaly \
     --ml-clusters 5 \
     --ml-compare \
     --anomaly-realtime \
@@ -336,9 +336,9 @@ make profile-llama-anomaly   # ML anomaly detection
 ## System Requirements
 
 ### Required for Execution:
-1. **renacer** (install: `cargo install renacer`)
-   - Syscall tracing framework
-   - Source: https://github.com/durbanlegend/renacer
+1. **aprender-profile** (install: `cargo install aprender-profile`)
+   - Syscall tracing framework (library crate `renacer`)
+   - Source: https://github.com/paiml/aprender
 
 2. **Docker** (for Jaeger backend)
    - Required for OTLP tracing

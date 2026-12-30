@@ -1,29 +1,45 @@
 # Command-Line Interface
 
-Entrenar provides a powerful CLI for training, validation, quantization, and model merging—all without writing code.
+`aprender-train` (library crate `entrenar`) is a Rust **library** (`autobins = false`) and does not ship a standalone `entrenar` binary. Production CLI training, quantization, and merging workflows live in the unified `apr` CLI (`apr-cli` crate).
 
 ## Installation
 
+Install the `apr` CLI:
+
 ```bash
-cargo install entrenar
+cargo install apr-cli
 ```
 
-Or build from source:
+Or build from source in the `aprender` workspace:
 
 ```bash
-cargo build --release
-# Binary at target/release/entrenar
+cargo build --release -p apr-cli
+# Binary at target/release/apr
+```
+
+The legacy declarative CLI defined in `entrenar::config::cli` is also available as an example target from source:
+
+```bash
+cargo run -p aprender-train --example aprender-train -- --help
 ```
 
 ## Quick Reference
 
 ```bash
-entrenar train config.yaml              # Train from YAML config
-entrenar validate config.yaml           # Validate config without training
-entrenar info config.yaml               # Display config information
-entrenar quantize model.json -o q4.json # Quantize a model
-entrenar merge a.json b.json -o out.json # Merge models
+# Recommended: unified apr CLI
+apr train plan --config config.yaml          # Plan and validate training run
+apr train apply --config config.yaml         # Execute training from YAML config
+apr finetune --task classify --data data.jsonl # Fine-tune a model
+apr quantize model.apr -o q4.apr             # Quantize a model
+apr merge a.apr b.apr -o out.apr             # Merge models
+
+# Legacy aprender-train example CLI (from source)
+cargo run -p aprender-train --example aprender-train -- train config.yaml
+cargo run -p aprender-train --example aprender-train -- validate config.yaml
+cargo run -p aprender-train --example aprender-train -- info config.yaml
 ```
+
+> **Note:** The command reference below documents the `entrenar::config::cli` subcommands. When running from source, invoke them via `cargo run -p aprender-train --example aprender-train -- <SUBCOMMAND>` (or use the equivalent `apr` subcommands above).
 
 ## Global Options
 

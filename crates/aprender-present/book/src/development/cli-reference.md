@@ -1,13 +1,13 @@
 # CLI Reference
 
-The `presentar` CLI provides commands for development, building, and deployment.
+The `aprender-present` CLI (`aprender-present-cli` crate) provides commands for development, building, and deployment.
 
 ## Installation
 
 ```bash
-cargo install presentar-cli
+cargo install aprender-present-cli
 # Or from source
-cargo install --path crates/presentar-cli
+cargo install --path crates/aprender-present-cli
 ```
 
 ## Commands
