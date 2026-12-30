@@ -461,6 +461,8 @@ pub mod session;
 /// - Rejection sampling: Maintains exact target distribution
 /// - Speedup: Up to 3x with well-matched draft/target pairs
 pub mod speculative;
+/// Model-free SuffixDecoding speculative drafter and deterministic verifier.
+pub mod speculative_suffix;
 pub mod stats;
 pub mod tensor;
 /// GH-311: Contract-driven tensor name resolution (tensor-names-v1.yaml codegen)

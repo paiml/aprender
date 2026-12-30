@@ -1,0 +1,29 @@
+# Declarative manifest of active sibling repositories synced after an aprender release.
+# Format: tab-separated 6 columns:
+#   repo	strategy	pin_kind	files	check_cmd	scope
+#
+# strategy:
+#   cargo_bump        - bump aprender-* pins and companion version files
+#   crates_migrate    - migrate git rev pins to crates.io exact pins (fallback to tag rev if absent)
+#   workflow_dispatch - trigger remote workflow_dispatch with version input
+#
+# pin_kind:
+#   semver       - crates.io semver pin ("X.Y.Z", preserving "=" if present)
+#   exact        - crates.io exact pin ("=X.Y.Z")
+#   crates_exact - crates.io exact pin ("=X.Y.Z") migrated from git rev
+#
+# scope:
+#   lockstep - synced immediately after crates.io smoke pass
+#   sibling  - active sibling synced in post-release wave
+#   opt-in   - only synced when explicitly selected (--scope all or --repo)
+repo	strategy	pin_kind	files	check_cmd	scope
+paiml/apr-cookbook	cargo_bump	semver	Cargo.toml	cargo check --examples --tests	lockstep
+paiml/paiml-mcp-agent-toolkit	cargo_bump	semver	Cargo.toml	cargo check --workspace	opt-in
+paiml/bashrs	workflow_dispatch	exact	.github/workflows/contracts-bump.yml	true	opt-in
+paiml/qwen4-by-example	cargo_bump	exact	Cargo.toml,APR_VERSION	bash scripts/ci-check-deps.sh	sibling
+paiml/ruchy	cargo_bump	exact	Cargo.toml,src/prelude.rs,bench/gpu/Cargo.toml	bash scripts/check-paiml-versions.sh	lockstep
+paiml/rmedia	cargo_bump	semver	Cargo.toml	cargo check --workspace	opt-in
+paiml/apex	cargo_bump	semver	Cargo.toml	cargo check --workspace	opt-in
+paiml/whisper.apr	cargo_bump	semver	Cargo.toml	cargo check --workspace	opt-in
+paiml/apr-present-demos	crates_migrate	crates_exact	Cargo.toml,crates/gallery-core/Cargo.toml,crates/widget-scene/Cargo.toml,demos/hello-brick/Cargo.toml	cargo check --workspace	sibling
+paiml/sovereign-ai-workflows-lab	crates_migrate	crates_exact	crates/workflow-sim-wasm/Cargo.toml	cargo check -p workflow-sim-wasm	sibling

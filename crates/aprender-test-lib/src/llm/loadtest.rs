@@ -199,6 +199,10 @@ pub struct LoadTestResult {
     /// Total prompt (input) tokens across all requests.
     #[serde(default)]
     pub prompt_tokens_total: u64,
+    /// Prompt tokens the server took from its prompt cache. `None` when a
+    /// request came back without that count: not reported is not zero.
+    #[serde(default)]
+    pub cached_prompt_tokens_total: Option<u64>,
     /// Total completion (output) tokens across all requests.
     #[serde(default)]
     pub completion_tokens_total: u64,
@@ -491,6 +495,8 @@ struct RequestRecord {
     ttfb: Duration,
     tokens: u32,
     prompt_tokens: u32,
+    /// From the server's cache, when it reported that.
+    cached_prompt_tokens: Option<u64>,
     success: bool,
     /// Per-token timestamps from SSE streaming (empty if non-streaming).
     token_timestamps: Vec<Duration>,
@@ -702,6 +708,7 @@ async fn send_one_request(
                     ttfb: streamed.ttft,
                     tokens: usage_tokens,
                     prompt_tokens,
+                    cached_prompt_tokens: streamed.timings.and_then(|t| t.cache_n),
                     success: true,
                     token_timestamps: streamed.token_timestamps,
                     brick_trace: None,
@@ -741,6 +748,7 @@ async fn send_one_request(
                     ttfb: timed.ttfb,
                     tokens,
                     prompt_tokens,
+                    cached_prompt_tokens: None,
                     success: true,
                     token_timestamps: Vec::new(),
                     brick_trace: timed.brick_trace,
@@ -759,6 +767,7 @@ fn failed_record() -> RequestRecord {
         ttfb: Duration::from_millis(0),
         tokens: 0,
         prompt_tokens: 0,
+        cached_prompt_tokens: None,
         success: false,
         token_timestamps: Vec::new(),
         brick_trace: None,
@@ -826,6 +835,16 @@ fn aggregate_results(
         .filter(|r| r.success)
         .map(|r| u64::from(r.prompt_tokens))
         .sum();
+
+    let cached_prompt_tokens: Option<u64> = if successful == 0 {
+        None
+    } else {
+        records
+            .iter()
+            .filter(|r| r.success)
+            .map(|r| r.cached_prompt_tokens)
+            .sum()
+    };
 
     let throughput_rps = if elapsed_secs > 0.0 {
         successful as f64 / elapsed_secs
@@ -995,6 +1014,7 @@ fn aggregate_results(
         latency_stddev_ms,
         error_rate,
         prompt_tokens_total: total_prompt_tokens,
+        cached_prompt_tokens_total: cached_prompt_tokens,
         completion_tokens_total: total_tokens,
         truncated_pct,
         sse_batch_ratio,
@@ -1548,6 +1568,7 @@ mod tests {
                 ttfb: Duration::from_millis(50 + i * 5),
                 tokens: 20,
                 prompt_tokens: 10,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -1589,6 +1610,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 10,
                 prompt_tokens: 5,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -1600,6 +1622,7 @@ mod tests {
                 ttfb: Duration::from_millis(0),
                 tokens: 0,
                 prompt_tokens: 0,
+                cached_prompt_tokens: None,
                 success: false,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -1663,6 +1686,7 @@ mod tests {
             latency_stddev_ms: 120.0,
             error_rate: 0.05,
             prompt_tokens_total: 950,
+            cached_prompt_tokens_total: Some(7),
             completion_tokens_total: 1425,
             truncated_pct: 0.0,
             sse_batch_ratio: 0.0,
@@ -1688,6 +1712,7 @@ mod tests {
         assert!((back.tpot_p50_ms - 6.0).abs() < f64::EPSILON);
         assert!((back.error_rate - 0.05).abs() < f64::EPSILON);
         assert_eq!(back.prompt_tokens_total, 950);
+        assert_eq!(back.cached_prompt_tokens_total, Some(7));
         assert_eq!(back.completion_tokens_total, 1425);
     }
 
@@ -1714,6 +1739,7 @@ mod tests {
         assert_eq!(result.tpot_p50_ms, 0.0);
         assert_eq!(result.error_rate, 0.0);
         assert_eq!(result.prompt_tokens_total, 0);
+        assert_eq!(result.cached_prompt_tokens_total, None);
     }
 
     #[test]
@@ -1734,6 +1760,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 16,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -1757,6 +1784,7 @@ mod tests {
             ttfb: Duration::from_millis(1599),
             tokens: 16,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -1777,6 +1805,7 @@ mod tests {
             ttfb: Duration::from_millis(100),
             tokens: 1,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -1796,6 +1825,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 10,
             prompt_tokens: 5,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -1826,6 +1856,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 16,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -1844,6 +1875,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 10,
                 prompt_tokens: 5,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -1855,6 +1887,7 @@ mod tests {
                 ttfb: Duration::from_millis(100),
                 tokens: 10,
                 prompt_tokens: 5,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -1876,6 +1909,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 10,
                 prompt_tokens: 20,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -1887,6 +1921,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 15,
                 prompt_tokens: 25,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -1909,6 +1944,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 5,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: vec![
                 Duration::from_millis(50),
@@ -1939,6 +1975,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 4,
                 prompt_tokens: 10,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: vec![
                     Duration::from_millis(50),
@@ -1955,6 +1992,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 5,
                 prompt_tokens: 10,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(), // non-streaming request
                 brick_trace: None,
@@ -1984,6 +2022,7 @@ mod tests {
             ttfb: Duration::from_millis(1599),
             tokens: 16,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2017,6 +2056,7 @@ mod tests {
             ttfb: Duration::from_millis(100),
             tokens: 6,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: vec![
                 Duration::from_millis(100), // batch 1
@@ -2056,6 +2096,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 16,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2084,6 +2125,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 10,
                 prompt_tokens: 5,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -2095,6 +2137,7 @@ mod tests {
                 ttfb: Duration::from_millis(60),
                 tokens: 8,
                 prompt_tokens: 5,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -2116,6 +2159,7 @@ mod tests {
             ttfb: Duration::from_millis(100),
             tokens: 0,
             prompt_tokens: 5,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2134,6 +2178,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 10,
             prompt_tokens: 5,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2152,6 +2197,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 10,
             prompt_tokens: 5,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2170,6 +2216,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 10,
             prompt_tokens: 5,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2188,6 +2235,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 10,
             prompt_tokens: 5,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2238,6 +2286,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 0,
             prompt_tokens: 5,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2259,6 +2308,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 10,
                 prompt_tokens: 5,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -2284,6 +2334,7 @@ mod tests {
                 ttfb: Duration::from_millis(50 + i / 2),
                 tokens: 20,
                 prompt_tokens: 10,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -2308,6 +2359,7 @@ mod tests {
                 ttfb: Duration::from_millis(50),
                 tokens: 16,
                 prompt_tokens: 10,
+                cached_prompt_tokens: None,
                 success: true,
                 token_timestamps: Vec::new(),
                 brick_trace: None,
@@ -2321,6 +2373,7 @@ mod tests {
             ttfb: Duration::from_millis(50),
             tokens: 16,
             prompt_tokens: 10,
+            cached_prompt_tokens: None,
             success: true,
             token_timestamps: Vec::new(),
             brick_trace: None,
@@ -2657,3 +2710,7 @@ mod tests {
         assert!(records.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "loadtest_cache_tests.rs"]
+mod cache_tests;

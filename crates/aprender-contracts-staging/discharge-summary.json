@@ -1,5 +1,5 @@
 {
-  "tree_sha": "0d8f4675b580997396e52d315e068ef92425f01d",
+  "tree_sha": "b6bce022db6431d92052e930a50667c12a44ab66",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "576/576",
+  "challenges_closed": "586/586",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "1dcca598013852c29031e29c42ebacfa7a84ddfc0414b402b47bd5cd2238cfaa",
+      "blake3": "158762cb16748574085692eb2940ae1e4036e5ca103eba66e970a1ad6bea367c",
       "theorems": []
     },
     {
@@ -828,6 +828,18 @@
         "ProvableContracts.ChatHistory.kept_answer",
         "ProvableContracts.ChatHistory.answer_cases_hold",
         "ProvableContracts.ChatHistory.talk_cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/CruxE07LatencyPercentiles.lean",
+      "blake3": "d77179c9745035d1dc65b01206e749d9bb723260607e08125d1427a782156471",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles.nearestRankIdx_lt",
+        "ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles.ce07_percentile_monotone_in_rank",
+        "ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles.ce07_percentile_strictly_positive",
+        "ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles.ce07_ill_formed_distinct_outcomes",
+        "ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles.ce07_p100_equals_max",
+        "ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles.ce07_percentile_ladder_sound"
       ]
     },
     {
@@ -2092,6 +2104,17 @@
         "ProvableContracts.Theorems.Training.CrossEntropyKernel.ce_simd_equiv_and_rounding",
         "ProvableContracts.Theorems.Training.CrossEntropyKernel.ce_reduction_backward",
         "ProvableContracts.Theorems.Training.CrossEntropyKernel.ce_label_smoothing"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/CruxF09GradientNormTelemetry.lean",
+      "blake3": "97a9fa6e506ee599b27282a563c6a5a1ac54ca070f9e22673e49923a9ad3c36a",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_grad_norm_nonneg_and_empty_distinct",
+        "ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_clip_non_expansive",
+        "ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_clip_respects_cap",
+        "ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_spike_detection_iff",
+        "ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_history_report_num_steps"
       ]
     },
     {

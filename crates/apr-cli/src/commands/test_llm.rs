@@ -71,6 +71,8 @@ pub struct BenchArgs<'a> {
     pub output: Option<&'a Path>,
     /// Streaming responses, needed for TTFT and TPOT.
     pub stream: bool,
+    /// Every request gets its own prompt, so no prompt cache can answer it.
+    pub vary_prompts: bool,
     /// Named prompt profile.
     pub profile: &'a str,
     /// Prompt file, overriding the profile.
@@ -125,7 +127,7 @@ pub async fn run_bench(args: BenchArgs<'_>) -> Result<()> {
         args.runs, args.duration, args.warmup, args.cooldown, args.concurrency
     );
 
-    let mut benchmark = Benchmark::new(config);
+    let mut benchmark = Benchmark::new(config).varied_prompts(args.vary_prompts);
     let report = benchmark
         .run()
         .await
@@ -643,6 +645,7 @@ async fn dispatch_legacy(command: &LlmSubcommand) -> Result<()> {
         fail_on_regression,
         output,
         stream,
+        vary_prompts,
         profile,
         prompts,
         serve_receipt,
@@ -668,6 +671,7 @@ async fn dispatch_legacy(command: &LlmSubcommand) -> Result<()> {
         fail_on_regression: *fail_on_regression,
         output: output.as_deref(),
         stream: *stream,
+        vary_prompts: *vary_prompts,
         profile,
         prompts: prompts.as_deref(),
         serve_receipt: serve_receipt.as_deref(),
