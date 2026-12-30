@@ -451,10 +451,13 @@ sleep 2  # Allow async export to complete
 
 **Cause:** OTLP export for every syscall
 
-**Mitigation:** Use sampling
+**Mitigation:** Filter syscalls or raise the adaptive compute-block threshold (there is no `--sample-rate` flag)
 ```bash
-# Only trace 10% of operations (future Renacer feature)
-renacer --otlp-endpoint ... --sample-rate 0.1 -- cargo bench
+# Limit traced syscalls to a specific category
+renacer --otlp-endpoint http://localhost:4317 -e trace=file -- cargo bench
+
+# Or raise the adaptive compute-block threshold (microseconds, default: 100)
+renacer --otlp-endpoint http://localhost:4317 --trace-compute --trace-compute-threshold 500 -- cargo bench
 ```
 
 ---
