@@ -72,7 +72,7 @@ impl Writer<'_> {
     }
 
     fn term(&mut self, word: &str) -> Term {
-        let typed = Term::typed;
+        let typed = |v: &str, t: &str| Term::typed(v, t);
         if word == "[" {
             self.property_list()
         } else if word == "(" {

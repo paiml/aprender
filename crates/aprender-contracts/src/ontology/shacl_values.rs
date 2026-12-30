@@ -155,12 +155,16 @@ fn entry(node: &Term, value: &Term) -> Result<InEntry, ShapeError> {
         Term::Iri(i) => Ok(InEntry {
             lexical: i.clone(),
             datatype: IRI_ENTRY.to_string(),
+            lang: None,
         }),
         Term::Literal {
-            value, datatype, ..
+            value,
+            datatype,
+            lang,
         } => Ok(InEntry {
             lexical: value.clone(),
             datatype: datatype.clone(),
+            lang: lang.clone(),
         }),
         Term::Blank(_) => Err(unsupported(&name(node), "a blank node as a value".into())),
     }

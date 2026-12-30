@@ -2,7 +2,7 @@
 //! can turn a refusal into a pass: absolute IRIs and literals (typed or language-tagged) only, and anything
 //! else names its line. Blank nodes are refused, as the writer emits none ([`crate::ontology::rdf`]).
 
-use crate::ontology::rdf::{Graph, Term, XSD_STRING};
+use crate::ontology::rdf::{Graph, Term, RDF_LANG_STRING, XSD_STRING};
 
 /// Parse an N-Triples document. The error is `line <n>: <what>`.
 pub fn parse(text: &str) -> Result<Graph, String> {
@@ -59,14 +59,20 @@ fn object(s: &str) -> Result<(Term, &str), String> {
         return Ok((Term::lang_string(value, tag), rest));
     }
     let (datatype, rest) = match rest.strip_prefix("^^") {
-        Some(typed) => iri(typed)?,
+        Some(typed) => {
+            let (dt, rest) = iri(typed)?;
+            if dt == RDF_LANG_STRING {
+                return Err("rdf:langString without a language tag".into());
+            }
+            (dt, rest)
+        }
         None => (XSD_STRING.to_string(), rest),
     };
     Ok((Term::typed(value, datatype), rest))
 }
 
 /// An N-Triples 1.1 language tag after `@`: `[a-zA-Z]+ ('-' [a-zA-Z0-9]+)*`.
-fn lang_tag(s: &str) -> Result<(&str, &str), String> {
+pub(super) fn lang_tag(s: &str) -> Result<(&str, &str), String> {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
@@ -133,7 +139,7 @@ fn escape(chars: &mut std::str::CharIndices<'_>) -> Result<char, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ontology::rdf::{escape_literal, RDF_LANG_STRING};
+    use crate::ontology::rdf::escape_literal;
 
     const S: &str = "<urn:s> <urn:p> ";
 
@@ -203,6 +209,10 @@ mod tests {
             ("\"x\"@123 .", "invalid language tag"),
             ("\"x\"@en- .", "invalid language tag"),
             ("\"x\"@en_US .", "invalid language tag"),
+            (
+                "\"x\"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString> .",
+                "without a language tag",
+            ),
             ("\"x\"^^xsd:int .", "expected an <IRI>"),
         ] {
             let error = parse(&format!("# first\n{S}{object}\n")).expect_err(object);

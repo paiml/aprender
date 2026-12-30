@@ -112,18 +112,19 @@ pub enum Severity {
 /// `xsd:string`, spelled once.
 pub const XSD_STRING_IRI: &str = "http://www.w3.org/2001/XMLSchema#string";
 
-/// One entry of a `sh:in` list, as a TERM: its lexical form and the datatype the YAML scalar gave it.
+/// One entry of a `sh:in` list, as a TERM: its lexical form, datatype, and optional language tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InEntry {
     pub lexical: String,
     pub datatype: String,
+    pub lang: Option<String>,
 }
 
 impl InEntry {
-    /// Does `value` (a literal's lexical form and datatype) equal this term?
+    /// Does `(value, datatype, lang)` equal this term?
     #[must_use]
-    pub fn matches_literal(&self, value: &str, datatype: &str) -> bool {
-        self.lexical == value && self.datatype == datatype
+    pub fn matches_literal(&self, value: &str, datatype: &str, lang: Option<&str>) -> bool {
+        self.lexical == value && self.datatype == datatype && self.lang.as_deref() == lang
     }
     /// The ONE term a `sh:hasValue` entry names, for the check and the Turtle alike: a string written as
     /// `http(s)://…` or with the `ont:`, `xsd:`, `rdf:` or `prov:` prefix is that IRI; anything else is a literal.
@@ -135,7 +136,9 @@ impl InEntry {
             && !self
                 .lexical
                 .contains(|c: char| c.is_whitespace() || "<>\"".contains(c));
-        if self.datatype == XSD_STRING_IRI && iri_like {
+        if let Some(tag) = &self.lang {
+            Term::lang_string(self.lexical.clone(), tag.clone())
+        } else if self.datatype == XSD_STRING_IRI && iri_like {
             Term::Iri(expand(&self.lexical))
         } else {
             Term::typed(self.lexical.clone(), self.datatype.clone())
@@ -150,7 +153,9 @@ impl InEntry {
 
 impl std::fmt::Display for InEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.datatype == XSD_STRING_IRI {
+        if let Some(tag) = &self.lang {
+            write!(f, "{:?}@{tag}", self.lexical)
+        } else if self.datatype == XSD_STRING_IRI {
             write!(f, "{:?}", self.lexical)
         } else if self.datatype.is_empty() {
             write!(f, "{}", short(&self.lexical))
@@ -1026,6 +1031,7 @@ fn in_entry(x: &serde_yaml::Value) -> InEntry {
         serde_yaml::Value::String(s) => InEntry {
             lexical: s.clone(),
             datatype: XSD_STRING_IRI.to_string(),
+            lang: None,
         },
         serde_yaml::Value::Number(n) => InEntry {
             lexical: n.to_string(),
@@ -1034,14 +1040,17 @@ fn in_entry(x: &serde_yaml::Value) -> InEntry {
             } else {
                 format!("{XSD_NS}integer")
             },
+            lang: None,
         },
         serde_yaml::Value::Bool(b) => InEntry {
             lexical: b.to_string(),
             datatype: format!("{XSD_NS}boolean"),
+            lang: None,
         },
         _ => InEntry {
             lexical: String::new(),
             datatype: XSD_STRING_IRI.to_string(),
+            lang: None,
         },
     }
 }
@@ -1928,9 +1937,10 @@ fn check_lexical(
             Term::Literal {
                 value,
                 datatype,
-                lang: None,
-            } => allowed.iter().any(|a| a.matches_literal(value, datatype)),
-            Term::Literal { lang: Some(_), .. } => false,
+                lang,
+            } => allowed
+                .iter()
+                .any(|a| a.matches_literal(value, datatype, lang.as_deref())),
         };
         if !ok {
             // The PATH is in the message, not only in the result's `path` field: a reader who gets one line
@@ -2134,7 +2144,9 @@ fn turtle_literal(v: &InEntry) -> String {
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\r', "\\r");
-    if v.datatype == XSD_STRING_IRI {
+    if let Some(tag) = &v.lang {
+        format!("\"{text}\"@{tag}")
+    } else if v.datatype == XSD_STRING_IRI {
         format!("\"{text}\"")
     } else {
         format!("\"{text}\"^^<{}>", v.datatype)
