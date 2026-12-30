@@ -567,3 +567,64 @@ fn parses_ask_aggregates_and_extended_builtins() {
         assert_eq!(err.kind, RefusalKind::Syntax);
     }
 }
+
+#[test]
+fn parses_parenthesized_sequence_paths() {
+    let p = ex_prefixes();
+    let q = parse_query_with_prefixes(
+        r#"
+        SELECT $this ?a ?b ?c WHERE {
+          $this (<http://example.org/ns#p>/<http://example.org/ns#q>) ?a ;
+                ((ex:x/ex:y)/ex:z) ?b ;
+                (ex:single) ?c ;
+                (a/ex:label) "ok" .
+        }
+        "#,
+        &p,
+    )
+    .expect("parenthesized sequence paths must parse");
+
+    let Pattern::Bgp(triples) = &q.body[0] else {
+        panic!("expected BGP");
+    };
+    assert_eq!(triples.len(), 4);
+    assert_eq!(
+        triples[0].predicate,
+        Predicate::Sequence(vec![
+            "http://example.org/ns#p".into(),
+            "http://example.org/ns#q".into(),
+        ])
+    );
+    assert_eq!(
+        triples[1].predicate,
+        Predicate::Sequence(vec![
+            "http://example.org/ns#x".into(),
+            "http://example.org/ns#y".into(),
+            "http://example.org/ns#z".into(),
+        ])
+    );
+    assert_eq!(
+        triples[2].predicate,
+        Predicate::Iri("http://example.org/ns#single".into())
+    );
+    assert_eq!(
+        triples[3].predicate,
+        Predicate::Sequence(vec![RDF_TYPE.into(), "http://example.org/ns#label".into()])
+    );
+
+    for (src, want) in [
+        (
+            "SELECT $this WHERE { $this (ex:p/ex:q)* ?v }",
+            RefusalKind::UnsupportedPath,
+        ),
+        (
+            "SELECT $this WHERE { $this (ex:p)+ ?v }",
+            RefusalKind::UnsupportedPath,
+        ),
+        ("SELECT $this WHERE { $this () ?v }", RefusalKind::Syntax),
+        ("SELECT $this WHERE { $this (?p) ?v }", RefusalKind::Syntax),
+    ] {
+        let err = parse_query_with_prefixes(src, &p).expect_err(src);
+        assert_eq!(err.kind, want, "{src}");
+    }
+}

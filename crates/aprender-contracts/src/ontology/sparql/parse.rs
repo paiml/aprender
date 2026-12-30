@@ -923,6 +923,7 @@ impl Parser {
                     | TokenKind::Iri(_)
                     | TokenKind::PrefixedName(_, _)
                     | TokenKind::RdfType
+                    | TokenKind::Punct(Punct::LParen)
             )
         )
     }
@@ -933,18 +934,30 @@ impl Parser {
             self.reject_path_quantifier()?;
             return Ok(Predicate::Var(v));
         }
-        let first = self.parse_path_step()?;
-        if !self.at_p(Punct::Slash) {
-            return Ok(Predicate::Iri(first));
-        }
-        let mut steps = vec![first];
+        let mut steps = self.parse_path_atom()?;
         while self.eat_p(Punct::Slash) {
-            steps.push(self.parse_path_step()?);
+            steps.extend(self.parse_path_atom()?);
         }
-        Ok(Predicate::Sequence(steps))
+        if steps.len() == 1 {
+            Ok(Predicate::Iri(steps.swap_remove(0)))
+        } else {
+            Ok(Predicate::Sequence(steps))
+        }
     }
 
-    fn parse_path_step(&mut self) -> Result<String, ParseError> {
+    fn parse_path_atom(&mut self) -> Result<Vec<String>, ParseError> {
+        if self.eat_p(Punct::LParen) {
+            let steps = self.nested(|p| {
+                let mut inner = p.parse_path_atom()?;
+                while p.eat_p(Punct::Slash) {
+                    inner.extend(p.parse_path_atom()?);
+                }
+                p.expect_p(Punct::RParen)?;
+                Ok(inner)
+            })?;
+            self.reject_path_quantifier()?;
+            return Ok(steps);
+        }
         let iri = if matches!(self.kind(), Some(TokenKind::RdfType)) {
             self.pos += 1;
             RDF_TYPE.to_string()
@@ -952,7 +965,7 @@ impl Parser {
             self.resolve_iri()?.0
         };
         self.reject_path_quantifier()?;
-        Ok(iri)
+        Ok(vec![iri])
     }
 
     fn reject_path_quantifier(&self) -> Result<(), ParseError> {
