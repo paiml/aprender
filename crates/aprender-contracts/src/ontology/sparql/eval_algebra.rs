@@ -290,7 +290,8 @@ fn eval_group_order_project(
         }
         return project_flat(ctx, &q.projection, &rows);
     }
-    let mut kept = filter_groups(ctx, build_groups(ctx, &q.group_by, rows)?, &q.having)?;
+    let built = build_groups(ctx, &q.group_by, rows)?;
+    let mut kept = filter_groups(ctx, built, &q.having)?;
     if !order_by.is_empty() {
         kept = sort_groups(ctx, kept, order_by)?;
     }
