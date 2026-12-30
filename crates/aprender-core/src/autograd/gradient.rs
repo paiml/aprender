@@ -1,4 +1,3 @@
-
 impl GradFn for CrossEntropyBackward {
     fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
         use crate::nn::loss::Reduction;
@@ -112,6 +111,17 @@ pub(crate) struct MatmulBackward {
     pub(crate) y: Tensor,
 }
 
+/// Fused gradient function for transposed-weight matrix multiplication: `z = x @ w^T`.
+///
+/// Used by `Linear::forward` during training to avoid a separate `TransposeBackward`
+/// graph node and eliminate 3 of 4 matrix transposes per linear layer per step:
+/// - `dL/dx = dL/dz @ w` (zero transpose of `w`, which is already `[out, in]`)
+/// - `dL/dw = (dL/dz)^T @ x` (directly produces `[out, in]` with zero post-transpose)
+pub(crate) struct MatmulTBackward {
+    pub(crate) x: Tensor,
+    pub(crate) w: Tensor,
+}
+
 /// Gradient function for transpose: z = x^T
 pub(crate) struct TransposeBackward;
 
@@ -181,6 +191,21 @@ impl GradFn for MatmulBackward {
     }
 }
 
+impl GradFn for MatmulTBackward {
+    fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
+        // For z = x @ w^T (x: [m, k], w: [n, k], grad_output: [m, n]):
+        // ∂L/∂x = grad_output @ w           -> [m, n] @ [n, k] = [m, k]
+        // ∂L/∂w = grad_output^T @ x         -> [n, m] @ [m, k] = [n, k]
+        let grad_x = matmul_2d(grad_output, &self.w);
+        let grad_w = matmul_2d(&transpose_2d(grad_output), &self.x);
+        vec![grad_x, grad_w]
+    }
+
+    fn name(&self) -> &'static str {
+        "MatmulTBackward"
+    }
+}
+
 // ============================================================================
 // Helper Functions
 // ============================================================================
@@ -193,15 +218,16 @@ fn reduce_to_scalar(grad: &Tensor, target_shape: &[usize]) -> Tensor {
 
 /// Reduce 2D gradient to 1D by summing over batch dimension.
 fn reduce_batch_to_features(grad: &Tensor, target_shape: &[usize]) -> Tensor {
-    let (rows, cols) = (grad.shape()[0], grad.shape()[1]);
-    let mut reduced = vec![0.0; cols];
-    let grad_data = grad.data();
-    for i in 0..rows {
-        for (j, r) in reduced.iter_mut().enumerate() {
-            *r += grad_data[i * cols + j];
+    let cols = grad.shape()[1];
+    let mut reduced = vec![0.0f32; cols];
+    if cols > 0 {
+        for row in grad.data().chunks_exact(cols) {
+            for (r, &v) in reduced.iter_mut().zip(row) {
+                *r += v;
+            }
         }
     }
-    Tensor::new(&reduced, target_shape)
+    Tensor::from_vec(reduced, target_shape)
 }
 
 /// Check if gradient needs 2D -> 1D reduction.
@@ -233,25 +259,23 @@ fn maybe_reduce_grad(grad: &Tensor, target_shape: &[usize]) -> Tensor {
     grad.clone()
 }
 
-/// SIMD-friendly 2D matrix transpose using trueno.
-///
-/// Uses trueno's cache-optimized transpose for better memory access patterns.
+/// Zero-copy-input SIMD 2D matrix transpose using `trueno::blis::transpose`.
 fn transpose_2d(t: &Tensor) -> Tensor {
     assert_eq!(t.ndim(), 2, "transpose_2d requires 2D tensor");
     let (rows, cols) = (t.shape()[0], t.shape()[1]);
-
-    // Use trueno's Matrix transpose for optimized memory access
-    let matrix =
-        trueno::Matrix::from_vec(rows, cols, t.data().to_vec()).expect("valid matrix dimensions");
-    let transposed = matrix.transpose();
-
-    Tensor::new(transposed.as_slice(), &[cols, rows])
+    let mut data = vec![0.0f32; rows * cols];
+    if rows > 0 && cols > 0 {
+        trueno::blis::transpose::transpose(rows, cols, t.data(), &mut data)
+            .expect("valid matrix dimensions");
+    }
+    Tensor::from_vec(data, &[cols, rows])
 }
 
-/// SIMD-accelerated 2D matrix multiplication using trueno.
+/// Zero-copy-input BLIS/SIMD 2D matrix multiplication for backward passes.
 ///
-/// Uses trueno's SIMD-optimized matmul for Ollama-parity performance.
-/// Performance: ~10-50x faster than naive triple loop on large matrices.
+/// Operates directly on borrowed `Tensor` slices and writes into a single
+/// output buffer (`Tensor::from_vec`), avoiding the 3 operand/result copies of
+/// `trueno::Matrix::from_vec(... .to_vec())`.
 fn matmul_2d(a: &Tensor, b: &Tensor) -> Tensor {
     assert_eq!(a.ndim(), 2, "matmul_2d requires 2D tensors");
     assert_eq!(b.ndim(), 2, "matmul_2d requires 2D tensors");
@@ -260,12 +284,77 @@ fn matmul_2d(a: &Tensor, b: &Tensor) -> Tensor {
     let (k2, n) = (b.shape()[0], b.shape()[1]);
     assert_eq!(k1, k2, "matmul dimension mismatch: {k1} vs {k2}");
 
-    // Use trueno's SIMD-accelerated matmul for performance parity with Ollama
-    let a_matrix =
-        trueno::Matrix::from_vec(m, k1, a.data().to_vec()).expect("valid matrix dimensions");
-    let b_matrix =
-        trueno::Matrix::from_vec(k2, n, b.data().to_vec()).expect("valid matrix dimensions");
-    let result_matrix = a_matrix.matmul(&b_matrix).expect("matmul should succeed");
+    let mut c = vec![0.0f32; m * n];
+    if m == 0 || n == 0 || k1 == 0 {
+        return Tensor::from_vec(c, &[m, n]);
+    }
+    if m == 1 {
+        trueno::blis::gemv::gemv(k1, n, a.data(), b.data(), &mut c);
+    } else if cfg!(not(target_arch = "wasm32"))
+        && m.saturating_mul(n).saturating_mul(k1) >= 64 * 64 * 64
+    {
+        trueno::blis::gemm_blis_parallel(m, n, k1, a.data(), b.data(), &mut c)
+            .expect("matmul_2d parallel GEMM should succeed");
+    } else {
+        trueno::blis::gemm_blis(m, n, k1, a.data(), b.data(), &mut c, None)
+            .expect("matmul_2d GEMM should succeed");
+    }
 
-    Tensor::new(result_matrix.as_slice(), &[m, n])
+    Tensor::from_vec(c, &[m, n])
+}
+
+impl Tensor {
+    /// Fused transposed-weight matrix multiplication: `z = self @ weight^T`.
+    ///
+    /// Computes `[m, k] @ [n, k]^T -> [m, n]` using `trueno::blis` directly on
+    /// borrowed slices and records a single `MatmulTBackward` node on the tape
+    /// (avoiding a separate `TransposeBackward` node and 3 redundant transposes
+    /// per linear layer during training).
+    #[must_use]
+    pub(crate) fn matmul_t(&self, weight: &Tensor) -> Tensor {
+        assert_eq!(self.ndim(), 2, "matmul_t requires 2D input tensor");
+        assert_eq!(weight.ndim(), 2, "matmul_t requires 2D weight tensor");
+
+        let (m, k1) = (self.shape()[0], self.shape()[1]);
+        let (n, k2) = (weight.shape()[0], weight.shape()[1]);
+        assert_eq!(k1, k2, "matmul_t dimension mismatch: {k1} vs {k2}");
+
+        let mut data = vec![0.0f32; m * n];
+        if m > 0 && n > 0 && k1 > 0 {
+            let mut w_t = vec![0.0f32; k1 * n];
+            trueno::blis::transpose::transpose(n, k1, weight.data(), &mut w_t)
+                .expect("matmul_t transpose dimensions match");
+            if m == 1 {
+                trueno::blis::gemv::gemv(k1, n, self.data(), &w_t, &mut data);
+            } else if cfg!(not(target_arch = "wasm32"))
+                && m.saturating_mul(n).saturating_mul(k1) >= 64 * 64 * 64
+            {
+                trueno::blis::gemm_blis_parallel(m, n, k1, self.data(), &w_t, &mut data)
+                    .expect("matmul_t parallel GEMM should succeed");
+            } else {
+                trueno::blis::gemm_blis(m, n, k1, self.data(), &w_t, &mut data, None)
+                    .expect("matmul_t GEMM should succeed");
+            }
+        }
+
+        let mut result = Tensor::from_vec(data, &[m, n]);
+        if crate::autograd::is_grad_enabled()
+            && (self.requires_grad_enabled() || weight.requires_grad_enabled())
+        {
+            result.requires_grad_(true);
+            let grad_fn = std::sync::Arc::new(MatmulTBackward {
+                x: self.clone(),
+                w: weight.clone(),
+            });
+            result.set_grad_fn(grad_fn.clone());
+
+            crate::autograd::with_graph(|graph| {
+                graph.register_tensor(self.clone());
+                graph.register_tensor(weight.clone());
+                graph.record(result.id(), grad_fn, vec![self.id(), weight.id()]);
+            });
+        }
+
+        result
+    }
 }

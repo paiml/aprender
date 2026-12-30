@@ -270,19 +270,15 @@ impl Module for Linear {
 
         // Weight transpose, gradient-aware.
         //
-        // TRAINING (weight tracks grad): transpose the LIVE weight every forward so
-        // the transpose op (weight_t <- weight edge) is recorded on the CURRENT
-        // autograd tape. The cached `weight_t` is built once at construction; a
-        // training loop's per-step `clear_graph()` wipes that construction-time
-        // edge, so a cached transpose would leave `weight` with no path to receive
-        // gradient — get_grad(weight.id()) returns None and the optimizer silently
-        // updates nothing (frozen loss). Re-deriving here keeps the edge live.
+        // TRAINING (weight tracks grad): use fused `matmul_t` so `x @ W^T` is
+        // recorded as a single `MatmulTBackward` edge on the CURRENT autograd tape
+        // (eliminating the separate `TransposeBackward` node and 3 redundant matrix
+        // transposes per layer per training step).
         //
         // INFERENCE (no grad tracking): reuse the cached transpose to avoid
         // re-transposing large weight matrices on every forward.
         let output = if self.weight.requires_grad_enabled() {
-            let weight_t = self.weight.transpose();
-            reshaped.matmul(&weight_t)
+            reshaped.matmul_t(&self.weight)
         } else {
             let weight_t = self.weight_t.as_ref().unwrap_or_else(|| {
                 panic!(
