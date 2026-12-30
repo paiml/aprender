@@ -224,7 +224,7 @@ mod embedding_contract_falsify;
 #[cfg(test)]
 mod classification_contract_falsify;
 
-// Digital signatures (spec §4.2, PMAT-198)
+// Digital signatures (book/src/examples/apr-format-deep-dive.md, book/src/tools/apr-spec.md)
 #[cfg(feature = "format-signing")]
 pub mod signing;
 
