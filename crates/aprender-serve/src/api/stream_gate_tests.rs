@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::fn_params_excessive_bools)]
 fn expected_action(
     ticket_match: bool,
     cancelled: bool,
@@ -21,6 +22,7 @@ fn expected_action(
     }
 }
 
+#[allow(clippy::fn_params_excessive_bools)]
 fn check_truth_table_case(
     cur: StreamTicket,
     ticket_match: bool,
