@@ -18,7 +18,33 @@ use std::path::Path;
 use crate::error::{CliError, Result};
 use crate::CriticCommands;
 
+struct OutputMode {
+    json: bool,
+    quiet: bool,
+}
+
+struct EmitNtRequest<'a> {
+    report_path: Option<&'a Path>,
+    receipt_path: Option<&'a Path>,
+    diff_path: Option<&'a Path>,
+    out_path: &'a Path,
+    commit_sha: &'a str,
+    model_digest: &'a str,
+    high_effort: bool,
+}
+
+struct VerifyRequest<'a> {
+    rollouts_path: &'a Path,
+    out_path: &'a Path,
+    max_workers: usize,
+    vendor_dir: &'a Path,
+    timeout_secs: u64,
+    export_sft: Option<&'a Path>,
+    min_reward: f64,
+}
+
 pub(crate) fn run(command: &CriticCommands, json: bool, quiet: bool) -> Result<()> {
+    let mode = OutputMode { json, quiet };
     match command {
         CriticCommands::EmitNt {
             report,
@@ -29,17 +55,18 @@ pub(crate) fn run(command: &CriticCommands, json: bool, quiet: bool) -> Result<(
             model_digest,
             low_effort,
         } => cmd_emit_nt(
-            report.as_deref(),
-            receipt.as_deref(),
-            diff.as_deref(),
-            out,
-            commit_sha,
-            model_digest,
-            !*low_effort,
-            json,
-            quiet,
+            &EmitNtRequest {
+                report_path: report.as_deref(),
+                receipt_path: receipt.as_deref(),
+                diff_path: diff.as_deref(),
+                out_path: out,
+                commit_sha,
+                model_digest,
+                high_effort: !*low_effort,
+            },
+            &mode,
         ),
-        CriticCommands::Mutate { input, out, seed } => cmd_mutate(input, out, *seed, json, quiet),
+        CriticCommands::Mutate { input, out, seed } => cmd_mutate(input, out, *seed, &mode),
         CriticCommands::Verify {
             rollouts,
             out,
@@ -49,15 +76,16 @@ pub(crate) fn run(command: &CriticCommands, json: bool, quiet: bool) -> Result<(
             export_sft,
             min_reward,
         } => cmd_verify(
-            rollouts,
-            out,
-            *max_workers,
-            vendor_dir,
-            *timeout_secs,
-            export_sft.as_deref(),
-            *min_reward,
-            json,
-            quiet,
+            &VerifyRequest {
+                rollouts_path: rollouts,
+                out_path: out,
+                max_workers: *max_workers,
+                vendor_dir,
+                timeout_secs: *timeout_secs,
+                export_sft: export_sft.as_deref(),
+                min_reward: *min_reward,
+            },
+            &mode,
         ),
         CriticCommands::Review {
             diff,
@@ -65,46 +93,25 @@ pub(crate) fn run(command: &CriticCommands, json: bool, quiet: bool) -> Result<(
             model,
             ledger,
             enforce,
-        } => cmd_review(
-            diff,
-            endpoint,
-            model,
-            ledger.as_deref(),
-            *enforce,
-            json,
-            quiet,
-        ),
-        CriticCommands::Orchestrate { config, dry_run } => {
-            cmd_orchestrate(config, *dry_run, json, quiet)
-        }
+        } => cmd_review(diff, endpoint, model, ledger.as_deref(), *enforce, &mode),
+        CriticCommands::Orchestrate { config, dry_run } => cmd_orchestrate(config, *dry_run, &mode),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cmd_emit_nt(
-    report_path: Option<&Path>,
-    receipt_path: Option<&Path>,
-    diff_path: Option<&Path>,
-    out_path: &Path,
-    commit_sha: &str,
-    model_digest: &str,
-    high_effort: bool,
-    json: bool,
-    quiet: bool,
-) -> Result<()> {
-    let nt = match (report_path, receipt_path) {
+fn cmd_emit_nt(req: &EmitNtRequest<'_>, mode: &OutputMode) -> Result<()> {
+    let nt = match (req.report_path, req.receipt_path) {
         (Some(rp), None) => {
             let raw = fs::read_to_string(rp)
                 .map_err(|e| CliError::ValidationFailed(format!("read {}: {e}", rp.display())))?;
-            let (think_tokens, report) = if raw.starts_with("<think>\n") {
-                envelope::parse_wire_envelope(&raw, high_effort)
+            let (think_tokens, report) = if req.high_effort || raw.starts_with("<think>\n") {
+                envelope::parse_wire_envelope(&raw, req.high_effort)
                     .map_err(CliError::ValidationFailed)?
             } else {
                 let parsed: envelope::CriticReviewReport = serde_json::from_str(&raw)
                     .map_err(|e| CliError::ValidationFailed(format!("raw JSON error: {e}")))?;
-                (1, parsed)
+                (0, parsed)
             };
-            let diff_map = match diff_path {
+            let diff_map = match req.diff_path {
                 Some(dp) => {
                     let d = fs::read_to_string(dp).map_err(|e| {
                         CliError::ValidationFailed(format!("read diff {}: {e}", dp.display()))
@@ -115,14 +122,15 @@ fn cmd_emit_nt(
             };
             envelope::validate_report_semantics(&report, diff_map.as_ref())
                 .map_err(CliError::ValidationFailed)?;
-            envelope::emit_report_nt(&report, commit_sha, model_digest, think_tokens)
+            envelope::emit_report_nt(&report, req.commit_sha, req.model_digest, think_tokens)
+                .map_err(CliError::ValidationFailed)?
         }
         (None, Some(rcp)) => {
             let raw = fs::read_to_string(rcp)
                 .map_err(|e| CliError::ValidationFailed(format!("read {}: {e}", rcp.display())))?;
             let receipt: envelope::CheckpointReceiptInput = serde_json::from_str(&raw)
                 .map_err(|e| CliError::ValidationFailed(format!("receipt JSON error: {e}")))?;
-            envelope::emit_receipt_nt(&receipt)
+            envelope::emit_receipt_nt(&receipt).map_err(CliError::ValidationFailed)?
         }
         _ => {
             return Err(CliError::ValidationFailed(
@@ -131,13 +139,14 @@ fn cmd_emit_nt(
         }
     };
 
-    fs::write(out_path, &nt)
-        .map_err(|e| CliError::ValidationFailed(format!("write {}: {e}", out_path.display())))?;
-    if !quiet {
-        if json {
+    fs::write(req.out_path, &nt).map_err(|e| {
+        CliError::ValidationFailed(format!("write {}: {e}", req.out_path.display()))
+    })?;
+    if !mode.quiet {
+        if mode.json {
             let obj = serde_json::json!({
                 "status": "ok",
-                "out": out_path.display().to_string(),
+                "out": req.out_path.display().to_string(),
                 "triples": nt.lines().count(),
             });
             println!("{obj}");
@@ -145,14 +154,14 @@ fn cmd_emit_nt(
             println!(
                 "ok: wrote {} triples to {}",
                 nt.lines().count(),
-                out_path.display()
+                req.out_path.display()
             );
         }
     }
     Ok(())
 }
 
-fn cmd_mutate(input: &Path, out: &Path, seed: u64, json: bool, quiet: bool) -> Result<()> {
+fn cmd_mutate(input: &Path, out: &Path, seed: u64, mode: &OutputMode) -> Result<()> {
     let src = fs::read_to_string(input)
         .map_err(|e| CliError::ValidationFailed(format!("read {}: {e}", input.display())))?;
     let is_ttl = input
@@ -168,8 +177,8 @@ fn cmd_mutate(input: &Path, out: &Path, seed: u64, json: bool, quiet: bool) -> R
     };
     fs::write(out, body)
         .map_err(|e| CliError::ValidationFailed(format!("write {}: {e}", out.display())))?;
-    if !quiet {
-        if json {
+    if !mode.quiet {
+        if mode.json {
             let obj = serde_json::json!({
                 "status": "ok",
                 "mutants": lines.len(),
@@ -187,20 +196,9 @@ fn cmd_mutate(input: &Path, out: &Path, seed: u64, json: bool, quiet: bool) -> R
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cmd_verify(
-    rollouts_path: &Path,
-    out_path: &Path,
-    max_workers: usize,
-    vendor_dir: &Path,
-    timeout_secs: u64,
-    export_sft: Option<&Path>,
-    min_reward: f64,
-    json: bool,
-    quiet: bool,
-) -> Result<()> {
-    let raw = fs::read_to_string(rollouts_path).map_err(|e| {
-        CliError::ValidationFailed(format!("read {}: {e}", rollouts_path.display()))
+fn cmd_verify(req: &VerifyRequest<'_>, mode: &OutputMode) -> Result<()> {
+    let raw = fs::read_to_string(req.rollouts_path).map_err(|e| {
+        CliError::ValidationFailed(format!("read {}: {e}", req.rollouts_path.display()))
     })?;
     let mut items = Vec::new();
     for (idx, line) in raw.lines().enumerate() {
@@ -214,7 +212,8 @@ fn cmd_verify(
         items.push(item);
     }
 
-    let raw_scored = verifier::score_batch_bounded(items, vendor_dir, max_workers, timeout_secs);
+    let raw_scored =
+        verifier::score_batch_bounded(items, req.vendor_dir, req.max_workers, req.timeout_secs);
     let (trainable, dropped) = verifier::normalize_and_filter_groups(raw_scored.clone());
 
     let mut out_lines = Vec::with_capacity(trainable.len());
@@ -228,12 +227,13 @@ fn cmd_verify(
     } else {
         format!("{}\n", out_lines.join("\n"))
     };
-    fs::write(out_path, body)
-        .map_err(|e| CliError::ValidationFailed(format!("write {}: {e}", out_path.display())))?;
+    fs::write(req.out_path, body).map_err(|e| {
+        CliError::ValidationFailed(format!("write {}: {e}", req.out_path.display()))
+    })?;
 
     let mut sft_count = 0usize;
-    if let Some(sft_path) = export_sft {
-        let sft_rows = verifier::export_rest_sft_rows(&raw_scored, min_reward);
+    if let Some(sft_path) = req.export_sft {
+        let sft_rows = verifier::export_rest_sft_rows(&raw_scored, req.min_reward);
         sft_count = sft_rows.len();
         let mut sft_lines = Vec::with_capacity(sft_rows.len());
         for row in &sft_rows {
@@ -251,14 +251,14 @@ fn cmd_verify(
         })?;
     }
 
-    if !quiet {
-        if json {
+    if !mode.quiet {
+        if mode.json {
             let obj = serde_json::json!({
                 "status": "ok",
                 "scored": trainable.len(),
                 "zero_signal_groups_dropped": dropped,
                 "rest_sft_exported": sft_count,
-                "out": out_path.display().to_string(),
+                "out": req.out_path.display().to_string(),
             });
             println!("{obj}");
         } else {
@@ -279,16 +279,16 @@ fn cmd_review(
     model: &str,
     ledger_path: Option<&Path>,
     enforce: bool,
-    json: bool,
-    quiet: bool,
+    mode: &OutputMode,
 ) -> Result<()> {
     let diff_context = fs::read_to_string(diff_path)
         .map_err(|e| CliError::ValidationFailed(format!("read {}: {e}", diff_path.display())))?;
-    let outcome = review::run_three_pass_review(endpoint, model, &diff_context, ledger_path)
-        .map_err(CliError::ValidationFailed)?;
+    let outcome =
+        review::run_three_pass_review(endpoint, model, &diff_context, ledger_path, enforce)
+            .map_err(CliError::ValidationFailed)?;
 
-    if !quiet {
-        if json {
+    if !mode.quiet {
+        if mode.json {
             let s = serde_json::to_string(&outcome)
                 .map_err(|e| CliError::ValidationFailed(format!("serialize review: {e}")))?;
             println!("{s}");
@@ -310,15 +310,15 @@ fn cmd_review(
     Ok(())
 }
 
-fn cmd_orchestrate(config_path: &Path, dry_run: bool, json: bool, quiet: bool) -> Result<()> {
+fn cmd_orchestrate(config_path: &Path, dry_run: bool, mode: &OutputMode) -> Result<()> {
     let raw = fs::read_to_string(config_path)
         .map_err(|e| CliError::ValidationFailed(format!("read {}: {e}", config_path.display())))?;
     let cfg: orchestrate::OrchestrateConfig = serde_json::from_str(&raw)
         .map_err(|e| CliError::ValidationFailed(format!("orchestrate config JSON error: {e}")))?;
     let stages = orchestrate::run_orchestrate(&cfg, dry_run).map_err(CliError::ValidationFailed)?;
 
-    if !quiet {
-        if json {
+    if !mode.quiet {
+        if mode.json {
             let obj = serde_json::json!({
                 "status": "ok",
                 "dry_run": dry_run,

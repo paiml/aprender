@@ -9,6 +9,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +45,7 @@ struct Choice {
 
 #[derive(Debug, Deserialize)]
 struct AssistantMsg {
-    content: String,
+    content: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -136,6 +137,7 @@ pub fn should_fail_exit(outcome: &ReviewOutcome, enforce: bool) -> bool {
 }
 
 fn call_chat_pass(
+    agent: &ureq::Agent,
     endpoint: &str,
     model: &str,
     pass: &str,
@@ -159,7 +161,8 @@ fn call_chat_pass(
         ],
     };
 
-    let mut resp = ureq::post(endpoint)
+    let mut resp = agent
+        .post(endpoint)
         .send_json(&req)
         .map_err(|e| format!("{pass} HTTP error: {e}"))?;
     let parsed: ChatResponse = resp
@@ -171,24 +174,44 @@ fn call_chat_pass(
         .choices
         .into_iter()
         .next()
-        .map(|c| c.message.content)
-        .ok_or_else(|| format!("{pass} returned empty choices"))
+        .and_then(|c| c.message.content)
+        .ok_or_else(|| format!("{pass} returned empty choices or null content"))
 }
 
 /// Dispatch all three review passes (`contracts`, `concurrency`, `security`),
 /// validate each completion, and optionally append audit lines to `ledger_path`.
+/// In shadow mode (`!enforce`), transient transport errors are recorded as
+/// `NOT_RUN` pass rows instead of aborting the quorum.
 pub fn run_three_pass_review(
     endpoint: &str,
     model: &str,
     diff_context: &str,
     ledger_path: Option<&Path>,
+    enforce: bool,
 ) -> Result<ReviewOutcome, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(45)))
+        .build()
+        .into();
+
     let mut passes = Vec::with_capacity(REVIEW_PASSES.len());
     let mut any_validated_block = false;
 
     for pass in REVIEW_PASSES {
-        let raw = call_chat_pass(endpoint, model, pass, diff_context)?;
-        let outcome = evaluate_pass_completion(pass, &raw, Some(diff_context));
+        let outcome = match call_chat_pass(&agent, endpoint, model, pass, diff_context) {
+            Ok(raw) => evaluate_pass_completion(pass, &raw, Some(diff_context)),
+            Err(err) if !enforce => PassOutcome {
+                pass: pass.to_string(),
+                verdict: "NOT_RUN".to_string(),
+                blocked: false,
+                envelope_valid: false,
+                think_tokens: 0,
+                finding_count: 0,
+                parse_error: Some(err),
+                raw_completion: String::new(),
+            },
+            Err(err) => return Err(err),
+        };
         if outcome.envelope_valid && outcome.blocked {
             any_validated_block = true;
         }

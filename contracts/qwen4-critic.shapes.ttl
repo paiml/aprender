@@ -92,7 +92,7 @@ critic:FindingShape
         sh:maxCount 1 ;
         sh:minLength 1 ;
         sh:maxLength 256 ;
-        sh:pattern "^[A-Za-z0-9_][A-Za-z0-9_./-]*$" ;
+        sh:pattern "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$" ;
     ] ;
     sh:property [
         sh:path critic:lineStart ;

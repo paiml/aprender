@@ -3,7 +3,6 @@
 //! `QWEN4-CRITIC-001`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -82,38 +81,104 @@ pub fn parse_wire_envelope(
     Ok((think_tokens, report))
 }
 
-/// Validate a repo-relative path against traversal and DFA character policy.
+fn validate_path_segment(seg: &str, raw_path: &str) -> Result<(), String> {
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return Err(format!("disallowed path component in: {raw_path}"));
+    }
+    let valid_first = seg
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let valid_chars = seg
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if !valid_first || !valid_chars {
+        return Err(format!("path violates DFA character policy: {raw_path}"));
+    }
+    Ok(())
+}
+
+/// Validate a repo-relative path against traversal, interior `.`/`..`, empty segments,
+/// trailing slashes, and DFA ASCII character policy.
 pub fn validate_repo_relative_path(raw_path: &str) -> Result<(), String> {
     if raw_path.is_empty() || raw_path.len() > 256 {
         return Err("file path length out of bounds (1..=256)".to_string());
     }
-    if raw_path.starts_with('/') || raw_path.contains('\\') {
+    if raw_path.starts_with('/') || raw_path.ends_with('/') || raw_path.contains('\\') {
         return Err(format!(
-            "non-relative or backslash path rejected: {raw_path}"
+            "non-relative, trailing-slash, or backslash path rejected: {raw_path}"
         ));
     }
-    for comp in Path::new(raw_path).components() {
-        match comp {
-            Component::Normal(_) => {}
-            Component::ParentDir
-            | Component::RootDir
-            | Component::Prefix(_)
-            | Component::CurDir => {
-                return Err(format!("disallowed path component in: {raw_path}"));
-            }
-        }
-    }
-    let valid_chars = raw_path
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'));
-    let valid_first = raw_path
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !valid_chars || !valid_first {
-        return Err(format!("path violates DFA character policy: {raw_path}"));
+    for seg in raw_path.split('/') {
+        validate_path_segment(seg, raw_path)?;
     }
     Ok(())
+}
+
+/// Validate an identifier safe for embedding inside a W3C N-Triples IRI segment.
+pub fn validate_iri_token(label: &str, value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(format!("invalid {label} for IRI: {value}"));
+    }
+    Ok(())
+}
+
+/// Validate `commit_sha` (`^[0-9a-f]{7,40}$`) and `model_digest` (`^sha256:[0-9a-f]{64}$`).
+pub fn validate_report_provenance(commit_sha: &str, model_digest: &str) -> Result<(), String> {
+    let sha_ok = (7..=40).contains(&commit_sha.len())
+        && commit_sha
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+    if !sha_ok {
+        return Err(format!("invalid commit_sha: {commit_sha}"));
+    }
+    let digest_ok = model_digest
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && is_lower_hex(hex));
+    if !digest_ok {
+        return Err(format!("invalid model_digest: {model_digest}"));
+    }
+    Ok(())
+}
+
+fn is_lower_hex(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+fn validate_decimal(label: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() || value.parse::<f64>().ok().is_none_or(|v| !v.is_finite()) {
+        return Err(format!("invalid decimal {label}: {value}"));
+    }
+    Ok(())
+}
+
+/// Validate receipt metadata and decimal fields before emitting N-Triples.
+pub fn validate_receipt(r: &CheckpointReceiptInput) -> Result<(), String> {
+    validate_iri_token("checkpoint_id", &r.checkpoint_id)?;
+    if r.ple_sha256.len() != 64 || !is_lower_hex(&r.ple_sha256) {
+        return Err(format!("invalid ple_sha256: {}", r.ple_sha256));
+    }
+    validate_decimal("delta_survival_ratio", &r.delta_survival_ratio)?;
+    validate_decimal("verified_recall", &r.verified_recall)?;
+    validate_decimal("falsification_precision", &r.falsification_precision)?;
+    validate_decimal("clean_false_positive_rate", &r.clean_false_positive_rate)?;
+    validate_decimal("p95_latency_sec", &r.p95_latency_sec)?;
+    validate_decimal("peak_ram_gib", &r.peak_ram_gib)?;
+    validate_decimal("gpu_cpu_cosine", &r.gpu_cpu_cosine)?;
+    Ok(())
+}
+
+fn parse_hunk_new_start(hunk: &str) -> Option<u32> {
+    let plus_idx = hunk.find('+')?;
+    let after_plus = &hunk[plus_idx + 1..];
+    let num_end = after_plus.find([',', ' ']).unwrap_or(after_plus.len());
+    after_plus[..num_end].parse::<u32>().ok()
 }
 
 /// Extract post-image line numbers per file from a unified diff.
@@ -121,18 +186,22 @@ pub fn parse_diff_post_image_lines(diff_text: &str) -> BTreeMap<String, BTreeSet
     let mut allowed: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
     let mut current_file: Option<String> = None;
     let mut current_line: u32 = 0;
+    let mut in_hunk = false;
 
     for line in diff_text.lines() {
-        if let Some(rest) = line.strip_prefix("+++ b/") {
+        if line.starts_with("diff --git ") || line == "+++ /dev/null" {
+            current_file = None;
+            in_hunk = false;
+        } else if let Some(rest) = line.strip_prefix("+++ b/") {
             current_file = Some(rest.trim().to_string());
+            in_hunk = false;
         } else if let Some(hunk) = line.strip_prefix("@@ ") {
-            if let Some(plus_idx) = hunk.find('+') {
-                let after_plus = &hunk[plus_idx + 1..];
-                let num_end = after_plus.find([',', ' ']).unwrap_or(after_plus.len());
-                current_line = after_plus[..num_end].parse::<u32>().unwrap_or(0);
+            if let Some(start) = parse_hunk_new_start(hunk) {
+                current_line = start;
+                in_hunk = true;
             }
-        } else if let Some(ref file) = current_file {
-            if (line.starts_with('+') && !line.starts_with("+++")) || line.starts_with(' ') {
+        } else if in_hunk && (line.starts_with('+') || line.starts_with(' ')) {
+            if let Some(ref file) = current_file {
                 allowed
                     .entry(file.clone())
                     .or_default()
@@ -144,8 +213,8 @@ pub fn parse_diff_post_image_lines(diff_text: &str) -> BTreeMap<String, BTreeSet
     allowed
 }
 
-/// Enforce verdict cardinality, pass/severity/kind closed vocabularies, line ranges,
-/// path policy, and optional diff-hunk intersection.
+/// Enforce verdict cardinality, pass/severity/kind closed vocabularies, unique finding IDs,
+/// line ranges, path policy, and optional diff-hunk intersection.
 pub fn validate_report_semantics(
     report: &CriticReviewReport,
     diff_lines: Option<&BTreeMap<String, BTreeSet<u32>>>,
@@ -167,20 +236,39 @@ pub fn validate_report_semantics(
         other => return Err(format!("invalid verdict: {other}")),
     }
 
+    let mut seen_ids = BTreeSet::new();
     for f in &report.findings {
+        if !seen_ids.insert(f.id.as_str()) {
+            return Err(format!("duplicate finding id: {}", f.id));
+        }
         validate_finding(f, diff_lines)?;
     }
     Ok(())
 }
 
-fn validate_finding(
-    f: &Finding,
-    diff_lines: Option<&BTreeMap<String, BTreeSet<u32>>>,
-) -> Result<(), String> {
+fn is_valid_finding_id(id: &str) -> bool {
+    id.strip_prefix("F-")
+        .is_some_and(|digits| digits.len() == 3 && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn validate_finding_fields(f: &Finding) -> Result<(), String> {
+    if !is_valid_finding_id(&f.id) {
+        return Err(format!("invalid finding id '{}' (expected F-NNN)", f.id));
+    }
     validate_repo_relative_path(&f.file)?;
     if !matches!(f.severity.as_str(), "low" | "medium" | "high" | "critical") {
         return Err(format!("invalid severity '{}' in {}", f.severity, f.id));
     }
+    if f.invariant_violated.len() < 3 {
+        return Err(format!("invariant_violated too short in {}", f.id));
+    }
+    if f.claim.len() < 10 {
+        return Err(format!("claim too short in {}", f.id));
+    }
+    Ok(())
+}
+
+fn validate_finding_artifact_and_range(f: &Finding) -> Result<(), String> {
     if !matches!(
         f.falsification_artifact.kind.as_str(),
         "rust_test" | "shacl_query" | "pmat_rule" | "bashrs_lint"
@@ -190,23 +278,35 @@ fn validate_finding(
             f.falsification_artifact.kind, f.id
         ));
     }
+    if f.falsification_artifact.code.trim().is_empty() {
+        return Err(format!("empty falsification artifact code in {}", f.id));
+    }
     if f.line_start == 0 || f.line_start > f.line_end {
         return Err(format!(
             "invalid line range {}..{} in {}",
             f.line_start, f.line_end, f.file
         ));
     }
-    if let Some(map) = diff_lines {
-        let file_lines = map
-            .get(&f.file)
-            .ok_or_else(|| format!("file '{}' absent from target diff", f.file))?;
-        let intersects = (f.line_start..=f.line_end).any(|ln| file_lines.contains(&ln));
-        if !intersects {
-            return Err(format!(
-                "lines {}..{} in '{}' do not intersect diff hunks",
-                f.line_start, f.line_end, f.file
-            ));
-        }
+    Ok(())
+}
+
+fn validate_finding(
+    f: &Finding,
+    diff_lines: Option<&BTreeMap<String, BTreeSet<u32>>>,
+) -> Result<(), String> {
+    validate_finding_fields(f)?;
+    validate_finding_artifact_and_range(f)?;
+    let Some(map) = diff_lines else {
+        return Ok(());
+    };
+    let file_lines = map
+        .get(&f.file)
+        .ok_or_else(|| format!("file '{}' absent from target diff", f.file))?;
+    if !(f.line_start..=f.line_end).any(|ln| file_lines.contains(&ln)) {
+        return Err(format!(
+            "lines {}..{} in '{}' do not intersect diff hunks",
+            f.line_start, f.line_end, f.file
+        ));
     }
     Ok(())
 }
@@ -220,6 +320,9 @@ fn escape_nt_literal(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
             c => out.push(c),
         }
     }
@@ -240,7 +343,8 @@ pub fn emit_report_nt(
     commit_sha: &str,
     model_digest: &str,
     think_tokens: usize,
-) -> String {
+) -> Result<String, String> {
+    validate_report_provenance(commit_sha, model_digest)?;
     let mut triples = BTreeSet::new();
     let report_uri = format!("{CRITIC_NS}report/{commit_sha}/{}", report.pass);
 
@@ -286,7 +390,7 @@ pub fn emit_report_nt(
 
     let mut out = triples.into_iter().collect::<Vec<_>>().join("\n");
     out.push('\n');
-    out
+    Ok(out)
 }
 
 fn insert_finding_triples(
@@ -359,7 +463,8 @@ fn insert_finding_triples(
 }
 
 /// Emit deterministically sorted W3C N-Triples for a `CheckpointReceiptInput`.
-pub fn emit_receipt_nt(r: &CheckpointReceiptInput) -> String {
+pub fn emit_receipt_nt(r: &CheckpointReceiptInput) -> Result<String, String> {
+    validate_receipt(r)?;
     let mut triples = BTreeSet::new();
     let uri = format!("{CRITIC_NS}checkpoint/{}", r.checkpoint_id);
     triples.insert(triple_uri(
@@ -418,5 +523,5 @@ pub fn emit_receipt_nt(r: &CheckpointReceiptInput) -> String {
 
     let mut out = triples.into_iter().collect::<Vec<_>>().join("\n");
     out.push('\n');
-    out
+    Ok(out)
 }

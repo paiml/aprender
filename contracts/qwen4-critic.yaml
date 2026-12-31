@@ -20,49 +20,49 @@ equations:
     formula: "A_i = (R_i - mean(R)) / (std(R) + 1e-8) for groups with std(R) >= 1e-6"
 
 falsification_tests:
-  - id: QC-001
+  - id: FALSIFY-QC-001
     name: wire_envelope_and_shacl_conformance
     prediction: "Every valid PASS/BLOCK review envelope and graduation receipt emits deterministic sorted N-Triples accepted by pv shape-validate (exit 0); malformed envelopes, empty high-effort <think>, path traversal, or PASS-with-findings fail closed (non-zero)."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::envelope"
     expected_output: "exit 0"
     if_fails: "Malformed or spray critic output could enter the ledger or bypass SHACL validation."
-  - id: QC-002
+  - id: FALSIFY-QC-002
     name: surgical_ast_mutation_and_shacl_weakening
     prediction: "Seeded Rust AST mutations (MUT-RS-001..004) and SHACL weakening (MUT-PV-001) produce valid minimal diffs that preserve surrounding source formatting."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::mutator"
     expected_output: "exit 0"
     if_fails: "Synthetic fault corpus generation produces noisy or broken diffs."
-  - id: QC-003
+  - id: FALSIFY-QC-003
     name: ast_security_scanner_blocks_host_escapes
-    prediction: "Pre-execution syn AST scanner rejects #[path], escaping include_*!, std::net, std::process::Command, and std::fs mutations with reward -1.00."
+    prediction: "Pre-execution syn AST scanner rejects #[path], #[cfg_attr(..., path)], use std::process::Command, extern crate, macro_rules!, include_*!, std::net, std::process, and std::fs mutations with reward -1.00."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::ast_security"
     expected_output: "exit 0"
     if_fails: "Generated falsification tests could attempt host escape or side effects."
-  - id: QC-004
-    name: anti_spray_reward_and_clean_control_bounds
-    prediction: "Clean control PASS scores +0.50, clean control BLOCK scores -1.00, mutant false negative scores 0.00, and non-splitting findings incur -0.15 penalty per finding."
+  - id: FALSIFY-QC-004
+    name: anti_spray_reward_and_libtest_classification
+    prediction: "Clean control PASS scores +0.50, clean control BLOCK scores -1.00, mutant false negative scores 0.00, non-splitting findings incur -0.15 penalty, and libtest stdout FAILED with exit 101 classifies as compiled=true passed=false."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::reward_math"
     expected_output: "exit 0"
-    if_fails: "Model can reward-hack via finding spray or rubber-stamping."
-  - id: QC-005
+    if_fails: "Model can reward-hack or true-positive Rust tests are misclassified as compile failures."
+  - id: FALSIFY-QC-005
     name: zero_signal_group_filtering_and_rest_sft_export
-    prediction: "Groups with std(R) < 1e-6 are dropped; ReST-SFT export retains only rollouts meeting min_reward."
+    prediction: "Groups with std(R) < 1e-6 are dropped; ReST-SFT export retains verified splitters (R >= min_reward) and verified clean-control PASS rows (R >= 0.50)."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::group_filter_and_rest_export"
     expected_output: "exit 0"
-    if_fails: "Degenerate zero-variance rollouts or unverified samples pollute training."
-  - id: QC-006
+    if_fails: "Degenerate zero-variance rollouts pollute training or clean-PASS calibration collapses."
+  - id: FALSIFY-QC-006
     name: shadow_review_parses_envelope_not_substrings
     prediction: "apr critic review parses completions via envelope parser (ignoring BLOCK text inside <think>), defaults to zero-weight shadow exit 0, and exits non-zero only under --enforce on a validated BLOCK."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::review_shadow_and_enforce"
     expected_output: "exit 0"
     if_fails: "Shadow lane either false-triggers on <think> text or blocks merges before graduation."
-  - id: QC-007
-    name: orchestrator_dry_run_checks_gpu_lock_and_stages
-    prediction: "apr critic orchestrate --dry-run validates stage ordering (gpu-lock -> rollout -> verify -> export-sft -> finetune -> receipt-nt) without mutating host state."
+  - id: FALSIFY-QC-007
+    name: orchestrator_dry_run_and_atomic_gpu_lock
+    prediction: "apr critic orchestrate --dry-run validates epoch_id and stage ordering (gpu-lock -> rollout -> verify -> export-sft -> finetune -> receipt-nt) and acquires locks atomically via O_CREAT|O_EXCL."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::orchestrator_dry_run"
     expected_output: "exit 0"
-    if_fails: "Overnight training loop could collide with co-tenant GPU workloads."
-  - id: QC-008
+    if_fails: "Overnight training loop could collide with co-tenant GPU workloads or traverse paths."
+  - id: FALSIFY-QC-008
     name: shacl_turtle_conformance_via_pv_cli
     prediction: "pv shape-validate --shapes contracts/qwen4-critic.shapes.ttl exits 0 on valid report/receipt N-Triples and exits 1 (violation) on invalid PASS-with-finding N-Triples."
     test_harness: "pv shape-validate --shapes contracts/qwen4-critic.shapes.ttl crates/apr-cli/tests/fixtures/critic/invalid_pass_with_finding.nt"

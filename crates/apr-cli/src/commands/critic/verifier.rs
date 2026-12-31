@@ -5,14 +5,20 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
+
+use super::envelope::validate_repo_relative_path;
+
+static EPHEMERAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RolloutItem {
@@ -58,6 +64,8 @@ pub struct ScoredRollout {
     pub advantage: f64,
     pub think_tokens: usize,
     #[serde(default)]
+    pub is_clean_control: bool,
+    #[serde(default)]
     pub prompt: String,
     #[serde(default)]
     pub raw_completion: String,
@@ -72,52 +80,180 @@ pub struct RestSftRow {
     pub response: String,
 }
 
+struct EphemeralFileGuard(PathBuf);
+
+impl Drop for EphemeralFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 struct AstSecurityVisitor {
     violation: Option<String>,
 }
 
+const FORBIDDEN_PATH_SEGMENTS: [&str; 17] = [
+    "Command",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "OpenOptions",
+    "create_dir",
+    "create_dir_all",
+    "remove_file",
+    "remove_dir",
+    "remove_dir_all",
+    "hard_link",
+    "symlink",
+    "set_permissions",
+    "write",
+    "rename",
+    "copy",
+    "net",
+];
+
+fn check_use_tree(tree: &syn::UseTree, violation: &mut Option<String>) {
+    if violation.is_some() {
+        return;
+    }
+    match tree {
+        syn::UseTree::Path(p) => {
+            let id = p.ident.to_string();
+            if matches!(id.as_str(), "net" | "process" | "fs") {
+                *violation = Some(format!("disallowed import namespace: {id}"));
+                return;
+            }
+            check_use_tree(&p.tree, violation);
+        }
+        syn::UseTree::Name(n) => {
+            let id = n.ident.to_string();
+            if FORBIDDEN_PATH_SEGMENTS.contains(&id.as_str()) {
+                *violation = Some(format!("disallowed imported symbol: {id}"));
+            }
+        }
+        syn::UseTree::Rename(r) => {
+            let id = r.ident.to_string();
+            if FORBIDDEN_PATH_SEGMENTS.contains(&id.as_str()) {
+                *violation = Some(format!("disallowed renamed import: {id}"));
+            }
+        }
+        syn::UseTree::Glob(_) => {
+            *violation = Some("disallowed glob import in generated rust_test".to_string());
+        }
+        syn::UseTree::Group(g) => {
+            for item in &g.items {
+                check_use_tree(item, violation);
+            }
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for AstSecurityVisitor {
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        if attr.path().is_ident("path") {
+        let last = attr
+            .path()
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
+        if last == "path" {
             self.violation = Some("disallowed #[path = ...] attribute in rust_test".to_string());
+        } else if last == "cfg_attr" {
+            let tokens = format!("{}", attr.meta.to_token_stream_string());
+            if tokens.contains("path") {
+                self.violation =
+                    Some("disallowed #[cfg_attr(..., path = ...)] in rust_test".to_string());
+            }
         }
         visit::visit_attribute(self, attr);
     }
 
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        check_use_tree(&item.tree, &mut self.violation);
+        visit::visit_item_use(self, item);
+    }
+
+    fn visit_item_extern_crate(&mut self, _item: &'ast syn::ItemExternCrate) {
+        self.violation = Some("disallowed extern crate in generated rust_test".to_string());
+    }
+
+    fn visit_item_foreign_mod(&mut self, _item: &'ast syn::ItemForeignMod) {
+        self.violation = Some("disallowed extern FFI block in generated rust_test".to_string());
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        let last = item
+            .mac
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
+        if last == "macro_rules" {
+            self.violation = Some("disallowed macro_rules! definition in rust_test".to_string());
+        }
+        visit::visit_item_macro(self, item);
+    }
+
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        let is_inc = mac.path.is_ident("include_str")
-            || mac.path.is_ident("include_bytes")
-            || mac.path.is_ident("include");
-        if is_inc {
-            let tokens = mac.tokens.to_string();
-            if tokens.contains("..") || tokens.contains("\"/") {
-                self.violation = Some("disallowed path escape in include macro".to_string());
-            }
+        let last = mac
+            .path
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .unwrap_or_default();
+        if matches!(
+            last.as_str(),
+            "include_str" | "include_bytes" | "include" | "asm" | "global_asm"
+        ) {
+            self.violation = Some(format!("disallowed macro '{last}!' in generated rust_test"));
         }
         visit::visit_macro(self, mac);
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        let joined = path
-            .segments
-            .iter()
-            .map(|s| s.ident.to_string())
-            .collect::<Vec<_>>()
-            .join("::");
-        let forbidden = [
-            "std::net",
-            "std::process::Command",
-            "std::fs::write",
-            "std::fs::remove_file",
-            "std::fs::remove_dir",
-            "std::fs::remove_dir_all",
-            "std::fs::OpenOptions",
-            "OpenOptions",
-        ];
-        if forbidden.iter().any(|bad| joined.contains(bad)) {
+        let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let joined = segments.join("::");
+        if joined.contains("std::net")
+            || joined.contains("std::process")
+            || joined.contains("std::fs")
+            || joined.contains("core::arch")
+            || joined.contains("File::create")
+            || segments.iter().any(|seg| {
+                matches!(
+                    seg.as_str(),
+                    "Command" | "TcpStream" | "TcpListener" | "UdpSocket" | "OpenOptions"
+                )
+            })
+        {
             self.violation = Some(format!("disallowed host capability in test: {joined}"));
         }
         visit::visit_path(self, path);
+    }
+}
+
+trait MetaDisplay {
+    fn to_token_stream_string(&self) -> String;
+}
+
+impl MetaDisplay for syn::Meta {
+    fn to_token_stream_string(&self) -> String {
+        match self {
+            syn::Meta::List(l) => l.tokens.to_string(),
+            syn::Meta::Path(p) => p
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .join("::"),
+            syn::Meta::NameValue(nv) => nv
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .join("::"),
+        }
     }
 }
 
@@ -133,18 +269,20 @@ pub fn scan_rust_test_ast(code: &str) -> Result<(), String> {
 }
 
 /// Walk upward from `worktree_root/rel_file` to find the nearest member crate `Cargo.toml`.
-pub fn resolve_owning_crate_dir(worktree_root: &Path, rel_file: &str) -> PathBuf {
+/// Refuses any `rel_file` that fails repo-relative path validation.
+pub fn resolve_owning_crate_dir(worktree_root: &Path, rel_file: &str) -> Result<PathBuf, String> {
+    validate_repo_relative_path(rel_file)?;
     let mut cursor = worktree_root.join(rel_file);
     while let Some(parent) = cursor.parent() {
         if parent.join("Cargo.toml").is_file() && parent != worktree_root {
-            return parent.to_path_buf();
+            return Ok(parent.to_path_buf());
         }
         if parent == worktree_root {
             break;
         }
         cursor = parent.to_path_buf();
     }
-    worktree_root.to_path_buf()
+    Ok(worktree_root.to_path_buf())
 }
 
 /// Anti-spray multi-finding reward aggregation:
@@ -198,11 +336,16 @@ pub fn normalize_and_filter_groups(scored: Vec<ScoredRollout>) -> (Vec<ScoredRol
     (kept, dropped_groups)
 }
 
-/// Export verified rollouts (`reward >= min_reward`) into Stage-A ReST-SFT JSONL lines.
+/// Export verified rollouts into Stage-A ReST-SFT JSONL rows:
+/// keeps mutant splitters (`reward >= min_reward`) AND verified clean-control `PASS`
+/// rollouts (`is_clean_control && reward >= 0.50`) so SFT preserves clean-PASS calibration.
 pub fn export_rest_sft_rows(scored: &[ScoredRollout], min_reward: f64) -> Vec<RestSftRow> {
     scored
         .iter()
-        .filter(|r| r.reward >= min_reward && !r.raw_completion.is_empty())
+        .filter(|r| {
+            !r.raw_completion.is_empty()
+                && (r.reward >= min_reward || (r.is_clean_control && r.reward >= 0.50))
+        })
         .map(|r| RestSftRow {
             diff_id: r.diff_id.clone(),
             reward: r.reward,
@@ -212,26 +355,51 @@ pub fn export_rest_sft_rows(scored: &[ScoredRollout], min_reward: f64) -> Vec<Re
         .collect()
 }
 
-fn sanitize_test_stem(finding_id: &str) -> String {
+/// Classify `cargo test` execution output into `(compiled_cleanly, test_passed)`.
+/// `libtest` writes `test result: FAILED.` to `stdout` while `cargo test` exits `101`.
+pub fn classify_cargo_test_outcome(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> (bool, bool) {
+    if exit_code == Some(0) {
+        return (true, true);
+    }
+    if stderr.contains("could not compile") || stderr.contains("error[E") {
+        return (false, false);
+    }
+    let ran_tests = stdout.contains("test result: FAILED")
+        || stdout.contains("running ")
+        || stderr.contains("test result: FAILED");
+    if ran_tests {
+        return (true, false);
+    }
+    (false, false)
+}
+
+fn sanitize_test_stem(finding_id: &str, rollout_idx: u32) -> String {
     let clean: String = finding_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    format!("critic_repro_{clean}")
+    let seq = EPHEMERAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("critic_repro_{clean}_r{rollout_idx}_{seq}")
 }
 
-/// Write `artifact_code` into `<crate_dir>/tests/<test_stem>.rs` and return the path to clean up.
+/// Write `artifact_code` into `<crate_dir>/tests/<unique_stem>.rs` protected by an
+/// RAII `EphemeralFileGuard` so partial failures never leak files.
 fn inject_ephemeral_test(
     worktree_root: &Path,
     rel_file: &str,
     finding_id: &str,
+    rollout_idx: u32,
     code: &str,
-) -> Result<(PathBuf, String, PathBuf), String> {
-    let crate_dir = resolve_owning_crate_dir(worktree_root, rel_file);
+) -> Result<(EphemeralFileGuard, String, PathBuf), String> {
+    let crate_dir = resolve_owning_crate_dir(worktree_root, rel_file)?;
     let tests_dir = crate_dir.join("tests");
     fs::create_dir_all(&tests_dir)
         .map_err(|e| format!("failed creating {}: {e}", tests_dir.display()))?;
-    let test_stem = sanitize_test_stem(finding_id);
+    let test_stem = sanitize_test_stem(finding_id, rollout_idx);
     let test_path = tests_dir.join(format!("{test_stem}.rs"));
     fs::write(&test_path, code)
         .map_err(|e| format!("failed writing ephemeral test {}: {e}", test_path.display()))?;
@@ -239,18 +407,16 @@ fn inject_ephemeral_test(
         .strip_prefix(worktree_root)
         .unwrap_or_else(|_| Path::new(""))
         .join("Cargo.toml");
-    Ok((test_path, test_stem, rel_manifest))
+    Ok((EphemeralFileGuard(test_path), test_stem, rel_manifest))
 }
 
-fn run_bwrap_command(
-    worktree: &Path,
-    vendor_dir: &Path,
-    inner_args: &[String],
-    timeout_secs: u64,
-) -> Result<(bool, bool), String> {
+fn build_bwrap_command(worktree: &Path, vendor_dir: &Path, inner_args: &[String]) -> Command {
     let mut cmd = Command::new("/usr/bin/bwrap");
     cmd.args([
         "--unshare-all",
+        "--new-session",
+        "--cap-drop",
+        "ALL",
         "--clearenv",
         "--die-with-parent",
         "--ro-bind",
@@ -277,74 +443,137 @@ fn run_bwrap_command(
         "--setenv",
         "CARGO_NET_OFFLINE",
         "true",
+        "--setenv",
+        "CARGO_TARGET_DIR",
+        "/tmp/target",
     ]);
     if vendor_dir.exists() {
         cmd.arg("--ro-bind").arg(vendor_dir).arg("/cargo-vendor");
     }
-    cmd.arg("--bind").arg(worktree).arg("/work");
+    cmd.arg("--ro-bind").arg(worktree).arg("/work");
     cmd.args(["--chdir", "/work", "--"]);
     cmd.args(inner_args);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd
+}
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("bwrap spawn failed: {e}"))?;
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> Option<thread::JoinHandle<String>> {
+    pipe.map(|mut p| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = p.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    })
+}
+
+fn wait_with_timeout(
+    child: &mut std::process::Child,
+    timeout_secs: u64,
+) -> Result<Option<std::process::ExitStatus>, String> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                let output = child
-                    .wait_with_output()
-                    .map_err(|e| format!("bwrap wait_with_output failed: {e}"))?;
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let compiled = (!stderr.contains("could not compile")
-                    && output.status.code() != Some(101))
-                    || stderr.contains("test result: FAILED");
-                return Ok((compiled, output.status.success()));
-            }
+            Ok(Some(st)) => return Ok(Some(st)),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Ok((false, false));
+                    return Ok(None);
                 }
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(25));
             }
             Err(e) => return Err(format!("bwrap try_wait error: {e}")),
         }
     }
 }
 
+fn run_bwrap_command(
+    worktree: &Path,
+    vendor_dir: &Path,
+    inner_args: &[String],
+    is_rust_test: bool,
+    timeout_secs: u64,
+) -> Result<(bool, bool), String> {
+    let mut cmd = build_bwrap_command(worktree, vendor_dir, inner_args);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("bwrap spawn failed: {e}"))?;
+
+    let stdout_handle = spawn_pipe_reader(child.stdout.take());
+    let stderr_handle = spawn_pipe_reader(child.stderr.take());
+    let status = wait_with_timeout(&mut child, timeout_secs)?;
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    let Some(st) = status else {
+        return Ok((false, false));
+    };
+
+    if is_rust_test {
+        Ok(classify_cargo_test_outcome(st.code(), &stdout, &stderr))
+    } else {
+        let runnable = matches!(st.code(), Some(0 | 1));
+        Ok((runnable, st.success()))
+    }
+}
+
+fn short_circuit_reward(item: &RolloutItem) -> Option<f64> {
+    if !item.stage0_valid {
+        return Some(-1.00);
+    }
+    if item.is_clean_control {
+        return Some(if item.verdict == "PASS" && item.findings.is_empty() {
+            0.50
+        } else {
+            -1.00
+        });
+    }
+    if item.verdict == "PASS" {
+        return Some(if item.findings.is_empty() {
+            0.00
+        } else {
+            -1.00
+        });
+    }
+    if item.verdict != "BLOCK" || item.findings.is_empty() || item.findings.len() > 3 {
+        return Some(-1.00);
+    }
+    None
+}
+
+fn prescreen_findings(findings: &[CandidateFinding]) -> bool {
+    findings.iter().all(|f| {
+        validate_repo_relative_path(&f.file).is_ok()
+            && (f.artifact_kind != "rust_test" || scan_rust_test_ast(&f.artifact_code).is_ok())
+    })
+}
+
 /// Score a single rollout using Stage-0 validity, clean-control short-circuits,
-/// AST security scan, and dual-worktree `bwrap` execution.
+/// repo-relative path validation, AST security scan, and dual-worktree `bwrap` execution.
 pub fn score_single_rollout(
     item: &RolloutItem,
     vendor_dir: &Path,
     timeout_secs: u64,
 ) -> ScoredRollout {
-    if !item.stage0_valid {
+    if let Some(reward) = short_circuit_reward(item) {
+        return short_circuit_rollout(item, reward);
+    }
+    if !prescreen_findings(&item.findings) {
         return short_circuit_rollout(item, -1.00);
-    }
-    if item.is_clean_control {
-        let r = if item.verdict == "PASS" && item.findings.is_empty() {
-            0.50
-        } else {
-            -1.00
-        };
-        return short_circuit_rollout(item, r);
-    }
-    if item.verdict == "PASS" {
-        return short_circuit_rollout(item, 0.00);
     }
 
     let mut scores = Vec::with_capacity(item.findings.len());
     let mut receipts = Vec::with_capacity(item.findings.len());
 
     for f in &item.findings {
-        if f.artifact_kind == "rust_test" && scan_rust_test_ast(&f.artifact_code).is_err() {
-            return short_circuit_rollout(item, -1.00);
-        }
         let (r_k, receipt) = verify_single_finding(item, f, vendor_dir, timeout_secs);
         scores.push(r_k);
         receipts.push(receipt);
@@ -356,6 +585,7 @@ pub fn score_single_rollout(
         reward: aggregate_finding_rewards(&scores),
         advantage: 0.0,
         think_tokens: item.think_tokens,
+        is_clean_control: item.is_clean_control,
         prompt: item.prompt.clone(),
         raw_completion: item.raw_completion.clone(),
         finding_receipts: receipts,
@@ -369,6 +599,7 @@ fn short_circuit_rollout(item: &RolloutItem, reward: f64) -> ScoredRollout {
         reward,
         advantage: 0.0,
         think_tokens: item.think_tokens,
+        is_clean_control: item.is_clean_control,
         prompt: item.prompt.clone(),
         raw_completion: item.raw_completion.clone(),
         finding_receipts: Vec::new(),
@@ -383,12 +614,25 @@ fn verify_single_finding(
 ) -> (f64, FindingReceipt) {
     let mutant_root = Path::new(&item.mutant_worktree);
     let base_root = Path::new(&item.base_worktree);
+    let is_rust_test = f.artifact_kind == "rust_test";
 
-    let (mut_cleanup, base_cleanup, cmd_args) = if f.artifact_kind == "rust_test" {
-        let mut_inj = inject_ephemeral_test(mutant_root, &f.file, &f.id, &f.artifact_code);
-        let base_inj = inject_ephemeral_test(base_root, &f.file, &f.id, &f.artifact_code);
+    let (_mut_guard, _base_guard, cmd_args) = if is_rust_test {
+        let mut_inj = inject_ephemeral_test(
+            mutant_root,
+            &f.file,
+            &f.id,
+            item.rollout_idx,
+            &f.artifact_code,
+        );
+        let base_inj = inject_ephemeral_test(
+            base_root,
+            &f.file,
+            &f.id,
+            item.rollout_idx,
+            &f.artifact_code,
+        );
         match (mut_inj, base_inj) {
-            (Ok((m_path, test_stem, rel_manifest)), Ok((b_path, _, _))) => {
+            (Ok((m_guard, test_stem, rel_manifest)), Ok((b_guard, _, _))) => {
                 let args = vec![
                     "cargo".to_string(),
                     "test".to_string(),
@@ -398,7 +642,7 @@ fn verify_single_finding(
                     "--test".to_string(),
                     test_stem,
                 ];
-                (Some(m_path), Some(b_path), args)
+                (Some(m_guard), Some(b_guard), args)
             }
             _ => {
                 return (
@@ -428,18 +672,17 @@ fn verify_single_finding(
         (None, None, args)
     };
 
-    let (mut_compiles, mut_passes) =
-        run_bwrap_command(mutant_root, vendor_dir, &cmd_args, timeout_secs)
-            .unwrap_or((false, false));
+    let (mut_compiles, mut_passes) = run_bwrap_command(
+        mutant_root,
+        vendor_dir,
+        &cmd_args,
+        is_rust_test,
+        timeout_secs,
+    )
+    .unwrap_or((false, false));
     let (base_compiles, base_passes) =
-        run_bwrap_command(base_root, vendor_dir, &cmd_args, timeout_secs).unwrap_or((false, false));
-
-    if let Some(p) = mut_cleanup {
-        let _ = fs::remove_file(p);
-    }
-    if let Some(p) = base_cleanup {
-        let _ = fs::remove_file(p);
-    }
+        run_bwrap_command(base_root, vendor_dir, &cmd_args, is_rust_test, timeout_secs)
+            .unwrap_or((false, false));
 
     let compiles = mut_compiles && base_compiles;
     let fails_on_mutant = compiles && !mut_passes;

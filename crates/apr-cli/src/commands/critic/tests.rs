@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::Path;
 
 use super::envelope::{
@@ -7,11 +8,12 @@ use super::envelope::{
 use super::mutator::{
     generate_mutation_rows, mutate_rust_source, weaken_shacl_ttl, RustMutationKind,
 };
-use super::orchestrate::{check_gpu_lock_free, run_orchestrate, OrchestrateConfig};
+use super::orchestrate::{acquire_gpu_lock, run_orchestrate, OrchestrateConfig};
 use super::review::{evaluate_pass_completion, should_fail_exit, ReviewOutcome};
 use super::verifier::{
-    aggregate_finding_rewards, export_rest_sft_rows, normalize_and_filter_groups,
-    scan_rust_test_ast, score_single_rollout, CandidateFinding, RolloutItem, ScoredRollout,
+    aggregate_finding_rewards, classify_cargo_test_outcome, export_rest_sft_rows,
+    normalize_and_filter_groups, scan_rust_test_ast, score_single_rollout, CandidateFinding,
+    RolloutItem, ScoredRollout,
 };
 
 const FIXTURE_VALID_BLOCK: &str =
@@ -37,9 +39,19 @@ fn envelope_parses_valid_block_and_pass_fixtures_and_emits_sorted_nt() {
         "0123456789abcdef",
         "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         toks_b,
-    );
+    )
+    .expect("emit block nt");
     assert!(nt_b.contains("<https://aprender.dev/critic#ReviewReport>"));
     assert!(nt_b.contains("<https://aprender.dev/critic#Finding>"));
+
+    // Provenance IRI injection rejected
+    assert!(emit_report_nt(
+        &rep_b,
+        "deadbeef> <evil",
+        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        toks_b,
+    )
+    .is_err());
 
     let (toks_p, rep_p) = parse_wire_envelope(FIXTURE_VALID_PASS, true).expect("valid pass");
     assert!(toks_p > 0);
@@ -49,12 +61,13 @@ fn envelope_parses_valid_block_and_pass_fixtures_and_emits_sorted_nt() {
         "0123456789abcdef",
         "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         toks_p,
-    );
+    )
+    .expect("emit pass nt");
     assert!(!nt_p.contains("hasFinding"));
 
     let receipt: CheckpointReceiptInput =
         serde_json::from_str(FIXTURE_SAMPLE_RECEIPT).expect("valid receipt json");
-    let nt_r = emit_receipt_nt(&receipt);
+    let nt_r = emit_receipt_nt(&receipt).expect("emit receipt nt");
     assert!(nt_r.contains("<https://aprender.dev/critic#CheckpointReceipt>"));
 }
 
@@ -72,16 +85,33 @@ fn envelope_rejects_spray_traversal_empty_think_and_non_intersecting_diff() {
     assert!(validate_repo_relative_path("../etc/passwd").is_err());
     assert!(validate_repo_relative_path("/abs/path.rs").is_err());
     assert!(validate_repo_relative_path("crates/a\\b.rs").is_err());
+    assert!(validate_repo_relative_path("crates/./apr-cli/src/lib.rs").is_err());
+    assert!(validate_repo_relative_path("crates//apr-cli/src/lib.rs").is_err());
+    assert!(validate_repo_relative_path("crates/apr-cli/").is_err());
     assert!(validate_repo_relative_path("crates/apr-cli/src/lib.rs").is_ok());
 
     let diff = "\
+diff --git a/crates/aprender-core/src/kv_cache.rs b/crates/aprender-core/src/kv_cache.rs
 --- a/crates/aprender-core/src/kv_cache.rs
 +++ b/crates/aprender-core/src/kv_cache.rs
-@@ -10,2 +10,2 @@
+@@ -10,2 +10,3 @@
 -let a = 1;
 +let a = 2;
++++comment_like_plus_line
+diff --git a/crates/deleted.rs b/crates/deleted.rs
+--- a/crates/deleted.rs
++++ /dev/null
+@@ -1,1 +0,0 @@
+-deleted
 ";
     let diff_lines = parse_diff_post_image_lines(diff);
+    let kv_lines = diff_lines
+        .get("crates/aprender-core/src/kv_cache.rs")
+        .expect("kv_cache present");
+    assert!(kv_lines.contains(&10));
+    assert!(kv_lines.contains(&11));
+    assert!(!diff_lines.contains_key("crates/deleted.rs"));
+
     let (_, rep_b) = parse_wire_envelope(FIXTURE_VALID_BLOCK, true).expect("valid block");
     assert!(validate_report_semantics(&rep_b, Some(&diff_lines)).is_err());
 }
@@ -95,9 +125,7 @@ fn demo(xs: &[u8], i: usize, flag: &AtomicUsize) -> Result<u8, &'static str> {
         let _ = flag.load(Ordering::Acquire);
         let v = xs.get(i).ok_or("oob")?;
         debug_assert!(i < xs.len());
-        unsafe {
-            let _ = *xs.as_ptr().add(i);
-        }
+        let _val = unsafe { *xs.as_ptr().add(i) };
         return Ok(*v);
     }
     Err("oob")
@@ -124,14 +152,16 @@ fn demo(xs: &[u8], i: usize, flag: &AtomicUsize) -> Result<u8, &'static str> {
         .expect("mut4")
         .expect("applied");
     assert!(!m4.contains("debug_assert!"));
-    assert!(m4.contains("unsafe {"));
+    assert!(m4.contains("let _val = unsafe"));
 
     let rows = generate_mutation_rows(src, false, 42).expect("rows");
     assert_eq!(rows.len(), 4);
 
-    let ttl = "critic:S a sh:NodeShape ; sh:closed true ; sh:property [ sh:minCount 1 ] .";
+    // Ensure `sh:minCount 10` is NOT corrupted to `sh:minCount 00`, while `sh:minCount 1` IS weakened.
+    let ttl = "critic:S a sh:NodeShape ; sh:property [ sh:minCount 10 ] ; sh:property [ sh:minCount 1 ] .";
     let weakened = weaken_shacl_ttl(ttl).expect("weakened");
-    assert!(weakened.contains("sh:minCount 0"));
+    assert!(weakened.contains("sh:minCount 10"));
+    assert!(weakened.contains("sh:minCount 0 ]"));
 }
 
 #[test]
@@ -139,24 +169,51 @@ fn ast_security_blocks_host_escapes_and_allows_pure_unit_tests() {
     let safe = "#[test]\nfn ok() { assert_eq!(2 + 2, 4); }";
     assert!(scan_rust_test_ast(safe).is_ok());
 
-    let bad_path = "#[path = \"/etc/passwd\"]\nmod leak;";
-    assert!(scan_rust_test_ast(bad_path).is_err());
-
-    let bad_inc = "const S: &str = include_str!(\"../../secret.txt\");";
-    assert!(scan_rust_test_ast(bad_inc).is_err());
-
-    let bad_net = "fn f() { let _ = std::net::TcpStream::connect(\"1.1.1.1:80\"); }";
-    assert!(scan_rust_test_ast(bad_net).is_err());
-
-    let bad_cmd = "fn f() { let _ = std::process::Command::new(\"sh\"); }";
-    assert!(scan_rust_test_ast(bad_cmd).is_err());
-
-    let bad_fs = "fn f() { let _ = std::fs::write(\"/tmp/x\", b\"1\"); }";
-    assert!(scan_rust_test_ast(bad_fs).is_err());
+    let blocked_cases = [
+        "#[path = \"/etc/passwd\"]\nmod leak;",
+        "#[cfg_attr(all(), path = \"/etc/passwd\")]\nmod leak;",
+        "const S: &str = include_str!(\"../../secret.txt\");",
+        "const S: &str = core::include_str!(\"/etc/passwd\");",
+        "use std::process::Command;\nfn f() { let _ = Command::new(\"sh\"); }",
+        "extern crate std as s;\nfn f() {}",
+        "macro_rules! m { () => { 1 }; }",
+        "extern \"C\" { fn exit(code: i32); }",
+        "fn f() { let _ = std::net::TcpStream::connect(\"1.1.1.1:80\"); }",
+        "fn f() { let _ = std::process::Command::new(\"sh\"); }",
+        "fn f() { let _ = std::fs::write(\"/tmp/x\", b\"1\"); }",
+    ];
+    for case in blocked_cases {
+        assert!(
+            scan_rust_test_ast(case).is_err(),
+            "expected AST security rejection for: {case}"
+        );
+    }
 }
 
 #[test]
-fn reward_math_enforces_anti_spray_and_clean_control_bounds() {
+fn reward_math_enforces_anti_spray_and_libtest_classification() {
+    // True-positive failing rust test writes FAILED to stdout and exits 101
+    assert_eq!(
+        classify_cargo_test_outcome(
+            Some(101),
+            "running 1 test\ntest repro ... FAILED\ntest result: FAILED. 0 passed; 1 failed",
+            ""
+        ),
+        (true, false)
+    );
+    assert_eq!(
+        classify_cargo_test_outcome(Some(0), "test result: ok.", ""),
+        (true, true)
+    );
+    assert_eq!(
+        classify_cargo_test_outcome(
+            Some(101),
+            "",
+            "error[E0425]: cannot find value\nerror: could not compile"
+        ),
+        (false, false)
+    );
+
     assert!((aggregate_finding_rewards(&[1.0]) - 1.0).abs() < 1e-9);
     // 1 splitter (+1.0) + 1 compiling non-splitter (+0.15) => mean 0.575 - 0.15 = 0.425
     assert!((aggregate_finding_rewards(&[1.0, 0.15]) - 0.425).abs() < 1e-9);
@@ -190,13 +247,26 @@ fn reward_math_enforces_anti_spray_and_clean_control_bounds() {
     let s_fn = score_single_rollout(&mutant_fn, Path::new("/nonexistent"), 5);
     assert!((s_fn.reward - 0.00).abs() < 1e-9);
 
+    // Path traversal rejected inside score_single_rollout even if stage0_valid == true
+    let mut bad_path = mutant_fn.clone();
+    bad_path.verdict = "BLOCK".to_string();
+    bad_path.findings = vec![CandidateFinding {
+        id: "F-001".to_string(),
+        file: "../../etc/passwd".to_string(),
+        artifact_kind: "rust_test".to_string(),
+        artifact_code: "#[test] fn t() { assert!(true); }".to_string(),
+    }];
+    let s_path = score_single_rollout(&bad_path, Path::new("/nonexistent"), 5);
+    assert!((s_path.reward - (-1.00)).abs() < 1e-9);
+
     let mut ast_violation = mutant_fn;
     ast_violation.verdict = "BLOCK".to_string();
     ast_violation.findings = vec![CandidateFinding {
         id: "F-001".to_string(),
         file: "src/lib.rs".to_string(),
         artifact_kind: "rust_test".to_string(),
-        artifact_code: "fn x() { let _ = std::process::Command::new(\"id\"); }".to_string(),
+        artifact_code: "use std::process::Command;\nfn x() { let _ = Command::new(\"id\"); }"
+            .to_string(),
     }];
     let s_ast = score_single_rollout(&ast_violation, Path::new("/nonexistent"), 5);
     assert!((s_ast.reward - (-1.00)).abs() < 1e-9);
@@ -204,22 +274,23 @@ fn reward_math_enforces_anti_spray_and_clean_control_bounds() {
 
 #[test]
 fn group_filter_and_rest_export_drop_zero_signal_groups() {
-    let mk = |diff_id: &str, idx: u32, reward: f64| ScoredRollout {
+    let mk = |diff_id: &str, idx: u32, reward: f64, is_clean_control: bool| ScoredRollout {
         diff_id: diff_id.to_string(),
         rollout_idx: idx,
         reward,
         advantage: 0.0,
         think_tokens: 10,
+        is_clean_control,
         prompt: "diff".to_string(),
         raw_completion: format!("<think>\nok\n</think>\n{{\"idx\":{idx}}}"),
         finding_receipts: Vec::new(),
     };
 
     let scored = vec![
-        mk("flat", 0, 0.5),
-        mk("flat", 1, 0.5),
-        mk("signal", 0, 1.0),
-        mk("signal", 1, 0.0),
+        mk("flat", 0, 0.5, true),
+        mk("flat", 1, 0.5, true),
+        mk("signal", 0, 1.0, false),
+        mk("signal", 1, 0.0, false),
     ];
 
     let (kept, dropped) = normalize_and_filter_groups(scored.clone());
@@ -228,9 +299,9 @@ fn group_filter_and_rest_export_drop_zero_signal_groups() {
     assert!(kept[0].advantage > 0.0);
     assert!(kept[1].advantage < 0.0);
 
+    // ReST-SFT retains BOTH verified mutant splitter (1.0) AND verified clean-control PASS (0.50).
     let sft = export_rest_sft_rows(&scored, 0.99);
-    assert_eq!(sft.len(), 1);
-    assert_eq!(sft[0].diff_id, "signal");
+    assert_eq!(sft.len(), 3);
 }
 
 #[test]
@@ -254,25 +325,39 @@ fn review_shadow_and_enforce_ignore_block_text_inside_think() {
 }
 
 #[test]
-fn orchestrator_dry_run_and_gpu_lock_check() {
-    let missing_lock = std::env::temp_dir().join("qwen4-critic-nonexistent-gpu.lock");
+fn orchestrator_dry_run_and_atomic_gpu_lock() {
+    let unique_lock = std::env::temp_dir().join(format!(
+        "qwen4-critic-lock-test-{}.lock",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&unique_lock);
+
     let cfg = OrchestrateConfig {
         epoch_id: "20261231T010000Z".to_string(),
         model_path: "/var/lib/qwen4-critic/models/qwen3.5-9b.apr".to_string(),
         corpus_jsonl: "/var/lib/qwen4-critic/corpus/nightly.jsonl".to_string(),
         work_dir: "/var/lib/qwen4-critic/work".to_string(),
-        gpu_lock_path: missing_lock.display().to_string(),
+        gpu_lock_path: unique_lock.display().to_string(),
         vendor_dir: "/srv/cargo-vendor".to_string(),
         max_workers: 4,
         min_reward: 0.99,
         lora_rank: 32,
         shapes_ttl: "contracts/qwen4-critic.shapes.ttl".to_string(),
+        receipt_json: None,
     };
     let stages = run_orchestrate(&cfg, true).expect("dry run");
     assert_eq!(stages.len(), 6);
-    assert_eq!(stages[0].name, "gpu-lock-check");
+    assert_eq!(stages[0].name, "gpu-lock-acquire");
+    assert!(stages[1].stdout_redirect.is_some());
     assert_eq!(stages[5].name, "graduation-shacl-validate");
 
-    assert!(check_gpu_lock_free(&missing_lock).is_ok());
-    assert!(check_gpu_lock_free(Path::new("/etc/hosts")).is_err());
+    // Traversal epoch_id rejected
+    let mut bad_cfg = cfg;
+    bad_cfg.epoch_id = "../escape".to_string();
+    assert!(run_orchestrate(&bad_cfg, true).is_err());
+
+    // Atomic O_CREAT|O_EXCL lock succeeds first time, fails second time
+    let acquired = acquire_gpu_lock(&unique_lock).expect("first lock");
+    assert!(acquire_gpu_lock(&unique_lock).is_err());
+    let _ = fs::remove_file(acquired);
 }

@@ -12,7 +12,7 @@ use proc_macro2::LineColumn;
 use serde::Serialize;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{BinOp, Expr, Ident, Stmt};
+use syn::{BinOp, Expr, Stmt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RustMutationKind {
@@ -20,9 +20,9 @@ pub enum RustMutationKind {
     BoundsLessToLessEq,
     /// `MUT-RS-002`: `?` -> `.unwrap()` panic injection.
     TryToUnwrap,
-    /// `MUT-RS-003`: atomic `Ordering` downgrade to `Relaxed`.
+    /// `MUT-RS-003`: `Ordering::{AcqRel,Acquire,Release,SeqCst}` -> `Ordering::Relaxed`.
     AtomicOrderingRelaxed,
-    /// `MUT-RS-004`: strip `debug_assert!`/`debug_assert_eq!`/`assert!` before `unsafe`.
+    /// `MUT-RS-004`: strip `debug_assert*!`/`assert*!` before `unsafe`.
     StripUnsafePrecond,
 }
 
@@ -36,6 +36,17 @@ struct SpanPatch {
 struct SiteCollector {
     kind: RustMutationKind,
     patches: Vec<SpanPatch>,
+}
+
+fn stmt_has_unsafe(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr(Expr::Unsafe(_), _) => true,
+        Stmt::Local(local) => local
+            .init
+            .as_ref()
+            .is_some_and(|init| matches!(*init.expr, Expr::Unsafe(_))),
+        _ => false,
+    }
 }
 
 impl<'ast> Visit<'ast> for SiteCollector {
@@ -59,24 +70,24 @@ impl<'ast> Visit<'ast> for SiteCollector {
                     replacement: ".unwrap()".to_string(),
                 });
             }
+            (RustMutationKind::AtomicOrderingRelaxed, Expr::Path(expr_path)) => {
+                let segs: Vec<_> = expr_path.path.segments.iter().collect();
+                if segs.len() >= 2 && segs[segs.len() - 2].ident == "Ordering" {
+                    let last = segs[segs.len() - 1];
+                    let name = last.ident.to_string();
+                    if matches!(name.as_str(), "AcqRel" | "Acquire" | "Release" | "SeqCst") {
+                        let span = last.ident.span();
+                        self.patches.push(SpanPatch {
+                            start: span.start(),
+                            end: span.end(),
+                            replacement: "Relaxed".to_string(),
+                        });
+                    }
+                }
+            }
             _ => {}
         }
         visit::visit_expr(self, expr);
-    }
-
-    fn visit_ident(&mut self, ident: &'ast Ident) {
-        if matches!(self.kind, RustMutationKind::AtomicOrderingRelaxed) {
-            let s = ident.to_string();
-            if matches!(s.as_str(), "AcqRel" | "Acquire" | "Release" | "SeqCst") {
-                let span = ident.span();
-                self.patches.push(SpanPatch {
-                    start: span.start(),
-                    end: span.end(),
-                    replacement: "Relaxed".to_string(),
-                });
-            }
-        }
-        visit::visit_ident(self, ident);
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -87,11 +98,12 @@ impl<'ast> Visit<'ast> for SiteCollector {
                     Stmt::Macro(m)
                         if m.mac.path.is_ident("debug_assert")
                             || m.mac.path.is_ident("debug_assert_eq")
+                            || m.mac.path.is_ident("debug_assert_ne")
                             || m.mac.path.is_ident("assert")
+                            || m.mac.path.is_ident("assert_eq")
+                            || m.mac.path.is_ident("assert_ne")
                 );
-                let next_is_unsafe =
-                    matches!(&block.stmts[idx + 1], Stmt::Expr(Expr::Unsafe(_), _));
-                if is_assert && next_is_unsafe {
+                if is_assert && stmt_has_unsafe(&block.stmts[idx + 1]) {
                     let span = block.stmts[idx].span();
                     self.patches.push(SpanPatch {
                         start: span.start(),
@@ -124,12 +136,13 @@ fn line_col_to_byte(src: &str, lc: LineColumn) -> Option<usize> {
     None
 }
 
-/// Apply one surgical Rust AST mutation at `target_site` (wrapping modulo site count).
-pub fn mutate_rust_source(
+/// Apply one surgical Rust AST mutation at `target_site` (wrapping modulo site count),
+/// returning `(resolved_site_idx, mutated_source)`.
+pub fn mutate_rust_source_indexed(
     src: &str,
     kind: RustMutationKind,
     target_site: usize,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(usize, String)>, String> {
     let syntax = syn::parse_file(src).map_err(|e| format!("syn parse failed: {e}"))?;
     let mut collector = SiteCollector {
         kind,
@@ -153,19 +166,43 @@ pub fn mutate_rust_source(
     mutated.push_str(&src[..start_byte]);
     mutated.push_str(&patch.replacement);
     mutated.push_str(&src[end_byte..]);
-    Ok(Some(mutated))
+    Ok(Some((idx, mutated)))
 }
 
-/// `MUT-PV-001`: weaken a W3C Turtle SHACL shape constraint (`sh:minCount 1` -> `0` or
-/// `sh:closed true` -> `false`).
+/// Apply one surgical Rust AST mutation at `target_site` (wrapping modulo site count).
+pub fn mutate_rust_source(
+    src: &str,
+    kind: RustMutationKind,
+    target_site: usize,
+) -> Result<Option<String>, String> {
+    Ok(mutate_rust_source_indexed(src, kind, target_site)?.map(|(_, s)| s))
+}
+
+/// `MUT-PV-001`: weaken a W3C Turtle SHACL shape constraint on a token boundary
+/// (`sh:minCount 1` followed by whitespace/`;`/`.`/`]` -> `sh:minCount 0`, or
+/// `sh:closed true` -> `sh:closed false`).
 pub fn weaken_shacl_ttl(src: &str) -> Option<String> {
-    if src.contains("sh:minCount 1") {
-        Some(src.replacen("sh:minCount 1", "sh:minCount 0", 1))
-    } else if src.contains("sh:closed true") {
-        Some(src.replacen("sh:closed true", "sh:closed false", 1))
-    } else {
-        None
+    let bytes = src.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = src[pos..].find("sh:minCount 1") {
+        let idx = pos + rel;
+        let after = idx + "sh:minCount 1".len();
+        let next_ok = bytes
+            .get(after)
+            .is_none_or(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b';' | b'.' | b']'));
+        if next_ok {
+            let mut out = String::with_capacity(src.len());
+            out.push_str(&src[..idx]);
+            out.push_str("sh:minCount 0");
+            out.push_str(&src[after..]);
+            return Some(out);
+        }
+        pos = after;
     }
+    if src.contains("sh:closed true") {
+        return Some(src.replacen("sh:closed true", "sh:closed false", 1));
+    }
+    None
 }
 
 /// 3-Check Popperian Corpus Admission Filter:
@@ -219,13 +256,6 @@ impl SplitMix64 {
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
-    }
-
-    pub fn next_usize(&mut self, bound: usize) -> usize {
-        if bound == 0 {
-            return 0;
-        }
-        (self.next_u64() as usize) % bound
     }
 }
 
@@ -282,10 +312,10 @@ pub fn generate_mutation_rows(src: &str, is_ttl: bool, seed: u64) -> Result<Vec<
     ];
 
     for (op_id, pass, kind) in kinds {
-        let site = rng.next_usize(3);
-        if let Some(mutated) = mutate_rust_source(src, kind, site)? {
+        let raw_pick = rng.next_u64() as usize;
+        if let Some((resolved_site, mutated)) = mutate_rust_source_indexed(src, kind, raw_pick)? {
             let row = CorpusPromptRow {
-                diff_id: format!("{op_id}-site{site}"),
+                diff_id: format!("{op_id}-site{resolved_site}"),
                 operator_id: op_id.to_string(),
                 is_clean_control: false,
                 pass: pass.to_string(),

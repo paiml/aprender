@@ -121,7 +121,9 @@ Mutations are applied surgically via `syn` AST spans + byte-offset replacement (
 
 ---
 
-## §7 Graduation Gates (`contracts/qwen4-critic.yaml`)
+## §7 Graduation Gates & Phase-1 Falsification (`contracts/qwen4-critic.yaml`)
+
+Phase-1 tooling invariants are encoded as `FALSIFY-QC-001..008` in `contracts/qwen4-critic.yaml`. Stage-A/B checkpoint graduation is gated by `QC-001..008` below and validated structurally by `critic:CheckpointReceiptShape` in `contracts/qwen4-critic.shapes.ttl`:
 
 | Gate | Metric | Threshold |
 |---|---|---|
