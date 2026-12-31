@@ -48,17 +48,17 @@ proof_obligations:
 - id: FALSIFY-SP-001
   type: invariant
   property: Pinned offline stranger fixture SHA-256 matches
-  formal: "sha256(tiny-qwen4.gguf) == 3c73bc6955b80a551975bc4654f2c1dc7939e07703b6ab6767af05bb853dc6fe"
+  formal: "sha256_mismatch(tests/fixtures/stranger/tiny-qwen4.gguf) == ∅"
   applies_to: metadata
 - id: FALSIFY-SP-002
   type: invariant
   property: All 8 offline stranger-proof steps pass on built apr
-  formal: "verdict(stranger-proof.sh) == pass"
+  formal: "failed_steps(scripts/stranger-proof.sh) == ∅"
   applies_to: metadata
 - id: FALSIFY-SP-003
   type: invariant
   property: Forged wrong-token apr binary is rejected by --self-test
-  formal: "stranger-proof.sh --self-test == 0"
+  formal: "accepted_forged_binaries(scripts/stranger-proof.sh) == ∅"
   applies_to: metadata
 falsification_tests:
 - id: FALSIFY-SP-001

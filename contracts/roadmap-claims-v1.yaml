@@ -49,17 +49,17 @@ proof_obligations:
 - id: FALSIFY-RC-001
   type: invariant
   property: ROADMAP.md carries no hardcoded crate/command/test/contract counts
-  formal: "count_lines(ROADMAP.md) == 0"
+  formal: "count_lines(ROADMAP.md) == ∅"
   applies_to: metadata
 - id: FALSIFY-RC-002
   type: invariant
   property: ROADMAP.md carries no withdrawn beat claims
-  formal: "withdrawn_beat_mentions(ROADMAP.md) == 0"
+  formal: "withdrawn_beat_mentions(ROADMAP.md) == ∅"
   applies_to: metadata
 - id: FALSIFY-RC-003
   type: invariant
   property: README.md does not cite closed #7477 as an active quickstart caveat
-  formal: "closed_7477_caveat(README.md) == 0"
+  formal: "closed_7477_caveat(README.md) == ∅"
   applies_to: metadata
 falsification_tests:
 - id: FALSIFY-RC-001
