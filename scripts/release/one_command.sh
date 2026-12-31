@@ -53,7 +53,7 @@ for _ in $(seq 1 "${ONE_CMD_TRIES:-3}"); do
   [ -n "$c" ] && break; sleep "$POLL"
 done
 [ "$c" = success ] || die "clean-room (aprender) run $id concluded '${c:-absent}'; no tag"
-tested=$(gh run view "$id" --repo "$INFRA" --log | awk 'BEGIN{found=0} { gsub(/\r$/, ""); if (!found && /tested-sha: *[0-9a-f]+$/) { sub(/.*tested-sha: */, ""); if (/^[0-9a-f]{40}$/) { sha=$0; found=1 } } } END { if (found) print sha }')
+tested=$(gh run view "$id" --repo "$INFRA" --log | awk 'BEGIN{found=0} { sub(/\r+$/, ""); if (!found && /tested-sha: *[0-9a-f]+$/) { sub(/.*tested-sha: */, ""); if (length($0) == 40 && /^[0-9a-f]+$/) { sha=$0; found=1 } } } END { if (found) print sha }')
 [ "$tested" = "$SHA" ] || die "clean-room run $id tested '${tested:-nothing}', not $SHA; no tag"
 say "CLEANROOM GREEN run $id on $SHA"
 TMP=$(mktemp -d -p "${ONE_CMD_TMP:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}" onecmd.XXXXXX) || die "no scratch dir"

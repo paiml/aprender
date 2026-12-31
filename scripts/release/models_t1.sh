@@ -165,15 +165,21 @@ mt_host_id() {
 # group so Ctrl-C, CI timeout, or supervisor kill never orphans the workload.
 mt_run_detached() {
     if command -v setsid > /dev/null 2>&1; then
-        local cpid rc=0
-        set +m
+        local cpid rc=0 had_m=0 prev_term prev_int prev_hup
+        case "$-" in *m*) had_m=1; set +m ;; esac
+        prev_term=$(trap -p TERM)
+        prev_int=$(trap -p INT)
+        prev_hup=$(trap -p HUP)
         setsid -- "$@" < /dev/null &
         cpid=$!
-        trap 'kill -TERM -- "-$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 143' TERM
-        trap 'kill -INT -- "-$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 130' INT
-        trap 'kill -HUP -- "-$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 129' HUP
+        trap 'kill -TERM -- "-$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 143' TERM
+        trap 'kill -TERM -- "-$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 130' INT
+        trap 'kill -HUP -- "-$cpid" 2>/dev/null || kill -HUP "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 129' HUP
         wait "$cpid" || rc=$?
-        trap - TERM INT HUP
+        if [ "$prev_term" = "trap -- '' SIGTERM" ]; then trap '' TERM; else trap - TERM; fi
+        if [ "$prev_int" = "trap -- '' SIGINT" ]; then trap '' INT; else trap - INT; fi
+        if [ "$prev_hup" = "trap -- '' SIGHUP" ]; then trap '' HUP; else trap - HUP; fi
+        [ "$had_m" -eq 1 ] && set -m || true
         return "$rc"
     else
         "$@" < /dev/null
@@ -300,29 +306,55 @@ FETCH
         else
             echo "  ok   detached: /dev/tty detached"
         fi
-        got=$(mt_run_detached cat)
+        got=$(printf 'leaked' | mt_run_detached cat)
         if [ -z "$got" ]; then echo "  ok   detached: stdin is EOF"; else echo "  FAIL detached: stdin not EOF ('$got')"; fail=1; fi
-        mt_run_detached sh -c 'echo $$ > "$1"; exec sleep 30' _ "$d/spid" &
+        # SIGTERM tears down detached grandchild (proves process-group delivery, not single-PID)
+        mt_run_detached sh -c 'sleep 30 & echo $! > "$1"; wait' _ "$d/gpid" &
         local p=$! spid="" i
         for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-            [ -s "$d/spid" ] && break
+            [ -s "$d/gpid" ] && break
             sleep 0.1
         done
-        if [ -s "$d/spid" ]; then
-            spid=$(cat "$d/spid")
+        if [ -s "$d/gpid" ]; then
+            spid=$(cat "$d/gpid")
             kill -TERM "$p" 2>/dev/null || true
             wait "$p" 2>/dev/null || true
             sleep 0.2
             if kill -0 "$spid" 2>/dev/null; then
-                echo "  FAIL detached: SIGTERM left orphan pid $spid"; fail=1
+                echo "  FAIL detached: SIGTERM left orphan grandchild pid $spid"; fail=1
                 kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
             else
-                echo "  ok   detached: SIGTERM tore down detached child"
+                echo "  ok   detached: SIGTERM tore down detached grandchild"
             fi
         else
-            echo "  FAIL detached: child pid file never appeared"; fail=1
+            echo "  FAIL detached: grandchild pid file never appeared"; fail=1
             kill -TERM "$p" 2>/dev/null || true
             wait "$p" 2>/dev/null || true
+        fi
+        # SIGINT tears down detached grandchild (forwards TERM since async child inherits SIG_IGN for INT)
+        if env --default-signal=INT true 2>/dev/null; then
+            env --default-signal=INT "${BASH:-bash}" -c "$(declare -f mt_run_detached); mt_run_detached sh -c 'sleep 30 & echo \$! > \"\$1\"; wait' _ \"\$1\"" _ "$d/ipid" &
+            p=$!; spid=""
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                [ -s "$d/ipid" ] && break
+                sleep 0.1
+            done
+            if [ -s "$d/ipid" ]; then
+                spid=$(cat "$d/ipid")
+                kill -INT "$p" 2>/dev/null || true
+                wait "$p" 2>/dev/null || true
+                sleep 0.2
+                if kill -0 "$spid" 2>/dev/null; then
+                    echo "  FAIL detached: SIGINT left orphan grandchild pid $spid"; fail=1
+                    kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                else
+                    echo "  ok   detached: SIGINT tore down detached grandchild"
+                fi
+            else
+                echo "  FAIL detached: SIGINT grandchild pid file never appeared"; fail=1
+                kill -TERM "$p" 2>/dev/null || true
+                wait "$p" 2>/dev/null || true
+            fi
         fi
     fi
     rm -rf -- "${d:?}"
