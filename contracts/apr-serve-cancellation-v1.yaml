@@ -129,16 +129,18 @@ equations:
     - recv == cur and !cancelled and queue_has_room and !final_chunk and !eos and
       remaining > 0 => EmitAndContinue
     - retired_count <= 1 per slot and StreamSettlementGate::on_step_complete returns
-      IgnoreStale for every call after GatePhase::Retired
-    - StreamTicket::next uses checked_add(1) returning None at u64::MAX so generations
-      never wrap and collide with stale tickets
+      IgnoreStale with zero state mutation when phase == Retired, when no step is in
+      flight, or when recv != active_ticket
+    - begin_step mints a strictly monotonic per-step StreamTicket via checked_add(1),
+      returning None at u64::MAX exhaustion so generations never wrap or collide
     preconditions:
-    - each active batch step calls begin_step and carries the StreamTicket assigned
-      to its stream slot
+    - each active batch step calls begin_step() -> Some(ticket) and passes that exact
+      per-step ticket to on_step_complete
     - Phase 1 logical stop transitions Active -> Stopping when step_in_flight is true,
       or Active -> Retired immediately when idle so no slot can strand in Stopping
     - on DeferBackpressure the caller retains the pending step output and retries
-      on_step_complete after release_credit (or calls request_stop and settles)
+      on_step_complete with the same active ticket after release_credit (or calls
+      request_stop and settles)
     postconditions:
     - physical KV retirement occurs at most once per slot (on matching completion
       or on idle request_stop)
@@ -442,5 +444,5 @@ qa_gate:
     CancelToken as a required field, and that scheduler's decode loop polls it
   - Stream settlement separates Phase 1 logical stop from Phase 2 physical KV
     retirement via StreamTicket fencing and bounded downstream queue credit
-  pass_criteria: All thirteen FALSIFY-SERVE-CANCEL falsifiers pass (001-011 mutation-verified
-    against serving handlers; 012-013 verify the Phase 1 stream_gate primitive)
+  pass_criteria: All thirteen FALSIFY-SERVE-CANCEL falsifiers pass, and each has been
+    mutation-verified by removing the mechanism it covers and observing RED

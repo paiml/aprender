@@ -106,40 +106,42 @@ pub enum GatePhase {
     Retired,
 }
 
-/// Stateful per-slot settlement gate enforcing bounded credit, in-flight step
-/// tracking, and single physical KV retirement.
+/// Stateful per-slot settlement gate enforcing bounded credit, per-step monotonic
+/// ticket fencing, in-flight step tracking, and single physical KV retirement.
 ///
 /// Caller contract for [`SettleAction::DeferBackpressure`]: the gate does not buffer
-/// token payloads; when `DeferBackpressure` is returned, the caller must retain the
-/// pending step output and retry [`Self::on_step_complete`] after [`Self::release_credit`]
-/// (or call [`Self::request_stop`] and settle to [`SettleAction::SilenceAndRetire`]).
+/// token payloads; when `DeferBackpressure` is returned, `in_flight` stays armed with
+/// the same ticket so the caller must retain the pending step output and retry
+/// [`Self::on_step_complete`] after [`Self::release_credit`] (or call
+/// [`Self::request_stop`] and settle to [`SettleAction::SilenceAndRetire`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSettlementGate {
-    ticket: StreamTicket,
+    in_flight: Option<StreamTicket>,
+    next_ticket: Option<StreamTicket>,
     phase: GatePhase,
-    step_in_flight: bool,
     queue_capacity: usize,
     queue_in_flight: usize,
     retired_count: usize,
 }
 
 impl StreamSettlementGate {
-    /// Create an active idle gate bound to `ticket` with bounded downstream `queue_capacity`.
+    /// Create an active idle gate whose first step will mint `initial_ticket`, with
+    /// bounded downstream `queue_capacity`.
     #[must_use]
-    pub const fn new(ticket: StreamTicket, queue_capacity: usize) -> Self {
+    pub const fn new(initial_ticket: StreamTicket, queue_capacity: usize) -> Self {
         Self {
-            ticket,
+            in_flight: None,
+            next_ticket: Some(initial_ticket),
             phase: GatePhase::Active,
-            step_in_flight: false,
             queue_capacity,
             queue_in_flight: 0,
             retired_count: 0,
         }
     }
 
-    /// Current generation ticket owned by this slot.
-    pub const fn ticket(&self) -> StreamTicket {
-        self.ticket
+    /// Ticket of the currently in-flight batch step, or `None` when idle or retired.
+    pub const fn active_ticket(&self) -> Option<StreamTicket> {
+        self.in_flight
     }
 
     /// Current lifecycle phase.
@@ -149,7 +151,7 @@ impl StreamSettlementGate {
 
     /// Whether a batch step is currently in flight for this slot.
     pub const fn step_in_flight(&self) -> bool {
-        self.step_in_flight
+        self.in_flight.is_some()
     }
 
     /// Whether the bounded downstream stream queue has room for one more chunk.
@@ -167,28 +169,32 @@ impl StreamSettlementGate {
         self.retired_count
     }
 
-    /// Mark a batch step as in-flight for this slot. Returns `false` if already
-    /// in-flight or no longer [`GatePhase::Active`].
-    pub fn begin_step(&mut self) -> bool {
-        if self.phase != GatePhase::Active || self.step_in_flight {
-            return false;
+    /// Start a new batch step and mint its strictly monotonic [`StreamTicket`].
+    ///
+    /// Returns `None` if the gate is no longer [`GatePhase::Active`], a step is already
+    /// in flight, or the `u64` ticket space is exhausted (failing closed without wrap).
+    pub fn begin_step(&mut self) -> Option<StreamTicket> {
+        if self.phase != GatePhase::Active || self.in_flight.is_some() {
+            return None;
         }
-        self.step_in_flight = true;
-        true
+        let ticket = self.next_ticket?;
+        self.in_flight = Some(ticket);
+        self.next_ticket = ticket.next();
+        Some(ticket)
     }
 
     /// Record Phase 1 logical stop.
     ///
-    /// - When a step is in flight (`step_in_flight == true`), transitions `Active -> Stopping`
+    /// - When a step is in flight (`in_flight.is_some()`), transitions `Active -> Stopping`
     ///   and returns `false` so physical KV retirement waits for the matching step completion.
-    /// - When idle (`step_in_flight == false`), transitions `Active -> Retired` immediately
+    /// - When idle (`in_flight.is_none()`), transitions `Active -> Retired` immediately
     ///   and returns `true` so an idle slot can never strand in `Stopping`.
     /// - Once `Stopping` or `Retired`, this is a no-op returning `false`.
     pub fn request_stop(&mut self) -> bool {
         if self.phase != GatePhase::Active {
             return false;
         }
-        if self.step_in_flight {
+        if self.in_flight.is_some() {
             self.phase = GatePhase::Stopping;
             false
         } else {
@@ -204,6 +210,10 @@ impl StreamSettlementGate {
     }
 
     /// Settle a completing batch step and update credit and retirement phase.
+    ///
+    /// Rejects with [`SettleAction::IgnoreStale`] (zero state mutation) if already
+    /// [`GatePhase::Retired`], if no step is in flight, or if `received_ticket` does
+    /// not match the currently in-flight step's ticket.
     pub fn on_step_complete(
         &mut self,
         received_ticket: StreamTicket,
@@ -214,8 +224,11 @@ impl StreamSettlementGate {
         if self.phase == GatePhase::Retired {
             return SettleDecision::from_action(SettleAction::IgnoreStale);
         }
+        let Some(active) = self.in_flight else {
+            return SettleDecision::from_action(SettleAction::IgnoreStale);
+        };
         let d = settle(
-            self.ticket,
+            active,
             received_ticket,
             self.phase == GatePhase::Stopping,
             remaining,
@@ -226,10 +239,10 @@ impl StreamSettlementGate {
         self.queue_in_flight += usize::from(d.consume_credit);
         if d.retire_kv {
             self.phase = GatePhase::Retired;
-            self.step_in_flight = false;
+            self.in_flight = None;
             self.retired_count += 1;
         } else if d.action == SettleAction::EmitAndContinue {
-            self.step_in_flight = false;
+            self.in_flight = None;
         }
         d
     }
