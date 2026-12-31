@@ -232,3 +232,8 @@ import ProvableContracts.Theorems.Shacl.VerdictLattice
 import ProvableContracts.Theorems.AprCode.Sovereign
 import ProvableContracts.Theorems.Rooflab.MeasurementRigor
 import ProvableContracts.Theorems.Rooflab.RooflineV2
+import ProvableContracts.Theorems.BpeMerge.QueueEquiv
+import ProvableContracts.Theorems.LoRA.FrozenBaseGrad
+import ProvableContracts.Theorems.RowSumGrad.BackwardRowSum
+import ProvableContracts.Theorems.MatMul.TiledFlip
+import ProvableContracts.Theorems.DecisionTree.StackBuild

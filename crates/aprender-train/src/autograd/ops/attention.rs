@@ -320,6 +320,94 @@ mod tests {
         assert_softmax_backward_rows_equal(&[1e-30, 1.0], &[1e30, -1e-38]);
     }
 
+    fn parse_f32_csv(cell: &str) -> Vec<f32> {
+        if cell.is_empty() {
+            Vec::new()
+        } else {
+            cell.split(',').map(|s| s.parse::<f32>().expect("valid f32")).collect()
+        }
+    }
+
+    /// FALSIFY-ATTENTION-BACKWARD-004: shared dyadic table verified in both Lean and Rust,
+    /// plus planted-fault checks (sum omitted, wrong index, wrong sign).
+    #[test]
+    fn softmax_backward_row_shared_table_and_faults() {
+        let Some(table) = provable_contracts::workspace_file_or_skip!(
+            "softmax_backward_row_shared_table_and_faults",
+            "contracts/fixtures/softmax-backward-row-cases.tsv"
+        ) else {
+            return;
+        };
+        let mut checked = 0usize;
+        let mut saw_dyadic_2 = false;
+        for line in table.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 6, "malformed TSV row: {line}");
+            let name = cols[0];
+            let p = parse_f32_csv(cols[1]);
+            let grad = parse_f32_csv(cols[2]);
+            let expected_dot: f32 = cols[3].parse().expect("valid dot");
+            let expected = parse_f32_csv(cols[4]);
+            assert!(!cols[5].trim().is_empty(), "case {name}: missing notes column");
+            assert_eq!(p.len(), grad.len(), "case {name}: p/grad length mismatch");
+            assert_eq!(p.len(), expected.len(), "case {name}: p/expected length mismatch");
+            let dot: f32 = p.iter().zip(&grad).fold(0.0_f32, |acc, (&a, &b)| acc + a * b);
+            assert_eq!(dot.to_bits(), expected_dot.to_bits(), "case {name}: dot mismatch");
+            let mut out = vec![42.0_f32; p.len()];
+            softmax_backward_row(&p, &grad, &mut out);
+            let out_bits: Vec<u32> = out.iter().map(|v| v.to_bits()).collect();
+            let expected_bits: Vec<u32> = expected.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(out_bits, expected_bits, "case {name}: hoisted output mismatch");
+            let mut ref_out = vec![42.0_f32; p.len()];
+            softmax_backward_row_reference(&p, &grad, &mut ref_out);
+            let ref_bits: Vec<u32> = ref_out.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(out_bits, ref_bits, "case {name}: reference mismatch");
+            if name == "dyadic_2" {
+                saw_dyadic_2 = true;
+                let n = p.len();
+                let faults: [(&str, Vec<f32>); 6] = [
+                    ("no_sum", (0..n).map(|j| p[j] * grad[j]).collect()),
+                    ("wrong_grad_idx", (0..n).map(|j| p[j] * (grad[n - 1 - j] - dot)).collect()),
+                    ("wrong_prob_idx", (0..n).map(|j| p[n - 1 - j] * (grad[j] - dot)).collect()),
+                    (
+                        "wrong_dot_idx",
+                        (0..n)
+                            .map(|j| p[j] * (grad[j] - grad.iter().map(|&g| p[j] * g).sum::<f32>()))
+                            .collect(),
+                    ),
+                    ("add_sum", (0..n).map(|j| p[j] * (grad[j] + dot)).collect()),
+                    ("flipped_diff", (0..n).map(|j| p[j] * (dot - grad[j])).collect()),
+                ];
+                for (fault_name, bad) in faults {
+                    let bad_bits: Vec<u32> = bad.iter().map(|v| v.to_bits()).collect();
+                    assert_ne!(
+                        bad_bits, expected_bits,
+                        "planted fault {fault_name} escaped on {name}"
+                    );
+                }
+            }
+            checked += 1;
+        }
+        assert!(saw_dyadic_2, "expected dyadic_2 case in shared table");
+        assert_eq!(checked, 5, "expected all 5 shared table cases");
+
+        // Masked-zero column where g[2] < dot yields 0.0 * (0.0 - 4.0) == -0.0_f32 (value zero).
+        let p_neg = [0.25_f32, 0.75, 0.0];
+        let g_neg = [1.0_f32, 5.0, 0.0];
+        let mut out_neg = [42.0_f32; 3];
+        let mut ref_neg = [42.0_f32; 3];
+        softmax_backward_row(&p_neg, &g_neg, &mut out_neg);
+        softmax_backward_row_reference(&p_neg, &g_neg, &mut ref_neg);
+        assert_eq!(out_neg[0].to_bits(), (-0.75_f32).to_bits());
+        assert_eq!(out_neg[1].to_bits(), 0.75_f32.to_bits());
+        assert_eq!(out_neg[2], 0.0_f32);
+        assert_eq!(out_neg[2].to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(
+            out_neg.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            ref_neg.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+    }
+
     /// FALSIFY-ATT-001: Weight normalization (indirect) — uniform V → output equals V
     ///
     /// If all V rows are identical [c, c, ...], any convex combination gives [c, c, ...].
