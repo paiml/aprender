@@ -418,6 +418,23 @@ fn test_kernel_name_q5k_gemv() {
 }
 
 #[test]
+fn test_kernel_name_and_ptx_mwv_q5k_gemv() {
+    let kernels = CudaKernels::new();
+    for warps in [1u32, 3, 4] {
+        let kernel = KernelType::MwvQ5KGemv {
+            k: 4096,
+            n: 2048,
+            num_warps: warps,
+        };
+        assert_eq!(kernels.kernel_name(&kernel), "mwv_q5k_gemv");
+        let ptx = kernels.generate_ptx(&kernel);
+        assert!(ptx.contains(".visible .entry mwv_q5k_gemv"));
+        assert!(ptx.contains("bar.sync 0;"));
+        assert_eq!(ptx.matches("ld.shared.f32").count(), warps as usize);
+    }
+}
+
+#[test]
 fn test_kernel_name_q6k_gemv() {
     let kernels = CudaKernels::new();
     let kernel = KernelType::Q6KGemv { k: 4096, n: 4096 };

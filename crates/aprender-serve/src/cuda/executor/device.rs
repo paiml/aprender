@@ -99,11 +99,15 @@ impl CudaExecutor {
         k: u32,
     ) -> Result<(), GpuError> {
         validate_device_ptr(weight_ptr, "q5k_gemv_into")?;
-        // PAR-058: Zero allocation Q5K GEMV for mixed-quantization models
-        let kernel_type = KernelType::Q5KGemv { k, n };
+        // Multi-warp Q5_K GEMV with hoisted scale/qh/qs loads (Stage 2a)
+        let (num_warps, key_dims, block_x) =
+            crate::mwv_q5k_launch::plan_mwv_q5k_launch(k, n, self.gpu_profile.mwv_warps);
+        let kernel_type = KernelType::MwvQ5KGemv { k, n, num_warps };
         let kernel_name = self.kernels.kernel_name(&kernel_type);
-        let cache_key = module_key!(self, "q5k_gemv_{}_{}", k, n);
-        let config = LaunchConfig::grid_2d(n, 1, 32, 1);
+        let cache_key = module_key!(
+            self, "mwv_q5k_gemv_{}_{}_{}", key_dims[0], key_dims[1], key_dims[2]
+        );
+        let config = LaunchConfig::grid_2d(n, 1, block_x, 1);
 
         self.ensure_kernel_module(&cache_key, &kernel_type)?;
 

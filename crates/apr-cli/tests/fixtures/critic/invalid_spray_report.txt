@@ -1,0 +1,4 @@
+<think>
+Emitting contradictory PASS with attached finding to verify fail-closed gate.
+</think>
+{"pass":"security","verdict":"PASS","findings":[{"id":"F-001","file":"crates/core/src/lib.rs","line_start":10,"line_end":12,"severity":"medium","claim":"Contradictory finding attached to PASS report","invariant_violated":"PV-SEC-001","falsification_artifact":{"kind":"pmat_rule","code":"pmat quality-gate --strict crates/core/src/lib.rs"}}]}

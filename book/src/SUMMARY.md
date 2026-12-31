@@ -298,6 +298,7 @@
 - [apr compare-hf](./cli/compare-hf.md)
 - [apr compile](./cli/compile.md)
 - [apr convert](./cli/convert.md)
+- [apr critic](./cli/critic.md)
 - [apr data](./cli/data.md)
 - [apr dataset](./cli/dataset.md)
 - [apr ddp-metrics-lint](./cli/ddp-metrics-lint.md)
