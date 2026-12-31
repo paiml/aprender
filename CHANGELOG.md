@@ -35,6 +35,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`aprender-train` messages (#9744)**: a build without the `hub-publish` feature no longer
   suggests `cargo install entrenar`; it names `apr publish` or `apr pull` instead.
 
+## [0.83.2] - 2026-12-31
+
+Patch release of the 0.83 line: full W3C SHACL 1.0 Core + SHACL-SPARQL validation engine, `aprender-train` alignment/merging/optimizer additions, `aprender-serve` SuffixDecoding, `aprender-physics` Wave-1 dynamics, `apr-code` scaffolding, `aprender-cgp` Rooflab analyzers, Lean 4 proof discharges, and message encoding normalization.
+Full list: https://github.com/paiml/aprender/compare/v0.83.1...v0.83.2
+
+### Added
+
+- **aprender-contracts / aprender-contracts-cli**: Train I — full W3C SHACL 1.0 Core + SHACL-SPARQL engine, DX CLI, and documentation (`#10109`); declare `pv shape-check`, `pv shape-explain`, and `pv shape-stats` in `apr-cli-commands-v1.yaml` (`#10115`).
+- **aprender-serve**: SuffixDecoding model-free speculative draft tree (`#10062`).
+- **aprender-train**: DAPO, Dr. GRPO, CISPO, GSPO, and SimPO alignment losses (`#10063`); `cu_seqlens` block-diagonal sequence packing and LongAlign weighting (`#10064`); evolutionary model merging (CMA-ES) and DELLA/RegMean merging (`#10067`); Muon Newton-Schulz and Dion orthonormal optimizers (`#10068`); `FormalProofOutcome` and `FormalProofReward` implementing `VerifiableReward` (`#9660`); `FiveArtifactDataset` for `ruchy-five-artifact-v1` JSONL schema (`#9663`).
+- **aprender-physics**: Wave-1 rigid-body dynamics foundation (`#10069`).
+- **apr-code**: sovereign coding agent scaffolding and anti-capture guards (`#10070`).
+- **aprender-cgp**: Rooflab hardware roofline contracts and kernel family analyzers (`#10071`).
+- **release / bench**: sibling-repo post-release sync manifest and self-tested checker (`#10065`); per-request prompts in parity bench receipts (`#10054`).
+
+### Fixed
+
+- **aprender-serve, apr-cli, aprender-orchestrate**: message text encoding normalization, contract, and Lean 4 proofs (`#10128`).
+- **aprender-train / apr-cli**: deploy Dockerfile auth healthcheck and `apr profile telemetry_v1` (`#10074`).
+- **lean / CI / release**: discharge CRUX-F-09 and CRUX-E-07 obligations (`#9980`); repair `aprender-physics` README/TIERS, `apr` readme lock, and 27 Lean 4 proofs (`#10110`); move `rollup_ticket` config off unproved contract (`#10066`); read models nightly checklist on `#9392` (`#9752`); `APR-ARCH-AUDIT-2026-12` spec, roadmap, and documentation updates (`#10112`, `#10113`, `#10114`, `#10116`).
+
 ## [0.83.1] - 2026-12-29
 
 Patch rescue release of the 0.83 line: ARM64 NEON `Q5_K`/`Q6_K` decode restoration, `apr serve` thread cap, optional `aprender-present-core` WASM features, streaming `apr quantize` config merge, truthful `apr bench` CUDA fallback reporting, and release/CI closing-step hardening.
