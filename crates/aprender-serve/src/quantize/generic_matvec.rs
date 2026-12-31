@@ -207,15 +207,33 @@ where
         return None;
     }
     let kernel = select_neon_kernel::<F>()?;
-    let bytes_per_row = d.0.div_ceil(F::ELEMENTS_PER_SUPERBLOCK) * F::SUPERBLOCK_BYTES;
-    let needed = d.1.saturating_mul(bytes_per_row);
-    if w.len() < needed || out.len() < d.1 {
+    let superblocks = d.0.div_ceil(F::ELEMENTS_PER_SUPERBLOCK);
+    let Some(bytes_per_row) = superblocks.checked_mul(F::SUPERBLOCK_BYTES) else {
         return Some(Err(RealizarError::InvalidShape {
             reason: format!(
-                "{} NEON parallel matvec: weight {} < {} or output {} < {}",
+                "{} NEON parallel matvec: bytes_per_row overflow for in_dim={}",
+                F::FORMAT_ID,
+                d.0
+            ),
+        }));
+    };
+    let Some(needed) = d.1.checked_mul(bytes_per_row) else {
+        return Some(Err(RealizarError::InvalidShape {
+            reason: format!(
+                "{} NEON parallel matvec: weight byte size overflow for dims={d:?}",
+                F::FORMAT_ID
+            ),
+        }));
+    };
+    if w.len() < needed || acts.len() < d.0 || out.len() < d.1 {
+        return Some(Err(RealizarError::InvalidShape {
+            reason: format!(
+                "{} NEON parallel matvec: weight {} < {}, acts {} < {}, or output {} < {}",
                 F::FORMAT_ID,
                 w.len(),
                 needed,
+                acts.len(),
+                d.0,
                 out.len(),
                 d.1
             ),

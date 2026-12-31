@@ -342,3 +342,64 @@ fn a_large_matrix_of_an_unknown_format_still_falls_back() {
     assert!(super::neon_matvec4_tiles::<UnknownFmt>(&w, &[0.0; 32], (32, 300), &mut out).is_none());
     assert!(out.iter().all(|&v| v == 7.0));
 }
+
+#[test]
+fn neon_parallel_handles_multi_superblock_oversized_buffers_and_overflow() {
+    // Multi-superblock (in_dim=512 -> 2 superblocks) and non-multiple (in_dim=300 -> 2 superblocks)
+    // plus oversized w and out buffers (tail of out must stay untouched).
+    for in_dim in [512usize, 300] {
+        let rows = 260usize;
+        let sb_per_row = in_dim.div_ceil(256);
+        let row_bytes = sb_per_row * 144;
+        let needed = rows * row_bytes;
+        let mut w = synth_blocks(rows * sb_per_row, 144, 0);
+        w.extend_from_slice(&vec![0xAAu8; 256]); // oversized weight tail
+        let x: Vec<f32> = (0..in_dim).map(|i| (i as f32 * 0.03).cos() * 0.2).collect();
+        let mut out = vec![-777.0f32; rows + 13]; // oversized output tail
+
+        let chunks = std::sync::atomic::AtomicUsize::new(0);
+        let res = super::neon_matvec4_parallel_with::<Q4K, _>(
+            &w,
+            &x,
+            (in_dim, rows),
+            &mut out,
+            |_k, w_chunk, acts_chunk, d, out_chunk| {
+                assert_eq!(w_chunk.len(), d.1 * row_bytes);
+                assert_eq!(acts_chunk.len(), in_dim);
+                assert_eq!(out_chunk.len(), d.1);
+                out_chunk.fill(1.0);
+                chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            },
+        )
+        .expect("Q4K selected");
+        assert!(res.is_ok(), "in_dim={in_dim} failed: {res:?}");
+        assert_eq!(chunks.load(std::sync::atomic::Ordering::Relaxed), 5); // 4*64 + 4
+        assert!(out[..rows].iter().all(|&v| v == 1.0));
+        assert!(out[rows..].iter().all(|&v| v == -777.0));
+
+        // Short acts slice rejected up front
+        let mut out_short = vec![0.0f32; rows];
+        let short_acts = super::neon_matvec4_parallel_with::<Q4K, _>(
+            &w,
+            &x[..in_dim - 1],
+            (in_dim, rows),
+            &mut out_short,
+            |_, _, _, _, _| Ok(()),
+        )
+        .expect("Q4K selected");
+        assert!(short_acts.is_err());
+    }
+
+    // Overflow in bytes_per_row / needed must return Err(InvalidShape) rather than wrapping to 0
+    let mut out = vec![0.0f32; 4];
+    let overflow = super::neon_matvec4_parallel_with::<Q4K, _>(
+        &[],
+        &[],
+        (usize::MAX, 4),
+        &mut out,
+        |_, _, _, _, _| Ok(()),
+    )
+    .expect("Q4K selected");
+    assert!(overflow.is_err());
+}
