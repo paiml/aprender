@@ -8,6 +8,7 @@
 ## Core Specifications
 
 - [06x Release Schedule](06x-release-schedule.md) — 0.67.0 → 0.70.0 at a 2–3 day cadence, one epic per release, priorities A–G with acceptance commands, contract `release-schedule-06x-v1`
+- [APR-ARCH-AUDIT-2026-12: Sovereign AI Stack Architectural Audit & Strategic Design](APR-ARCH-AUDIT-2026-12.md) — Authoritative 2026-12-30 architectural audit & strategic design superseding `fable-architectural-review.md` (#2292), revoking §7c concessions, restoring pre-training & CPU decode parity (`#10111`)
 - [Apr Cli Qa Spec](apr-cli-qa-spec.md)
 - [Aprender Monorepo Consolidation](aprender-monorepo-consolidation.md)
 - [Aprender Readme Book Rewrite](aprender-readme-book-rewrite.md)

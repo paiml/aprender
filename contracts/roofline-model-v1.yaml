@@ -7,6 +7,7 @@ metadata:
   - 'Williams et al. (2009) Roofline: An Insightful Visual Performance Model'
   - Qwen3 Performance Parity Spec — throughput analysis
   - Ivanov et al. (2021) Data Movement Is All You Need
+  - 'scientist42-lab/rooflab (MIT License) — coupled P2 DRAM, GDN state, and CUDA Graph+Host ceilings'
 equations:
   model_bytes:
     formula: model_bytes = total_params × bits_per_weight / 8
@@ -39,12 +40,47 @@ equations:
     - 'input.len() > 0'
     - flops > 0.0
     lean_theorem: Theorems.Compute_Ceiling
-  throughput_bound:
-    formula: throughput <= min(bw_ceiling, compute_ceiling)
-    domain: bw_ceiling > 0, compute_ceiling > 0
+  gdn_recurrent_state_bytes:
+    formula: gdn_state_bytes = 2 × num_gdn_layers × state_bytes_per_layer
+    domain: num_gdn_layers ∈ ℤ≥0, state_bytes_per_layer ∈ ℤ≥0
+    codomain: gdn_state_bytes ∈ ℤ≥0 (bytes read + written per decode step)
     invariants:
-    - Throughput cannot exceed either ceiling
-    - Memory-bound iff bw_ceiling < compute_ceiling
+    - gdn_state_bytes >= 0
+    - Read-plus-write factor of 2 accounts for load and store of recurrent state per token
+    preconditions:
+    - 'num_gdn_layers >= 0'
+    - 'state_bytes_per_layer >= 0'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.gdn_recurrent_state_bytes
+  p2_dram_ceiling:
+    formula: p2_dram_ceiling = p2_effective_bandwidth_GB_s / ((model_bytes + kv_bytes + gdn_state_bytes) / 1e9)
+    domain: p2_effective_bandwidth_GB_s > 0, model_bytes > 0, kv_bytes >= 0, gdn_state_bytes >= 0
+    codomain: p2_dram_ceiling > 0 (tokens/second)
+    invariants:
+    - p2_dram_ceiling <= bw_ceiling when p2_effective_bandwidth_GB_s <= effective_bandwidth_GB_s
+    - Increasing kv_bytes or gdn_state_bytes monotonically lowers p2_dram_ceiling
+    preconditions:
+    - 'p2_effective_bandwidth_GB_s > 0.0'
+    - 'model_bytes > 0'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.p2_dram_ceiling
+  graph_host_ceiling:
+    formula: graph_host_ceiling = 1000.0 / (t_dram_ms + t_graph_launch_ms + t_host_sync_ms)
+    domain: t_dram_ms > 0, t_graph_launch_ms >= 0, t_host_sync_ms >= 0
+    codomain: graph_host_ceiling > 0 (tokens/second)
+    invariants:
+    - Positive launch or host-sync overhead strictly tightens ceiling below pure DRAM time
+    - graph_host_ceiling monotonically decreases as graph node count or host sync grows
+    preconditions:
+    - 't_dram_ms > 0.0'
+    - 't_graph_launch_ms >= 0.0'
+    - 't_host_sync_ms >= 0.0'
+    lean_theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.graph_host_ceiling
+  throughput_bound:
+    formula: throughput <= min(bw_ceiling, compute_ceiling, graph_host_ceiling, p2_dram_ceiling)
+    domain: bw_ceiling > 0, compute_ceiling > 0, graph_host_ceiling > 0, p2_dram_ceiling > 0
+    invariants:
+    - Throughput cannot exceed any active physical or host-launch ceiling
+    - Dominant bottleneck is the minimum of bw_ceiling, compute_ceiling, graph_host_ceiling, and p2_dram_ceiling
+    - Coupled ceiling is never looser than min(bw_ceiling, compute_ceiling)
     preconditions:
     - 'input.len() > 0'
     - batch_size > 0
@@ -55,26 +91,65 @@ proof_obligations:
   property: Ceilings positive
   formal: bw_ceiling > 0 ∧ compute_ceiling > 0 for valid inputs
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_001
+    status: proved
 - id: RM71BC-INV-002
   type: invariant
   property: Memory-bound classification
   formal: bw_ceiling < compute_ceiling ⟹ system is memory-bound
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_inv_002
+    status: proved
 - id: RM71BC-BND-003
   type: bound
   property: Throughput bounded
   formal: throughput <= min(bw_ceiling, compute_ceiling)
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_003
+    status: proved
 - id: RM71BC-MON-004
   type: monotonicity
   property: Model bytes monotonic
   formal: more params (same quant) → more bytes → lower bw ceiling
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_mon_004
+    status: proved
 - id: RM71BC-EQ-005
   type: equivalence
   property: SIMD roofline equivalence
   tolerance: 0.0
   applies_to: simd
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_eq_005
+    status: proved
+- id: RM71BC-BND-006
+  type: bound
+  property: P2 DRAM ceiling tightens nominal bandwidth ceiling
+  formal: p2_effective_bandwidth_GB_s <= effective_bandwidth_GB_s ∧ kv_bytes >= 0 ∧ gdn_state_bytes >= 0 ⟹ p2_dram_ceiling <= bw_ceiling
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_006
+    status: proved
+- id: RM71BC-BND-007
+  type: bound
+  property: Graph+Host ceiling positive and monotone in launch overhead
+  formal: t_dram_ms > 0 ∧ t_graph_launch_ms >= 0 ∧ t_host_sync_ms >= 0 ⟹ 0 < graph_host_ceiling <= 1000.0 / t_dram_ms
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_007
+    status: proved
+- id: RM71BC-INV-008
+  type: invariant
+  property: GDN recurrent state traffic counts both read and write
+  formal: '∀ num_gdn_layers ≥ 0: gdn_state_bytes == 2 × num_gdn_layers × state_bytes_per_layer'
+  applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_inv_008
+    status: proved
 falsification_tests:
 - id: FALSIFY-RM-001
   rule: Positive ceilings
@@ -101,6 +176,21 @@ falsification_tests:
   prediction: SIMD roofline matches scalar
   test: proptest
   if_fails: ' compare scalar vs SIMD roofline calc:SIMD roofline bounds differ'
+- id: FALSIFY-RM-006
+  rule: P2 DRAM ceiling bounded by nominal bandwidth ceiling
+  prediction: p2_dram_ceiling <= bw_ceiling whenever P2 bandwidth <= P0 bandwidth and state bytes >= 0
+  test: analysis::roofline_coupled::tests::p2_dram_ceiling_tightens_nominal_bandwidth
+  if_fails: P2 DRAM ceiling violates nominal bandwidth upper bound
+- id: FALSIFY-RM-007
+  rule: Graph+Host ceiling tightens with positive launch/sync latency
+  prediction: Adding t_graph_launch_ms > 0 or t_host_sync_ms > 0 strictly lowers graph_host_ceiling
+  test: analysis::roofline_coupled::tests::graph_host_ceiling_tightens_with_overhead
+  if_fails: Host launch overhead ignored in coupled roofline
+- id: FALSIFY-RM-008
+  rule: Coupled throughput bound never exceeds any component ceiling
+  prediction: throughput <= min(bw_ceiling, compute_ceiling, graph_host_ceiling, p2_dram_ceiling)
+  test: analysis::roofline_coupled::tests::coupled_bound_never_exceeds_component_ceilings
+  if_fails: Coupled roofline ceiling exceeds one of its physical limits
 kani_harnesses:
 - id: KANI-RM-001
   obligation: RM-BND-001
@@ -134,6 +224,21 @@ kani_harnesses:
   property: SIMD roofline equivalence
   bound: 8
   strategy: exhaustive
+- id: KANI-ROOFLI-007
+  obligation: RM71BC-BND-006
+  property: P2 DRAM ceiling bounded by nominal bandwidth ceiling
+  bound: 8
+  strategy: stub_float
+- id: KANI-ROOFLI-008
+  obligation: RM71BC-BND-007
+  property: Graph+Host ceiling positive and monotone
+  bound: 8
+  strategy: stub_float
+- id: KANI-ROOFLI-009
+  obligation: RM71BC-INV-008
+  property: GDN recurrent state traffic counts read + write
+  bound: 8
+  strategy: bounded_int
 qa_gate:
   id: F-RM-001
   name: Roofline Model Contract

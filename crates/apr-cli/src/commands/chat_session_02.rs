@@ -270,6 +270,7 @@ impl ChatSession {
                 #[cfg(feature = "cuda")]
                 cuda_init_failed,
                 had_generate_error: false,
+                marks: Default::default(),
                 generated_on_gpu: false,
             };
             contract_post_session_persistence!(&());

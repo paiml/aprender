@@ -1,0 +1,18 @@
+[package]
+name = "aprender-physics"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Pure-Rust articulated rigid-body physics engine with Featherstone spatial algebra and dynamics."
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+keywords = ["physics", "robotics", "simulation", "featherstone"]
+categories = ["simulation", "science"]
+
+[lib]
+name = "aprender_physics"
+
+[lints]
+workspace = true

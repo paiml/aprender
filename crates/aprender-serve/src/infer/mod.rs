@@ -249,6 +249,9 @@ pub struct InferenceConfig {
     /// / `--grammar`), read and checked before the model loads. A path that cannot apply it
     /// refuses by name; it never runs unconstrained.
     pub constraint: Option<crate::constrain::ConstraintRequest>,
+    /// The caller built `prompt` with the model's chat template itself, so it is not
+    /// message text and its control marks are not refused.
+    pub formatted_prompt: bool,
 }
 
 /// The top-k a SAMPLED generation uses when the caller names none (#3754).
@@ -305,6 +308,7 @@ impl InferenceConfig {
             thinking: None,
             logprobs_top_k: 0,
             constraint: None,
+            formatted_prompt: false,
         }
     }
 
@@ -549,6 +553,23 @@ pub fn prepare_tokens(config: &InferenceConfig, format: &ModelFormat) -> Result<
     }
 }
 
+/// A prompt a template is about to render is message text: refused when it spells a
+/// control mark of the model.
+fn refuse_marked_prompt(
+    config: &InferenceConfig,
+    prompt: &str,
+    own_template: bool,
+    marks: impl FnOnce() -> crate::control_marks::ControlMarks,
+) -> Result<()> {
+    if config.formatted_prompt {
+        return Ok(());
+    }
+    let text = crate::control_marks::as_written(prompt, own_template);
+    let message = [vec!["user", &text]];
+    crate::control_marks::refuse_control_marks(&marks(), &message, "")
+        .map_err(RealizarError::InferenceError)
+}
+
 /// Prepare tokens for GGUF format (chat template from GGUF metadata)
 ///
 /// GH-278: Only apply chat template when the GGUF actually contains one in its
@@ -640,6 +661,29 @@ pub fn gguf_prompt_text(
     crate::chat_template::apply_thinking_mode(prompt, thinking)
 }
 
+/// [`gguf_prompt_text`] for a prompt that is message text: where a template renders it, a
+/// prompt that spells a control mark of the model is refused.
+///
+/// # Errors
+/// That refusal, and those of [`gguf_prompt_text`].
+pub fn gguf_message_prompt_text(
+    gguf: &crate::gguf::GGUFModel,
+    model_name: &str,
+    prompt: &str,
+    force_chat_template: bool,
+    thinking: Option<bool>,
+) -> Result<String> {
+    let own = gguf_has_chat_template(gguf);
+    let by_name = name_says_instruct(model_name) && gguf_has_built_in_format(gguf);
+    if force_chat_template || own || by_name {
+        let text = crate::control_marks::as_written(prompt, own);
+        let marks = crate::control_marks::ControlMarks::from_gguf(gguf);
+        crate::control_marks::refuse_control_marks(&marks, &[vec!["user", &text]], "")
+            .map_err(RealizarError::InferenceError)?;
+    }
+    gguf_prompt_text(gguf, model_name, prompt, force_chat_template, thinking)
+}
+
 /// `messages` in the file's own chat template (#3990), else in the family's built-in form.
 ///
 /// # Errors
@@ -686,6 +730,13 @@ fn prepare_tokens_gguf(config: &InferenceConfig, prompt: &str) -> Result<Prepare
         .and_then(|n| n.to_str())
         .unwrap_or("");
 
+    let has_chat_template = gguf_has_chat_template(&mapped.model);
+    let by_name = name_says_instruct(model_name) && gguf_has_built_in_format(&mapped.model);
+    if config.force_chat_template || has_chat_template || by_name {
+        refuse_marked_prompt(config, prompt, has_chat_template, || {
+            crate::control_marks::ControlMarks::from_gguf(&mapped.model)
+        })?;
+    }
     let formatted_prompt = gguf_prompt_text(
         &mapped.model,
         model_name,
@@ -819,6 +870,9 @@ fn prepare_tokens_safetensors(config: &InferenceConfig, prompt: &str) -> Result<
         let messages = vec![ChatMessage::user(prompt)];
         // #3990: the sibling tokenizer_config.json's own chat_template, when it declares one.
         let tc = sibling_tokenizer_config(&config.model_path);
+        refuse_marked_prompt(config, prompt, tc.is_some(), || {
+            crate::control_marks::ControlMarks::from_model_file(&config.model_path)
+        })?;
         let msgs = &messages;
         let own = tc.as_deref().map(|json| {
             move |t: Option<bool>| {
@@ -880,6 +934,7 @@ fn prepare_tokens_apr(config: &InferenceConfig, prompt: &str) -> Result<Prepared
         .and_then(|n| n.to_str())
         .unwrap_or("");
 
+    let mut marks = None;
     let (apr_arch, own_template) = if config.model_path.extension().is_some_and(|e| e == "apr") {
         match AprV2Model::load(&config.model_path) {
             Ok(model) => {
@@ -891,6 +946,7 @@ fn prepare_tokens_apr(config: &InferenceConfig, prompt: &str) -> Result<Prepared
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
+                marks = crate::control_marks::ControlMarks::try_from_apr(&model);
                 (arch, tmpl)
             },
             Err(_) => (String::new(), None),
@@ -910,6 +966,11 @@ fn prepare_tokens_apr(config: &InferenceConfig, prompt: &str) -> Result<Prepared
         let messages = vec![ChatMessage::user(prompt)];
         // #3990: the .apr's own tokenizer.chat_template. The .apr carries no bos/eos STRINGS,
         // so they stay undefined (a Qwen template references neither).
+        refuse_marked_prompt(config, prompt, has_chat_template, || {
+            marks.unwrap_or_else(|| {
+                crate::control_marks::ControlMarks::from_model_file(&config.model_path)
+            })
+        })?;
         let msgs = &messages;
         let own = own_template.as_deref().map(|tpl| {
             move |t: Option<bool>| {
@@ -1064,6 +1125,10 @@ mod tests_batch_loop_5691;
 #[cfg(test)]
 #[path = "tests_batch_apr_tokenizer.rs"]
 mod tests_batch_apr_tokenizer;
+
+#[cfg(test)]
+#[path = "control_marks_infer_tests.rs"]
+pub(crate) mod tests_control_marks;
 
 #[cfg(test)]
 mod sibling_tokenizer_config_3990 {

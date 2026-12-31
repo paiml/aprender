@@ -1,0 +1,95 @@
+@prefix dash: <http://datashapes.org/dash#> .
+@prefix ex: <http://datashapes.org/sh/tests/core/property/qualifiedValueShape-001.test#> .
+@prefix mf: <http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix sht: <http://www.w3.org/ns/shacl-test#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:TestShape
+  rdf:type sh:NodeShape ;
+  sh:property ex:TestShape-observation ;
+  sh:targetNode ex:ValidResource1 ;
+  sh:targetNode ex:InvalidResource1 ;
+  sh:targetNode ex:InvalidResource2 ;
+.
+ex:TestShape-observation
+  rdf:type sh:PropertyShape ;
+  sh:path ex:observation ;
+  sh:qualifiedMinCount 1 ;
+  sh:qualifiedMaxCount 1 ;
+  sh:qualifiedValueShape [
+      sh:property [
+          sh:path ex:subject ;
+          sh:node [
+              sh:property [
+                  sh:path ex:code ;
+                  sh:hasValue "A" ;
+                ] ;
+            ] ;
+        ] ;
+    ] ;
+.
+ex:SubjectA
+  ex:code "A" ;
+.
+ex:SubjectB
+  ex:code "B" ;
+.
+ex:ObsA1
+  ex:subject ex:SubjectA ;
+.
+ex:ObsA2
+  ex:subject ex:SubjectA ;
+.
+ex:ObsB
+  ex:subject ex:SubjectB ;
+.
+ex:ValidResource1
+  ex:observation ex:ObsA1 ;
+  ex:observation ex:ObsB ;
+.
+ex:InvalidResource1
+  ex:observation ex:ObsB ;
+.
+ex:InvalidResource2
+  ex:observation ex:ObsA1 ;
+  ex:observation ex:ObsA2 ;
+.
+<>
+  rdf:type mf:Manifest ;
+  mf:entries (
+      <qualifiedValueShape-001>
+    ) ;
+.
+<qualifiedValueShape-001>
+  rdf:type sht:Validate ;
+  rdfs:label "Test of sh:qualifiedValueShape at property shape 001" ;
+  mf:action [
+      sht:dataGraph <> ;
+      sht:shapesGraph <> ;
+    ] ;
+  mf:result [
+      rdf:type sh:ValidationReport ;
+      sh:conforms "false"^^xsd:boolean ;
+      sh:result [
+          rdf:type sh:ValidationResult ;
+          sh:focusNode ex:InvalidResource1 ;
+          sh:resultPath ex:observation ;
+          sh:resultSeverity sh:Violation ;
+          sh:sourceConstraintComponent sh:QualifiedMinCountConstraintComponent ;
+          sh:sourceShape ex:TestShape-observation ;
+        ] ;
+      sh:result [
+          rdf:type sh:ValidationResult ;
+          sh:focusNode ex:InvalidResource2 ;
+          sh:resultPath ex:observation ;
+          sh:resultSeverity sh:Violation ;
+          sh:sourceConstraintComponent sh:QualifiedMaxCountConstraintComponent ;
+          sh:sourceShape ex:TestShape-observation ;
+        ] ;
+    ] ;
+  mf:status sht:approved ;
+.

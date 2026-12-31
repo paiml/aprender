@@ -64,12 +64,19 @@ fn quads(graph: &Graph, iri: &str, out: &mut String) {
 
 /// One term in N-Triples form, so a quad is one line; a form feed is written `\f`.
 fn term(term: &Term, out: &mut String) {
-    let Term::Literal { value, datatype } = term else {
+    let Term::Literal {
+        value,
+        datatype,
+        lang,
+    } = term
+    else {
         let _ = write!(out, "{term}");
         return;
     };
     let _ = write!(out, "\"{}\"", escape_literal(value).replace('\u{c}', "\\f"));
-    if datatype != XSD_STRING {
+    if let Some(tag) = lang {
+        let _ = write!(out, "@{tag}");
+    } else if datatype != XSD_STRING {
         let _ = write!(out, "^^<{datatype}>");
     }
 }

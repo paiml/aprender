@@ -1,0 +1,6 @@
+kind	x_req	x	w	a	b	s	dy	gx0	ga0	gb0	exp_gx	exp_ga	exp_gb	f1_gx	f2_gx	f3_gx
+mixed_add	1	0	0	0	0	1	3	2	0	0	5	0	0	2	2	3
+mixed_add	1	0	0	0	0	1	1	0	0	0	1	0	0	0	0	1
+fanout_add	1	0	0	0	0	1	1	0	0	0	2	0	0	0	2	1
+lora_proj	1	2	5	3	4	0.5	6	3	1	2	69	25	20	3	39	30
+lora_proj	0	2	5	3	4	0.5	6	0	1	2	0	25	20	0	0	0

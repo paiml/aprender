@@ -159,6 +159,6 @@ out=$(cd "$wt" && bash scripts/batch_fold.sh --regen $refs 2>&1); rc=$?
 folded=$(sed -n 's/^folded mq-src\/\([0-9]*\)-.*/\1/p' <<<"$out" | paste -sd' ' -)
 [ "$rc" -le 1 ] && [ -n "$folded" ] || { requeue "$batch"; say "batch '$batch' did not fold (rc=$rc), requeued: $(tail -n 1 <<<"$out" | cut -c1-120)"; exit 0; }
 git -C "$wt" push -q -u origin "mq-train/$id" || exit 2
-body="MQ4 batch train (CRUSH item 3, #7638): these PRs, folded onto main and tested as one CI run. Do not merge by hand; arbiter-cop merges a green batch."$'\n\n'"$(printf 'Batch-of: #%s\n' $folded)"$'\n\n'"🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+body="MQ4 batch train (CRUSH item 3, #7638): these PRs, folded onto main and tested as one CI run. Do not merge by hand; arbiter-cop merges a green batch."$'\n\n'"$(printf 'Batch-of: #%s\n' $folded)"
 gh pr create -R "$REPO" --base main --head "mq-train/$id" --title "mq-train: batch $(hashes "$folded")" --body "$body" > /dev/null || exit 2
 say "train mq-train/$id opened for $(hashes "$folded")$([ "$rc" = 1 ] && echo "; conflicts left out: $(grep -c '^SKIP' <<<"$out")")"

@@ -49,44 +49,33 @@ pub(crate) fn turn(num: u128, den: u128) -> (f64, f64) {
 /// `sin x` for `0 <= x <= π/4`, by its Taylor series to `x^17`. The first
 /// term left out is under `1e-19`.
 fn sin_small(x: f64) -> f64 {
-    const S: [f64; 8] = [
-        -1.0 / 6.0,
-        1.0 / 120.0,
-        -1.0 / 5040.0,
-        1.0 / 362_880.0,
-        -1.0 / 39_916_800.0,
-        1.0 / 6_227_020_800.0,
-        -1.0 / 1_307_674_368_000.0,
-        1.0 / 355_687_428_096_000.0,
-    ];
-    let x2 = x * x;
-    let mut sum = 0.0;
-    for k in S.iter().rev() {
-        sum = (sum + k) * x2;
-    }
-    x + x * sum
+    // ruchy replace ../trig.ruchy:sin_small as-written new-order
+    let v1 = x * x;
+    let v2 = v1 * v1;
+    x + x
+        * v1
+        * (-1.0 / 6.0
+            + v1 * (1.0 / 120.0)
+            + v2 * (-1.0 / 5040.0 + v1 * (1.0 / 362880.0))
+            + v2 * v2
+                * (-1.0 / 39916800.0
+                    + v1 * (1.0 / 6227020800.0)
+                    + v2 * (-1.0 / 1307674368000.0 + v1 * (1.0 / 355687428096000.0))))
 }
 
 /// `cos x` for `0 <= x <= π/4`, by its Taylor series to `x^18`. The first
 /// term left out is under `1e-20`.
 fn cos_small(x: f64) -> f64 {
-    const C: [f64; 9] = [
-        -1.0 / 2.0,
-        1.0 / 24.0,
-        -1.0 / 720.0,
-        1.0 / 40_320.0,
-        -1.0 / 3_628_800.0,
-        1.0 / 479_001_600.0,
-        -1.0 / 87_178_291_200.0,
-        1.0 / 20_922_789_888_000.0,
-        -1.0 / 6_402_373_705_728_000.0,
-    ];
-    let x2 = x * x;
-    let mut sum = 0.0;
-    for k in C.iter().rev() {
-        sum = (sum + k) * x2;
-    }
-    1.0 + sum
+    // ruchy replace ../trig.ruchy:cos_small as-written new-order
+    let v1 = x * x;
+    let v2 = v1 * v1;
+    let v3 = v2 * v2;
+    1.0 + v1 * (-1.0 / 2.0)
+        + v2 * (1.0 / 24.0 + v1 * (-1.0 / 720.0))
+        + v3 * (1.0 / 40320.0
+            + v1 * (-1.0 / 3628800.0)
+            + v2 * (1.0 / 479001600.0 + v1 * (-1.0 / 87178291200.0))
+            + v3 * (1.0 / 20922789888000.0 + v1 * (-1.0 / 6402373705728000.0)))
 }
 
 #[cfg(test)]
@@ -168,7 +157,7 @@ mod tests {
         );
     }
 
-    const PINNED: u64 = 0x60f3_c911_a464_7f65;
+    const PINNED: u64 = 0xf9c7_8fe5_04bf_b99d;
     const PINNED_COS_16TH: u64 = 0x3fed_906b_cf32_8d46;
     const PINNED_SIN_16TH: u64 = 0x3fd8_7de2_a6ae_a963;
 }

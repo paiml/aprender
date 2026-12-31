@@ -60,6 +60,9 @@ impl RealizarDriver {
 #[async_trait]
 impl LlmDriver for RealizarDriver {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, AgentError> {
+        super::chat_template::check_control_marks(&request, &self.model_path)
+            .map_err(|e| AgentError::Driver(DriverError::InferenceFailed(e)))?;
+
         // Format messages using auto-detected chat template
         // #3801: the prompt PRODUCTION would send for this model — realizar's
         // detector keyed on `general.architecture`, not a filename guess. The
@@ -99,6 +102,8 @@ impl LlmDriver for RealizarDriver {
             thinking: None,
             logprobs_top_k: 0,
             constraint: None,
+            // `format_prompt_for_model` already wrote the template's control tokens.
+            formatted_prompt: true,
             stop_tokens: vec![],
         };
 

@@ -452,6 +452,10 @@ include!("dispatch_metrics.rs");
 mod tests_engine_identity;
 
 #[cfg(test)]
+#[path = "control_marks_api_tests.rs"]
+mod tests_control_marks;
+
+#[cfg(test)]
 #[path = "tests_streaming_sink_sse.rs"]
 mod tests_streaming_sink_sse;
 

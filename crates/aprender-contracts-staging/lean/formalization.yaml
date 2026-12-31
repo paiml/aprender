@@ -674,3 +674,99 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/metrics/percentile.rs::ladder_50_95_99_monotone_on_positive
       evidence: FALSIFY-CRUX-E-07-002..005 (contracts/crux-E-07-v1.yaml), verifies nearest-rank percentile monotonicity, positivity, distinct ill-formed outcomes, p100=max, and percentile ladder invariants
+  - module: ProvableContracts/Theorems/Shacl/TriBool.lean
+    model_of: provable_contracts::ontology::sparql::expr::TriBool
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/sparql/expr_tests.rs::tribool_kleene_truth_tables_and_filter
+      evidence: FALSIFY-SHACL-002 (contracts/shacl-engine-v1.yaml), verifies Kleene K3 three-valued truth tables, De Morgan laws, and SPARQL 1.1 §17.2 filter-error rejection
+  - module: ProvableContracts/Theorems/Shacl/VerdictLattice.lean
+    model_of: provable_contracts::ontology::shacl_verdict::ShaclVerdict::merge
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/shacl_verdict.rs::merge_exit_code_monotone
+      evidence: FALSIFY-SHACL-003 (contracts/shacl-engine-v1.yaml), verifies fail-closed join-semilattice laws (commutativity, associativity, idempotence, Conforms identity, Refused absorption) and monotone exit codes 0/1/2/3
+  - module: ProvableContracts/Theorems/Shacl/PathClosure.lean
+    model_of: provable_contracts::ontology::path::eval_path
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes
+      evidence: FALSIFY-SHACL-005 (contracts/shacl-engine-v1.yaml), verifies cycle-safe finite-graph BFS termination and zeroOrMore/oneOrMore reachability soundness and completeness
+  - module: ProvableContracts/Theorems/AprCode/Sovereign.lean
+    model_of: batuta::agent::sovereign::airgap::allow_egress
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-orchestrate/src/agent/sovereign/airgap_tests.rs::pv001_airgap_blocks_external_and_telemetry
+      evidence: FALSIFY-CODE-001..005 (contracts/apr-code-sovereign-v1.yaml), verifies air-gap egress and telemetry blocking, receipt byte conservation, sandbox write boundaries, and measured-pass gating
+  - module: ProvableContracts/Theorems/Rooflab/MeasurementRigor.lean
+    model_of: cgp::analysis::stats_rigor::evaluate_ab_ba
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-cgp/src/analysis/stats_rigor_tests.rs::missing_aa_returns_exit_2
+      evidence: FALSIFY-MR-001..008 (contracts/measurement-rigor-v1.yaml), verifies A/A noise-floor gate, clock elasticity clamping, thermal/power confound guards, Miller SE, speculative throughput, and folded PB orthogonality
+  - module: ProvableContracts/Theorems/Rooflab/RooflineV2.lean
+    model_of: cgp::analysis::roofline_coupled::p2_dram_ceiling
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
+      evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
+  - module: ProvableContracts/Theorems/Text/MessageText.lean
+    model_of: realizar::control_marks::refuse_control_marks
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/control_marks_tests.rs::the_cases_of_the_model_hold
+      evidence: FALSIFY-MSGTEXT-001 (contracts/message-text-as-text-v1.yaml), the rows of the table in MessageCases.lean
+  - module: ProvableContracts/Theorems/Text/MessageSearch.lean
+    model_of: realizar::control_marks::ControlMarks::spelled_in
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/control_marks_tests.rs::the_cases_of_the_model_hold
+      evidence: FALSIFY-MSGTEXT-001 (contracts/message-text-as-text-v1.yaml), the rows of the table in MessageCases.lean
+  - module: ProvableContracts/Theorems/BpeMerge/QueueEquiv.lean
+    model_of: entrenar::tokenizer::merge_index::MergeIndex::encode
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/tokenizer/merge_index.rs::bpe_merge_queue_shared_table_and_faults
+      evidence: FALSIFY-BMQ-001 (contracts/bpe-merge-queue-v1.yaml), shared TSV table and parity tests over MergeIndex::encode vs apply_merges
+  - module: ProvableContracts/Theorems/LoRA/FrozenBaseGrad.lean
+    model_of: entrenar::train::transformer_trainer::trainer::TransformerTrainer::freeze_base_weights
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/train/transformer_trainer/tests.rs::test_ent_lora_002_shared_case_table_and_faults
+      evidence: FALSIFY-LFBG-001, FALSIFY-LFBG-003 (contracts/lora-frozen-base-grad-v1.yaml), Rust tests test_ent_lora_002_frozen_base_trains_bit_identically and test_ent_lora_002_shared_case_table_and_faults
+  - module: ProvableContracts/Theorems/RowSumGrad/BackwardRowSum.lean
+    model_of: entrenar::autograd::ops::attention::softmax_backward_row
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/autograd/ops/attention.rs::softmax_backward_row_shared_table_and_faults
+      evidence: FALSIFY-SBR-001..002 (contracts/softmax-backward-row-v1.yaml), shared TSV table and fault mutants over softmax_backward_row
+  - module: ProvableContracts/Theorems/MatMul/TiledFlip.lean
+    model_of: entrenar::autograd::ops::matmul::transpose
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/autograd/ops/matmul.rs::transpose_shared_table_and_fault_mutants
+      evidence: FALSIFY-MTF-001..003 (contracts/matmul-tiled-flip-v1.yaml), Rust tests transpose_matches_scalar_blocks_bit_for_bit, transpose_ignores_values_past_the_matrix, transpose_shared_table_and_fault_mutants
+  - module: ProvableContracts/Theorems/DecisionTree/StackBuild.lean
+    model_of: aprender::tree::helpers::build_tree
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/tree/tests_build_stack.rs::shared_table_matches_and_catches_faults
+      evidence: FALSIFY-DTS-001 (contracts/decision-tree-stack-v1.yaml), tree::helpers::tests_build_stack::trees_match_the_recursive_builders and shared_table_matches_and_catches_faults
+  - module: ProvableContracts/Theorems/Sampling/SimdArgmax.lean
+    model_of: realizar::sampling::argmax
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/sampling.rs::argmax_case_table
+      evidence: sampling.rs::argmax_case_table (contracts/sampling-algorithms-v1.yaml, SA-EQ-005), tests realizar::sampling::argmax including last-maximum tie-breaking; proves 4-lane strided SIMD argmax equivalence to scalar last-maximum argmax
+  - module: ProvableContracts/Theorems/Sampling/RepeatPenaltyVec.lean
+    model_of: realizar::gguf::inference::generation::OwnedQuantizedModel::apply_repeat_penalty
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/inference/generation_argmax_basic.rs::test_repeat_penalty_changes_greedy_argmax_away_from_repeated_token
+      evidence: generation_argmax_basic.rs (contracts/sampling-algorithms-v1.yaml, SA-EQ-006/SA-BND-007), invokes OwnedQuantizedModel::apply_repeat_penalty and OwnedQuantizedModel::argmax; proves rho=1 unity identity and argmax demotion of repeated tokens
+  - module: ProvableContracts/Theorems/Sampling/AprSampleEquiv.lean
+    model_of: realizar::apr_transformer::generation::sample_from_logits
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/apr_transformer/generation.rs::temperature_zero_or_top_k_one_is_the_argmax
+      evidence: apr_transformer/generation.rs::temperature_zero_or_top_k_one_is_the_argmax (contracts/sampling-algorithms-v1.yaml, SA-EQ-004/SA-EQ-009), invokes sample_from_logits on T=0 and top_k=1 greedy dispatch (companion tests a_sampled_step_draws_off_the_argmax and top_k_bounds_the_draw in generation.rs exercise the non-greedy draw_seeded/draw branch); proves unit-temperature softmax identity and unified neutral-parameter/greedy equivalence

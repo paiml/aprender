@@ -81,7 +81,9 @@ pub use q4k::{
     Q4KDequantFp16Kernel, Q4KDequantKernel, Q4KGemvKernel, TiledQ4KGemvKernel,
     TrueDp4aQ4KGemvKernel, VectorizedQ4KGemvKernel, WideQ4KGemvKernel,
 };
-pub use q5k::{BatchedQ5KGemvKernel, Q5KDequantKernel, Q5KGemvKernel, Q5KKernel};
+pub use q5k::{
+    BatchedQ5KGemvKernel, MultiWarpQ5KGemvKernel, Q5KDequantKernel, Q5KGemvKernel, Q5KKernel,
+};
 pub use q6k::{
     BatchedHwDp4aQ6KGemvKernel, BatchedMwvQ6KGemvKernel, BatchedQ6KGemvKernel,
     CoalescedQ6KGemvKernel, Dp4aQ6KGemvKernel, HalfWarpDp4aQ6KGemvKernel, MultiWarpQ6KGemvKernel,

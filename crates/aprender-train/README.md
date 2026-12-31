@@ -77,7 +77,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aprender-train = "0.83.1"
+aprender-train = "0.83.2"
 ```
 
 ### CLI
