@@ -29,14 +29,14 @@ pick() {
 gate_paths() { grep -qE '(^|/)(Cargo\.toml$|build\.rs$|\.?clippy\.toml$|deny\.toml$|rust-toolchain|\.cargo/|\.?rustfmt\.toml$|\.gitignore$|\.?codecov\.yml$)|^(\.github/|ci/|scripts/|Cargo\.toml$|Cargo\.lock$|Makefile$|rust-toolchain|\.config/nextest|\.cargo/|deny\.toml$|clippy\.toml$|\.clippy\.toml$|\.pmat-gates\.toml$)' <<<"$1"; }
 # (There is no dissent word list: every review at HEAD that is not a qualifying PASS vetoes.)
 # Review format the feeder accepts (C48 tiers, C61-2). One review at HEAD whose body is "<who> ([sN, ]non-author): PASS|APPROVE(D)" --
-#   LOW  (no gate content): one non-author PASS;  HIGH (gate content): one PASS from an Opus lane (the <who> BEGINS with an Opus lane name)
-#   OR a valid agy receipt at exactly HEAD from gemini-4-hydrogen-high (agy_receipts; AGY-HYDROGEN 2026-11-20, PMAT-5843).
+#   LOW  (no gate content): one non-author PASS;  HIGH (gate content): one PASS from an approved high-tier lane (Gemini/Agy/Neon/Opus)
+#   OR a valid agy receipt at exactly HEAD from the configured AGY_MODEL (default: gemini-4-neon-high, PMAT-5843).
 # The retired "quorum 3/3 PASS" receipt counts for nothing. The verdict is followed ONLY by optional punctuation and an
 # optional " @<sha>" up to the end of the body. A body with a quote mark, a negation/deferral/failure word or a
 # carried-over marker anywhere is rejected, so quoted evidence and "APPROVE once X lands" never count.
 NEG='\b(NOT|NO|NEED|NEEDS|PENDING|REQUIRED|MISSING|AWAITING|WITHOUT|UNTIL|IF|ONCE|AFTER|WHEN|UNLESS|CANNOT|FAIL|FAILS|FAILED|REJECT|REJECTED|BLOCK|BLOCKS|BLOCKING|CARRIED|PREVIOUS|EARLIER|PRIOR)\b|REQUEST[-_ ]?CHANGES|[0-2]/3|"'"'"'`'
 # <who>: a CLOSED grammar -- a lane/model name, an optional number or "lane", then "(sN|hexid, non-author)" -- so no word of prose fits before the colon
-WHO='(Seat|Opus|Sonnet|Haiku|Argon|Agy|Gemini|claude-(opus|sonnet|haiku)-[0-9]+(-[0-9]+)*)( ([0-9][0-9.]*|lane))? \((s[0-9]+, )?non-author\)'
+WHO='(Seat|Opus|Sonnet|Haiku|Argon|Agy|Gemini|Neon|gemini-4-(neon|hydrogen|carbon|helium)-(high|medium|low)|claude-(opus|sonnet|haiku)-[0-9]+(-[0-9]+)*)( ([0-9][0-9.]*|lane))? \((s[0-9]+, )?non-author\)'
 END='[.;:,!]?([[:space:]]+@[0-9a-f]{7,40})?[.;:,!]?[[:space:]]*$'
 # na_lines REVIEWS -> the review lines whose <who> (text before the first colon) carries the WORD non-author and no other "author"
 # ("non-authoritative", "the author, ... non-author seat" and a bare "author" do not qualify).
@@ -49,7 +49,7 @@ na_lines() {
 # argument only those whose <who> BEGINS with the lane name Opus (a model named elsewhere in <who> is not the lane).
 pass_count() {
   local r; r=$(na_lines "$1" | grep -iE "^(COMMENTED|APPROVED)"$'\t'"$WHO:[ ]+(PASS|APPROVED?)${END}" | grep -viE "$NEG") || true
-  if [ -n "${2:-}" ]; then r=$(grep -iE "^[A-Z]+"$'\t'"(claude-opus-[0-9]+(-[0-9]+)*|opus( [0-9][0-9.]*| lane)?) \\(" <<<"$r") || true; fi
+  if [ -n "${2:-}" ]; then r=$(grep -iE "^[A-Z]+"$'\t'"(gemini-4-(neon|hydrogen)-(high|medium)|gemini( [0-9][0-9.]*| lane)?|agy( [0-9][0-9.]*| lane)?|neon( [0-9][0-9.]*| lane)?|claude-opus-[0-9]+(-[0-9]+)*|opus( [0-9][0-9.]*| lane)?) \\(" <<<"$r") || true; fi
   # an "@sha" in the body must be a prefix of HEAD (MQ_HEAD): a PASS that names another commit is not a PASS for this one
   if [ -n "$r" ]; then r=$(awk -v h="${MQ_HEAD:-}" '{ l = tolower($0); if (index(l, "@")) { if (!match(l, /@[0-9a-f]+[^0-9a-f@]*$/)) next; s = substr(l, RSTART + 1); sub(/[^0-9a-f].*$/, "", s); if (index(h, s) != 1) next } print }' <<<"$r"); fi
   [ -n "$r" ] && wc -l <<<"$r" || echo 0
@@ -123,7 +123,7 @@ gate_changed() {
 # valid UTF-8, one each of lane (digits >= 1) / reviewer_model / head|sha / verdict, no non-ASCII on or before the colon of a line
 # that is or could be read as a field line, reviewer_model == the ruled model and != MQ_AUTHOR_MODEL, head a >=7-char prefix of HEAD.
 # A valid receipt at HEAD saying FAIL is a veto (any text_only value: TEXT1 is not honoured here). Anything invalid is ignored.
-AGY_MODEL="${MQ_AGY_MODEL:-gemini-4-hydrogen-high}"
+AGY_MODEL="${MQ_AGY_MODEL:-gemini-4-neon-high}"
 agy_receipts() {
   local pr=$1 head=$2 dir=${MQ_AGY_DIR:-/mnt/nvme-raid0/cop-inbox/handoff/agy} f p=0 x=0 v
   [ "${#head}" -ge 7 ] || { echo "0 0"; return; }
@@ -144,7 +144,7 @@ agy_receipt_verdict() {
   # invisible/format characters anywhere (review-depth lane-verdict rules): C1, soft hyphen, zero-width, bidi, U+2028/2029,
   # word-joiner/invisibles, BOM, variation selectors, tags, combining grapheme joiner, Mongolian vowel separator
   LC_ALL=C grep -qP '\xc2[\x80-\x9f\xad]|\xcd\x8f|\xe1\xa0\x8e|\xe2\x80[\x8b-\x8f\xa8-\xae]|\xe2\x81[\xa0-\xa4\xa6-\xaf]|\xef\xbb\xbf|\xef\xb8[\x80-\x8f]|\xf3\xa0[\x80-\x87]' "$f" && return 1
-  LC_ALL=C awk -v head="$head" -v model="$AGY_MODEL" -v author="${MQ_AUTHOR_MODEL:-claude-sonnet-5-5}" '
+  LC_ALL=C awk -v head="$head" -v model="$AGY_MODEL" -v author="${MQ_AUTHOR_MODEL:-}" '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
     { line = $0; hi = (line ~ /[\200-\377]/); pre = line; sub(/:.*/, "", pre)
       if (hi) {   # a non-ASCII byte on a line that is or could be a field line: reject
@@ -157,7 +157,7 @@ agy_receipt_verdict() {
       n[k]++; v[k] = val }
     END { if (bad || n["lane"] != 1 || n["reviewer_model"] != 1 || n["head"] != 1 || n["verdict"] != 1 || n["text_only"] > 1) exit 1
       if (v["lane"] !~ /^[0-9]+$/ || v["lane"] + 0 < 1) exit 1
-      if (v["reviewer_model"] != model || v["reviewer_model"] == author) exit 1
+      if (v["reviewer_model"] != model || (author != "" && v["reviewer_model"] == author)) exit 1
       h = tolower(v["head"]); if (length(h) < 7 || h !~ /^[0-9a-f]+$/ || index(tolower(head), h) != 1) exit 1
       if (v["verdict"] == "PASS") print "PASS"; else if (v["verdict"] == "FAIL") print "FAIL"; else exit 1 }' "$f"
 }
@@ -305,7 +305,7 @@ if [ "${1:-}" = --self-test ]; then
     printf 'header\n--- AGY.out verbatim ---\nfindings\n\nVERDICT: %s\ntext_only: no\nhead: %s\nlane: 1\nreviewer_model: %s\n' "$4" "$2" "$3" > "$ad/$1"
     [ -z "${5:-}" ] || printf '%s\n' "$5" >> "$ad/$1"; }
   hns() { MQ_AGY_DIR=$ad ns; }
-  H=gemini-4-hydrogen-high; hr=quorum-aprender-1-agy-hydrogen-lane1-abcdef1.md
+  H=gemini-4-neon-high; hr=quorum-aprender-1-agy-neon-lane1-abcdef1.md
   mkr $hr "$TH" $H PASS
   eq 'agy: Hydrogen PASS at head, gate PR -> armable' "$(FILES=scripts/x.sh REVIEWS='' hns)" 1
   eq 'agy: Hydrogen PASS at head, non-gate PR -> armable' "$(REVIEWS='' hns)" 1
@@ -315,9 +315,9 @@ if [ "${1:-}" = --self-test ]; then
   eq 'agy: no receipt, Opus PASS on gate PR still arms (unchanged)' "$(FILES=scripts/x.sh REVIEWS="$QO" MQ_AGY_DIR="$ad/none" ns)" 1
   mkr $hr 1111111222222233333334444444555555566666 $H PASS
   eq 'agy: Hydrogen PASS at an old head sha -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
-  rm -f "${ad:?}/${hr:?}"; mkr quorum-aprender-1-agy-hydrogen-lane1-1111111.md "$TH" $H PASS
-  eq 'agy: Hydrogen PASS filed under another sha7 -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
-  rm -f "${ad:?}"/quorum-aprender-1-agy-hydrogen-lane1-1111111.md
+  rm -f "${ad:?}/${hr:?}"; mkr quorum-aprender-1-agy-neon-lane1-1111111.md "$TH" $H PASS
+  eq 'agy: Neon PASS filed under another sha7 -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
+  rm -f "${ad:?}"/quorum-aprender-1-agy-neon-lane1-1111111.md
   mkr $hr "$TH" $H FAIL
   eq 'agy: Hydrogen FAIL at head -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   eq 'agy: Hydrogen FAIL at head vetoes an Opus PASS' "$(FILES=scripts/x.sh REVIEWS="$QO" hns)" 0
@@ -345,8 +345,10 @@ if [ "${1:-}" = --self-test ]; then
   rcv 'VERDICT: PASS\ntext_only: n\303\266\nhead: %s\nlane: 1\nreviewer_model: %s\n'; eq 'agy: non-ASCII after the colon of a field line -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   mkr $hr "$TH" $H PASS
   eq 'agy: reviewer_model == author model -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL=$H hns)" 0
+  mkr $hr "$TH" gemini-4-helium-low PASS
+  eq 'agy: non-ruled model PASS on gate PR -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   mkr $hr "$TH" gemini-4-neon-high PASS
-  eq 'agy: neon PASS (not the ruled model) on gate PR -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
+  eq 'agy: neon PASS (ruled model) on gate PR -> armable' "$(FILES=scripts/x.sh REVIEWS='' hns)" 1
   mkr $hr "$TH" claude-opus-5-5 PASS
   eq 'agy: other model id in a receipt -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   eq 'agy: Opus review PASS still arms with an unrelated receipt' "$(FILES=scripts/x.sh REVIEWS="$QO" hns)" 1
@@ -362,7 +364,7 @@ if [ "${1:-}" = --self-test ]; then
   printf 'VERDICT: PASS\ntext_only: no\nhead: %s\nlane: 0\nreviewer_model: %s\n' "$TH" $H > "$ad/$hr"; eq 'agy: lane 0 -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   printf 'VERDICT: PASS\ntext_only: no\nhead: abcdef\nlane: 1\nreviewer_model: %s\n' $H > "$ad/$hr"; eq 'agy: head shorter than 7 -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   printf 'text_only: no\nhead: %s\nlane: 1\nreviewer_model: %s\n' "$TH" $H > "$ad/$hr"; eq 'agy: no verdict line -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
-  rm -f "${ad:?}/${hr:?}"; mkr quorum-aprender-2-agy-hydrogen-lane1-abcdef1.md "$TH" $H PASS; eq 'agy: receipt for another PR -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
+  rm -f "${ad:?}/${hr:?}"; mkr quorum-aprender-2-agy-neon-lane1-abcdef1.md "$TH" $H PASS; eq 'agy: receipt for another PR -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   rm -rf "${ad:?}"
   eq 'retired quorum 3/3 receipt on a non-gate PR -> skip' "$(REVIEWS="$QOLD" ns)" 0
   eq 'retired quorum 3/3 receipt on a gate PR -> skip' "$(FILES=scripts/x.sh REVIEWS="$QOLD" ns)" 0

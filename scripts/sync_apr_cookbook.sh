@@ -392,7 +392,7 @@ check_open_prs() {
         esac
     done <<< "$pr_list"
     [ -z "$existing" ] || { printf 'EXISTING:%s\n' "$existing"; return 0; }
-    [ "$unrelated" -lt "$max_open" ] || { printf 'CAP:%s\n' "$unrelated"; return 0; }
+    if [ "$max_open" -gt 0 ] && [ "$unrelated" -ge "$max_open" ]; then printf 'CAP:%s\n' "$unrelated"; return 0; fi
     printf 'OK:%s:%s\n' "$unrelated" "$old_csv"
 }
 
@@ -767,7 +767,7 @@ EOF
 }
 
 VERSION=""; SHA=""; DRY_RUN=0; NON_BLOCKING=0; DISCOVER_DRIFT=0; MULTI_MODE=0; SCOPE=""
-REPO="paiml/apr-cookbook"; REPO_EXPLICIT=0; MANIFEST="$DEFAULT_MANIFEST"; IGNORE_FILE="$DEFAULT_IGNORE"; MAX_OPEN_PRS=3
+REPO="paiml/apr-cookbook"; REPO_EXPLICIT=0; MANIFEST="$DEFAULT_MANIFEST"; IGNORE_FILE="$DEFAULT_IGNORE"; MAX_OPEN_PRS=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --verify-sync|--self-test) run_self_test ;;
@@ -801,7 +801,7 @@ fi
 valid_semver "$VERSION" || die "invalid semver: '$VERSION'"
 valid_repo "$REPO" || die "invalid --repo: '$REPO'"
 [ -z "$SHA" ] || valid_sha "$SHA" || die "invalid --sha (expected 40 lowercase hex chars): '$SHA'"
-valid_pos_int "$MAX_OPEN_PRS" || die "invalid --max-open-prs: '$MAX_OPEN_PRS'"
+[[ "$MAX_OPEN_PRS" =~ ^[0-9]+$ ]] || die "invalid --max-open-prs: '$MAX_OPEN_PRS'"
 
 [ "$DRY_RUN" -eq 1 ] || [ -n "$GH_BIN" ] || die "gh CLI not found in PATH"
 

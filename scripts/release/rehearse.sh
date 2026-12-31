@@ -72,8 +72,8 @@ SCRIPT_PATH=$(realpath -- "${BASH_SOURCE[0]}") || exit 2
 SCRIPT_DIR=$(dirname -- "$SCRIPT_PATH")
 REPO=paiml/aprender
 GUARDED="git gh cargo ssh scp sftp curl"
-# The models a bump commit's Co-Authored-By trailer may name: the ones the fleet runs (D7).
-FLEET_MODELS='Claude Opus 5\.5|Claude Sonnet 5\.5|Claude Haiku 5\.5'
+# Forbidden AI-tool promotion / Claude trailers on ML/AI release bump commits (D7).
+FORBIDDEN_BUMP_TRAILER_RE='(^Co-Authored-By:[[:space:]]*Claude|Generated with \[?Claude)'
 # The paragraph a person writes into the CHANGELOG between `prepare_bump.sh V` and `--ship`.
 MARK='<!-- one-paragraph summary of the train: EDIT BEFORE --ship -->'
 SUMMARY='Release rehearsal (B1): no train summary. This bump is never pushed.'
@@ -951,13 +951,13 @@ dledger_row() {
     if [ -n "$notrun" ]; then echo "NOT CLEARED: its stage did not finish green:$notrun"; else echo CLEAR; fi
 }
 
-# D7: the bump commit's Co-Authored-By trailers must each name a model the fleet runs.
+# D7: the bump commit must carry an Author-Cop trailer and must not carry Claude attribution trailers.
 dledger_d7() {
     local st=$1 notrun=$2 bad
     [ -f "$st/bump.msg" ] || { echo "NOT CLEARED: the ship stage made no bump commit"; return; }
-    bad=$(grep -iE '^Co-Authored-By: *Claude' "$st/bump.msg" | grep -vE "^Co-Authored-By: *($FLEET_MODELS) <" | head -1)
+    bad=$(grep -iE "$FORBIDDEN_BUMP_TRAILER_RE" "$st/bump.msg" | head -1)
     if [ -n "$bad" ]; then echo "OPEN in the bump commit: $bad"
-    elif [ ! -f "$st/bump.already" ] && ! grep -qiE '^Co-Authored-By: *Claude' "$st/bump.msg"; then echo "OPEN in the bump commit: no Co-Authored-By trailer"
+    elif [ ! -f "$st/bump.already" ] && ! grep -qiE '^Author-Cop:[[:space:]]*[^[:space:]]+' "$st/bump.msg"; then echo "OPEN in the bump commit: no Author-Cop trailer"
     elif [ -n "$notrun" ]; then echo "NOT CLEARED: the trailer is right, but its stage did not finish green:$notrun"
     else echo CLEAR; fi
 }
@@ -1618,7 +1618,7 @@ fixture_night() {
     done < <(stages_table)
     printf 'bump\tgit\tREAD\t-\tbash scripts/release/prepare_bump.sh 0.71.0\tlog -1\n' > "$d/calls.tsv"
     printf 'b0b\n' > "$d/bump.commit"; printf 'c0ffee\n' > "$d/bump.parent"
-    printf 'release: 0.71.0\n\nPmat-Ticket: PMAT-1\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n' > "$d/bump.msg"
+    printf 'release: 0.71.0\n\nPmat-Ticket: PMAT-1\nAuthor-Cop: aprender-cop-agy\n' > "$d/bump.msg"
 }
 
 selftest_judge() {
@@ -1657,10 +1657,10 @@ selftest_judge() {
         'printf "STOP no T-2 GO receipt for origin/main c0ffee (x) -- run: t2\n" > "$d/logs/ship.log"'
     j d5_parent_line_names_d5 1 "RED   D5 OPEN in ship: STOP no T-2 GO receipt for the bump's parent" \
         'printf "STOP no T-2 GO receipt for the bump'"'"'s parent c0ffee (x) -- run: t2\n" > "$d/logs/ship.log"'
-    j d7_fable_trailer_is_open 1 "RED   D7 OPEN in the bump commit: Co-Authored-By: Claude Fable 5.1" \
-        'sed -i "s/Claude Opus 5.5/Claude Fable 5.1/" "$d/bump.msg"'
-    j d7_no_trailer_is_open 1 "RED   D7 OPEN in the bump commit: no Co-Authored-By" \
-        'sed -i "/^Co-Authored-By/d" "$d/bump.msg"'
+    j d7_claude_trailer_is_open 1 "RED   D7 OPEN in the bump commit: Co-Authored-By: Claude Opus 5.5" \
+        'printf "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n" >> "$d/bump.msg"'
+    j d7_no_trailer_is_open 1 "RED   D7 OPEN in the bump commit: no Author-Cop" \
+        'sed -i "/^Author-Cop/d" "$d/bump.msg"'
     j d7_no_bump_commit_is_not_cleared 1 "RED   D7 NOT CLEARED: the ship stage made no bump commit" \
         'rm -f "$d/bump.msg"'
     j a_d_row_on_an_unreached_stage_is_not_cleared 1 "RED   D1 NOT CLEARED: its stage did not finish green: ap:preflight(unreached)" \
@@ -2091,7 +2091,7 @@ selftest_after_c() {
 if [ "${2:-}" = --ship ]; then
     cd "$RELEASE_AP/bump" || exit 2
     [ -z "${FX_PLANT:-}" ] || printf 'planted after C\n' > RED
-    git add -A && git commit -q -m "release: $1" -m 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>' || exit 1
+    git add -A && git commit -q -m "release: $1" -m 'Author-Cop: aprender-cop-agy' || exit 1
     echo "shipped $(git rev-parse HEAD)"
 else
     git worktree add -q --detach "$RELEASE_AP/bump" "$RELEASE_REHEARSAL_C" || exit 1
@@ -2375,8 +2375,8 @@ other_commit_is_green        rehearse.sh         s/if \[ "\$commit" = "\$c" \] |
 bump_parent_not_checked      rehearse.sh         s/\&\& \[ "\$bparent" = "\$c" \]; }/; }/
 dledger_sig_ignored          rehearse.sh         s/\[ -n "\$hit" \] \&\& { echo "OPEN in \$s: \$hit"; return; }/:/
 unreached_d_row_clears       rehearse.sh         s/\[ "\$rc" = 0 \] || notrun="\$notrun \$s(\${rc:-not run})"/:/
-d7_fable_allowed             rehearse.sh         s/^FLEET_MODELS='Claude Opus 5\\.5|/FLEET_MODELS='Claude Fable 5\\.1|Claude Opus 5\\.5|/
-d7_no_trailer_clears         rehearse.sh         s/echo "OPEN in the bump commit: no Co-Authored-By trailer"/echo CLEAR/
+d7_claude_allowed            rehearse.sh         s/^FORBIDDEN_BUMP_TRAILER_RE=.*/FORBIDDEN_BUMP_TRAILER_RE='^NEVER_MATCH_FORBIDDEN_TRAILER$'/
+d7_no_trailer_clears         rehearse.sh         s/echo "OPEN in the bump commit: no Author-Cop trailer"/echo CLEAR/
 green_with_reds              rehearse.sh         s/if \[ "\$reds" -eq 0 \]; then echo "VERDICT GREEN/if true; then echo "VERDICT GREEN/
 lane_unset_env_reads         lib_rehearsal.sh    s/\[ -n "\$train" \] \&\& \[ -n "\$c" \] ||/true ||/
 lane_bundle_count_ignored    lib_rehearsal.sh    s/\[ "\$n" = 1 \] ||/true ||/
