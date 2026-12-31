@@ -40,7 +40,7 @@ valid_semver() {
 valid_sha() { grep -Eq '^[0-9a-f]{40}$' <<< "$1"; }
 valid_repo() { grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' <<< "$1"; }
 valid_pos_int() { grep -Eq '^[1-9][0-9]*$' <<< "$1"; }
-valid_nonneg_int() { grep -Eq '^(0|[1-9][0-9]*)$' <<< "$1"; }
+valid_nonneg_int() { [[ "$1" =~ ^(0|[1-9][0-9]{0,5})$ ]]; }
 
 # Validate and emit matching rows from sibling-repos.tsv (6 tab-separated columns).
 select_manifest_rows() {
@@ -719,7 +719,7 @@ EOF
     [ "$(MOCK_PR_DATA="$td/prs_cap.tsv" check_open_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" 3)" = "CAP:3" ] || die "selftest: CAP:3"
     [ "$(MOCK_PR_DATA="$td/prs_cap.tsv" check_open_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" 0)" = "OK:3:" ] || die "selftest: max_open=0 unlimited"
     valid_nonneg_int "0" && valid_nonneg_int "12" || die "selftest: valid_nonneg_int rejected valid"
-    if valid_nonneg_int "" || valid_nonneg_int "-1" || valid_nonneg_int "00" || valid_nonneg_int "08"; then
+    if valid_nonneg_int "" || valid_nonneg_int "-1" || valid_nonneg_int "00" || valid_nonneg_int "08" || valid_nonneg_int $'1\nbad'; then
         die "selftest: valid_nonneg_int accepted invalid"
     fi
     printf 'chore/sync-aprender-0.84.0\t99\n' > "$td/prs_dup.tsv"

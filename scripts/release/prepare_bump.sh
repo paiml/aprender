@@ -328,6 +328,8 @@ cargo_bin() { "${CARGO_HOME:-$HOME/.cargo}"/bin/cargo "$@"; }
 cargo_bin fmt --all -- --check > /dev/null 2>&1 || die "cargo fmt --check failed"
 cargo_bin deny check advisories > "$AP/deny.log" 2>&1 || die "cargo deny check advisories failed ($AP/deny.log)"
 cargo_bin nextest --version > /dev/null 2>&1; cargo_bin "test" --quiet --package aprender-contracts --lib > "$AP/contracts.log" 2>&1 || die "aprender-contracts lib tests failed ($AP/contracts.log)"
+AUTHOR_COP_VAL="${AUTHOR_COP:-aprender-cop-agy}"
+[[ "$AUTHOR_COP_VAL" =~ ^[a-z0-9]+(-[a-z0-9]+)*-cop(-agy)?$ ]] || die "invalid AUTHOR_COP: $AUTHOR_COP_VAL"
 git add -A
 git commit -q -F - <<MSG || die "commit refused"
 release: $V
@@ -337,7 +339,7 @@ per docs/specifications/06x-release-schedule.md §4.2. After this merges, script
 deep (T-1, local), pre-publish dogfood, tag + release, clean-room.yml dispatched on the tag (T-3, run id recorded), assets by command, preflight, cascade (T-4, automated), install, host + installer receipts, close.
 
 Pmat-Ticket: PMAT-$EPIC
-Author-Cop: ${AUTHOR_COP:-aprender-cop-agy}
+Author-Cop: $AUTHOR_COP_VAL
 MSG
 # REHEARSAL (APR-071 B1, H10; scripts/release/rehearse.sh): every gate above ran for real and the bump
 # commit exists in the rehearsal's own clone. The push, the PR and the arm are WOULD lines; the commit

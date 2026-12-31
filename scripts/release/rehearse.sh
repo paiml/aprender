@@ -73,7 +73,7 @@ SCRIPT_DIR=$(dirname -- "$SCRIPT_PATH")
 REPO=paiml/aprender
 GUARDED="git gh cargo ssh scp sftp curl"
 # Forbidden AI-tool promotion / Claude trailers on ML/AI release bump commits (D7).
-FORBIDDEN_BUMP_TRAILER_RE='^(Co-Authored-By:[[:space:]].*(Claude|Anthropic|noreply@anthropic\.com|Copilot|Gemini)|(🤖[[:space:]]*)?Generated (with|by)[[:space:]]+(\[?Claude|Copilot|AI))'
+FORBIDDEN_BUMP_TRAILER_RE='^(Co-Authored-By:[[:space:]]*.*(Claude|Anthropic|noreply@anthropic\.com|Copilot|Gemini)|(🤖[[:space:]]*)?Generated (with|by)[[:space:]]+\[?(Claude|Anthropic|Copilot|Gemini|AI([^a-zA-Z0-9]|$)))'
 # Allowed Author-Cop trailer grammar for release bump commits (D7).
 AUTHOR_COP_RE='^Author-Cop: [a-z0-9]+(-[a-z0-9]+)*-cop(-agy)?$'
 # The paragraph a person writes into the CHANGELOG between `prepare_bump.sh V` and `--ship`.
@@ -961,7 +961,7 @@ dledger_d7() {
     if [ -n "$bad" ]; then echo "OPEN in the bump commit: $bad"; return; fi
     bad_ac=$(grep -iE '^Author-Cop:' "$st/bump.msg" | grep -vE "$AUTHOR_COP_RE" | head -1 || true)
     if [ -n "$bad_ac" ]; then echo "OPEN in the bump commit: invalid Author-Cop trailer: $bad_ac"; return; fi
-    ac_cnt=$(grep -cE "$AUTHOR_COP_RE" "$st/bump.msg" || true)
+    ac_cnt=$(grep -cE "$AUTHOR_COP_RE" "$st/bump.msg" 2>/dev/null || true); ac_cnt=${ac_cnt:-0}
     if [ "$ac_cnt" -gt 1 ]; then echo "OPEN in the bump commit: duplicate Author-Cop trailer"
     elif [ ! -f "$st/bump.already" ] && [ "$ac_cnt" -ne 1 ]; then echo "OPEN in the bump commit: no valid Author-Cop trailer"
     elif [ -n "$notrun" ]; then echo "NOT CLEARED: the trailer is right, but its stage did not finish green:$notrun"
@@ -1669,6 +1669,10 @@ selftest_judge() {
         'printf "🤖 Generated with [Claude Code](https://claude.com/claude-code)\n" >> "$d/bump.msg"'
     j d7_bad_author_cop_is_open 1 "RED   D7 OPEN in the bump commit: invalid Author-Cop trailer: Author-Cop: Claude Opus 5.5" \
         'sed -i "s/Author-Cop: aprender-cop-agy/Author-Cop: Claude Opus 5.5/" "$d/bump.msg"'
+    j d7_dup_author_cop_is_open 1 "RED   D7 OPEN in the bump commit: duplicate Author-Cop trailer" \
+        'printf "Author-Cop: arbiter-cop-agy\n" >> "$d/bump.msg"'
+    j d7_prose_air_gapped_is_clear 0 "VERDICT GREEN" \
+        'printf "Generated with air-gapped fixtures\n" >> "$d/bump.msg"'
     j d7_no_trailer_is_open 1 "RED   D7 OPEN in the bump commit: no valid Author-Cop" \
         'sed -i "/^Author-Cop/d" "$d/bump.msg"'
     j d7_no_bump_commit_is_not_cleared 1 "RED   D7 NOT CLEARED: the ship stage made no bump commit" \

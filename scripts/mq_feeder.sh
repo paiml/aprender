@@ -29,7 +29,7 @@ pick() {
 gate_paths() { grep -qE '(^|/)(Cargo\.toml$|build\.rs$|\.?clippy\.toml$|deny\.toml$|rust-toolchain|\.cargo/|\.?rustfmt\.toml$|\.gitignore$|\.?codecov\.yml$)|^(\.github/|ci/|scripts/|Cargo\.toml$|Cargo\.lock$|Makefile$|rust-toolchain|\.config/nextest|\.cargo/|deny\.toml$|clippy\.toml$|\.clippy\.toml$|\.pmat-gates\.toml$)' <<<"$1"; }
 # (There is no dissent word list: every review at HEAD that is not a qualifying PASS vetoes.)
 # Review format the feeder accepts (C48 tiers, C61-2). One review at HEAD whose body is "<who> ([sN, ]non-author): PASS|APPROVE(D)" --
-#   LOW  (no gate content): one non-author PASS;  HIGH (gate content): one PASS from an approved high-tier lane (Gemini/Agy/Neon/Opus)
+#   LOW  (no gate content): one non-author PASS;  HIGH (gate content): one PASS from an approved high-tier lane (gemini-4-(neon|hydrogen)-(xhigh|high) or Opus)
 #   OR a valid agy receipt at exactly HEAD from the configured AGY_MODEL (default: gemini-4-neon-high, PMAT-5843).
 # The retired "quorum 3/3 PASS" receipt counts for nothing. The verdict is followed ONLY by optional punctuation and an
 # optional " @<sha>" up to the end of the body. A body with a quote mark, a negation/deferral/failure word or a
@@ -49,7 +49,7 @@ na_lines() {
 # argument only those whose <who> BEGINS with an approved HIGH-tier lane (gemini-4-(neon|hydrogen)-(xhigh|high) or Opus).
 pass_count() {
   local r; r=$(na_lines "$1" | grep -iE "^(COMMENTED|APPROVED)"$'\t'"$WHO:[ ]+(PASS|APPROVED?)${END}" | grep -viE "$NEG") || true
-  if [ -n "${2:-}" ]; then r=$(grep -iE "^[A-Z]+"$'\t'"(gemini-4-(neon|hydrogen)-(xhigh|high)|claude-opus-[0-9]+(-[0-9]+)*|opus( [0-9][0-9.]*| lane)?)( ([0-9][0-9.]*|lane))? \\(" <<<"$r") || true; fi
+  if [ -n "${2:-}" ]; then r=$(grep -iE "^[A-Z]+"$'\t'"(gemini-4-(neon|hydrogen)-(xhigh|high)|claude-opus-[0-9]+(-[0-9]+)*|opus)( ([0-9][0-9.]*|lane))? \\(" <<<"$r") || true; fi
   # an "@sha" in the body must be a prefix of HEAD (MQ_HEAD): a PASS that names another commit is not a PASS for this one
   if [ -n "$r" ]; then r=$(awk -v h="${MQ_HEAD:-}" '{ l = tolower($0); if (index(l, "@")) { if (!match(l, /@[0-9a-f]+[^0-9a-f@]*$/)) next; s = substr(l, RSTART + 1); sub(/[^0-9a-f].*$/, "", s); if (index(h, s) != 1) next } print }' <<<"$r"); fi
   [ -n "$r" ] && wc -l <<<"$r" || echo 0
@@ -157,7 +157,8 @@ agy_receipt_verdict() {
       n[k]++; v[k] = val }
     END { if (bad || n["lane"] != 1 || n["reviewer_model"] != 1 || n["head"] != 1 || n["verdict"] != 1 || n["text_only"] > 1) exit 1
       if (v["lane"] !~ /^[0-9]+$/ || v["lane"] + 0 < 1) exit 1
-      if (author == "" || tolower(v["reviewer_model"]) != tolower(model) || tolower(v["reviewer_model"]) == tolower(author)) exit 1
+      author = trim(author); model = trim(model)
+      if (author == "" || model == "" || tolower(v["reviewer_model"]) != tolower(model) || tolower(v["reviewer_model"]) == tolower(author)) exit 1
       h = tolower(v["head"]); if (length(h) < 7 || h !~ /^[0-9a-f]+$/ || index(tolower(head), h) != 1) exit 1
       if (v["verdict"] == "PASS") print "PASS"; else if (v["verdict"] == "FAIL") print "FAIL"; else exit 1 }' "$f"
 }
@@ -307,24 +308,24 @@ if [ "${1:-}" = --self-test ]; then
   hns() { MQ_AGY_DIR=$ad ns; }
   H=gemini-4-neon-high; hr=quorum-aprender-1-agy-neon-lane1-abcdef1.md
   mkr $hr "$TH" $H PASS
-  eq 'agy: Hydrogen PASS at head, gate PR -> armable' "$(FILES=scripts/x.sh REVIEWS='' hns)" 1
-  eq 'agy: Hydrogen PASS at head, non-gate PR -> armable' "$(REVIEWS='' hns)" 1
-  eq 'agy: Hydrogen PASS + non-author review FAIL -> skip' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tSeat 2 (s3, non-author): FAIL\n' hns)" 0
+  eq 'agy: Neon PASS at head, gate PR -> armable' "$(FILES=scripts/x.sh REVIEWS='' hns)" 1
+  eq 'agy: Neon PASS at head, non-gate PR -> armable' "$(REVIEWS='' hns)" 1
+  eq 'agy: Neon PASS + non-author review FAIL -> skip' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tSeat 2 (s3, non-author): FAIL\n' hns)" 0
   eq 'agy: no receipt, gate PR -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AGY_DIR="$ad/none" ns)" 0
   eq 'agy: no receipt, non-author PASS on gate PR still skips (unchanged)' "$(FILES=scripts/x.sh REVIEWS="$Q3" MQ_AGY_DIR="$ad/none" ns)" 0
   eq 'agy: no receipt, Opus PASS on gate PR still arms (unchanged)' "$(FILES=scripts/x.sh REVIEWS="$QO" MQ_AGY_DIR="$ad/none" ns)" 1
   mkr $hr 1111111222222233333334444444555555566666 $H PASS
-  eq 'agy: Hydrogen PASS at an old head sha -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
+  eq 'agy: Neon PASS at an old head sha -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   rm -f "${ad:?}/${hr:?}"; mkr quorum-aprender-1-agy-neon-lane1-1111111.md "$TH" $H PASS
   eq 'agy: Neon PASS filed under another sha7 -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   rm -f "${ad:?}"/quorum-aprender-1-agy-neon-lane1-1111111.md
   mkr $hr "$TH" $H FAIL
-  eq 'agy: Hydrogen FAIL at head -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
-  eq 'agy: Hydrogen FAIL at head vetoes an Opus PASS' "$(FILES=scripts/x.sh REVIEWS="$QO" hns)" 0
+  eq 'agy: Neon FAIL at head -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
+  eq 'agy: Neon FAIL at head vetoes an Opus PASS' "$(FILES=scripts/x.sh REVIEWS="$QO" hns)" 0
   mkr $hr "$TH" $H FAIL 'text_only: yes'
-  eq 'agy: Hydrogen FAIL with a repeated text_only -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
+  eq 'agy: Neon FAIL with a repeated text_only -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   mkr $hr "$TH" $H PASS 'text_only: yes'
-  eq 'agy: Hydrogen PASS with a repeated text_only -> invalid, skip (kills a dropped duplicate-text_only check)' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
+  eq 'agy: Neon PASS with a repeated text_only -> invalid, skip (kills a dropped duplicate-text_only check)' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   printf 'VERDICT: FAIL\ntext_only: yes\nhead: %s\nlane: 1\nreviewer_model: %s\n' "$TH" $H > "$ad/$hr"
   eq 'agy: single text_only: yes FAIL still vetoes an Opus PASS (TEXT1 not honoured; kills honouring it)' "$(FILES=scripts/x.sh REVIEWS="$QO" hns)" 0
   eq 'agy: single text_only: yes FAIL still vetoes a non-gate Opus PASS' "$(REVIEWS="$QO" hns)" 0
@@ -347,6 +348,8 @@ if [ "${1:-}" = --self-test ]; then
   eq 'agy: reviewer_model == author model -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL=$H hns)" 0
   eq 'agy: reviewer_model == author model (case-insensitive) -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL=Gemini-4-Neon-High hns)" 0
   eq 'agy: empty MQ_AUTHOR_MODEL fails closed -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL='' hns)" 0
+  eq 'agy: whitespace-only MQ_AUTHOR_MODEL fails closed -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL='   ' hns)" 0
+  eq 'agy: whitespace-padded self-review rejected -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL=' gemini-4-neon-high ' hns)" 0
   mkr $hr "$TH" gemini-4-helium-low PASS
   eq 'agy: non-ruled model PASS on gate PR -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   mkr $hr "$TH" gemini-4-neon-high PASS
@@ -498,7 +501,7 @@ if [ "${1:-}" = --self-test ]; then
   eq 'HIGH: claude-opus-5-5 lane -> armable' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tclaude-opus-5-5 (non-author): PASS\n' ns)" 1
   eq 'HIGH: gemini-4-neon-high -> armable' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tgemini-4-neon-high (non-author): PASS\n' ns)" 1
   eq 'HIGH: gemini-4-neon-high lane (s2) -> armable' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tgemini-4-neon-high lane (s2, non-author): PASS\n' ns)" 1
-  for q in 'Gemini (non-author): PASS' 'Agy (non-author): PASS' 'Neon (non-author): PASS' 'gemini-4-helium-low (non-author): PASS' 'gemini-4-neon-low (non-author): PASS'; do
+  for q in 'Gemini (non-author): PASS' 'Agy (non-author): PASS' 'Neon (non-author): PASS' 'gemini-4-helium-low (non-author): PASS' 'gemini-4-neon-low (non-author): PASS' 'gemini-4-neon-medium (non-author): PASS' 'gemini-4-carbon-high (non-author): PASS'; do
     eq "HIGH: untiered/low '$q' -> skip" "$(FILES=scripts/x.sh REVIEWS="COMMENTED\t$q\n" ns)" 0
   done
   for q in 'Claude (author, non-authoritative self-check): PASS' 'Opus 5.5 (the author, posting for non-author seat): PASS'; do
