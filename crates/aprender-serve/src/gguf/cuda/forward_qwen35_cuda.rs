@@ -1383,16 +1383,35 @@ impl<'a> Qwen35CudaModel<'a> {
             )?;
             ex.gdn_kv_row_scatter_indirect_into(k_row, k_cache, &g.pos, kv_dim)?;
             ex.gdn_kv_row_scatter_indirect_into(v_row, v_cache, &g.pos, kv_dim)?;
-            ex.gdn_decode_attention_indirect_into(
-                &a.q_normed,
-                k_cache,
-                v_cache,
-                &a.attn_out_in,
-                &g.pos,
-                d.num_heads,
-                d.num_kv_heads,
-                d.attn_head_dim,
-            )?;
+            if crate::cuda::CudaExecutor::gdn_decode_attention_has_slots(d.attn_head_dim) {
+                // #10030: use the same warp-split decode attention kernel as the eager
+                // and batched paths so solo graphed logits stay bitwise identical to both.
+                // Size max_splits to state.max_seq_len so the graph captures once at
+                // position 0 and replays across the full state lifetime without re-capture.
+                let max_pos =
+                    u32::try_from(state.max_seq_len.saturating_sub(1)).unwrap_or(u32::MAX);
+                ex.gdn_decode_attention_slots_into(
+                    &a.q_normed,
+                    g.k_ptr_addr(il),
+                    g.v_ptr_addr(il),
+                    &a.attn_out_in,
+                    &g.pos,
+                    max_pos,
+                    1,
+                    (d.num_heads, d.num_kv_heads, d.attn_head_dim),
+                )?;
+            } else {
+                ex.gdn_decode_attention_indirect_into(
+                    &a.q_normed,
+                    k_cache,
+                    v_cache,
+                    &a.attn_out_in,
+                    &g.pos,
+                    d.num_heads,
+                    d.num_kv_heads,
+                    d.attn_head_dim,
+                )?;
+            }
         } else {
             ex.gdn_partial_neox_rope_into(
                 &a.q_normed,
