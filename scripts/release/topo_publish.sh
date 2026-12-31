@@ -62,12 +62,12 @@ trap 'cleanup_children; exit 143' TERM
 canonicalize_path() {
     local orig="${1:-}"
     local p="$orig"
-    local dir base link hops=0
+    local dir base link hops=0 max_hops=40
     [ -n "$p" ] || die "canonicalize_path: empty path"
     [ -e "$p" ] || die "manifest file not found: $orig"
     while [ -L "$p" ]; do
         hops=$((hops + 1))
-        [ "$hops" -le 40 ] || die "symlink loop resolving manifest: $orig"
+        [ "$hops" -le "$max_hops" ] || die "symlink loop resolving manifest: $orig"
         dir=$(CDPATH='' cd -P -- "$(dirname -- "$p")" >/dev/null 2>&1 && pwd -P)
         link=$(readlink -- "$p")
         case "$link" in
@@ -514,16 +514,16 @@ run_self_test() {
     MODE="dry-run"
     MAX_PARALLEL="2"
     dry_out=$(TOPO_PUBLISH_TEST_SEAM=1 TOPO_PUBLISH_LIVE_LIST="core@1.2.3" execute_plan "$diamond_plan" "1.2.3")
-    printf '%s\n' "$dry_out" | grep -Fqx "$(printf 'SKIP(already-live)\tcore\t1.2.3')" || die "self-test 5 FAILED: missing exact SKIP(already-live) line for core@1.2.3"
-    printf '%s\n' "$dry_out" | grep -Fqx "$(printf 'DRY-RUN(publish)\textra-pkg\t9.9.9\t/virtual/extra/Cargo.toml')" || die "self-test 5 FAILED: missing exact DRY-RUN(publish) line for extra-pkg 9.9.9"
-    printf '%s\n' "$dry_out" | grep -Fqx "$(printf 'DRY-RUN(poll-level)\tlevel=2\tcount=1\tcrates=app=1.2.3')" || die "self-test 5 FAILED: max_level (level=2) was not polled"
+    grep -Fqx "$(printf 'SKIP(already-live)\tcore\t1.2.3')" <<< "$dry_out" || die "self-test 5 FAILED: missing exact SKIP(already-live) line for core@1.2.3"
+    grep -Fqx "$(printf 'DRY-RUN(publish)\textra-pkg\t9.9.9\t/virtual/extra/Cargo.toml')" <<< "$dry_out" || die "self-test 5 FAILED: missing exact DRY-RUN(publish) line for extra-pkg 9.9.9"
+    grep -Fqx "$(printf 'DRY-RUN(poll-level)\tlevel=2\tcount=1\tcrates=app=1.2.3')" <<< "$dry_out" || die "self-test 5 FAILED: max_level (level=2) was not polled"
     poll_cnt=$(printf '%s\n' "$dry_out" | grep -c '^DRY-RUN(poll-level)' || true)
     [ "$poll_cnt" -eq 3 ] || die "self-test 5 FAILED: expected 3 poll-level lines (levels 0,1,2), got $poll_cnt"
 
     # Divisible level sizes (MAX_PARALLEL=1 exercises empty ACTIVE_PIDS tail guard on Bash 3.2+)
     MAX_PARALLEL="1"
     dry_p1_out=$(TOPO_PUBLISH_TEST_SEAM=1 TOPO_PUBLISH_LIVE_LIST="core@1.2.3" execute_plan "$diamond_plan" "1.2.3")
-    printf '%s\n' "$dry_p1_out" | grep -Fqx "$(printf 'DRY-RUN(poll-level)\tlevel=2\tcount=1\tcrates=app=1.2.3')" || die "self-test 5 FAILED: MAX_PARALLEL=1 run did not complete all levels"
+    grep -Fqx "$(printf 'DRY-RUN(poll-level)\tlevel=2\tcount=1\tcrates=app=1.2.3')" <<< "$dry_p1_out" || die "self-test 5 FAILED: MAX_PARALLEL=1 run did not complete all levels"
 
     # Workspace version mismatch against --target MUST fail closed
     set +e
