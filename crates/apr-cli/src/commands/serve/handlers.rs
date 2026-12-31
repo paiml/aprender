@@ -442,6 +442,17 @@ async fn wgpu_chat_completion(
     // GH-665: Cap max_tokens to prevent hangs on large values
     let max_tokens = body["max_tokens"].as_u64().unwrap_or(64).min(4096) as usize;
     let stream = body["stream"].as_bool().unwrap_or(false);
+    let marks = state.bpe_tokenizer.as_ref().map_or_else(
+        || {
+            let words = state.vocab.iter().map(String::as_str);
+            realizar::control_marks::ControlMarks::from_vocab((0u32..).zip(words), &[], &[])
+        },
+        super::message_text::of_embedded,
+    );
+    let fields = super::message_text::last_content(&body);
+    if let Some(refused) = super::message_text::refusal(&marks, &fields, "") {
+        return refused;
+    }
     let prompt_ids = wgpu_prompt_ids(&state, &body);
     let id = wgpu_completion_id();
 
@@ -2098,6 +2109,10 @@ include!("server_embedding.rs");
 #[cfg(all(test, feature = "inference"))]
 #[path = "tests_router_key_every_router.rs"]
 mod tests_router_key_every_router;
+
+#[cfg(all(test, feature = "inference"))]
+#[path = "control_marks_serve_tests.rs"]
+mod tests_control_marks;
 
 #[cfg(test)]
 mod serve_auth_falsifier_tests {

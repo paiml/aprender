@@ -1,6 +1,9 @@
+import ProvableContracts.Theorems.Sampling.AprSampleEquiv
 import ProvableContracts.Theorems.Sampling.BlockArgmax
 import ProvableContracts.Theorems.Sampling.NanDropped
+import ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
 import ProvableContracts.Theorems.Sampling.SeededDraw
+import ProvableContracts.Theorems.Sampling.SimdArgmax
 import ProvableContracts.Theorems.Sampling.TinyTemperature
 import ProvableContracts.Theorems.Sampling.TopKSelect
 
@@ -39,6 +42,13 @@ section
 namespace ProvableContracts.Sampling.SeededDraw
 open MeasureTheory
 theorem _root_.PvlChallenge.ProvableContracts.Sampling.SeededDraw.drawn_iff_in_its_part {T p r : ℝ} {k : ℕ} {xs pre post : Tokens} {x : ℕ × ℝ} (hn : (xs.map Prod.fst).Nodup) (hx : probs T (kept T k p xs) = pre ++ x :: post) (h0 : 0 < r) (h1 : r ≤ 1) : draw T k p r xs = x.1 ↔ (pre.map Prod.snd).sum < r ∧ r ≤ (pre.map Prod.snd).sum + x.2 := sorry
+end ProvableContracts.Sampling.SeededDraw
+end
+
+section
+namespace ProvableContracts.Sampling.SeededDraw
+open MeasureTheory
+theorem _root_.PvlChallenge.ProvableContracts.Sampling.SeededDraw.kept_is_a_leading_part (T p : ℝ) (k : ℕ) (xs : Tokens) : kept T k p xs <+: xs ∧ (0 < k → (kept T k p xs).length ≤ k) := sorry
 end ProvableContracts.Sampling.SeededDraw
 end
 
@@ -106,10 +116,50 @@ end ProvableContracts.Sampling.TopKSelect
 end
 
 section
+namespace ProvableContracts.Theorems.Sampling.AprSampleEquiv
+open ProvableContracts.Sampling
+open ProvableContracts.Sampling.SeededDraw
+open ProvableContracts.Theorems.Sampling.SimdArgmax
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Sampling.AprSampleEquiv.sa_apr_neutral_params_equiv (T p r : ℝ) (k : ℕ) (logits : List ℝ) (sorted : Tokens) (hT : 0 < T) (hk : k = 0 ∨ (k ≠ 1 ∧ sorted.length ≤ k)) (hp : 1 ≤ p) (hl : logits ≠ []) : SeededDraw.kept T k p sorted = sorted ∧ aprSample T p r k logits sorted = aprSample T 1 r 0 logits sorted ∧ aprSample 0 p r k logits sorted = argmaxLast logits ∧ (∃ h : argmaxLast logits < logits.length, (∀ j (hj : j < logits.length), logits[j] ≤ logits[argmaxLast logits]) ∧ (∀ j (hj : j < logits.length), logits[j] = logits[argmaxLast logits] → j ≤ argmaxLast logits)) := sorry
+end ProvableContracts.Theorems.Sampling.AprSampleEquiv
+end
+
+section
+namespace ProvableContracts.Theorems.Sampling.AprSampleEquiv
+open ProvableContracts.Sampling
+open ProvableContracts.Sampling.SeededDraw
+open ProvableContracts.Theorems.Sampling.SimdArgmax
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Sampling.AprSampleEquiv.sa_temperature_identity (xs : Tokens) : SeededDraw.probs 1 xs = xs.map (fun x => (x.1, Real.exp x.2 / (xs.map (fun y => Real.exp y.2)).sum)) := sorry
+end ProvableContracts.Theorems.Sampling.AprSampleEquiv
+end
+
+section
 namespace ProvableContracts.Theorems.Sampling.NanDropped
 variable {α : Type*} [LinearOrder α]
 theorem _root_.PvlChallenge.ProvableContracts.Theorems.Sampling.NanDropped.selection_is_sort_cut {entries front rest whole : List (ℕ × α)} (parts : (front ++ rest).Perm entries) (sorted : front.Pairwise before) (cut : ∀ a ∈ front, ∀ b ∈ rest, before a b) (all : whole.Perm entries) (hw : whole.Pairwise before) : front = whole.take front.length := sorry
 end ProvableContracts.Theorems.Sampling.NanDropped
+end
+
+section
+namespace ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
+open ProvableContracts.Sampling
+open ProvableContracts.Theorems.Sampling.SimdArgmax
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Sampling.RepeatPenaltyVec.sa_repeat_penalty_demotes_repeated_token (logits : List ℝ) (recent : List ℕ) (ρ : ℝ) (lastN tokT tokU : ℕ) (hT_lt : tokT < logits.length) (hU_lt : tokU < logits.length) (hT_mem : tokT ∈ lastNWindow recent lastN) (hU_nmem : tokU ∉ lastNWindow recent lastN) (hpos : 0 < logits[tokT]) (hρ : 1 ≤ ρ) (hlt : logits[tokT] / ρ < logits[tokU]) : argmaxLast (applyRepeatPenaltyList logits recent ρ lastN) ≠ tokT := sorry
+end ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
+end
+
+section
+namespace ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
+open ProvableContracts.Sampling
+open ProvableContracts.Theorems.Sampling.SimdArgmax
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Sampling.RepeatPenaltyVec.sa_repeat_penalty_unity_identity (logits : List ℝ) (recent : List ℕ) (lastN : ℕ) : applyRepeatPenaltyList logits recent 1 lastN = logits := sorry
+end ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
+end
+
+section
+namespace ProvableContracts.Theorems.Sampling.SimdArgmax
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Sampling.SimdArgmax.sa_simd_scalar_argmax_equiv (xs : List ℝ) : argmaxSimd4 xs = argmaxLast xs := sorry
+end ProvableContracts.Theorems.Sampling.SimdArgmax
 end
 
 section

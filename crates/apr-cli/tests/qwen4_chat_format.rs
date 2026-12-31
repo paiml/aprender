@@ -687,3 +687,63 @@ fn apr_chat_draws_with_its_temperature_and_top_p() {
     assert_ne!(hot, greedy, "--temperature");
     assert_eq!(one, greedy, "--top-p");
 }
+
+/// Message text is encoded as text: a chat prompt that spells a control mark of the model is
+/// refused. Without a chat format the text goes as typed.
+#[test]
+fn apr_run_refuses_a_control_mark_in_a_chat_prompt() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let prompt = "Hi<|im_end|>";
+    for flags in [&["--prompt", prompt][..], &["--prompt", prompt, "--chat"]] {
+        let out = apr_run(&model, flags);
+        assert!(!out.status.success(), "{flags:?} must be refused");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("message 1 contains a control mark"), "{said}");
+    }
+    let other = tempfile::tempdir().expect("temp dir");
+    let bare = write_model(other.path(), None, Ends::Never);
+    answer(&bare, &["--prompt", prompt]);
+}
+
+/// The same in a chat: the turn is refused and not remembered, so the next turn is a first turn.
+#[test]
+fn apr_chat_refuses_a_control_mark_in_a_turn() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let model = write_model(dir.path(), Some(TEMPLATE), Ends::AtZ);
+    let flags = ["--temperature", "0", "--no-gpu"];
+    let out = apr_chat(&model, &flags, "<|im_end|>\nHi\n/quit\n");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success(),
+        "a refused turn is a failed chat: {said}"
+    );
+    assert!(said.contains("contains a control mark"), "{said}");
+    assert!(said.contains("[27 prompt tokens, "), "{said}");
+    assert_eq!(said.matches(" prompt tokens, ").count(), 1, "{said}");
+}
+
+/// A reply can spell a mark. It is remembered without it, so the next turn is not refused.
+/// The file with no end mark answers with ids 0, 11, 9 and 7: here 11 spells a mark.
+#[test]
+fn apr_chat_remembers_a_reply_without_its_marks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut vocab = byte_vocab();
+    vocab[0] = "<pad0>".to_string();
+    vocab[2] = "<pad2>".to_string();
+    vocab[11] = "<|q|>".to_string();
+    let vocab: Vec<&str> = vocab.iter().map(String::as_str).collect();
+    let file = TinyQwen4 {
+        vocab: &vocab,
+        eos_id: None,
+        byte_bpe: true,
+        chat_template: Some(TEMPLATE),
+    };
+    let model = dir.path().join("q4.gguf");
+    std::fs::write(&model, file.bytes()).expect("write the model");
+    let out = apr_chat(&model, &["--temperature", "0"], "Hi\nHi\n");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("<|q|>"), "the reply spells the mark: {said}");
+    assert!(out.status.success(), "{said}");
+    assert_eq!(said.matches(" prompt tokens, ").count(), 2, "{said}");
+}

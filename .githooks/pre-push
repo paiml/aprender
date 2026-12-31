@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Aprender Pre-Push Hook (SF-10, JA-08, JA-09, JA-10)
 # Install: git config core.hooksPath .githooks
 set -euo pipefail

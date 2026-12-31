@@ -146,6 +146,9 @@ import ProvableContracts.Theorems.Tokenizer.ByteGlyph
 import ProvableContracts.Theorems.Tokenizer.MergeHeap
 import ProvableContracts.Theorems.Tokenizer.MergeIds
 import ProvableContracts.Theorems.TensorTranspose.Roundtrip
+import ProvableContracts.Theorems.Text.MessageCases
+import ProvableContracts.Theorems.Text.MessageSearch
+import ProvableContracts.Theorems.Text.MessageText
 import ProvableContracts.Theorems.Transpose.Involution
 
 -- Modules nothing imported, so `lake build` never compiled them and leanchecker never
@@ -229,3 +232,11 @@ import ProvableContracts.Theorems.Shacl.VerdictLattice
 import ProvableContracts.Theorems.AprCode.Sovereign
 import ProvableContracts.Theorems.Rooflab.MeasurementRigor
 import ProvableContracts.Theorems.Rooflab.RooflineV2
+import ProvableContracts.Theorems.BpeMerge.QueueEquiv
+import ProvableContracts.Theorems.LoRA.FrozenBaseGrad
+import ProvableContracts.Theorems.RowSumGrad.BackwardRowSum
+import ProvableContracts.Theorems.MatMul.TiledFlip
+import ProvableContracts.Theorems.DecisionTree.StackBuild
+import ProvableContracts.Theorems.Sampling.SimdArgmax
+import ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
+import ProvableContracts.Theorems.Sampling.AprSampleEquiv

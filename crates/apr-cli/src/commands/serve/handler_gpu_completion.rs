@@ -283,6 +283,11 @@ async fn handle_gpu_chat_completion(
         return Json(serde_json::json!({"error": "Missing messages"})).into_response();
     };
 
+    let marks = super::message_text::of_info(tok_info.as_ref().as_ref());
+    let fields = super::message_text::role_and_content(msgs);
+    if let Some(refused) = super::message_text::refusal(&marks, &fields, "") {
+        return refused;
+    }
     let prompt = format_chatml(msgs);
     let start = Instant::now();
     let tok_ref = tok_info.as_ref().as_ref();

@@ -41,6 +41,7 @@ fn run(
         empty_model(),
         &encode,
         &|_: &[u32]| String::new(),
+        &crate::control_marks::ControlMarks::unread(),
     )
     .expect("loop survives per-prompt failures");
     let rows = String::from_utf8(out)
@@ -92,6 +93,7 @@ fn stats_carry_model_load_and_every_tenth_prompt_is_counted_5691() {
         empty_model(),
         &|_: &str| None,
         &|_: &[u32]| String::new(),
+        &crate::control_marks::ControlMarks::unread(),
     )
     .expect("ok");
     assert_eq!(
@@ -122,6 +124,7 @@ fn an_unwritable_sink_is_an_io_error_not_a_panic_5691() {
         empty_model(),
         &|_: &str| None,
         &|_: &[u32]| String::new(),
+        &crate::control_marks::ControlMarks::unread(),
     )
     .expect_err("write failure surfaces");
     assert!(format!("{err}").contains("Write error"), "{err}");

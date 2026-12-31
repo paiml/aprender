@@ -1,4 +1,3 @@
-
 fn merge_special_tokens_into_vocab(
     added_tokens: Option<&Vec<serde_json::Value>>,
     vocab: &mut Vec<String>,
@@ -36,7 +35,9 @@ fn merge_special_tokens_into_vocab(
 }
 
 fn extract_token_str(val: &serde_json::Value) -> Option<String> {
-    let s = val.as_str().or_else(|| val.get("content").and_then(|c| c.as_str()))?;
+    let s = val
+        .as_str()
+        .or_else(|| val.get("content").and_then(|c| c.as_str()))?;
     (!s.is_empty()).then(|| s.to_string())
 }
 
@@ -72,7 +73,9 @@ pub(crate) fn read_declared_unk_token(path: &Path) -> Option<String> {
         .and_then(|j| j.pointer("/model/unk_token").and_then(extract_token_str));
     from_tj.or_else(|| {
         let tc = find_sibling_tokenizer_config(path)?;
-        read_json_file(&tc)?.get("unk_token").and_then(extract_token_str)
+        read_json_file(&tc)?
+            .get("unk_token")
+            .and_then(extract_token_str)
     })
 }
 
@@ -123,7 +126,7 @@ pub(crate) fn load_safetensors_tokenizer(path: &Path) -> Option<SafeTensorsToken
         .get("model")
         .and_then(|m| m.get("unk_token"))
         .and_then(extract_token_str);
-    let tokenizer = match explicit_unk.as_deref() {
+    let mut tokenizer = match explicit_unk.as_deref() {
         Some(u) => realizar::tokenizer::BPETokenizer::new(vocab.clone(), merges, Some(u)).ok()?,
         None => realizar::tokenizer::BPETokenizer::new(vocab.clone(), merges.clone(), None)
             .or_else(|_| {
@@ -132,6 +135,13 @@ pub(crate) fn load_safetensors_tokenizer(path: &Path) -> Option<SafeTensorsToken
             })
             .ok()?,
     };
+    if let Some(added) = added_tokens {
+        tokenizer.add_special_tokens(added.iter().filter_map(|t| {
+            (t.get("special") == Some(&serde_json::Value::Bool(true)))
+                .then(|| parse_special_token(t).map(|(id, content)| (content, id)))
+                .flatten()
+        }));
+    }
 
     Some(SafeTensorsTokenizerInfo {
         tokenizer: std::sync::Arc::new(tokenizer),
@@ -338,7 +348,9 @@ pub(crate) async fn safetensors_chat_completions_handler(
     }
 
     // Parse request - try structured first, fallback to raw JSON (GH-160)
-    let parsed_request = match parse_chat_completion_request(&request) {
+    let parsed_request = match parse_chat_completion_request(&request)
+        .and_then(|req| super::message_text::unmarked(state.tokenizer_info.as_ref(), req))
+    {
         Ok(req) => req,
         Err(resp) => return resp,
     };
@@ -420,7 +432,8 @@ pub(crate) async fn safetensors_chat_completions_handler(
     let elapsed = start.elapsed();
 
     // Decode output using BPE tokenizer (PMAT-093 / #9749)
-    let new_tokens = super::handlers::generated_reply_tokens(&output_ids, input_ids.len(), &gen_config);
+    let new_tokens =
+        super::handlers::generated_reply_tokens(&output_ids, input_ids.len(), &gen_config);
     let output_text = match decode_safetensors_tokens(state.tokenizer_info.as_ref(), new_tokens) {
         Ok(text) => text,
         Err(err_resp) => return err_resp,
@@ -712,7 +725,10 @@ mod chat_helper_tests {
     fn parse_chat_completion_missing_messages_is_err() {
         let req = serde_json::json!({"model": "apr"});
         let result = parse_chat_completion_request(&req);
-        assert!(result.is_err(), "missing messages must yield a 400 response");
+        assert!(
+            result.is_err(),
+            "missing messages must yield a 400 response"
+        );
         let resp = result.err().expect("error response");
         assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
     }
@@ -898,19 +914,28 @@ mod chat_helper_tests {
             std::time::Duration::from_millis(1),
             1.0,
         );
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("body");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("body");
         let events: Vec<String> = String::from_utf8_lossy(&body)
             .lines()
             .filter_map(|l| l.strip_prefix("data: ").map(str::to_string))
             .collect();
-        assert_eq!(events.last().map(String::as_str), Some("[DONE]"), "must end with [DONE]: {events:?}");
+        assert_eq!(
+            events.last().map(String::as_str),
+            Some("[DONE]"),
+            "must end with [DONE]: {events:?}"
+        );
         let finish: Vec<serde_json::Value> = events
             .iter()
             .filter_map(|e| serde_json::from_str::<serde_json::Value>(e).ok())
             .map(|v| v["choices"][0]["finish_reason"].clone())
             .filter(|f| !f.is_null())
             .collect();
-        assert_eq!(finish, vec![serde_json::json!("stop")], "exactly one finish_reason before [DONE]: {events:?}");
+        assert_eq!(
+            finish,
+            vec![serde_json::json!("stop")],
+            "exactly one finish_reason before [DONE]: {events:?}"
+        );
     }
 }
-
