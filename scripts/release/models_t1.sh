@@ -163,18 +163,19 @@ mt_host_id() {
 # mt_run_detached CMD [ARGS...] -> run an external CMD in a new session (detached from
 # /dev/tty) with stdin from /dev/null, forwarding INT/TERM/HUP to the detached process
 # group so Ctrl-C, CI timeout, or supervisor kill never orphans the workload.
+# Preserves SIG_IGN dispositions on return (custom caller traps are reset to default).
 mt_run_detached() {
     if command -v setsid > /dev/null 2>&1; then
-        local cpid rc=0 had_m=0 prev_term prev_int prev_hup
+        local cpid="" rc=0 had_m=0 prev_term prev_int prev_hup
         case "$-" in *m*) had_m=1; set +m ;; esac
         prev_term=$(trap -p TERM)
         prev_int=$(trap -p INT)
         prev_hup=$(trap -p HUP)
+        trap 'if [ -n "$cpid" ]; then kill -TERM -- "-$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; fi; exit 143' TERM
+        trap 'if [ -n "$cpid" ]; then kill -TERM -- "-$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; fi; exit 130' INT
+        trap 'if [ -n "$cpid" ]; then kill -HUP -- "-$cpid" 2>/dev/null || kill -HUP "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; fi; exit 129' HUP
         setsid -- "$@" < /dev/null &
         cpid=$!
-        trap 'kill -TERM -- "-$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 143' TERM
-        trap 'kill -TERM -- "-$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 130' INT
-        trap 'kill -HUP -- "-$cpid" 2>/dev/null || kill -HUP "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 129' HUP
         wait "$cpid" || rc=$?
         if [ "$prev_term" = "trap -- '' SIGTERM" ]; then trap '' TERM; else trap - TERM; fi
         if [ "$prev_int" = "trap -- '' SIGINT" ]; then trap '' INT; else trap - INT; fi
@@ -318,13 +319,24 @@ FETCH
         if [ -s "$d/gpid" ]; then
             spid=$(cat "$d/gpid")
             kill -TERM "$p" 2>/dev/null || true
-            wait "$p" 2>/dev/null || true
-            sleep 0.2
-            if kill -0 "$spid" 2>/dev/null; then
-                echo "  FAIL detached: SIGTERM left orphan grandchild pid $spid"; fail=1
+            for i in $(seq 1 30); do
+                kill -0 "$p" 2>/dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$p" 2>/dev/null; then
+                echo "  FAIL detached: SIGTERM supervisor hung past 3s"; fail=1
+                kill -9 "$p" 2>/dev/null || true
                 kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                wait "$p" 2>/dev/null || true
             else
-                echo "  ok   detached: SIGTERM tore down detached grandchild"
+                wait "$p" 2>/dev/null || true
+                sleep 0.2
+                if kill -0 "$spid" 2>/dev/null; then
+                    echo "  FAIL detached: SIGTERM left orphan grandchild pid $spid"; fail=1
+                    kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                else
+                    echo "  ok   detached: SIGTERM tore down detached grandchild"
+                fi
             fi
         else
             echo "  FAIL detached: grandchild pid file never appeared"; fail=1
@@ -342,13 +354,24 @@ FETCH
             if [ -s "$d/ipid" ]; then
                 spid=$(cat "$d/ipid")
                 kill -INT "$p" 2>/dev/null || true
-                wait "$p" 2>/dev/null || true
-                sleep 0.2
-                if kill -0 "$spid" 2>/dev/null; then
-                    echo "  FAIL detached: SIGINT left orphan grandchild pid $spid"; fail=1
+                for i in $(seq 1 30); do
+                    kill -0 "$p" 2>/dev/null || break
+                    sleep 0.1
+                done
+                if kill -0 "$p" 2>/dev/null; then
+                    echo "  FAIL detached: SIGINT supervisor hung past 3s"; fail=1
+                    kill -9 "$p" 2>/dev/null || true
                     kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                    wait "$p" 2>/dev/null || true
                 else
-                    echo "  ok   detached: SIGINT tore down detached grandchild"
+                    wait "$p" 2>/dev/null || true
+                    sleep 0.2
+                    if kill -0 "$spid" 2>/dev/null; then
+                        echo "  FAIL detached: SIGINT left orphan grandchild pid $spid"; fail=1
+                        kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                    else
+                        echo "  ok   detached: SIGINT tore down detached grandchild"
+                    fi
                 fi
             else
                 echo "  FAIL detached: SIGINT grandchild pid file never appeared"; fail=1
