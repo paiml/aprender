@@ -233,6 +233,11 @@ fn cmd_verify(req: &VerifyRequest<'_>, mode: &OutputMode) -> Result<()> {
 
     let mut sft_count = 0usize;
     if let Some(sft_path) = req.export_sft {
+        if !req.min_reward.is_finite() {
+            return Err(CliError::ValidationFailed(
+                "--min-reward must be a finite number".to_string(),
+            ));
+        }
         let min_reward_milli = (req.min_reward * 1000.0).round() as i32;
         let sft_rows = verifier::export_rest_sft_rows(&raw_scored, min_reward_milli);
         sft_count = sft_rows.len();

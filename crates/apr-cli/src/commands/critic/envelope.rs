@@ -159,7 +159,14 @@ fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && is_lower_hex(s)
 }
 
-/// Validate receipt metadata, digests, and integer bounds before emitting N-Triples.
+fn check_u32_range(label: &str, value: u32, min: u32, max: u32) -> Result<(), String> {
+    if !(min..=max).contains(&value) {
+        return Err(format!("{label} {value} out of bounds ({min}..={max})"));
+    }
+    Ok(())
+}
+
+/// Validate receipt metadata, digests, and all 9 integer bounds before emitting N-Triples.
 pub fn validate_receipt(r: &CheckpointReceiptInput) -> Result<(), String> {
     validate_iri_token("checkpoint_id", &r.checkpoint_id)?;
     if !is_valid_sha256_hex(&r.ple_sha256) {
@@ -171,18 +178,30 @@ pub fn validate_receipt(r: &CheckpointReceiptInput) -> Result<(), String> {
             r.verdict_axioms_sha256
         ));
     }
+    check_u32_range("delta_survival_bps", r.delta_survival_bps, 9000, 10_000)?;
+    check_u32_range("verified_recall_bps", r.verified_recall_bps, 7500, 10_000)?;
+    check_u32_range(
+        "falsification_precision_bps",
+        r.falsification_precision_bps,
+        8000,
+        10_000,
+    )?;
+    check_u32_range(
+        "clean_false_positive_bps",
+        r.clean_false_positive_bps,
+        0,
+        999,
+    )?;
+    check_u32_range("p95_latency_ms", r.p95_latency_ms, 1, 44_999)?;
+    check_u32_range("peak_ram_mib", r.peak_ram_mib, 1, 97_280)?;
+    check_u32_range("gpu_cpu_cosine_milli", r.gpu_cpu_cosine_milli, 995, 1000)?;
     if r.embedded_vocab_size < 248_000 {
         return Err(format!(
             "embedded_vocab_size {} below Qwen4 floor 248000",
             r.embedded_vocab_size
         ));
     }
-    if r.p95_latency_ms == 0 || r.p95_latency_ms >= 45_000 {
-        return Err(format!(
-            "p95_latency_ms {} out of bounds (1..=44999)",
-            r.p95_latency_ms
-        ));
-    }
+    check_u32_range("kld_vs_base_micro", r.kld_vs_base_micro, 0, 50_000)?;
     Ok(())
 }
 
@@ -346,11 +365,11 @@ fn validate_finding_fields(f: &Finding) -> Result<(), String> {
             f.invariant_violated, f.id
         ));
     }
-    if !(16..=512).contains(&f.claim.len()) {
+    let claim_chars = f.claim.trim().chars().count();
+    if !(16..=512).contains(&claim_chars) {
         return Err(format!(
             "claim length {} out of bounds (16..=512) in {}",
-            f.claim.len(),
-            f.id
+            claim_chars, f.id
         ));
     }
     Ok(())
@@ -366,7 +385,7 @@ fn validate_finding_artifact_and_range(f: &Finding) -> Result<(), String> {
             f.falsification_artifact.kind, f.id
         ));
     }
-    if f.falsification_artifact.code.trim().len() < 20 {
+    if f.falsification_artifact.code.trim().chars().count() < 20 {
         return Err(format!(
             "falsification artifact code shorter than 20 chars in {}",
             f.id

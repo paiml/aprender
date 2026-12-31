@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -195,6 +195,31 @@ impl<'ast> Visit<'ast> for AstSecurityVisitor {
 
     fn visit_item_foreign_mod(&mut self, _item: &'ast syn::ItemForeignMod) {
         self.violation = Some("disallowed extern FFI block in generated rust_test".to_string());
+    }
+
+    fn visit_expr_unsafe(&mut self, _expr: &'ast syn::ExprUnsafe) {
+        self.violation = Some("disallowed unsafe block in generated rust_test".to_string());
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if item.sig.unsafety.is_some() {
+            self.violation = Some("disallowed unsafe fn in generated rust_test".to_string());
+        }
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        if item.unsafety.is_some() {
+            self.violation = Some("disallowed unsafe trait in generated rust_test".to_string());
+        }
+        visit::visit_item_trait(self, item);
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        if item.unsafety.is_some() {
+            self.violation = Some("disallowed unsafe impl in generated rust_test".to_string());
+        }
+        visit::visit_item_impl(self, item);
     }
 
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
@@ -393,7 +418,10 @@ pub fn classify_cargo_test_outcome(
     stdout: &str,
     stderr: &str,
 ) -> (bool, bool) {
-    if exit_code == Some(0) {
+    let Some(code) = exit_code else {
+        return (false, false);
+    };
+    if code == 0 {
         return (true, true);
     }
     if stderr.contains("could not compile") || stderr.contains("error[E") {
@@ -443,6 +471,7 @@ pub(crate) fn build_bwrap_command(
     worktree: &Path,
     vendor_dir: &Path,
     target_dir: &Path,
+    target_ro: bool,
     inner_args: &[String],
 ) -> Command {
     let mut cmd = Command::new("/usr/bin/bwrap");
@@ -471,6 +500,8 @@ pub(crate) fn build_bwrap_command(
         "/dev",
         "--tmpfs",
         "/tmp",
+        "--dir",
+        "/tmp/home",
         "--setenv",
         "PATH",
         "/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin",
@@ -487,7 +518,8 @@ pub(crate) fn build_bwrap_command(
         "CARGO_TARGET_DIR",
         "/tmp/target",
     ]);
-    cmd.arg("--bind").arg(target_dir).arg("/tmp/target");
+    let target_bind = if target_ro { "--ro-bind" } else { "--bind" };
+    cmd.arg(target_bind).arg(target_dir).arg("/tmp/target");
     if vendor_dir.exists() {
         cmd.arg("--ro-bind").arg(vendor_dir).arg("/cargo-vendor");
     }
@@ -498,27 +530,47 @@ pub(crate) fn build_bwrap_command(
     cmd
 }
 
+/// Extract a compiled test binary path from one `cargo test --no-run --message-format=json` line.
+fn parse_compiled_test_artifact_line(line: &str, test_stem: &str) -> Option<String> {
+    let val = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    if val.get("reason").and_then(|v| v.as_str()) != Some("compiler-artifact") {
+        return None;
+    }
+    let target_name = val
+        .get("target")
+        .and_then(|t| t.get("name"))
+        .and_then(|n| n.as_str());
+    let exe = val.get("executable").and_then(|e| e.as_str());
+    if target_name == Some(test_stem) {
+        exe.map(str::to_string)
+    } else {
+        None
+    }
+}
+
 /// Parse `cargo test --no-run --message-format=json` stdout to find the compiled test binary path.
 pub(crate) fn extract_compiled_test_executable(stdout: &str, test_stem: &str) -> Option<String> {
-    for line in stdout.lines() {
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if val.get("reason").and_then(|v| v.as_str()) != Some("compiler-artifact") {
-            continue;
-        }
-        let target_name = val
-            .get("target")
-            .and_then(|t| t.get("name"))
-            .and_then(|n| n.as_str());
-        let exe = val.get("executable").and_then(|e| e.as_str());
-        if target_name == Some(test_stem) {
-            if let Some(path) = exe {
-                return Some(path.to_string());
+    stdout
+        .lines()
+        .find_map(|line| parse_compiled_test_artifact_line(line, test_stem))
+}
+
+fn spawn_artifact_line_scanner<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    test_stem: String,
+) -> Option<thread::JoinHandle<Option<String>>> {
+    pipe.map(|p| {
+        thread::spawn(move || {
+            let reader = BufReader::new(p);
+            let mut found = None;
+            for line in reader.lines().map_while(Result::ok) {
+                if found.is_none() {
+                    found = parse_compiled_test_artifact_line(&line, &test_stem);
+                }
             }
-        }
-    }
-    None
+            found
+        })
+    })
 }
 
 const MAX_PIPE_CAPTURE_BYTES: usize = 1024 * 1024;
@@ -569,10 +621,11 @@ fn run_bwrap_raw(
     worktree: &Path,
     vendor_dir: &Path,
     target_dir: &Path,
+    target_ro: bool,
     inner_args: &[String],
     timeout_secs: u64,
 ) -> Result<(Option<i32>, String, String), String> {
-    let mut cmd = build_bwrap_command(worktree, vendor_dir, target_dir, inner_args);
+    let mut cmd = build_bwrap_command(worktree, vendor_dir, target_dir, target_ro, inner_args);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("bwrap spawn failed: {e}"))?;
@@ -589,6 +642,31 @@ fn run_bwrap_raw(
         .unwrap_or_default();
 
     Ok((status.and_then(|st| st.code()), stdout, stderr))
+}
+
+fn run_bwrap_compile_step(
+    worktree: &Path,
+    vendor_dir: &Path,
+    target_dir: &Path,
+    compile_args: &[String],
+    test_stem: &str,
+    timeout_secs: u64,
+) -> Result<Option<String>, String> {
+    let mut cmd = build_bwrap_command(worktree, vendor_dir, target_dir, false, compile_args);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("bwrap compile spawn failed: {e}"))?;
+
+    let exe_handle = spawn_artifact_line_scanner(child.stdout.take(), test_stem.to_string());
+    let stderr_handle = spawn_pipe_reader(child.stderr.take());
+    let status = wait_with_timeout(&mut child, timeout_secs)?;
+    let _ = stderr_handle.and_then(|h| h.join().ok());
+    let exe_path = exe_handle.and_then(|h| h.join().ok()).flatten();
+
+    if status.and_then(|st| st.code()) != Some(0) {
+        return Ok(None);
+    }
+    Ok(exe_path)
 }
 
 fn run_two_stage_rust_test(
@@ -616,24 +694,28 @@ fn run_two_stage_rust_test(
         test_stem.to_string(),
     ];
     let compile_timeout = timeout_secs.max(180);
-    let (code_a, out_a, _err_a) = run_bwrap_raw(
+    let Some(exe_path) = run_bwrap_compile_step(
         worktree,
         vendor_dir,
         &target_dir,
         &compile_args,
+        test_stem,
         compile_timeout,
-    )?;
-    if code_a != Some(0) {
-        return Ok((false, false));
-    }
-    let Some(exe_path) = extract_compiled_test_executable(&out_a, test_stem) else {
+    )?
+    else {
         return Ok((false, false));
     };
 
-    // Step 2b: execute compiled binary directly under --ro-bind /work (no recompile)
+    // Step 2b: execute compiled binary directly under --ro-bind /work and --ro-bind /tmp/target
     let run_args = vec![exe_path, "--nocapture".to_string()];
-    let (code_b, out_b, err_b) =
-        run_bwrap_raw(worktree, vendor_dir, &target_dir, &run_args, timeout_secs)?;
+    let (code_b, out_b, err_b) = run_bwrap_raw(
+        worktree,
+        vendor_dir,
+        &target_dir,
+        true,
+        &run_args,
+        timeout_secs,
+    )?;
     Ok(classify_cargo_test_outcome(code_b, &out_b, &err_b))
 }
 
@@ -648,8 +730,14 @@ fn run_bwrap_non_rust_command(
         std::env::temp_dir().join(format!("apr-critic-aux-{}-{seq}", std::process::id()));
     fs::create_dir_all(&target_dir).map_err(|e| format!("create aux target dir: {e}"))?;
     let _target_guard = EphemeralDirGuard(target_dir.clone());
-    let (code, _out, _err) =
-        run_bwrap_raw(worktree, vendor_dir, &target_dir, inner_args, timeout_secs)?;
+    let (code, _out, _err) = run_bwrap_raw(
+        worktree,
+        vendor_dir,
+        &target_dir,
+        false,
+        inner_args,
+        timeout_secs,
+    )?;
     let Some(rc) = code else {
         return Ok((false, false));
     };

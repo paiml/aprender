@@ -34,7 +34,7 @@ falsification_tests:
     if_fails: "Synthetic fault corpus generation produces noisy or broken diffs."
   - id: FALSIFY-QC-003
     name: ast_security_scanner_blocks_host_escapes
-    prediction: "Pre-execution syn AST scanner rejects #[path], #[cfg_attr(..., path)], use std::process::Command, extern crate, macro_rules!, include_*!, std::net, std::process, and std::fs mutations with reward -1.00."
+    prediction: "Pre-execution syn AST scanner rejects #[path], #[cfg_attr(..., path)], use std::process::Command, extern crate, unsafe, macro_rules!, include_*!, std::net, std::process, and std::fs mutations with reward -1000 milli."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::ast_security"
     expected_output: "exit 0"
     if_fails: "Generated falsification tests could attempt host escape or side effects."

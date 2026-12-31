@@ -13,7 +13,8 @@ use super::review::{evaluate_pass_completion, should_fail_exit, ReviewOutcome};
 use super::verifier::{
     aggregate_finding_rewards_milli, build_bwrap_command, classify_cargo_test_outcome,
     export_rest_sft_rows, extract_compiled_test_executable, normalize_and_filter_groups,
-    scan_rust_test_ast, score_single_rollout, CandidateFinding, RolloutItem, ScoredRollout,
+    scan_rust_test_ast, score_batch_bounded, score_single_rollout, CandidateFinding, RolloutItem,
+    ScoredRollout,
 };
 
 const FIXTURE_VALID_BLOCK: &str =
@@ -76,9 +77,21 @@ fn envelope_parses_valid_block_and_pass_fixtures_and_emits_sorted_nt() {
     bad_vocab.embedded_vocab_size = 151_936;
     assert!(emit_receipt_nt(&bad_vocab).is_err());
 
-    let mut bad_latency = receipt;
+    let mut bad_latency = receipt.clone();
     bad_latency.p95_latency_ms = 45_000;
     assert!(emit_receipt_nt(&bad_latency).is_err());
+
+    let mut bad_delta = receipt.clone();
+    bad_delta.delta_survival_bps = 10_001;
+    assert!(emit_receipt_nt(&bad_delta).is_err());
+
+    let mut bad_ram = receipt.clone();
+    bad_ram.peak_ram_mib = 0;
+    assert!(emit_receipt_nt(&bad_ram).is_err());
+
+    let mut bad_kld = receipt;
+    bad_kld.kld_vs_base_micro = 50_001;
+    assert!(emit_receipt_nt(&bad_kld).is_err());
 }
 
 #[test]
@@ -108,6 +121,8 @@ diff --git a/crates/aprender-core/src/kv_cache.rs b/crates/aprender-core/src/kv_
 -let a = 1;
 +let a = 2;
 +++comment_like_plus_line
++++ /dev/null
++++ b/fake.rs
 +let after_plus = 3;
 diff --git \"a/crates/quoted_file.rs\" \"b/crates/quoted_file.rs\"
 --- \"a/crates/quoted_file.rs\"
@@ -127,6 +142,9 @@ diff --git a/crates/deleted.rs b/crates/deleted.rs
     assert!(kv_lines.contains(&10));
     assert!(kv_lines.contains(&11));
     assert!(kv_lines.contains(&12));
+    assert!(kv_lines.contains(&13));
+    assert!(kv_lines.contains(&14));
+    assert!(!diff_lines.contains_key("fake.rs"));
     assert!(diff_lines
         .get("crates/quoted_file.rs")
         .is_some_and(|s| s.contains(&1)));
@@ -135,14 +153,14 @@ diff --git a/crates/deleted.rs b/crates/deleted.rs
     let (_, mut rep_b) = parse_wire_envelope(FIXTURE_VALID_BLOCK, true).expect("valid block");
     assert!(validate_report_semantics(&rep_b, Some(&diff_lines)).is_err());
 
-    // Strict field validation (ocds B4)
+    // Strict report field validation
     rep_b.findings[0].severity = "low".to_string();
     assert!(validate_report_semantics(&rep_b, None).is_err());
     rep_b.findings[0].severity = "critical".to_string();
     rep_b.findings[0].invariant_violated = "bad".to_string();
     assert!(validate_report_semantics(&rep_b, None).is_err());
     rep_b.findings[0].invariant_violated = "PV-MEM-014".to_string();
-    rep_b.findings[0].claim = "too short".to_string();
+    rep_b.findings[0].claim = "                ".to_string();
     assert!(validate_report_semantics(&rep_b, None).is_err());
 }
 
@@ -217,6 +235,8 @@ fn ast_security_blocks_host_escapes_and_allows_pure_unit_tests() {
         "#[test] fn t() { let _ = std::os::unix::net::UnixStream::connect(\"/tmp/sock\"); }",
         "#[test] fn t() { let _ = reexport::File::open(\"/etc/passwd\"); }",
         "#[test] fn t() { macro_rules! m { () => { 1 }; } let _ = m!(); }",
+        "#[test] fn t() { unsafe { std::hint::unreachable_unchecked(); } }",
+        "unsafe fn bad() {}",
     ];
     for case in blocked_cases {
         assert!(
@@ -275,21 +295,28 @@ fn reward_math_enforces_anti_spray_and_libtest_classification() {
         (false, false)
     );
 
+    // Timeout / killed process (exit_code = None) must fail closed even if libtest printed "running 1 test"
+    assert_eq!(
+        classify_cargo_test_outcome(None, "running 1 test\n", ""),
+        (false, false)
+    );
+
     assert_eq!(aggregate_finding_rewards_milli(&[1000]), 1000);
     // 1 splitter (+1000) + 1 compiling non-splitter (+150) => div_euclid(1150, 2) = 575 - 150 = 425
     assert_eq!(aggregate_finding_rewards_milli(&[1000, 150]), 425);
-    // Negative sum uses Euclidean floor division (ocds M9): (-250 + 150) = -100, (-250 - 250 + 150) = -350 => div_euclid(3) = -117 - 450 = -567
+    // Negative sum uses Euclidean floor division: (-250 - 250 + 150) = -350 => div_euclid(3) = -117 - 450 = -567
     assert_eq!(aggregate_finding_rewards_milli(&[-250, -250, 150]), -567);
     assert_eq!(aggregate_finding_rewards_milli(&[]), -1000);
 
-    // Verify bwrap command sets CARGO_HOME, HOME, persistent /tmp/target bind, and --ro-bind /work (ocds B1/B5)
-    let cmd = build_bwrap_command(
+    // Verify bwrap command sets CARGO_HOME, HOME, --dir /tmp/home, persistent target bind, and --ro-bind /work
+    let cmd_compile = build_bwrap_command(
         Path::new("/tmp/wt"),
         Path::new("/srv/cargo-vendor"),
         Path::new("/tmp/tdir"),
+        false,
         &["cargo".to_string(), "test".to_string()],
     );
-    let args: Vec<String> = cmd
+    let args: Vec<String> = cmd_compile
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
@@ -299,12 +326,29 @@ fn reward_math_enforces_anti_spray_and_libtest_classification() {
     assert!(args
         .windows(3)
         .any(|w| w == ["--setenv", "HOME", "/tmp/home"]));
+    assert!(args.windows(2).any(|w| w == ["--dir", "/tmp/home"]));
     assert!(args
         .windows(3)
         .any(|w| w == ["--bind", "/tmp/tdir", "/tmp/target"]));
     assert!(args
         .windows(3)
         .any(|w| w == ["--ro-bind", "/tmp/wt", "/work"]));
+
+    // Step 2b mounts /tmp/target read-only
+    let cmd_exec = build_bwrap_command(
+        Path::new("/tmp/wt"),
+        Path::new("/srv/cargo-vendor"),
+        Path::new("/tmp/tdir"),
+        true,
+        &["/tmp/target/debug/deps/repro".to_string()],
+    );
+    let exec_args: Vec<String> = cmd_exec
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(exec_args
+        .windows(3)
+        .any(|w| w == ["--ro-bind", "/tmp/tdir", "/tmp/target"]));
 
     // Verify JSON compiler-artifact executable extraction for Step 2a -> Step 2b
     let json_stdout = r#"{"reason":"compiler-artifact","target":{"name":"critic_repro_F_001"},"executable":"/tmp/target/debug/deps/critic_repro_F_001-abc"}"#;
@@ -336,11 +380,19 @@ fn reward_math_enforces_anti_spray_and_libtest_classification() {
     let s_fp = score_single_rollout(&clean_fp, Path::new("/nonexistent"), 5);
     assert_eq!(s_fp.reward_milli, -1000);
 
-    // Mutant false negative PASS scores -150 milli so recall beats abstention (ocds M9)
+    // Mutant false negative PASS scores -150 milli so recall beats abstention
     let mut mutant_fn = clean_pass.clone();
     mutant_fn.is_clean_control = false;
     let s_fn = score_single_rollout(&mutant_fn, Path::new("/nonexistent"), 5);
     assert_eq!(s_fn.reward_milli, -150);
+
+    // Multi-worker score_batch_bounded preserves exact deterministic input ordering
+    let batch = vec![clean_pass.clone(), clean_fp, mutant_fn.clone()];
+    let batch_out = score_batch_bounded(batch, Path::new("/nonexistent"), 3, 5);
+    assert_eq!(batch_out.len(), 3);
+    assert_eq!(batch_out[0].reward_milli, 500);
+    assert_eq!(batch_out[1].reward_milli, -1000);
+    assert_eq!(batch_out[2].reward_milli, -150);
 
     // Path traversal rejected inside score_single_rollout even if stage0_valid == true
     let mut bad_path = mutant_fn.clone();
