@@ -3,7 +3,7 @@
 # Strict bash + jq + awk (ZERO Python).
 #
 # Usage:
-#   scripts/release/topo_publish.sh --plan [--extra-manifest PATH]...
+#   scripts/release/topo_publish.sh --plan [--target X.Y.Z] [--extra-manifest PATH]...
 #   scripts/release/topo_publish.sh --dry-run [--target X.Y.Z] [--max-parallel N] [--extra-manifest PATH]...
 #   scripts/release/topo_publish.sh [--target X.Y.Z] [--max-parallel N] [--extra-manifest PATH]...
 #   scripts/release/topo_publish.sh --self-test
@@ -58,13 +58,26 @@ cleanup_children() {
 trap 'cleanup_children; exit 130' INT
 trap 'cleanup_children; exit 143' TERM
 
-# Resolve an existing file path to its physical absolute path (bash 3.2+ portable).
+# Resolve an existing file path (including leaf symlinks) to its physical absolute path.
 canonicalize_path() {
-    local p="$1"
-    local dir base
-    [ -f "$p" ] || die "manifest file not found: $p"
-    dir=$(cd "$(dirname "$p")" && pwd -P)
-    base=$(basename "$p")
+    local orig="${1:-}"
+    local p="$orig"
+    local dir base link hops=0
+    [ -n "$p" ] || die "canonicalize_path: empty path"
+    [ -e "$p" ] || die "manifest file not found: $orig"
+    while [ -L "$p" ]; do
+        hops=$((hops + 1))
+        [ "$hops" -le 40 ] || die "symlink loop resolving manifest: $orig"
+        dir=$(CDPATH='' cd -P -- "$(dirname -- "$p")" >/dev/null 2>&1 && pwd -P)
+        link=$(readlink -- "$p")
+        case "$link" in
+            /*) p="$link" ;;
+            *) p="${dir}/${link}" ;;
+        esac
+    done
+    [ -f "$p" ] || die "manifest file not found: $orig"
+    dir=$(CDPATH='' cd -P -- "$(dirname -- "$p")" >/dev/null 2>&1 && pwd -P)
+    base=$(basename -- "$p")
     printf '%s/%s' "$dir" "$base"
 }
 
@@ -96,7 +109,7 @@ sanitize_registry_tokens() {
     fi
 }
 
-# Return 0 if crate is already live (and not yanked) at target version on sparse index.
+# Return 0 if crate is already live (and explicitly unyanked) at target version on sparse index.
 # Test hook is honored ONLY inside --self-test (IN_SELF_TEST=1).
 crate_is_live() {
     local crate="$1"
@@ -112,7 +125,14 @@ crate_is_live() {
 
     url=$(sparse_index_url "$crate")
     body=$(curl -fsSL --max-time 20 -H "User-Agent: aprender-topo-publish (https://github.com/paiml/aprender)" "$url" 2>/dev/null) || return 1
-    printf '%s\n' "$body" | jq -s -e --arg v "$ver" 'any(.[]; .vers == $v and (.yanked | not))' >/dev/null 2>&1
+    printf '%s\n' "$body" | jq -s -e --arg v "$ver" 'any(.[]; .vers == $v and .yanked == false)' >/dev/null 2>&1
+}
+
+# Filter a cargo-metadata JSON stream strictly to a single --extra-manifest path and
+# fail closed if unmatched or if the package is not publishable to crates.io.
+filter_extra_manifest_json() {
+    local mp="$1"
+    jq -c --arg mp "$mp" '([.packages[] | select(.manifest_path == $mp)]) as $raw | if ($raw | length) == 0 then error("no package matched --extra-manifest " + $mp) else ([$raw[] | select(.publish == null or ((.publish | type) == "array" and (.publish | index("crates-io") != null))) | . + {__topo_extra: true}]) as $pub | if ($pub | length) == 0 then error("--extra-manifest package is not publishable to crates.io: " + $mp) else {workspace_members: ($pub | map(.id)), packages: $pub} end end'
 }
 
 # Extract publishable crates.io packages and intra-universe normal/build edges from one or more
@@ -219,16 +239,14 @@ compute_kahn_levels_from_metadata() {
 }
 
 # Collect cargo metadata JSON for the current workspace plus any --extra-manifest paths.
-# Each --extra-manifest is filtered strictly to its own manifest_path to avoid leaking
-# unrelated members of a foreign workspace.
+# Each --extra-manifest is filtered strictly to its own manifest_path and verified publishable.
 collect_metadata_stream() {
     local m canon_m extra_json
     cargo metadata --no-deps --format-version 1 | jq -c '{workspace_members: .workspace_members, packages: [.packages[] | . + {__topo_extra: false}]}'
     if [ "${#EXTRA_MANIFESTS[@]}" -gt 0 ]; then
         for m in "${EXTRA_MANIFESTS[@]}"; do
-            [ -f "$m" ] || die "extra manifest not found: $m"
             canon_m=$(canonicalize_path "$m")
-            extra_json=$(cargo metadata --no-deps --format-version 1 --manifest-path "$canon_m" | jq -c --arg mp "$canon_m" '([.packages[] | select(.manifest_path == $mp) | . + {__topo_extra: true}]) as $matched | if ($matched | length) == 0 then error("no package matched --extra-manifest " + $mp) else {workspace_members: ($matched | map(.id)), packages: $matched} end') || die "failed to resolve --extra-manifest: $m"
+            extra_json=$(cargo metadata --no-deps --format-version 1 --manifest-path "$canon_m" | filter_extra_manifest_json "$canon_m") || die "failed to resolve --extra-manifest: $m"
             printf '%s\n' "$extra_json"
         done
     fi
@@ -256,7 +274,8 @@ validate_plan_versions() {
     fi
 }
 
-# Publish one crate with Cargo default verification and adaptive HTTP 429 exponential backoff.
+# Publish one crate with Cargo default verification, tracked child PID cleanup on INT/TERM,
+# and adaptive HTTP 429 exponential backoff.
 publish_one_crate() {
     local crate="$1"
     local manifest="$2"
@@ -266,6 +285,10 @@ publish_one_crate() {
     local backoff=15
     local out=""
     local rc=0
+    local child_pid=""
+    local tmp_out=""
+
+    ACTIVE_PIDS=()
 
     if crate_is_live "$crate" "$ver"; then
         printf 'SKIP(already-live)\t%s\t%s\n' "$crate" "$ver"
@@ -279,37 +302,57 @@ publish_one_crate() {
 
     sanitize_registry_tokens
 
+    tmp_out=$(mktemp "${TMPDIR:-/tmp}/topo_publish.XXXXXX")
+    trap 'if [ -n "${child_pid:-}" ]; then kill "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true; fi; rm -f -- "${tmp_out:-}"; exit 130' INT
+    trap 'if [ -n "${child_pid:-}" ]; then kill "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true; fi; rm -f -- "${tmp_out:-}"; exit 143' TERM
+    trap 'rm -f -- "${tmp_out:-}"' EXIT
+
     while [ "$attempt" -le "$max_attempts" ]; do
         set +e
-        out=$(cargo publish --manifest-path "$manifest" --package "$crate" 2>&1)
+        cargo publish --manifest-path "$manifest" --package "$crate" >"$tmp_out" 2>&1 &
+        child_pid=$!
+        wait "$child_pid"
         rc=$?
+        child_pid=""
         set -e
+        out=$(cat -- "$tmp_out")
         if [ "$rc" -eq 0 ]; then
+            rm -f -- "$tmp_out"
             printf 'PUBLISHED\t%s\t%s\n' "$crate" "$ver"
             return 0
         fi
         case "$out" in
             *"already exists"*|*"already uploaded"*)
                 if crate_is_live "$crate" "$ver"; then
+                    rm -f -- "$tmp_out"
                     printf 'SKIP(already-uploaded)\t%s\t%s\n' "$crate" "$ver"
                     return 0
                 fi
+                rm -f -- "$tmp_out"
                 printf 'FAIL\t%s\t%s\n' "$crate" "$out" >&2
                 return 1
                 ;;
-            *"status 429"*|*"HTTP 429"*|*"429 Too Many Requests"*|*"Too Many Requests"*|*"too many requests"*|*"rate limit"*)
+            *"status 429"*|*"HTTP 429"*|*"429 Too Many Requests"*|*"Too Many Requests"*|*"too many requests"*|*"rate limit exceeded"*|*"exceeded the rate limit"*)
+                if [ "$attempt" -ge "$max_attempts" ]; then
+                    break
+                fi
                 printf 'RETRY(429)\t%s\tattempt=%d/%d\tsleep=%ds\n' "$crate" "$attempt" "$max_attempts" "$backoff" >&2
-                sleep "$backoff"
+                sleep "$backoff" &
+                child_pid=$!
+                wait "$child_pid"
+                child_pid=""
                 backoff=$((backoff * 2))
                 attempt=$((attempt + 1))
                 ;;
             *)
+                rm -f -- "$tmp_out"
                 printf 'FAIL\t%s\t%s\n' "$crate" "$out" >&2
                 return 1
                 ;;
         esac
     done
 
+    rm -f -- "$tmp_out"
     printf 'FAIL(rate-limit-exhausted)\t%s\t%s\n' "$crate" "$out" >&2
     return 1
 }
@@ -394,10 +437,12 @@ execute_plan() {
                 [ "$fail" -eq 0 ] || die "level $cur_lvl publish failed"
             fi
         done
-        for pid in "${ACTIVE_PIDS[@]}"; do
-            wait "$pid" || fail=1
-        done
-        ACTIVE_PIDS=()
+        if [ "${#ACTIVE_PIDS[@]}" -gt 0 ]; then
+            for pid in "${ACTIVE_PIDS[@]}"; do
+                wait "$pid" || fail=1
+            done
+            ACTIVE_PIDS=()
+        fi
         [ "$fail" -eq 0 ] || die "level $cur_lvl publish failed"
 
         poll_level_sparse_index "$cur_lvl" "${lvl_pairs[@]}"
@@ -405,7 +450,8 @@ execute_plan() {
 }
 
 run_self_test() {
-    local out rc diamond_json cycle_json self_cycle_json dup_json empty_json diamond_plan dry_out expected poll_cnt
+    local out rc diamond_json cycle_json self_cycle_json dup_json empty_json extra_foreign_json extra_priv_json diamond_plan dry_out dry_p1_out expected poll_cnt
+    local tok_var1 tok_var2 sentinel_a sentinel_b
     IN_SELF_TEST="1"
 
     # 1. Anti-vacuity: empty publishable crate universe MUST fail
@@ -464,24 +510,20 @@ run_self_test() {
         *) die "self-test 4 FAILED: expected duplicate error, got: $out" ;;
     esac
 
-    # 5. Already-live skip + ALL-level poll (including max_level) + --target validation
+    # 5. Already-live skip + ALL-level poll (exact line assertions) + MAX_PARALLEL=1 divisible-level test + --target check
     MODE="dry-run"
     MAX_PARALLEL="2"
     dry_out=$(TOPO_PUBLISH_TEST_SEAM=1 TOPO_PUBLISH_LIVE_LIST="core@1.2.3" execute_plan "$diamond_plan" "1.2.3")
-    case "$dry_out" in
-        *"SKIP(already-live)"*"core"*"1.2.3"*) ;;
-        *) die "self-test 5 FAILED: expected SKIP(already-live) for core@1.2.3, got: $dry_out" ;;
-    esac
-    case "$dry_out" in
-        *"DRY-RUN(publish)"*"extra-pkg"*"9.9.9"*) ;;
-        *) die "self-test 5 FAILED: expected per-crate version 9.9.9 for extra-pkg, got: $dry_out" ;;
-    esac
-    case "$dry_out" in
-        *"DRY-RUN(poll-level)"*"level=2"*"app=1.2.3"*) ;;
-        *) die "self-test 5 FAILED: max_level (level=2) was not polled: $dry_out" ;;
-    esac
+    printf '%s\n' "$dry_out" | grep -Fqx "$(printf 'SKIP(already-live)\tcore\t1.2.3')" || die "self-test 5 FAILED: missing exact SKIP(already-live) line for core@1.2.3"
+    printf '%s\n' "$dry_out" | grep -Fqx "$(printf 'DRY-RUN(publish)\textra-pkg\t9.9.9\t/virtual/extra/Cargo.toml')" || die "self-test 5 FAILED: missing exact DRY-RUN(publish) line for extra-pkg 9.9.9"
+    printf '%s\n' "$dry_out" | grep -Fqx "$(printf 'DRY-RUN(poll-level)\tlevel=2\tcount=1\tcrates=app=1.2.3')" || die "self-test 5 FAILED: max_level (level=2) was not polled"
     poll_cnt=$(printf '%s\n' "$dry_out" | grep -c '^DRY-RUN(poll-level)' || true)
     [ "$poll_cnt" -eq 3 ] || die "self-test 5 FAILED: expected 3 poll-level lines (levels 0,1,2), got $poll_cnt"
+
+    # Divisible level sizes (MAX_PARALLEL=1 exercises empty ACTIVE_PIDS tail guard on Bash 3.2+)
+    MAX_PARALLEL="1"
+    dry_p1_out=$(TOPO_PUBLISH_TEST_SEAM=1 TOPO_PUBLISH_LIVE_LIST="core@1.2.3" execute_plan "$diamond_plan" "1.2.3")
+    printf '%s\n' "$dry_p1_out" | grep -Fqx "$(printf 'DRY-RUN(poll-level)\tlevel=2\tcount=1\tcrates=app=1.2.3')" || die "self-test 5 FAILED: MAX_PARALLEL=1 run did not complete all levels"
 
     # Workspace version mismatch against --target MUST fail closed
     set +e
@@ -495,10 +537,10 @@ run_self_test() {
     esac
 
     # 6. Non-vacuous OIDC guard: invokes actual sanitize_registry_tokens helper
-    local tok_var1="CARGO_REGISTRY_TOKEN"
-    local tok_var2="CARGO_REGISTRIES_CRATES_IO_TOKEN"
-    local sentinel_a="self-test-sentinel-a"
-    local sentinel_b="self-test-sentinel-b"
+    tok_var1="CARGO_REGISTRY_TOKEN"
+    tok_var2="CARGO_REGISTRIES_CRATES_IO_TOKEN"
+    sentinel_a="self-test-sentinel-a"
+    sentinel_b="self-test-sentinel-b"
     out=$(
         export "${tok_var1}=${sentinel_a}"
         export "${tok_var2}=${sentinel_b}"
@@ -517,24 +559,92 @@ run_self_test() {
     )
     [ "$out" = "${sentinel_a}|${sentinel_b}" ] || die "self-test 6 FAILED: sanitize_registry_tokens cleared tokens under OIDC=1 (got: $out)"
 
-    # 7. CLI & sparse_index_url edge cases
+    # 7. CLI, --extra-manifest filter, & sparse_index_url edge cases (asserting error messages)
     set +e
     out=$(parse_args --max-parallel 00 2>&1)
     rc=$?
     set -e
     [ "$rc" -ne 0 ] || die "self-test 7 FAILED: --max-parallel 00 did not fail"
+    case "$out" in
+        *"positive integer"*) ;;
+        *) die "self-test 7 FAILED: unexpected --max-parallel 00 message: $out" ;;
+    esac
+
+    set +e
+    out=$(parse_args --target "" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 7 FAILED: --target '' did not fail"
+    case "$out" in
+        *"non-empty version"*) ;;
+        *) die "self-test 7 FAILED: unexpected --target '' message: $out" ;;
+    esac
+
+    set +e
+    out=$(parse_args --target --dry-run 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 7 FAILED: --target --dry-run did not fail"
+    case "$out" in
+        *"non-empty version"*) ;;
+        *) die "self-test 7 FAILED: unexpected --target --dry-run message: $out" ;;
+    esac
+
+    set +e
+    out=$(parse_args --extra-manifest "" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 7 FAILED: --extra-manifest '' did not fail"
+    case "$out" in
+        *"non-empty file path"*) ;;
+        *) die "self-test 7 FAILED: unexpected --extra-manifest '' message: $out" ;;
+    esac
+
+    set +e
+    out=$(parse_args --extra-manifest --plan 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 7 FAILED: --extra-manifest --plan did not fail"
+    case "$out" in
+        *"non-empty file path"*) ;;
+        *) die "self-test 7 FAILED: unexpected --extra-manifest --plan message: $out" ;;
+    esac
 
     set +e
     out=$(canonicalize_path "/nonexistent/topo_publish/Cargo.toml" 2>&1)
     rc=$?
     set -e
     [ "$rc" -ne 0 ] || die "self-test 7 FAILED: missing --extra-manifest did not fail"
+    case "$out" in
+        *"manifest file not found"*) ;;
+        *) die "self-test 7 FAILED: unexpected missing-manifest message: $out" ;;
+    esac
+
+    # Foreign workspace isolation + non-publishable --extra-manifest rejection
+    extra_foreign_json='{"workspace_members":["wanted 1.0.0","bystander 1.0.0"],"packages":[{"id":"wanted 1.0.0","name":"wanted","version":"1.0.0","publish":null,"manifest_path":"/foreign/wanted/Cargo.toml","dependencies":[]},{"id":"bystander 1.0.0","name":"bystander","version":"1.0.0","publish":null,"manifest_path":"/foreign/bystander/Cargo.toml","dependencies":[]}]}'
+    out=$(printf '%s\n' "$extra_foreign_json" | filter_extra_manifest_json "/foreign/wanted/Cargo.toml" | jq -r '.packages | map(.name) | join(",")')
+    [ "$out" = "wanted" ] || die "self-test 7 FAILED: foreign workspace leaked bystander (got: $out)"
+
+    extra_priv_json='{"workspace_members":["priv 1.0.0"],"packages":[{"id":"priv 1.0.0","name":"priv","version":"1.0.0","publish":["private"],"manifest_path":"/foreign/priv/Cargo.toml","dependencies":[]}]}'
+    set +e
+    out=$(printf '%s\n' "$extra_priv_json" | filter_extra_manifest_json "/foreign/priv/Cargo.toml" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 7 FAILED: non-publishable --extra-manifest did not fail"
+    case "$out" in
+        *"not publishable to crates.io"*) ;;
+        *) die "self-test 7 FAILED: unexpected non-publishable message: $out" ;;
+    esac
 
     set +e
     out=$(sparse_index_url "" 2>&1)
     rc=$?
     set -e
     [ "$rc" -ne 0 ] || die "self-test 7 FAILED: sparse_index_url empty string did not fail"
+    case "$out" in
+        *"empty crate name"*) ;;
+        *) die "self-test 7 FAILED: unexpected empty crate name message: $out" ;;
+    esac
 
     [ "$(sparse_index_url "a")" = "https://index.crates.io/1/a" ] || die "self-test 7 FAILED: len-1 URL"
     [ "$(sparse_index_url "ab")" = "https://index.crates.io/2/ab" ] || die "self-test 7 FAILED: len-2 URL"
@@ -542,7 +652,7 @@ run_self_test() {
     [ "$(sparse_index_url "Aprender")" = "https://index.crates.io/ap/re/aprender" ] || die "self-test 7 FAILED: len-4+ URL"
 
     IN_SELF_TEST="0"
-    printf 'topo_publish --self-test: PASS (7/7: anti-vacuity, cycles+self-cycle, diamond+registries, dup-fail, all-level-poll+target-check, oidc-guard, cli+urls)\n'
+    printf 'topo_publish --self-test: PASS (7/7: anti-vacuity, cycles+self-cycle, diamond+registries, dup-fail, all-level-poll+p1+target-check, oidc-guard, cli+extra-filter+urls)\n'
 }
 
 parse_args() {
@@ -562,6 +672,9 @@ parse_args() {
                 ;;
             --target)
                 [ "$#" -ge 2 ] || die "--target requires a version argument"
+                case "$2" in
+                    ''|-*) die "--target requires a non-empty version argument (got: $2)" ;;
+                esac
                 TARGET_VERSION="$2"
                 shift 2
                 ;;
@@ -575,6 +688,9 @@ parse_args() {
                 ;;
             --extra-manifest)
                 [ "$#" -ge 2 ] || die "--extra-manifest requires a file path"
+                case "$2" in
+                    ''|-*) die "--extra-manifest requires a non-empty file path (got: $2)" ;;
+                esac
                 EXTRA_MANIFESTS+=("$2")
                 shift 2
                 ;;
@@ -606,6 +722,7 @@ main() {
 
     local plan_text
     plan_text=$(collect_metadata_stream | compute_kahn_levels_from_metadata)
+    validate_plan_versions "$plan_text" "$TARGET_VERSION"
 
     if [ "$MODE" = "plan" ]; then
         printf '%s\n' "$plan_text" | LC_ALL=C awk -F '\t' '{ printf "%s\t%s\n", $1, $2 }'
