@@ -49,6 +49,22 @@ pub(super) struct Qwen35GraphIo {
     pub(super) k_row: GpuBuffer<f32>,
     /// `[num_kv_heads * attn_head_dim]`, this token's V row before the append.
     pub(super) v_row: GpuBuffer<f32>,
+    /// `[2 * num_layers]` device table of 1-slot K/V cache base pointers for
+    /// split decode attention (`[0..num_layers]` = K, `[num_layers..]` = V).
+    pub(super) kv_ptrs: GpuBuffer<u64>,
+    pub(super) num_layers: usize,
+}
+
+impl Qwen35GraphIo {
+    /// Device address of the 1-element K cache pointer table for layer `il`.
+    pub(super) fn k_ptr_addr(&self, il: usize) -> u64 {
+        self.kv_ptrs.as_ptr() + (il as u64) * 8
+    }
+
+    /// Device address of the 1-element V cache pointer table for layer `il`.
+    pub(super) fn v_ptr_addr(&self, il: usize) -> u64 {
+        self.kv_ptrs.as_ptr() + ((self.num_layers + il) as u64) * 8
+    }
 }
 
 /// A captured decode step and the state it was captured against.
@@ -77,14 +93,22 @@ impl Qwen35CudaModel<'_> {
     fn new_decode_graph(&self) -> Result<Qwen35DecodeGraph> {
         let d = self.dims;
         let kv_dim = (d.num_kv_heads * d.attn_head_dim) as usize;
+        let num_layers = self.layers.len();
         let pos = GpuBuffer::from_host(self.executor.context(), &[0u32])
             .map_err(|e| gpu_err("qwen35_cuda_graph_alloc", &e))?;
+        let kv_ptrs = GpuBuffer::from_host(
+            self.executor.context(),
+            &vec![0u64; (2 * num_layers).max(1)],
+        )
+        .map_err(|e| gpu_err("qwen35_cuda_graph_alloc", &e))?;
         Ok(Qwen35DecodeGraph {
             io: Qwen35GraphIo {
                 hidden: Self::zeros(&self.executor, d.hidden_dim as usize)?,
                 pos,
                 k_row: Self::zeros(&self.executor, kv_dim)?,
                 v_row: Self::zeros(&self.executor, kv_dim)?,
+                kv_ptrs,
+                num_layers,
             },
             exec: None,
             key: Vec::new(),
@@ -122,7 +146,22 @@ impl Qwen35CudaModel<'_> {
         position: usize,
     ) -> Result<Vec<f32>> {
         let pos = [u32::try_from(position).unwrap_or(u32::MAX)];
-        let key = Self::graph_state_key(state);
+        let mut key = Self::graph_state_key(state);
+        let d = self.dims;
+        if crate::cuda::CudaExecutor::gdn_decode_attention_has_slots(d.attn_head_dim)
+            && self
+                .layers
+                .iter()
+                .any(|l| matches!(l, CudaLayer::Attention(_)))
+        {
+            let max_pos = u32::try_from(state.max_seq_len.saturating_sub(1)).unwrap_or(u32::MAX);
+            let (max_splits, part_acc) = self
+                .executor
+                .reserve_attention_slots((d.num_heads, d.num_kv_heads, d.attn_head_dim), max_pos, 1)
+                .map_err(|e| gpu_err("qwen35_cuda_graph_reserve", &e))?;
+            key.push(u64::from(max_splits));
+            key.push(part_acc);
+        }
         self.executor
             .upload_on_stream(&mut graph.io.hidden, row)
             .and_then(|()| self.executor.upload_on_stream(&mut graph.io.pos, &pos))
@@ -166,6 +205,17 @@ impl Qwen35CudaModel<'_> {
         position: usize,
     ) -> Result<()> {
         graph.exec = None;
+        let n = self.layers.len();
+        let mut kv_ptrs = vec![0u64; (2 * n).max(1)];
+        for (il, slot) in state.kv.iter().enumerate() {
+            if let Some((k, v)) = slot {
+                kv_ptrs[il] = k.as_ptr();
+                kv_ptrs[n + il] = v.as_ptr();
+            }
+        }
+        self.executor
+            .upload_on_stream(&mut graph.io.kv_ptrs, &kv_ptrs)
+            .map_err(|e| gpu_err("qwen35_cuda_graph_upload", &e))?;
         self.executor.begin_graph_recording();
         let body = self.graph_body(&graph.io, state, position);
         // Always stop recording, even on a failed body, so no later launch is

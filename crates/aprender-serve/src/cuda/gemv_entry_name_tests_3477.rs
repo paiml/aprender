@@ -432,23 +432,50 @@ mod gemv_entry_name_tests_3477 {
     /// These are not hypothetical: all were measured in lambda's inventory.
     /// IQ2_XXS/IQ3_XXS/Q2_K in `Qwen3.5-0.8B-UD-IQ2_XXS`, IQ3_S in two more.
     ///
-    /// #3869/#3884/#3885/#3908: IQ4_NL, IQ3_S, Q5_1 and BF16 were on this list
-    /// and have been REMOVED because they now have kernels. BF16 sat in
-    /// `Qwen3-0.6B-BF16` and in `qwen2.5-coder-0.5b-instruct.apr` (290 of its
-    /// 291 tensors), the model whose rc=14 #3908 was filed for. It is not deleted from the guard - it moved to
-    /// `iq4_nl_has_a_kernel_but_is_not_admitted_until_it_is_measured` below,
-    /// which asserts the other half. A row that outlives its premise is
-    /// converted, never dropped.
+    /// #3869/#3884/#3885/#3908/#8581/#8586/#10030: IQ4_NL, IQ3_S, Q5_1, BF16,
+    /// and Q3_K (type 11) were on this list and have been REMOVED because they
+    /// now have measured kernels. A row that outlives its premise is converted,
+    /// never dropped (see `q3_k_is_admitted_because_its_kernel_was_measured`).
     #[test]
     fn the_types_found_in_the_wild_without_kernels_resolve_to_none() {
         use crate::cuda::types::WeightQuantType;
-        let census: &[(u32, &str)] = &[(11, "Q3_K")];
+        let census: &[(u32, &str)] = &[(17, "IQ2_XS"), (19, "IQ1_S"), (29, "IQ1_M")];
         let admitted: Vec<String> = census
             .iter()
             .filter(|(t, _)| WeightQuantType::from_ggml_type(*t).is_some())
             .map(|(t, n)| format!("\n  - {n} (type {t}) claims a kernel it does not have"))
             .collect();
         assert!(admitted.is_empty(), "census drift:{}", admitted.join(""));
+    }
+
+    /// #8581/#8586/#10030: Q3_K (type 11) is admitted BECAUSE its GEMV and
+    /// prefill kernels were implemented and measured on device.
+    ///
+    /// Converted from `(11, "Q3_K")` in
+    /// `the_types_found_in_the_wild_without_kernels_resolve_to_none`, never
+    /// dropped. Declared-only (110 B/256 collides with IQ3_S in `from_size`).
+    #[test]
+    fn q3_k_is_admitted_because_its_kernel_was_measured() {
+        use crate::cuda::types::{GemvKernel, WeightQuantType};
+
+        assert_eq!(
+            WeightQuantType::from_ggml_type(11),
+            Some(WeightQuantType::Q3K)
+        );
+        assert_eq!(
+            crate::cuda::types::BoundWeight::bind(0x1000, 110 * 4, WeightQuantType::Q3K, 4, 256)
+                .kernel(),
+            GemvKernel::Q3K,
+            "binding type 11 to any other kernel decodes 110-byte Q3_K blocks as another scheme"
+        );
+        assert!(
+            !crate::gguf::gpu_unsupported_quant_qtype(11),
+            "Q3_K (type 11) must be GPU-eligible"
+        );
+        assert!(
+            WeightQuantType::Q3K.matches_size(1024 * 3584usize.div_ceil(256) * 110, 1024, 3584),
+            "Q3_K must match 110 B per 256-element super-block"
+        );
     }
 
     /// #3869: IQ4_NL is admitted BECAUSE its kernel was measured.
