@@ -1169,7 +1169,7 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: fixed-width `u32`/`usize` indexing (`NONE = u32::MAX`), `HashMap`/`BinaryHeap` runtime internals, or Rust-to-model extraction (`test_witnessed`).
 
 **`ProvableContracts.Theorems.DecisionTree.StackBuild`** (`contracts/decision-tree-stack-v1.yaml`)
-- Proved: explicit-stack decision tree construction matches recursive tree construction (`buildStack_eq_buildRec`, `buildSlot_eq_buildRec`, `buildStackOpt_eq_buildRecOpt`) and terminates without recursion over exact real numbers (`ℝ`).
+- Proved: polymorphic over abstract `{S L N : Type}` and `SplitRule S L N`, explicit-stack decision tree construction matches recursive tree construction (`buildStack_eq_buildRec`, `buildSlot_eq_buildRec`, `buildStackOpt_eq_buildRecOpt`), and unbounded-depth construction terminates without recursion under `ShrinkingRule S L N`.
 - Code: explicit-stack tree builder in `crates/aprender-core/src/tree/`.
 - Test: `crates/aprender-core/src/tree/tests_build_stack.rs::shared_table_matches_and_catches_faults` (shared fixture `contracts/fixtures/decision-tree-stack-cases.tsv`).
 - Not proved: IEEE-754 `f32` Gini/MSE rounding or Rust memory-drop semantics (`test_witnessed`).
@@ -1181,16 +1181,16 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: IEEE-754 `f32` rounding or Rust autograd tape pointer/aliasing behavior (`test_witnessed`).
 
 **`ProvableContracts.Theorems.MatMul.TiledFlip`** (`contracts/matmul-tiled-flip-v1.yaml`)
-- Proved: flat-buffer tiled matrix transposition produces `dst[j * rows + i] = src[i * cols + j]` for all dimensions, positive tile sizes, and tile traversal permutations (`gridFlip_entry`), ignores tail elements past `rows * cols`, and refutes planted-fault transpositions over arbitrary element types.
+- Proved: polymorphic over arbitrary element types `{α : Type}`, flat-buffer tiled matrix transposition produces `dst[j * rows + i] = src[i * cols + j]` for all dimensions, positive tile sizes, and tile traversal permutations (`gridFlip_entry`), ignores tail elements past `rows * cols`, and refutes planted-fault transpositions (universal specification refuted at `ℕ`).
 - Code: `transpose` in `crates/aprender-train/src/autograd/ops/matmul.rs`.
 - Test: `crates/aprender-train/src/autograd/ops/matmul.rs::transpose_shared_table_and_fault_mutants` (shared fixture `contracts/fixtures/matmul-tiled-flip-cases.tsv`).
 - Not proved: SIMD/BLIS microkernel instruction lowering or Rust slice bounds codegen (`test_witnessed`).
 
 **`ProvableContracts.Theorems.RowSumGrad.BackwardRowSum`** (`contracts/softmax-backward-row-v1.yaml`)
-- Proved: hoisting the per-row dot product in softmax backward matches per-column recomputation (`hoisted_eq_per_column`), equals the explicit Jacobian-vector product (`hoisted_eq_jacobian_vjp`), gives exact directional and coordinate partial derivatives for full and masked softmax over `ℝ`, preserves masked zeros and zero row sums, and refutes 6 planted faults.
+- Proved: over `ℝ`, hoisting the per-row dot product in softmax backward matches per-column recomputation (`hoisted_eq_per_column`), equals the explicit Jacobian-vector product (`hoisted_eq_jacobian_vjp`), gives exact directional (`rowProb_vjp_directional_hasDerivAt`) and coordinate partial (`rowProb_vjp_partial_hasDerivAt`) derivatives for full softmax and the coordinate partial derivative (`masked_rowProb_vjp_partial_hasDerivAt`) for masked softmax, preserves masked zeros and zero row sums, and refutes 6 planted faults.
 - Code: `softmax_backward_row` in `crates/aprender-train/src/autograd/ops/attention.rs`.
 - Test: `crates/aprender-train/src/autograd/ops/attention.rs::softmax_backward_row_shared_table_and_faults` (shared fixture `contracts/fixtures/softmax-backward-row-cases.tsv`).
-- Not proved: IEEE-754 `f32` rounding, signed-zero accumulation order, or Inf/NaN propagation (`test_witnessed`).
+- Not proved: masked directional derivatives, IEEE-754 `f32` rounding, signed-zero accumulation order, or Inf/NaN propagation (`test_witnessed`).
 
 ## Definitions Without a Proof
 

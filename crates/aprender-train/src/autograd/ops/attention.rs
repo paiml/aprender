@@ -328,7 +328,7 @@ mod tests {
         }
     }
 
-    /// FALSIFY-ATTENTION-BACKWARD-004: shared dyadic table verified in both Lean and Rust,
+    /// FALSIFY-SBR-002: shared dyadic table verified in both Lean and Rust,
     /// plus planted-fault checks (sum omitted, wrong index, wrong sign).
     #[test]
     fn softmax_backward_row_shared_table_and_faults() {
