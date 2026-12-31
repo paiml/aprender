@@ -162,6 +162,14 @@ fn render_pins_only_the_cone_and_quotes_odd_components() {
     };
     let s = render_axioms(&roots, &cone, &["propext".into(), "P.1x".into()], &form);
     assert!(s.contains("\npvl_axioms_subset\n  P.D.t\n"));
+    assert!(
+        s.contains("Lean.collectAxioms n"),
+        "must emit public Lean.collectAxioms API for Lean <=v4.35 compatibility"
+    );
+    assert!(
+        !s.contains("CollectAxioms.collect"),
+        "must not emit private CollectAxioms.collect (breaks Lean v4.33-v4.35)"
+    );
     assert!(!s.contains("P.D.u"));
     assert!(s.contains("1 pinned; 1 bound outside"));
     assert!(s.contains("[`propext, `P.«1x»]"));

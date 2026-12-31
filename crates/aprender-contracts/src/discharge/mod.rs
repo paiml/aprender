@@ -11,7 +11,7 @@
 //!   ratchet keyed on the SET in `unresolved-labels.json`: only a label NOT in it fails (by name). The gate never
 //!   writes that file; `make label-ratchet` only shrinks it (PVL-001 infra#992; cop ruling on #4139).
 //! - **Axioms.lean**, generated: every bound theorem in the root's import cone gets a SUBSET pin over
-//!   `Lean.CollectAxioms`, in one walk of the library shared by all of them (a proof needing fewer axioms stays
+//!   `Lean.collectAxioms` (public API across Lean v4.15–v4.38+; a proof needing fewer axioms stays
 //!   green); `capstones:` in `formalization.yaml` get an exact `#guard_msgs in #print axioms`. Bound theorems outside the cone are ORPHANED-ROOT: `lake env lean`
 //!   cannot see a module `lake build` never built (EV-5a's orphans; EV-5c drains them).
 
@@ -580,22 +580,17 @@ pub fn render_axioms(
          def pvlPinned : List Name := [{}]\n\n\
          open Lean Elab Command in\n\
          /-- Each name exists and every axiom it depends on is in `pvlPinned`; each offender is an error on its own line.\n\
-         One walk of the library serves every theorem: `clean` holds what earlier theorems reached, and is skipped. A walk\n\
-         joins `clean` only when its theorem PASSED. Everything such a walk reached rests on pinned axioms only, so\n\
-         skipping it cannot hide an axiom; what a failing theorem reached is walked again for the next one. -/\n\
+         Uses the public `Lean.collectAxioms` API so generated files elaborate cleanly across Lean v4.15 through v4.38+. -/\n\
          elab \"pvl_axioms_subset \" roots:ident* : command => do\n\
          \x20 let env ← getEnv\n\
-         \x20 let mut clean : NameSet := {{}}\n\
          \x20 for root in roots do\n\
          \x20   let n := root.getId\n\
          \x20   unless env.contains n do\n\
          \x20     logErrorAt root m!\"MISSING-ROOT {{n}}\"\n\
          \x20     continue\n\
-         \x20   let (_, s) := ((CollectAxioms.collect n).run env).run {{ visited := clean }}\n\
-         \x20   let extra := s.axioms.toList.filter (fun a => !pvlPinned.contains a)\n\
-         \x20   if extra.isEmpty then\n\
-         \x20     clean := s.visited\n\
-         \x20   else\n\
+         \x20   let axioms ← Lean.collectAxioms n\n\
+         \x20   let extra := axioms.toList.filter (fun a => !pvlPinned.contains a)\n\
+         \x20   if !extra.isEmpty then\n\
          \x20     logErrorAt root m!\"AXIOMS {{n}}: {{extra}} outside the pinned set\"\n\n",
         in_cone.len(),
         pinned.iter().map(|a| name_lit(a)).collect::<Vec<_>>().join(", "),
