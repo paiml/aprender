@@ -148,20 +148,22 @@ impl Qwen35CudaModel<'_> {
         let pos = [u32::try_from(position).unwrap_or(u32::MAX)];
         let mut key = Self::graph_state_key(state);
         let d = self.dims;
-        if crate::cuda::CudaExecutor::gdn_decode_attention_has_slots(d.attn_head_dim)
-            && self
-                .layers
-                .iter()
-                .any(|l| matches!(l, CudaLayer::Attention(_)))
-        {
+        let has_split_attn =
+            crate::cuda::CudaExecutor::gdn_decode_attention_has_slots(d.attn_head_dim)
+                && self
+                    .layers
+                    .iter()
+                    .any(|l| matches!(l, CudaLayer::Attention(_)));
+        if has_split_attn {
             let max_pos = u32::try_from(state.max_seq_len.saturating_sub(1)).unwrap_or(u32::MAX);
-            let (max_splits, part_acc) = self
+            let (max_splits, _) = self
                 .executor
                 .reserve_attention_slots((d.num_heads, d.num_kv_heads, d.attn_head_dim), max_pos, 1)
                 .map_err(|e| gpu_err("qwen35_cuda_graph_reserve", &e))?;
             key.push(u64::from(max_splits));
-            key.push(part_acc);
         }
+        let scratch_at = key.len();
+        key.extend(self.executor.graph_scratch_ptrs());
         self.executor
             .upload_on_stream(&mut graph.io.hidden, row)
             .and_then(|()| self.executor.upload_on_stream(&mut graph.io.pos, &pos))
@@ -180,7 +182,9 @@ impl Qwen35CudaModel<'_> {
                 }
                 graph.replays += 1;
             },
-            None => self.graph_capture(graph, key, state, position)?,
+            None => {
+                self.graph_capture(graph, key, scratch_at, has_split_attn, state, position)?;
+            },
         }
 
         // The ONE sync of the whole token, in front of the ONE download. It also
@@ -201,35 +205,58 @@ impl Qwen35CudaModel<'_> {
         &mut self,
         graph: &mut Qwen35DecodeGraph,
         key: Vec<u64>,
+        scratch_at: usize,
+        has_split_attn: bool,
         state: &mut Qwen35CudaState,
         position: usize,
     ) -> Result<()> {
         graph.exec = None;
-        let n = self.layers.len();
-        let mut kv_ptrs = vec![0u64; (2 * n).max(1)];
-        for (il, slot) in state.kv.iter().enumerate() {
-            if let Some((k, v)) = slot {
-                kv_ptrs[il] = k.as_ptr();
-                kv_ptrs[n + il] = v.as_ptr();
+        graph.key.clear();
+        graph.kernels = 0;
+        graph.replays = 0;
+        if has_split_attn {
+            let n = self.layers.len();
+            let mut kv_ptrs = vec![0u64; (2 * n).max(1)];
+            for (il, slot) in state.kv.iter().enumerate() {
+                if let Some((k, v)) = slot {
+                    kv_ptrs[il] = k.as_ptr();
+                    kv_ptrs[n + il] = v.as_ptr();
+                }
             }
+            // Host-synchronous copy: `kv_ptrs` is a stack-local Vec and must not
+            // be freed while an async H2D copy is still in flight on HMM/ATS hosts.
+            graph
+                .io
+                .kv_ptrs
+                .copy_from_host(&kv_ptrs)
+                .map_err(|e| gpu_err("qwen35_cuda_graph_upload", &e))?;
         }
-        self.executor
-            .upload_on_stream(&mut graph.io.kv_ptrs, &kv_ptrs)
-            .map_err(|e| gpu_err("qwen35_cuda_graph_upload", &e))?;
+        self.executor.forget_q8_activation();
         self.executor.begin_graph_recording();
         let body = self.graph_body(&graph.io, state, position);
         // Always stop recording, even on a failed body, so no later launch is
         // silently appended to a dead recording.
         let built = self.executor.end_graph_recording();
         body.map_err(|e| gpu_err("qwen35_cuda_graph_capture", &e))?;
-        graph.kernels = built.map_err(|e| gpu_err("qwen35_cuda_graph_build", &e))?;
-        graph.exec = self.executor.take_decode_graph();
-        graph.key = key;
-        graph.replays = 0;
-        eprintln!(
-            "[aprender#4233] qwen35 decode graph: captured {} kernels at position {position}",
-            graph.kernels
-        );
+        let kernels = built.map_err(|e| gpu_err("qwen35_cuda_graph_build", &e))?;
+        let exec = if kernels > 0 {
+            self.executor.take_decode_graph()
+        } else {
+            None
+        };
+        // A scratch buffer that grew during capture moved under launches recorded
+        // before it grew; drop the graph so the next step captures on settled buffers.
+        let settled = key[scratch_at..] == self.executor.graph_scratch_ptrs()[..];
+        if let (Some(exec), true) = (exec, settled) {
+            graph.kernels = kernels;
+            graph.exec = Some(exec);
+            graph.key = key;
+            graph.replays = 0;
+            eprintln!(
+                "[aprender#4233] qwen35 decode graph: captured {} kernels at position {position}",
+                graph.kernels
+            );
+        }
         Ok(())
     }
 
