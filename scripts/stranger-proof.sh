@@ -153,7 +153,7 @@ if "$APR_BIN" --version >"$TMP/version.txt" 2>&1; then
 else
   VERSION=""
 fi
-if printf '%s' "$VERSION" | grep -Eq '^apr [0-9]+\.[0-9]+\.[0-9]+'; then
+if grep -Eq '^apr [0-9]+\.[0-9]+\.[0-9]+' <<<"$VERSION"; then
   pass version "$VERSION"
 else
   fail version "apr --version did not print an apr semver: ${VERSION:-<empty>}"
@@ -174,7 +174,7 @@ fi
 # 3. devices
 if "$APR_BIN" devices --offline --json >"$TMP/devices.json" 2>"$TMP/devices.err"; then
   FLAT=$(tr -d '[:space:]' <"$TMP/devices.json" 2>/dev/null || true)
-  if printf '%s' "$FLAT" | grep -Fq '"schema":"apr-devices-v1"' && printf '%s' "$FLAT" | grep -Fq '"kind":"cpu"'; then
+  if grep -Fq '"schema":"apr-devices-v1"' <<<"$FLAT" && grep -Fq '"kind":"cpu"' <<<"$FLAT"; then
     pass devices "apr-devices-v1 with a CPU entry"
   else
     fail devices "devices JSON missing schema or CPU entry"
@@ -194,10 +194,10 @@ fi
 # 5. inspect
 if "$APR_BIN" inspect "$FIXTURE" --offline --json >"$TMP/inspect.json" 2>"$TMP/inspect.err"; then
   FLAT=$(tr -d '[:space:]' <"$TMP/inspect.json" 2>/dev/null || true)
-  if printf '%s' "$FLAT" | grep -Fq '"format":"GGUF"' \
-    && printf '%s' "$FLAT" | grep -Fq '"architecture":"qwen4exp"' \
-    && printf '%s' "$FLAT" | grep -Fq '"total_params":6360' \
-    && printf '%s' "$FLAT" | grep -Fq '"tensor_count":50'; then
+  if grep -Fq '"format":"GGUF"' <<<"$FLAT" \
+    && grep -Fq '"architecture":"qwen4exp"' <<<"$FLAT" \
+    && grep -Fq '"total_params":6360' <<<"$FLAT" \
+    && grep -Fq '"tensor_count":50' <<<"$FLAT"; then
     pass inspect "GGUF qwen4exp, 6360 params, 50 tensors"
   else
     fail inspect "inspect JSON did not match the pinned fixture"
@@ -209,8 +209,8 @@ fi
 # 6. validate
 if "$APR_BIN" validate "$FIXTURE" --offline --json >"$TMP/validate.json" 2>"$TMP/validate.err"; then
   FLAT=$(tr -d '[:space:]' <"$TMP/validate.json" 2>/dev/null || true)
-  if printf '%s' "$FLAT" | grep -Fq '"total_tensors":50' \
-    && printf '%s' "$FLAT" | grep -Fq '"failed_tensors":0'; then
+  if grep -Fq '"total_tensors":50' <<<"$FLAT" \
+    && grep -Fq '"failed_tensors":0' <<<"$FLAT"; then
     pass validate "50/50 tensors pass integrity validation"
   else
     fail validate "validate JSON did not report 50 tensors and 0 failures"
@@ -223,10 +223,10 @@ fi
 if "$APR_BIN" run "$FIXTURE" --prompt Hi --max-tokens 4 --json --offline >"$TMP/run.json" 2>"$TMP/run.err"; then
   FLAT=$(tr -d '[:space:]' <"$TMP/run.json" 2>/dev/null || true)
   TOK_S=$(sed -n 's/.*"tok_per_sec":\([^,}]*\).*/\1/p' <<<"$FLAT")
-  if printf '%s' "$FLAT" | grep -Fq "$EXPECTED_TOKENS" \
-    && printf '%s' "$FLAT" | grep -Fq '"completion_tokens":4' \
-    && printf '%s' "$FLAT" | grep -Fq '"status":"ok"' \
-    && printf '%s' "$FLAT" | grep -Fq '"ran":"cpu"'; then
+  if grep -Fq "$EXPECTED_TOKENS" <<<"$FLAT" \
+    && grep -Fq '"completion_tokens":4' <<<"$FLAT" \
+    && grep -Fq '"status":"ok"' <<<"$FLAT" \
+    && grep -Fq '"ran":"cpu"' <<<"$FLAT"; then
     pass infer "tokens=[4,11,9,7] on CPU, ${TOK_S:-?} tok/s"
   else
     fail infer "run JSON did not match the pinned deterministic answer"
@@ -264,8 +264,8 @@ if command -v curl >/dev/null 2>&1; then
       SERVE_PID=""
       FLAT=$(tr -d '[:space:]' <"$TMP/completion.json" 2>/dev/null || true)
       if [ "$CODE" = "200" ] \
-        && printf '%s' "$FLAT" | grep -Fq '"text":"</think>\u0006\u0004\u0002"' \
-        && printf '%s' "$FLAT" | grep -Fq '"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}'; then
+        && grep -Fq '"text":"</think>\u0006\u0004\u0002"' <<<"$FLAT" \
+        && grep -Fq '"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}' <<<"$FLAT"; then
         SERVE_OK=1
         SERVE_DETAIL="HTTP 200 /v1/completions on 127.0.0.1:${PORT}, 4 completion tokens"
         break

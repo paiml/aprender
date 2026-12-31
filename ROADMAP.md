@@ -60,7 +60,7 @@ Receipts live under [`evidence/stranger-proof/`](evidence/stranger-proof/), and 
 **One pure-Rust binary that REPLACES and BEATS the five incumbents at what each does
 best** — where "beat" is not parity but a *falsifiable, CI-gated benchmark* that fails
 the build if `apr` regresses below the incumbent's pinned baseline. The cross-cutting
-wedge none of the four have: **provable, contract-gated correctness.**
+wedge none of the five have: **provable, contract-gated correctness.**
 **Single source of truth for all numeric speed/parity claims and withdrawals:**
 [`docs/BEATS.md`](docs/BEATS.md).
 
@@ -71,7 +71,7 @@ wedge none of the four have: **provable, contract-gated correctness.**
 | **P3** | Unsloth | Fast low-VRAM PEFT (LoRA/QLoRA) | ✅ **WON** on NF4/LoRA-merge equivalence + cold-start; GPU QLoRA training CI-enforced nightly on RTX 4090 `sm_89` + GB10 `sm_121`. |
 | **P4** | Ollama / llama.cpp | Fast local quantized inference | ✅ **WON** on fail-closed model validation; GPU decode vs Ollama is at measured **parity** (`docs/BEATS.md`, no-collapse floor); single-request `c=1` decode vs `llama.cpp` is a **narrow loss** tracked in `v0.84.0 — Speed Close` (`#8992`). |
 
-All four beats are **adversarially mutation-verified** — a deliberately injected
+All four pillar beats are **adversarially mutation-verified** — a deliberately injected
 regression must make the gate FAIL, or the gate is theater. Cross-cutting through-line:
 the model is trained → fine-tuned → distilled → served as one CODE model
 (qwen2.5-coder), measured by the apr-code-parity matrix. As of v0.55–v0.57 the
