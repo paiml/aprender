@@ -36,7 +36,7 @@ gate_paths() { grep -qE '(^|/)(Cargo\.toml$|build\.rs$|\.?clippy\.toml$|deny\.to
 # carried-over marker anywhere is rejected, so quoted evidence and "APPROVE once X lands" never count.
 NEG='\b(NOT|NO|NEED|NEEDS|PENDING|REQUIRED|MISSING|AWAITING|WITHOUT|UNTIL|IF|ONCE|AFTER|WHEN|UNLESS|CANNOT|FAIL|FAILS|FAILED|REJECT|REJECTED|BLOCK|BLOCKS|BLOCKING|CARRIED|PREVIOUS|EARLIER|PRIOR)\b|REQUEST[-_ ]?CHANGES|[0-2]/3|"'"'"'`'
 # <who>: a CLOSED grammar -- a lane/model name, an optional number or "lane", then "(sN|hexid, non-author)" -- so no word of prose fits before the colon
-WHO='(Seat|Opus|Sonnet|Haiku|Argon|Agy|Gemini|Neon|gemini-4-(neon|hydrogen|carbon|helium)-(high|medium|low)|claude-(opus|sonnet|haiku)-[0-9]+(-[0-9]+)*)( ([0-9][0-9.]*|lane))? \((s[0-9]+, )?non-author\)'
+WHO='(Seat|Opus|Sonnet|Haiku|Argon|Agy|Gemini|Neon|gemini-4-(neon|hydrogen|carbon|helium)-(xhigh|high|medium|low)|claude-(opus|sonnet|haiku)-[0-9]+(-[0-9]+)*)( ([0-9][0-9.]*|lane))? \((s[0-9]+, )?non-author\)'
 END='[.;:,!]?([[:space:]]+@[0-9a-f]{7,40})?[.;:,!]?[[:space:]]*$'
 # na_lines REVIEWS -> the review lines whose <who> (text before the first colon) carries the WORD non-author and no other "author"
 # ("non-authoritative", "the author, ... non-author seat" and a bare "author" do not qualify).
@@ -45,11 +45,11 @@ na_lines() {
     if (w !~ /(^|[^a-z])non-author([^a-z]|$)/) next
     gsub(/non-author/, "", w); if (index(w, "author") == 0) print }' <<<"$1"
 }
-# pass_count REVIEWS [opus] -> count of non-author reviews that are exactly "<who>: PASS|APPROVE(D)" (see above); with a second
-# argument only those whose <who> BEGINS with the lane name Opus (a model named elsewhere in <who> is not the lane).
+# pass_count REVIEWS [high] -> count of non-author reviews that are exactly "<who>: PASS|APPROVE(D)" (see above); with a second
+# argument only those whose <who> BEGINS with an approved HIGH-tier lane (gemini-4-(neon|hydrogen)-(xhigh|high) or Opus).
 pass_count() {
   local r; r=$(na_lines "$1" | grep -iE "^(COMMENTED|APPROVED)"$'\t'"$WHO:[ ]+(PASS|APPROVED?)${END}" | grep -viE "$NEG") || true
-  if [ -n "${2:-}" ]; then r=$(grep -iE "^[A-Z]+"$'\t'"(gemini-4-(neon|hydrogen)-(high|medium)|gemini( [0-9][0-9.]*| lane)?|agy( [0-9][0-9.]*| lane)?|neon( [0-9][0-9.]*| lane)?|claude-opus-[0-9]+(-[0-9]+)*|opus( [0-9][0-9.]*| lane)?) \\(" <<<"$r") || true; fi
+  if [ -n "${2:-}" ]; then r=$(grep -iE "^[A-Z]+"$'\t'"(gemini-4-(neon|hydrogen)-(xhigh|high)|claude-opus-[0-9]+(-[0-9]+)*|opus( [0-9][0-9.]*| lane)?)( ([0-9][0-9.]*|lane))? \\(" <<<"$r") || true; fi
   # an "@sha" in the body must be a prefix of HEAD (MQ_HEAD): a PASS that names another commit is not a PASS for this one
   if [ -n "$r" ]; then r=$(awk -v h="${MQ_HEAD:-}" '{ l = tolower($0); if (index(l, "@")) { if (!match(l, /@[0-9a-f]+[^0-9a-f@]*$/)) next; s = substr(l, RSTART + 1); sub(/[^0-9a-f].*$/, "", s); if (index(h, s) != 1) next } print }' <<<"$r"); fi
   [ -n "$r" ] && wc -l <<<"$r" || echo 0
@@ -144,7 +144,7 @@ agy_receipt_verdict() {
   # invisible/format characters anywhere (review-depth lane-verdict rules): C1, soft hyphen, zero-width, bidi, U+2028/2029,
   # word-joiner/invisibles, BOM, variation selectors, tags, combining grapheme joiner, Mongolian vowel separator
   LC_ALL=C grep -qP '\xc2[\x80-\x9f\xad]|\xcd\x8f|\xe1\xa0\x8e|\xe2\x80[\x8b-\x8f\xa8-\xae]|\xe2\x81[\xa0-\xa4\xa6-\xaf]|\xef\xbb\xbf|\xef\xb8[\x80-\x8f]|\xf3\xa0[\x80-\x87]' "$f" && return 1
-  LC_ALL=C awk -v head="$head" -v model="$AGY_MODEL" -v author="${MQ_AUTHOR_MODEL:-}" '
+  LC_ALL=C awk -v head="$head" -v model="$AGY_MODEL" -v author="${MQ_AUTHOR_MODEL-gemini-4-neon-medium}" '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
     { line = $0; hi = (line ~ /[\200-\377]/); pre = line; sub(/:.*/, "", pre)
       if (hi) {   # a non-ASCII byte on a line that is or could be a field line: reject
@@ -157,7 +157,7 @@ agy_receipt_verdict() {
       n[k]++; v[k] = val }
     END { if (bad || n["lane"] != 1 || n["reviewer_model"] != 1 || n["head"] != 1 || n["verdict"] != 1 || n["text_only"] > 1) exit 1
       if (v["lane"] !~ /^[0-9]+$/ || v["lane"] + 0 < 1) exit 1
-      if (v["reviewer_model"] != model || (author != "" && v["reviewer_model"] == author)) exit 1
+      if (author == "" || tolower(v["reviewer_model"]) != tolower(model) || tolower(v["reviewer_model"]) == tolower(author)) exit 1
       h = tolower(v["head"]); if (length(h) < 7 || h !~ /^[0-9a-f]+$/ || index(tolower(head), h) != 1) exit 1
       if (v["verdict"] == "PASS") print "PASS"; else if (v["verdict"] == "FAIL") print "FAIL"; else exit 1 }' "$f"
 }
@@ -345,6 +345,8 @@ if [ "${1:-}" = --self-test ]; then
   rcv 'VERDICT: PASS\ntext_only: n\303\266\nhead: %s\nlane: 1\nreviewer_model: %s\n'; eq 'agy: non-ASCII after the colon of a field line -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   mkr $hr "$TH" $H PASS
   eq 'agy: reviewer_model == author model -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL=$H hns)" 0
+  eq 'agy: reviewer_model == author model (case-insensitive) -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL=Gemini-4-Neon-High hns)" 0
+  eq 'agy: empty MQ_AUTHOR_MODEL fails closed -> skip' "$(FILES=scripts/x.sh REVIEWS='' MQ_AUTHOR_MODEL='' hns)" 0
   mkr $hr "$TH" gemini-4-helium-low PASS
   eq 'agy: non-ruled model PASS on gate PR -> skip' "$(FILES=scripts/x.sh REVIEWS='' hns)" 0
   mkr $hr "$TH" gemini-4-neon-high PASS
@@ -494,6 +496,11 @@ if [ "${1:-}" = --self-test ]; then
   done
   eq 'HIGH: Opus 5.5 lane (non-author) PASS -> armable' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tOpus 5.5 (s2, non-author): PASS\n' ns)" 1
   eq 'HIGH: claude-opus-5-5 lane -> armable' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tclaude-opus-5-5 (non-author): PASS\n' ns)" 1
+  eq 'HIGH: gemini-4-neon-high -> armable' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tgemini-4-neon-high (non-author): PASS\n' ns)" 1
+  eq 'HIGH: gemini-4-neon-high lane (s2) -> armable' "$(FILES=scripts/x.sh REVIEWS='COMMENTED\tgemini-4-neon-high lane (s2, non-author): PASS\n' ns)" 1
+  for q in 'Gemini (non-author): PASS' 'Agy (non-author): PASS' 'Neon (non-author): PASS' 'gemini-4-helium-low (non-author): PASS' 'gemini-4-neon-low (non-author): PASS'; do
+    eq "HIGH: untiered/low '$q' -> skip" "$(FILES=scripts/x.sh REVIEWS="COMMENTED\t$q\n" ns)" 0
+  done
   for q in 'Claude (author, non-authoritative self-check): PASS' 'Opus 5.5 (the author, posting for non-author seat): PASS'; do
     eq "'$q' is not a non-author PASS" "$(REVIEWS="COMMENTED\t$q\n" ns)" 0
   done

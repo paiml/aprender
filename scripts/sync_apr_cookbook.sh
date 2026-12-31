@@ -40,6 +40,7 @@ valid_semver() {
 valid_sha() { grep -Eq '^[0-9a-f]{40}$' <<< "$1"; }
 valid_repo() { grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' <<< "$1"; }
 valid_pos_int() { grep -Eq '^[1-9][0-9]*$' <<< "$1"; }
+valid_nonneg_int() { grep -Eq '^(0|[1-9][0-9]*)$' <<< "$1"; }
 
 # Validate and emit matching rows from sibling-repos.tsv (6 tab-separated columns).
 select_manifest_rows() {
@@ -716,6 +717,11 @@ EOF
     grep -Fxq 'closed:41' "$td/pr_close.log" || die "selftest: close_superseded_prs did not close #41"
     printf 'feat/a\t1\nfeat/b\t2\nfeat/c\t3\n' > "$td/prs_cap.tsv"
     [ "$(MOCK_PR_DATA="$td/prs_cap.tsv" check_open_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" 3)" = "CAP:3" ] || die "selftest: CAP:3"
+    [ "$(MOCK_PR_DATA="$td/prs_cap.tsv" check_open_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" 0)" = "OK:3:" ] || die "selftest: max_open=0 unlimited"
+    valid_nonneg_int "0" && valid_nonneg_int "12" || die "selftest: valid_nonneg_int rejected valid"
+    if valid_nonneg_int "" || valid_nonneg_int "-1" || valid_nonneg_int "00" || valid_nonneg_int "08"; then
+        die "selftest: valid_nonneg_int accepted invalid"
+    fi
     printf 'chore/sync-aprender-0.84.0\t99\n' > "$td/prs_dup.tsv"
     [ "$(MOCK_PR_DATA="$td/prs_dup.tsv" check_open_prs "$td/mock_gh_pr.sh" "paiml/demo" "0.84.0" 3)" = "EXISTING:chore/sync-aprender-0.84.0#99" ] || die "selftest: EXISTING"
 
@@ -801,7 +807,7 @@ fi
 valid_semver "$VERSION" || die "invalid semver: '$VERSION'"
 valid_repo "$REPO" || die "invalid --repo: '$REPO'"
 [ -z "$SHA" ] || valid_sha "$SHA" || die "invalid --sha (expected 40 lowercase hex chars): '$SHA'"
-[[ "$MAX_OPEN_PRS" =~ ^[0-9]+$ ]] || die "invalid --max-open-prs: '$MAX_OPEN_PRS'"
+valid_nonneg_int "$MAX_OPEN_PRS" || die "invalid --max-open-prs: '$MAX_OPEN_PRS'"
 
 [ "$DRY_RUN" -eq 1 ] || [ -n "$GH_BIN" ] || die "gh CLI not found in PATH"
 
