@@ -137,7 +137,7 @@ LOCK="$TMP/gpu.lock"
 fake_locked() { flock -w 5 "$LOCK" python3 "$TMP/fake_server.py" "$@"; }
 
 wait_health() { local port="$1" i; for i in $(seq 1 50); do curl -fsS --max-time 1 "http://127.0.0.1:$port/health" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
-wait_pidfile() { local f="$1" i; for i in $(seq 1 100); do [ -s "$f" ] && return 0; sleep 0.1; done; return 1; }
+wait_pidfile() { local f="$1" i; for i in $(seq 1 50); do [ -s "$f" ] && return 0; sleep 0.1; done; return 1; }
 alive() { kill -0 "$1" 2>/dev/null; }
 
 # THE TEARDOWN CASES, one function each, so that they can run side by side. Each returns 0 (landed),
@@ -225,10 +225,7 @@ case_late_fork() {
   wait_pidfile "$TMP/lf-hold.pid" || { echo "  late-fork: lock holder never started" >&2; kill -9 "$hpid" 2>/dev/null || true; return 2; }
   LADDER_SERVE_MARK="$$:$port" bash -c "trap '' TERM; echo \$\$ > '$TMP/lf-ready.pid'; exec flock -w 10 '$lflock' python3 '$TMP/fake_server.py' '$port' 30 '$TMP/lf.pid'" & pid=$!
   wait_pidfile "$TMP/lf-ready.pid" || { echo "  late-fork: wrapper never armed trap" >&2; kill -9 "$pid" "$hpid" 2>/dev/null || true; return 2; }
-  for _ in $(seq 1 30); do
-    case "$(ps -o comm= -p "$pid" 2>/dev/null)" in *flock*) break ;; esac
-    sleep 0.1
-  done
+  sleep 0.2
   td=$(ladder_serve_teardown "$pid" "$port") || true
   wait "$hpid" 2>/dev/null || true
   wait_pidfile "$TMP/lf.pid" || true
@@ -355,8 +352,8 @@ queue_cases() { # <table> <teardown-function-body> [...]: late-fork, by far the 
 queue_wait_cases() { # <table> <wait-function-bodies>
   local spec a
   # <name> <mode> <secs> <stall> <ceiling> <want-verdict> <max-ticks> [<min-ticks>]
-  for spec in 'slow-log slow-log 6 3 30 ready 15' 'slow-cpu slow-cpu 6 3 30 ready 15' \
-    'hung hung 60 3 30 stalled 29 3' 'dies dies 2 5 30 died 8' 'forever forever 0 3 6 ceiling 12'; do
+  for spec in 'slow-log slow-log 6 3 30 ready 10' 'slow-cpu slow-cpu 6 3 30 ready 10' \
+    'hung hung 60 3 30 stalled 29 3' 'dies dies 2 5 30 died 4' 'forever forever 0 3 6 ceiling 9'; do
     read -r -a a <<< "$spec"
     queue "$1" "${a[0]}" "$2" wait_case "${a[@]}"
   done
@@ -459,15 +456,10 @@ finish
 show teardown || rc=1
 show wait || rc=1
 # #5108: each case ends what it started, by the pid that process recorded; none outlives its case.
-left=""
-for _ in $(seq 1 30); do
-  left=""
-  for f in "$TMP"/*.pid "$TMP"/*/*.pid; do
-    [ -f "$f" ] || continue; p=$(cat "$f")
-    case "$(ps -o stat= -p "$p" 2>/dev/null)" in ''|Z*) ;; *) left="$left ${f##*/}=$p" ;; esac
-  done
-  [ -z "$left" ] && break
-  sleep 0.1
+sleep 0.5; left=""
+for f in "$TMP"/*.pid "$TMP"/*/*.pid; do
+  [ -f "$f" ] || continue; p=$(cat "$f")
+  case "$(ps -o stat= -p "$p" 2>/dev/null)" in ''|Z*) ;; *) left="$left ${f##*/}=$p" ;; esac
 done
 if [ -n "$left" ]; then echo "  FAIL leftover: a fake process outlived its case:$left"; rc=1
 else echo "  ok   leftover: no fake process outlives its case (each ended by its recorded pid)"; fi

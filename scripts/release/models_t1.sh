@@ -160,12 +160,21 @@ mt_host_id() {
     esac
 }
 
-# mt_run_detached CMD [ARGS...] -> run CMD detached from any controlling PTY so child tools
-# (e.g. llama-cli / CRUX smoke) write to stdout/stderr rather than /dev/tty under interactive
-# terminals, agents, or CI. Sent ahead of the remote leg with `declare -f`.
+# mt_run_detached CMD [ARGS...] -> run an external CMD in a new session (detached from
+# /dev/tty) with stdin from /dev/null, forwarding INT/TERM/HUP to the detached process
+# group so Ctrl-C, CI timeout, or supervisor kill never orphans the workload.
 mt_run_detached() {
     if command -v setsid > /dev/null 2>&1; then
-        setsid -w "$@" < /dev/null
+        local cpid rc=0
+        set +m
+        setsid -- "$@" < /dev/null &
+        cpid=$!
+        trap 'kill -TERM -- "-$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 143' TERM
+        trap 'kill -INT -- "-$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 130' INT
+        trap 'kill -HUP -- "-$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; exit 129' HUP
+        wait "$cpid" || rc=$?
+        trap - TERM INT HUP
+        return "$rc"
     else
         "$@" < /dev/null
     fi
@@ -280,19 +289,53 @@ FETCH
     else
         echo "  FAIL fetch: could not build the local origin"; fail=1
     fi
-    # mt_run_detached: captures stdout and propagates non-zero exit codes with stdin detached
-    got=$(mt_run_detached printf 'detached-ok')
+    # mt_run_detached: captures stdout, propagates non-zero rc, detaches /dev/tty + stdin,
+    # and forwards SIGTERM to the detached process group without leaving orphans.
+    got=$(mt_run_detached /usr/bin/env printf 'detached-ok')
     if [ "$got" = "detached-ok" ]; then echo "  ok   detached: stdout captured"; else echo "  FAIL detached: got '$got'"; fail=1; fi
-    if mt_run_detached false; then echo "  FAIL detached: non-zero rc swallowed"; fail=1; else echo "  ok   detached: non-zero rc propagated"; fi
+    if mt_run_detached /usr/bin/env false; then echo "  FAIL detached: non-zero rc swallowed"; fail=1; else echo "  ok   detached: non-zero rc propagated"; fi
+    if command -v setsid > /dev/null 2>&1; then
+        if mt_run_detached sh -c 'exec < /dev/tty' 2>/dev/null; then
+            echo "  FAIL detached: /dev/tty still reachable"; fail=1
+        else
+            echo "  ok   detached: /dev/tty detached"
+        fi
+        got=$(mt_run_detached cat)
+        if [ -z "$got" ]; then echo "  ok   detached: stdin is EOF"; else echo "  FAIL detached: stdin not EOF ('$got')"; fail=1; fi
+        mt_run_detached sh -c 'echo $$ > "$1"; exec sleep 30' _ "$d/spid" &
+        local p=$! spid="" i
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            [ -s "$d/spid" ] && break
+            sleep 0.1
+        done
+        if [ -s "$d/spid" ]; then
+            spid=$(cat "$d/spid")
+            kill -TERM "$p" 2>/dev/null || true
+            wait "$p" 2>/dev/null || true
+            sleep 0.2
+            if kill -0 "$spid" 2>/dev/null; then
+                echo "  FAIL detached: SIGTERM left orphan pid $spid"; fail=1
+                kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+            else
+                echo "  ok   detached: SIGTERM tore down detached child"
+            fi
+        else
+            echo "  FAIL detached: child pid file never appeared"; fail=1
+            kill -TERM "$p" 2>/dev/null || true
+            wait "$p" 2>/dev/null || true
+        fi
+    fi
     rm -rf -- "${d:?}"
     if [ "$fail" -eq 0 ]; then echo "models_t1 self-test: PASS"; else echo "models_t1 self-test: FAIL"; fi
     return "$fail"
 }
 if [ "${1:-}" = --self-test ]; then mt_self_test; exit $?; fi
 # Detach from any controlling PTY once before running local/remote legs so child tools
-# (e.g. llama-cli / CRUX smoke) write to stdout rather than /dev/tty.
-if [ "${MT_PTY_DETACHED:-0}" != 1 ] && command -v setsid > /dev/null 2>&1; then
-    MT_PTY_DETACHED=1 exec setsid -w "${BASH:-bash}" "$0" "$@" < /dev/null
+# (e.g. llama-cli / CRUX smoke) write to stdout rather than /dev/tty, while keeping a
+# signal-forwarding supervisor in the caller's process group.
+if [ "${MT_PTY_DETACHED:-0}" != 1 ] && command -v setsid > /dev/null 2>&1 && (exec < /dev/tty) 2>/dev/null; then
+    MT_PTY_DETACHED=1 mt_run_detached "${BASH:-bash}" "$0" "$@"
+    exit $?
 fi
 # This box must BE LOCAL_HOST: its leg runs in-process and its receipt is named after LOCAL_HOST, so a conf run on
 # another machine would measure that machine under LOCAL_HOST's name (PMAT-7497 F3). Refused before the lock.
