@@ -1,4 +1,4 @@
-# measured 2026-12-31T21:44:53Z
+# measured 2026-12-31T22:14:53Z
 lambda-labs	apr	RED	behind (installed v0.76.1@1ef3151, target v0.83.2@cecfb4d)
 lambda-labs	pv	RED	behind (installed v0.76.1@1ef3151, target v0.83.2@cecfb4d)
 lambda-labs	forjar	RED	behind (installed nightly@2eae097, target v1.40.0@0b5050d)
@@ -16,7 +16,7 @@ yoga	apr	RED	behind (installed nightly@fe07cac, target v0.83.2@cecfb4d)
 yoga	pv	RED	behind (installed v0.82.0@5073d36, target v0.83.2@cecfb4d)
 yoga	forjar	RED	behind (installed v1.35.1@2d1881a, target v1.40.0@0b5050d)
 yoga	bashrs	RED	behind (installed v8.0.0@3750358, target v8.3.0@7e77458)
-yoga	pmat	RED	behind (installed v3.75.0@f993751, target v3.77.0@bdc51e8)
+yoga	pmat	RED	behind (installed v3.75.0@f993751, target v3.78.0@9c399ba)
 yoga	pzsh	GREEN	no-sha (installed nightly@b42cbbc, target nightly@b42cbbc)
 yoga	copia	GREEN	no-sha (installed nightly@eb45c3d, target nightly@eb45c3d)
 yoga	apex	RED	behind (installed v-apex-0.1.0-rc.4@7f503e9, target v-apex-0.1.0-rc.2@f2e20b6)
