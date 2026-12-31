@@ -1,0 +1,6 @@
+<think>
+Inspecting hunk +142..+158 in crates/aprender-core/src/kv_cache.rs:
+chunks_mut boundary shares raw pointer across rayon::scope without disjoint slice proof, breaching PV-MEM-014.
+Constructing minimal failing rust_test reproducer.
+</think>
+{"pass":"concurrency","verdict":"BLOCK","findings":[{"id":"F-001","file":"crates/aprender-core/src/kv_cache.rs","line_start":142,"line_end":158,"severity":"critical","claim":"Overlapping mutable slice window across parallel chunk boundary violates exclusive aliasing","invariant_violated":"PV-MEM-014","falsification_artifact":{"kind":"rust_test","code":"#[test]\nfn repro_kv_overlap() {\n    let mut buf = vec![0u8; 64];\n    let res = aprender_core::kv_cache::split_window_checked(&mut buf, 48, 32);\n    assert!(res.is_err(), \"overlapping window must fail closed\");\n}"}}]}

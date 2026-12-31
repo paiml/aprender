@@ -109,6 +109,7 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         }
         Commands::Bio(command) => Some(crate::commands::bio::run(command, cli.json, cli.quiet)),
         Commands::Project(command) => Some(crate::commands::project::run(command, cli.json)),
+        Commands::Critic(command) => Some(crate::commands::critic::run(command, cli.json, cli.quiet)),
         _ => None,
     }
 }
