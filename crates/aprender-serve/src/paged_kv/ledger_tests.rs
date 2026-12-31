@@ -469,7 +469,7 @@ fn seeded_adversarial_fault_replay_preserves_invariants_and_drains_to_zero() {
 
     for _step in 0..800 {
         match rng.gen_range(10) {
-            0 | 1 | 2 => replay_reserve(&mut ledger, &mut rows, &mut scratch, &mut rng, cap),
+            0..=2 => replay_reserve(&mut ledger, &mut rows, &mut scratch, &mut rng, cap),
             3 | 4 => replay_grow_or_issue(
                 &mut ledger,
                 &mut rows,
