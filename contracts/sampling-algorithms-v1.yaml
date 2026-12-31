@@ -152,6 +152,9 @@ proof_obligations:
   formal: greedy(logits) == argmax(logits)
   tolerance: 0.0
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.the_first_largest_is_picked
+    status: proved
 - id: SA-EQ-011
   type: equivalence
   property: The search in blocks gives the token of the plain loop
@@ -177,34 +180,52 @@ proof_obligations:
   property: Top-K cardinality
   formal: count(nonzero(top_k(p, K))) <= K
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.kept_is_a_leading_part
+    status: proved
 - id: SA-BND-003
   type: bound
   property: Top-P cumulative
   formal: sum(top_p(p, threshold)) >= threshold
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.top_p_keeps_the_shortest_part
+    status: proved
 - id: SA-EQ-004
   type: equivalence
   property: Temperature identity
   formal: softmax(l/1) == softmax(l)
   tolerance: 1e-6
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Sampling.AprSampleEquiv.sa_temperature_identity
+    status: proved
 - id: SA-EQ-005
   type: equivalence
   property: SIMD sampling equivalence
   tolerance: 0.0
   applies_to: simd
+  lean:
+    theorem: ProvableContracts.Theorems.Sampling.SimdArgmax.sa_simd_scalar_argmax_equiv
+    status: proved
 - id: SA-EQ-006
   type: equivalence
   property: Repeat penalty identity at rho=1
   formal: apply_repeat_penalty(l, recent, 1.0, last_n) == l
   tolerance: 0.0
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Sampling.RepeatPenaltyVec.sa_repeat_penalty_unity_identity
+    status: proved
 - id: SA-BND-007
   type: bound
   property: Repeat penalty demotes repeated token
   formal: 'token T in last_n(recent) AND argmax(l)=T AND l_T>0 AND exists U!=T with
     l_T/rho < l_U => argmax(penalize(l, recent, rho, last_n)) != T'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Sampling.RepeatPenaltyVec.sa_repeat_penalty_demotes_repeated_token
+    status: proved
 - id: SA-BND-008
   type: bound
   property: APR-path sampler honors top_k / top_p (PMAT-820)
@@ -212,6 +233,9 @@ proof_obligations:
     from top_k_top_p_survivors(logits/temperature, top_k, top_p); excluded tokens
     are unreachable
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Sampling.SeededDraw.draw_is_kept
+    status: proved
 - id: SA-EQ-009
   type: equivalence
   property: APR-path neutral params are byte-identical to temperature-only (PMAT-820
@@ -220,6 +244,9 @@ proof_obligations:
     temperature == 0 ⇒ argmax(logits)
   tolerance: 0.0
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Sampling.AprSampleEquiv.sa_apr_neutral_params_equiv
+    status: proved
 - id: SA-INV-010
   type: invariant
   property: Taking the same number off every logit before the division changes no probability
@@ -289,6 +316,7 @@ falsification_tests:
   rule: SIMD sampling equivalence
   prediction: SIMD sampling matches scalar
   test: proptest
+  test_harness: "cargo test -p aprender-serve --lib argmax_case_table"
   if_fails: ' compare scalar vs SIMD sampling:SIMD sampler selects different tokens'
 - id: FALSIFY-SA-006
   rule: APR-path sampler honors top_k / top_p (PMAT-820)
@@ -304,6 +332,7 @@ falsification_tests:
     to the pre-fix temperature-only argmax; greedy (temperature==0) is unaffected
   test: aprender-serve apr_transformer::generation::top_p_top_k_tests::{neutral_params_byte_identical_to_legacy,
     top_k_ge_vocab_is_neutral, greedy_unaffected_by_top_k_top_p}
+  test_harness: "cargo test -p aprender-serve --lib temperature_zero_or_top_k_one_is_the_argmax"
   if_fails: APR truncation pruned the argmax token or altered greedy selection
 - id: FALSIFY-SA-008
   rule: Dense quantized decode honors repeat_penalty
@@ -312,6 +341,7 @@ falsification_tests:
     from T; repeat_penalty == 1.0 is a byte-identical no-op
   test: test_repeat_penalty_changes_greedy_argmax_away_from_repeated_token (+5 no-op
     / sign / window tests) in gguf::inference::generation::tests
+  test_harness: "cargo test -p aprender-serve --lib test_repeat_penalty_changes_greedy_argmax_away_from_repeated_token"
   if_fails: Dense decode loops drop repeat_penalty (applied only temperature + top-k);
     repetitive output silently — the PMAT-814 regression
 - id: FALSIFY-SA-009

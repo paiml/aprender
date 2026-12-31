@@ -22,34 +22,6 @@
       "label": "Theorems.Uncertainty_Score"
     },
     {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Agent_State_Machine"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Context_Compaction"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Crash_Recovery"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Hook_Ordering"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Loop_Termination"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Parallel_Tool_Safety"
-    },
-    {
-      "contract": "agent-loop-v1",
-      "label": "Theorems.Sandbox_Enforcement"
-    },
-    {
       "contract": "agent-orchestration-v1",
       "label": "Theorems.Daemon_Lifecycle"
     },
@@ -902,18 +874,6 @@
       "label": "Theorems.Running_Var_Ema"
     },
     {
-      "contract": "bayesian-logistic-map-v1",
-      "label": "Theorems.HessianSamePosterior"
-    },
-    {
-      "contract": "bayesian-logistic-map-v1",
-      "label": "Theorems.LogPostGradient"
-    },
-    {
-      "contract": "bayesian-logistic-map-v1",
-      "label": "Theorems.MapPrecision"
-    },
-    {
       "contract": "bayesian-v1",
       "label": "Theorems.Blr_Predict"
     },
@@ -972,18 +932,6 @@
     {
       "contract": "blake3-state-v1",
       "label": "Theorems.Hash_String"
-    },
-    {
-      "contract": "blis-thread-cap-v1",
-      "label": "Theorems.AmdahlSpeedup"
-    },
-    {
-      "contract": "blis-thread-cap-v1",
-      "label": "Theorems.ThreadCapPolicy"
-    },
-    {
-      "contract": "blis-thread-cap-v1",
-      "label": "Theorems.WorkingSet"
     },
     {
       "contract": "bpe-tokenization-v1",
@@ -1436,14 +1384,6 @@
     {
       "contract": "cpu-work-stealing-v1",
       "label": "Theorems.Rayon_Overhead"
-    },
-    {
-      "contract": "cross-entropy-kernel-v1",
-      "label": "Theorems.Cross_Entropy"
-    },
-    {
-      "contract": "cross-entropy-kernel-v1",
-      "label": "Theorems.Log_Softmax"
     },
     {
       "contract": "cuda-classify-training-v1",
@@ -2176,30 +2116,6 @@
     {
       "contract": "http-client-v1",
       "label": "Theorems.UrlValidation"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Conv1D_Causal"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Head_Grouping"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Hybrid_Dispatch"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Linear_Associativity"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Linear_No_Softmax"
-    },
-    {
-      "contract": "hybrid-layer-dispatch-v1",
-      "label": "Theorems.Linear_Shapes"
     },
     {
       "contract": "ica-v1",
@@ -3594,30 +3510,6 @@
       "label": "Theorems.Throughput_Bound"
     },
     {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Base_Frequency"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Linear_Interpolation"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Ntk_Scaled_Base"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Rotation_Matrix"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Yarn_Mixed_Frequency"
-    },
-    {
-      "contract": "rope-extrapolation-v1",
-      "label": "Theorems.Yarn_Ramp"
-    },
-    {
       "contract": "safetensors-cpu-dispatch-v1",
       "label": "Theorems.Format_Parity"
     },
@@ -3764,14 +3656,6 @@
     {
       "contract": "shannon-entropy-v1",
       "label": "Theorems.Uniform_Entropy"
-    },
-    {
-      "contract": "sharded-gguf-merge-v1",
-      "label": "Theorems.Bounded_Memory"
-    },
-    {
-      "contract": "sharded-gguf-merge-v1",
-      "label": "Theorems.Lossless_Merge"
     },
     {
       "contract": "sharded-gguf-pull-v1",
@@ -4052,10 +3936,6 @@
     {
       "contract": "tensor-shape-flow-v1",
       "label": "Theorems.Qkv_Projection"
-    },
-    {
-      "contract": "tensor-shape-flow-v1",
-      "label": "Theorems.Residual"
     },
     {
       "contract": "tensor-shape-flow-v1",
