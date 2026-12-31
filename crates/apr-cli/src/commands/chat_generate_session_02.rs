@@ -86,6 +86,46 @@ impl ChatSession {
             }
         }
 
+        /// The control marks of the loaded file, read once.
+        pub(super) fn control_marks(&self) -> &realizar::control_marks::ControlMarks {
+            use realizar::control_marks::ControlMarks;
+
+            self.marks.get_or_init(|| {
+                self.cached_gguf_mapped.as_ref().map_or_else(
+                    || ControlMarks::from_model_file(&self.model_path),
+                    |m| ControlMarks::from_gguf(&m.model),
+                )
+            })
+        }
+
+        /// Message text is encoded as text: why this turn cannot be rendered, if the system
+        /// prompt, the history or the input spells a control mark of the model.
+        pub(super) fn refuse_marked_turn(
+            &mut self,
+            input: &str,
+            config: &ChatConfig,
+        ) -> Option<String> {
+            use realizar::control_marks::{as_written, refuse_control_marks};
+
+            let own = self
+                .cached_gguf_mapped
+                .as_ref()
+                .is_some_and(|m| m.model.metadata.contains_key("tokenizer.chat_template"));
+            let marks = self.control_marks();
+            let system = config.system.as_deref().map(|text| ("system", text));
+            let history = self.history.iter().map(|m| (&*m.role, &*m.content));
+            let turns: Vec<_> = system
+                .into_iter()
+                .chain(history)
+                .chain(std::iter::once(("user", input)))
+                .map(|(role, text)| (role, as_written(text, own)))
+                .collect();
+            let turns = turns.iter().map(|(role, text)| vec![*role, text]);
+            let error = refuse_control_marks(marks, &turns.collect::<Vec<_>>(), "").err()?;
+            self.had_generate_error = true;
+            Some(error)
+        }
+
         /// Build the formatted prompt from conversation history and user input.
         ///
         /// Returns Ok(prompt) or Err(error_string) for template failures.

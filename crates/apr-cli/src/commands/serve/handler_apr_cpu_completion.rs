@@ -398,6 +398,15 @@ fn insert_trace_data(response: &mut serde_json::Value, trace_level: Option<&str>
     }
 }
 
+/// The marks of the tokenizer the APR CPU routes encode with.
+#[cfg(feature = "inference")]
+fn apr_marks(s: &AprServerState) -> realizar::control_marks::ControlMarks {
+    s.embedded_tokenizer.as_ref().map_or_else(
+        || super::message_text::of_info(s.tokenizer.as_ref()),
+        |tok| super::message_text::of_embedded(&tok.bpe),
+    )
+}
+
 /// Handle POST /v1/chat/completions for APR CPU inference (PAR-302).
 ///
 /// GH-284: True per-token SSE streaming via `spawn_blocking` + mpsc channel.
@@ -449,6 +458,10 @@ async fn handle_apr_cpu_chat_completion(
         return Json(serde_json::json!({"error": "Missing messages"})).into_response();
     };
 
+    let fields = super::message_text::role_and_content(msgs);
+    if let Some(refused) = super::message_text::refusal(&apr_marks(&s), &fields, "") {
+        return refused;
+    }
     let prompt = format_chatml(msgs);
 
     // GH-284: True SSE streaming path
@@ -537,6 +550,10 @@ async fn handle_apr_cpu_ollama_chat(
             .iter()
             .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
             .collect();
+        let fields = super::message_text::role_and_content(&msgs);
+        if let Some(refused) = super::message_text::refusal(&apr_marks(&s), &fields, "") {
+            return refused;
+        }
         let prompt = format_chatml(&msgs);
         let (max_tokens, temperature) = ollama_sampling(&req.options);
         let prompt_eval_count = count_prompt_tokens(&s, &prompt);
@@ -582,6 +599,10 @@ async fn handle_apr_cpu_ollama_generate(
             msgs.push(serde_json::json!({"role": "system", "content": system}));
         }
         msgs.push(serde_json::json!({"role": "user", "content": req.prompt}));
+        let fields = super::message_text::role_and_content(&msgs);
+        if let Some(refused) = super::message_text::refusal(&apr_marks(&s), &fields, "") {
+            return refused;
+        }
         let prompt = format_chatml(&msgs);
         let (max_tokens, temperature) = ollama_sampling(&req.options);
         let prompt_eval_count = count_prompt_tokens(&s, &prompt);

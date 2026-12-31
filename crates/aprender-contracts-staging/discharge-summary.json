@@ -1,5 +1,5 @@
 {
-  "tree_sha": "80c2dd1d9519dc7fcd942445eca72e3828f537e5",
+  "tree_sha": "0345ad9e630b1db2d2a17ce1a31c77964a78a09d",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "620/620",
+  "challenges_closed": "627/627",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "4651fe40ccd7b6a50343eed4d4246c78caec1dacab7050f64dde60303c951db4",
+      "blake3": "034511633eb69a24ed4e9fd33cc99a660d9fc3d27294473035c7d28ecb113e86",
       "theorems": []
     },
     {
@@ -2146,6 +2146,57 @@
         "ProvableContracts.TensorTranspose.swapIdx_involutive",
         "ProvableContracts.TensorTranspose.swapIdx_injective",
         "ProvableContracts.TensorTranspose.swapIdx_surjective"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Text/MessageCases.lean",
+      "blake3": "2e6f149c4daa7507678f6b0e802772d6c80ff9820f98c62754d9b249ba052bc7",
+      "theorems": []
+    },
+    {
+      "path": "ProvableContracts/Theorems/Text/MessageSearch.lean",
+      "blake3": "cfe0d27e44d1af3a872c0e008412f8c9ced6e9d3c0a8273f50c2c09a2f90556e",
+      "theorems": [
+        "ProvableContracts.MessageText.runs_clean",
+        "ProvableContracts.MessageText.runs_inside",
+        "ProvableContracts.MessageText.prefix_in_first",
+        "ProvableContracts.MessageText.inside_a_run",
+        "ProvableContracts.MessageText.after_is",
+        "ProvableContracts.MessageText.after_finds",
+        "ProvableContracts.MessageText.upTo_is",
+        "ProvableContracts.MessageText.upTo_finds",
+        "ProvableContracts.MessageText.nameIn_is",
+        "ProvableContracts.MessageText.nameIn_finds",
+        "ProvableContracts.MessageText.firstName_is",
+        "ProvableContracts.MessageText.names_are_read",
+        "ProvableContracts.MessageText.reads_program",
+        "ProvableContracts.MessageText.no_empty_mark",
+        "ProvableContracts.MessageText.oneIn_some",
+        "ProvableContracts.MessageText.oneIn_none",
+        "ProvableContracts.MessageText.removed_from_is_a_removal",
+        "ProvableContracts.MessageText.removed_from_leaves_nothing",
+        "ProvableContracts.MessageText.letters_pass_iff",
+        "ProvableContracts.MessageText.nameRun_append",
+        "ProvableContracts.MessageText.nameRun_matched_iff"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Text/MessageText.lean",
+      "blake3": "8aa886fab9769a1a09f75d0def5e56619baf0013e410eae67dcc61c1ce719aa7",
+      "theorems": [
+        "ProvableContracts.MessageText.seen_from",
+        "ProvableContracts.MessageText.fault_iff",
+        "ProvableContracts.MessageText.passes_from",
+        "ProvableContracts.MessageText.passes_iff",
+        "ProvableContracts.MessageText.first_fault",
+        "ProvableContracts.MessageText.first_message_is_named",
+        "ProvableContracts.MessageText.without_length",
+        "ProvableContracts.MessageText.skipping_eq",
+        "ProvableContracts.MessageText.removal_ends",
+        "ProvableContracts.MessageText.nothing_left",
+        "ProvableContracts.MessageText.plain_reply_stays",
+        "ProvableContracts.MessageText.le_longest",
+        "ProvableContracts.MessageText.bytes_pass_iff"
       ]
     },
     {

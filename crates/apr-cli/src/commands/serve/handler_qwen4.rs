@@ -359,7 +359,16 @@ async fn qwen4_chat_handler(
         return refusal;
     }
     let asked = match s.session.lock() {
-        Ok(session) => qwen4_chat_prompt(&session, &body),
+        Ok(session) => {
+            let messages = body["messages"].as_array().map_or(&[][..], Vec::as_slice);
+            let fields = super::message_text::role_and_content(messages);
+            if let Some(refused) =
+                super::message_text::refusal(&session.control_marks(), &fields, "")
+            {
+                return refused;
+            }
+            qwen4_chat_prompt(&session, &body)
+        }
         Err(_) => {
             let status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
             return qwen4_refusal(status, "lock poisoned");

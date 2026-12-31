@@ -146,6 +146,9 @@ import ProvableContracts.Theorems.Tokenizer.ByteGlyph
 import ProvableContracts.Theorems.Tokenizer.MergeHeap
 import ProvableContracts.Theorems.Tokenizer.MergeIds
 import ProvableContracts.Theorems.TensorTranspose.Roundtrip
+import ProvableContracts.Theorems.Text.MessageCases
+import ProvableContracts.Theorems.Text.MessageSearch
+import ProvableContracts.Theorems.Text.MessageText
 import ProvableContracts.Theorems.Transpose.Involution
 
 -- Modules nothing imported, so `lake build` never compiled them and leanchecker never

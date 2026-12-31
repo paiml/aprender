@@ -1143,3 +1143,7 @@ mod chat_template_banner_3990 {
         ));
     }
 }
+
+#[cfg(all(test, feature = "inference"))]
+#[path = "chat_control_marks_tests.rs"]
+mod control_marks_tests;

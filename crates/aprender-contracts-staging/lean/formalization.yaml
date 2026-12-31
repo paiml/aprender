@@ -710,3 +710,15 @@ models:
       kind: test_witnessed
       test: crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth
       evidence: FALSIFY-RM-006..008 (contracts/roofline-model-v1.yaml), verifies GDN recurrent state traffic, P2 DRAM ceiling tightening, CUDA Graph+Host ceiling, and coupled roofline bounds
+  - module: ProvableContracts/Theorems/Text/MessageText.lean
+    model_of: realizar::control_marks::refuse_control_marks
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/control_marks_tests.rs::the_cases_of_the_model_hold
+      evidence: FALSIFY-MSGTEXT-001 (contracts/message-text-as-text-v1.yaml), the rows of the table in MessageCases.lean
+  - module: ProvableContracts/Theorems/Text/MessageSearch.lean
+    model_of: realizar::control_marks::ControlMarks::spelled_in
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/control_marks_tests.rs::the_cases_of_the_model_hold
+      evidence: FALSIFY-MSGTEXT-001 (contracts/message-text-as-text-v1.yaml), the rows of the table in MessageCases.lean

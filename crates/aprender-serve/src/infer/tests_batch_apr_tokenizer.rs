@@ -124,6 +124,7 @@ fn per_prompt_batch(
         batch_model,
         &|text: &str| reference_encode(&config.model_path, text),
         &|tokens: &[u32]| reference_decode(&config.model_path, tokens),
+        &crate::control_marks::ControlMarks::from_model_file(&config.model_path),
     )
     .expect("batch");
     (out, stats)

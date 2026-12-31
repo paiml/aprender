@@ -326,6 +326,7 @@
             thinking: None,
             logprobs_top_k: 0,
             constraint: None,
+            formatted_prompt: false,
         };
         let debug_str = format!("{:?}", config);
         assert!(debug_str.contains("trace_verbose"));
@@ -359,6 +360,7 @@
             thinking: None,
             logprobs_top_k: 0,
             constraint: None,
+            formatted_prompt: false,
         };
         let cloned = config.clone();
         assert_eq!(cloned.trace_verbose, config.trace_verbose);
