@@ -173,6 +173,9 @@ fn run_yaml(
     if format == ShapeFormat::Text {
         for r in &report.results {
             println!("{:?} {} {}: {}", r.severity, r.shape, r.focus, r.message);
+            for detail in &r.details {
+                println!("  {detail}");
+            }
         }
         let verdict = if report.conforms() {
             "conforms"
