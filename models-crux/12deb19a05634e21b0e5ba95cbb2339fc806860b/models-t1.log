@@ -1,0 +1,5 @@
+MODELS lambda NO-GO: no receipt -- crux_sweep_shards.sh wrote no receipt (rc 2)
+MODELS gx10 NO-GO: no receipt -- unreachable over SSH (ssh rc 255)
+MODELS NO-GO: the judge found red or missing cells (rc 1):
+MODELS   FAIL  host lambda has no CRUX receipt from the release binary -- the smoke gate needs every named host
+MODELS   FAIL  host gx10 has no CRUX receipt from the release binary -- the smoke gate needs every named host
