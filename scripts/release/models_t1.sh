@@ -160,6 +160,17 @@ mt_host_id() {
     esac
 }
 
+# mt_run_detached CMD [ARGS...] -> run CMD detached from any controlling PTY so child tools
+# (e.g. llama-cli / CRUX smoke) write to stdout/stderr rather than /dev/tty under interactive
+# terminals, agents, or CI. Sent ahead of the remote leg with `declare -f`.
+mt_run_detached() {
+    if command -v setsid > /dev/null 2>&1; then
+        setsid -w "$@" < /dev/null
+    else
+        "$@" < /dev/null
+    fi
+}
+
 mt_self_test() {
     local d fail=0 want got
     d=$(mktemp -d -p "${RUNNER_TEMP:-${TMPDIR:-/tmp}}") || return 2
@@ -269,6 +280,10 @@ FETCH
     else
         echo "  FAIL fetch: could not build the local origin"; fail=1
     fi
+    # mt_run_detached: captures stdout and propagates non-zero exit codes with stdin detached
+    got=$(mt_run_detached printf 'detached-ok')
+    if [ "$got" = "detached-ok" ]; then echo "  ok   detached: stdout captured"; else echo "  FAIL detached: got '$got'"; fail=1; fi
+    if mt_run_detached false; then echo "  FAIL detached: non-zero rc swallowed"; fail=1; else echo "  ok   detached: non-zero rc propagated"; fi
     rm -rf -- "${d:?}"
     if [ "$fail" -eq 0 ]; then echo "models_t1 self-test: PASS"; else echo "models_t1 self-test: FAIL"; fi
     return "$fail"
@@ -341,18 +356,18 @@ local_leg() {
     mt_version_is "$got" "$ver" "$sha" || { echo "MODELS-LEG $LOCAL_HOST NOT-THE-RELEASE: '$got' (want '$want')"; return 3; }
     if [ "$MEASURE" = crux ]; then
         local lrc cdir="$out/$LOCAL_HOST-crux"
-        choom -n 1000 -- bash scripts/crux_sweep_shards.sh "$ver" --host "$LOCAL_HOST" --apr "$tdir/release/apr" --out "$cdir" --backend gpu --certification "$CERT"; lrc=$?
+        mt_run_detached choom -n 1000 -- bash scripts/crux_sweep_shards.sh "$ver" --host "$LOCAL_HOST" --apr "$tdir/release/apr" --out "$cdir" --backend gpu --certification "$CERT"; lrc=$?
         [ ! -f "$cdir/$LREC" ] || cp -- "$cdir/$LREC" "$out/$LREC"
         return "$lrc"
     fi
     # the full ladder is LAB (#5147): a cell the host cannot take without swapping a runner job is deferred, not run (#6211)
     export LADDER_ADMIT=1
-    choom -n 1000 -- bash scripts/model_ladder.sh --host "$LOCAL_HOST" --cells --out "$out"
+    mt_run_detached choom -n 1000 -- bash scripts/model_ladder.sh --host "$LOCAL_HOST" --cells --out "$out"
 }
 
 remote_leg() {
-    # mt_fetch_commit and mt_version_is go first on the stream, so the remote leg runs the code the self-test ran
-    { declare -f mt_fetch_commit mt_version_is mt_host_id; cat <<HOST
+    # mt_fetch_commit, mt_version_is, mt_host_id and mt_run_detached go first on the stream, so the remote leg runs the code the self-test ran
+    { declare -f mt_fetch_commit mt_version_is mt_host_id mt_run_detached; cat <<HOST
 set -u
 mt_rid=\$(mt_host_id "\$(hostname 2> /dev/null)")
 [ "\$mt_rid" = "$REMOTE_HOST" ] || { echo "MODELS-LEG $REMOTE_HOST ENV: ssh $REMOTE_HOST reached a host that identifies as '\$mt_rid', not $REMOTE_HOST -- refused before the lock, the sweep and the build"; exit 3; }
@@ -384,8 +399,8 @@ mt_version_is "\$got" "$ver" "$sha" || { echo "MODELS-LEG $REMOTE_HOST NOT-THE-R
 rm -rf -- "\$dir/out"
 export LADDER_ADMIT=1  # LAB ladder: defer a cell the host cannot take (#6211)
 case $MEASURE in
-crux) choom -n 1000 -- bash scripts/crux_sweep_shards.sh "$ver" --host $REMOTE_HOST --apr "\$CARGO_TARGET_DIR/release/apr" --out "\$dir/out" --backend gpu --certification "$CERT" 8>&- ;;
-*) choom -n 1000 -- bash scripts/model_ladder.sh --host $REMOTE_HOST --cells --out "\$dir/out" 8>&- ;;
+crux) mt_run_detached choom -n 1000 -- bash scripts/crux_sweep_shards.sh "$ver" --host $REMOTE_HOST --apr "\$CARGO_TARGET_DIR/release/apr" --out "\$dir/out" --backend gpu --certification "$CERT" 8>&- ;;
+*) mt_run_detached choom -n 1000 -- bash scripts/model_ladder.sh --host $REMOTE_HOST --cells --out "\$dir/out" 8>&- ;;
 esac; lrc=\$?
 if [ -f "\$dir/out/$RREC" ]; then
   echo "---RECEIPT $REMOTE_HOST---"; cat "\$dir/out/$RREC"; echo "---END RECEIPT---"

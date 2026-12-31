@@ -57,7 +57,7 @@ row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_
   mkstub crux '[ -z "${CRUX_FAIL:-}" ] || exit 1; exit 0'
   mkstub shachecks 'if [ "$1" = --full ]; then [ -z "${FULLRUN_FAILS:-}" ] || exit "$FULLRUN_FAILS"; [ -z "${FULLRUN_GOES_RED:-}" ] || [ "$(grep -c "^shachecks --full" "$CALLS")" -lt 2 ] || exit 1; exit 0; fi;[ "${SHA_CHECKS_EVENT:-}" = "push" ] || exit 2; [ -z "${SHACHECKS_FAIL:-}" ] || exit 1; exit 0'
   mkstub publish 'echo "publish_env crux=${MODEL_LADDER_CRUX_DIR:-} cert=${CRUX_CERT:-}" >> "$CALLS"; exit 0'
-  mkstub gh 'case "$*" in *"run list"*) echo 42;; *"--log"*) [ -z "${DECOY:-}" ] || echo "2026-11-05T00:00:00Z   claim step summary carries \"tested-sha: <40hex>\""; echo "2026-11-05T00:00:01Z     tested-sha: '"$crsha"'";; *"run view"*) echo "'"$concl"'";; esac; exit 0'
+  mkstub gh 'case "$*" in *"run list"*"--status success"*) [ -z "${NO_PRIOR_CLEANROOM:-}" ] && echo 42 || true;; *"run list"*) echo 42;; *"--log"*) [ -z "${DECOY:-}" ] || echo "2026-11-05T00:00:00Z   claim step summary carries \"tested-sha: <40hex>\""; echo "2026-11-05T00:00:01Z     tested-sha: '"$crsha"'";; *"run view"*) echo "'"$concl"'";; esac; exit 0'
   mkdir -p "$T/tmp"
   local a=(0.73.0 "$dry"); [ -n "${NOBASE:-}" ] || a+=("${BASEARG:-$BASE}")
   PATH=$BIN:$PATH ONE_CMD_BUMP=bump ONE_CMD_PUBLISH=publish ONE_CMD_NEXTDEV=nextdev ONE_CMD_CRUX=crux ONE_CMD_SHACHECKS="${ONE_CMD_SHACHECKS:-shachecks}" ONE_CMD_TMP="$T/tmp" ONE_CMD_POLL=0 ONE_CMD_ARM=true bash "$SRC" "${a[@]}" > "$T/out" 2>&1
@@ -69,6 +69,8 @@ row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_
   echo "ok   $name"
 }
 row green-tags-then-publishes  0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ'          0 success $SHA
+row reuse-cleanroom-skips-dispatch 0 '^git tag .*v0\.73\.0 '$SHA '^gh workflow run ' 0 success $SHA
+NO_PRIOR_CLEANROOM=1 row dispatch-passes-target-sha-and-mode 0 '^gh workflow run clean-room\.yml .* -f repos=aprender -f ref='$SHA' -f target_sha='$SHA' -f mode=cpu$' 'ZZZ' 0 success $SHA
 row dry-run-never-tags         0 '^bump'                      '^(git tag|publish|nextdev)' 1 success $SHA
 row red-cleanroom-no-tag       1 ''                           '^(git tag|publish|nextdev)' 0 failure $SHA
 # T5 (APR-RELEASE-TRAIN): the release branch starts at the green nightly sha, never main HEAD

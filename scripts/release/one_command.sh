@@ -38,20 +38,34 @@ fi
 # Asked here as well, before the push and the long checks: a commit made just now has no full run.
 full_run # early
 git push -q origin "$BR" || die "push $BR failed"
-t0=$(date -u +%s)  # bashrs disable-line=DET002
-gh workflow run clean-room.yml --repo "$INFRA" -f repos=aprender -f ref="$SHA" || die "clean-room dispatch failed"
-sleep "$POLL"; id=""
-for _ in 1 2 3 4 5 6; do
-  id=$(gh run list --repo "$INFRA" --workflow clean-room.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt \
-       --jq "[.[]|select((.createdAt|fromdateiso8601)>=$t0-30)]|sort_by(.createdAt)|last|.databaseId // empty")
-  [ -n "$id" ] && break; sleep "$POLL"
-done
-[ -n "$id" ] || die "no clean-room run appeared for $SHA"
-c=""
-for _ in $(seq 1 ${ONE_CMD_TRIES:-3}); do
-  c=$(gh run view "$id" --repo "$INFRA" --json jobs --jq '.jobs[]|select(.name=="clean-room (aprender)" and .status=="completed")|.conclusion' | head -1)
-  [ -n "$c" ] && break; sleep "$POLL"
-done
+id="" c=""
+if [ "${ONE_CMD_REUSE_CLEANROOM:-1}" = 1 ]; then
+  for cand in $(gh run list --repo "$INFRA" --workflow clean-room.yml --status success --limit 10 --json databaseId --jq '.[].databaseId // empty'); do
+    cand_c=$(gh run view "$cand" --repo "$INFRA" --json jobs --jq '.jobs[]|select(.name=="clean-room (aprender)" and .status=="completed")|.conclusion' | head -1)
+    [ "$cand_c" = success ] || continue
+    cand_sha=$(gh run view "$cand" --repo "$INFRA" --log | sed -n 's/.*tested-sha: *\([0-9a-f]\{40\}\)\r*$/\1/p' | head -1)
+    if [ "$cand_sha" = "$SHA" ]; then
+      id="$cand"; c=success
+      say "CLEANROOM REUSE run $id on $SHA"
+      break
+    fi
+  done
+fi
+if [ -z "$id" ]; then
+  t0=$(date -u +%s)  # bashrs disable-line=DET002
+  gh workflow run clean-room.yml --repo "$INFRA" -f repos=aprender -f ref="$SHA" -f target_sha="$SHA" -f mode=cpu || die "clean-room dispatch failed"
+  sleep "$POLL"
+  for _ in 1 2 3 4 5 6; do
+    id=$(gh run list --repo "$INFRA" --workflow clean-room.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt \
+         --jq "[.[]|select((.createdAt|fromdateiso8601)>=$t0-30)]|sort_by(.createdAt)|last|.databaseId // empty")
+    [ -n "$id" ] && break; sleep "$POLL"
+  done
+  [ -n "$id" ] || die "no clean-room run appeared for $SHA"
+  for _ in $(seq 1 "${ONE_CMD_TRIES:-3}"); do
+    c=$(gh run view "$id" --repo "$INFRA" --json jobs --jq '.jobs[]|select(.name=="clean-room (aprender)" and .status=="completed")|.conclusion' | head -1)
+    [ -n "$c" ] && break; sleep "$POLL"
+  done
+fi
 [ "$c" = success ] || die "clean-room (aprender) run $id concluded '${c:-absent}'; no tag"
 tested=$(gh run view "$id" --repo "$INFRA" --log | sed -n 's/.*tested-sha: *\([0-9a-f]\{40\}\)\r*$/\1/p' | head -1)
 [ "$tested" = "$SHA" ] || die "clean-room run $id tested '${tested:-nothing}', not $SHA; no tag"
