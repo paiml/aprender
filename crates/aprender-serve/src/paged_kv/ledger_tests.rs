@@ -125,18 +125,20 @@ fn grow_trades_suffix_demand_for_pin_preserving_committed() {
     assert_eq!(ledger.pinned(), 1);
     assert_eq!(ledger.committed(), 3);
 
-    // Reject already-pinned page and OOB page.
+    // Reject already-pinned page, OOB page, and stopped/spent rows.
     let snap = ledger.clone();
-    assert!(!ledger.grow(&mut table, demand, 0));
-    assert!(!ledger.grow(&mut table, demand, 6));
+    assert!(!ledger.grow(&mut table, demand, RowState::OpenIdle, 0));
+    assert!(!ledger.grow(&mut table, demand, RowState::OpenIdle, 6));
+    assert!(!ledger.grow(&mut table, demand, RowState::StoppedIssued(1), 1));
+    assert!(!ledger.grow(&mut table, demand, RowState::ClosedSpent, 1));
     assert_eq!(ledger, snap);
     assert_eq!(table, vec![0]);
 
     // Claim two unpinned suffix pages: committed stays 3 while pinned rises 1 -> 2 -> 3.
-    assert!(ledger.grow(&mut table, demand, 1));
+    assert!(ledger.grow(&mut table, demand, RowState::OpenIdle, 1));
     assert_eq!(ledger.pinned(), 2);
     assert_eq!(ledger.committed(), 3);
-    assert!(ledger.grow(&mut table, demand, 2));
+    assert!(ledger.grow(&mut table, demand, RowState::OpenIssued(1), 2));
     assert_eq!(ledger.pinned(), 3);
     assert_eq!(ledger.committed(), 3);
     assert_eq!(table, vec![0, 1, 2]);
@@ -144,7 +146,7 @@ fn grow_trades_suffix_demand_for_pin_preserving_committed() {
 
     // No suffix demand left -> grow must reject atomically.
     let snap = ledger.clone();
-    assert!(!ledger.grow(&mut table, demand, 3));
+    assert!(!ledger.grow(&mut table, demand, RowState::OpenIdle, 3));
     assert_eq!(ledger, snap);
     assert_eq!(table, vec![0, 1, 2]);
 }
@@ -157,27 +159,29 @@ fn retract_releases_only_private_suffix_pages_when_idle() {
     // Row A reserves [0, 1] with demand 4 and grows to [0, 1, 2, 3].
     let mut table_a = vec![0, 1];
     assert!(ledger.reserve(&table_a, 4, &mut scratch));
-    assert!(ledger.grow(&mut table_a, 4, 2));
-    assert!(ledger.grow(&mut table_a, 4, 3));
+    assert!(ledger.grow(&mut table_a, 4, RowState::OpenIdle, 2));
+    assert!(ledger.grow(&mut table_a, 4, RowState::OpenIdle, 3));
 
     // Row B forks shared prefix [0, 1] with demand 2.
     assert!(ledger.reserve(&[0, 1], 2, &mut scratch));
     assert_eq!(ledger.pinned(), 4);
     assert_eq!(ledger.committed(), 4);
 
-    // Reject retract while in-flight (issued != completed).
+    // Reject retract while in-flight (issued != completed) or non-idle/spent state.
     let snap = ledger.clone();
-    assert!(!ledger.retract(&mut table_a, 4, 5, 4, 2));
+    assert!(!ledger.retract(&mut table_a, 4, RowState::OpenIdle, 5, 4, 2));
+    assert!(!ledger.retract(&mut table_a, 4, RowState::OpenIssued(5), 5, 5, 2));
+    assert!(!ledger.retract(&mut table_a, 4, RowState::ClosedSpent, 5, 5, 2));
     assert_eq!(ledger, snap);
     assert_eq!(table_a, vec![0, 1, 2, 3]);
 
     // Negative control: reject retract reaching into shared prefix (page 1 has refs == 2).
-    assert!(!ledger.retract(&mut table_a, 4, 5, 5, 1));
+    assert!(!ledger.retract(&mut table_a, 4, RowState::OpenIdle, 5, 5, 1));
     assert_eq!(ledger, snap);
     assert_eq!(table_a, vec![0, 1, 2, 3]);
 
     // Valid retract of private suffix [2, 3] (refs == 1): pinned 4 -> 2, committed stays 4.
-    assert!(ledger.retract(&mut table_a, 4, 5, 5, 2));
+    assert!(ledger.retract(&mut table_a, 4, RowState::OpenIdle, 5, 5, 2));
     assert_eq!(table_a, vec![0, 1]);
     assert_eq!(ledger.pinned(), 2);
     assert_eq!(ledger.committed(), 4);
@@ -186,7 +190,7 @@ fn retract_releases_only_private_suffix_pages_when_idle() {
     assert!(ledger.check_invariants());
 
     // Freed suffix budget can immediately grow into new unpinned pages.
-    assert!(ledger.grow(&mut table_a, 4, 4));
+    assert!(ledger.grow(&mut table_a, 4, RowState::OpenIdle, 4));
     assert_eq!(ledger.pinned(), 3);
     assert_eq!(ledger.committed(), 4);
     assert!(ledger.check_invariants());
@@ -400,7 +404,12 @@ fn replay_grow_or_issue(
     }
     let page = rng.gen_range(cap);
     let snap = ledger.clone();
-    if !ledger.grow(&mut rows[idx].table, rows[idx].demand, page) {
+    if !ledger.grow(
+        &mut rows[idx].table,
+        rows[idx].demand,
+        rows[idx].state,
+        page,
+    ) {
         assert_eq!(*ledger, snap);
     }
 }
@@ -410,14 +419,12 @@ fn replay_retract(ledger: &mut KvPageLedger, rows: &mut [SimRow], rng: &mut XorS
         return;
     }
     let idx = rng.gen_range(rows.len());
-    if rows[idx].state == RowState::ClosedSpent {
-        return;
-    }
     let clear_from = rng.gen_range(rows[idx].table.len() + 1);
     let snap = ledger.clone();
     if !ledger.retract(
         &mut rows[idx].table,
         rows[idx].demand,
+        rows[idx].state,
         rows[idx].issued,
         rows[idx].completed,
         clear_from,
@@ -524,9 +531,36 @@ fn retract_rejects_duplicate_page_alias_atomically() {
     let mut scratch = vec![0; 4];
     assert!(ledger.reserve(&[0, 1], 3, &mut scratch));
     let snap = ledger.clone();
+
+    // Intra-suffix duplicate alias.
     let mut bad_table = vec![0, 1, 1];
-    assert!(!ledger.retract(&mut bad_table, 3, 1, 1, 1));
+    assert!(!ledger.retract(&mut bad_table, 3, RowState::OpenIdle, 1, 1, 1));
     assert_eq!(bad_table, vec![0, 1, 1]);
     assert_eq!(ledger, snap);
+
+    // Cross-boundary prefix/suffix duplicate alias (page 0 in both prefix and suffix).
+    let mut cross_table = vec![0, 1, 0];
+    assert!(!ledger.retract(&mut cross_table, 3, RowState::OpenIdle, 1, 1, 2));
+    assert_eq!(cross_table, vec![0, 1, 0]);
+    assert_eq!(ledger, snap);
     assert!(ledger.check_invariants());
+
+    // ClosedSpent stale-table pin-theft attack via retract must reject without touching peer pin.
+    let mut ledger2 = KvPageLedger::new(4);
+    let mut s2 = vec![0; 4];
+    assert!(ledger2.reserve(&[0], 1, &mut s2));
+    assert!(ledger2.reserve(&[0], 1, &mut s2));
+    let mut st_a = RowState::OpenIdle;
+    assert_eq!(
+        ledger2.close(&[0], 1, &mut st_a, true, None),
+        CloseDecision::Discharged
+    );
+    assert_eq!(st_a, RowState::ClosedSpent);
+    let snap2 = ledger2.clone();
+    let mut stale_a = vec![0];
+    assert!(!ledger2.retract(&mut stale_a, 1, st_a, 1, 1, 0));
+    assert!(!ledger2.grow(&mut stale_a, 2, st_a, 1));
+    assert_eq!(ledger2, snap2);
+    assert_eq!(ledger2.refs()[0], 1);
+    assert!(ledger2.check_invariants());
 }

@@ -113,8 +113,18 @@ impl KvPageLedger {
     }
 
     /// Claim one unpinned page (`refs[page] == 0`), trading 1 suffix demand for 1 pin.
-    pub fn grow(&mut self, table: &mut Vec<usize>, demand: usize, page: usize) -> bool {
-        if table.len() >= demand || self.refs.get(page) != Some(&0) || self.pinned >= self.committed
+    /// Rejects stopped or spent rows (`StoppedIssued`, `ClosedSpent`).
+    pub fn grow(
+        &mut self,
+        table: &mut Vec<usize>,
+        demand: usize,
+        state: RowState,
+        page: usize,
+    ) -> bool {
+        if !matches!(state, RowState::OpenIdle | RowState::OpenIssued(_))
+            || table.len() >= demand
+            || self.refs.get(page) != Some(&0)
+            || self.pinned >= self.committed
         {
             return false;
         }
@@ -125,32 +135,47 @@ impl KvPageLedger {
     }
 
     /// Retract single-reader (`refs[p] == 1`) suffix pages `table[clear_from..]` back into
-    /// suffix demand (`committed` preserved). Rejects while in-flight (`issued != completed`).
+    /// suffix demand (`committed` preserved). Rejects non-idle/spent rows, in-flight steps
+    /// (`issued != completed`), OOB/unpinned pages, or any duplicate alias across the full table.
     pub fn retract(
         &mut self,
         table: &mut Vec<usize>,
         demand: usize,
+        state: RowState,
         issued: Ticket,
         completed: Ticket,
         clear_from: usize,
     ) -> bool {
-        if issued != completed || clear_from > table.len() || demand < table.len() {
+        if state != RowState::OpenIdle
+            || issued != completed
+            || clear_from > table.len()
+            || demand < table.len()
+        {
             return false;
         }
-        let suffix = &table[clear_from..];
-        for (i, &p) in suffix.iter().enumerate() {
-            if self.refs.get(p) != Some(&1) {
-                for &q in &suffix[..i] {
+        for (i, &p) in table.iter().enumerate() {
+            let valid = self.refs.get(p).is_some_and(|&r| {
+                if i < clear_from {
+                    r > 0 && (r & SEEN_BIT) == 0
+                } else {
+                    r == 1
+                }
+            });
+            if !valid {
+                for &q in &table[..i] {
                     self.refs[q] &= !SEEN_BIT;
                 }
                 return false;
             }
             self.refs[p] |= SEEN_BIT;
         }
-        for &p in suffix {
+        for &p in &table[..clear_from] {
+            self.refs[p] &= !SEEN_BIT;
+        }
+        for &p in &table[clear_from..] {
             self.refs[p] = 0;
         }
-        self.pinned -= suffix.len();
+        self.pinned -= table.len() - clear_from;
         table.truncate(clear_from);
         true
     }

@@ -32,7 +32,7 @@ equations:
     domain: 'reserve, grow, retract, close on invalid, duplicate, over-capacity, or stale inputs'
     codomain: bool
     invariants:
-    - 'Duplicate page aliases in reserve are rejected in O(|table|) using caller scratch_ranks with zero heap allocation.'
+    - 'Duplicate page aliases are rejected atomically across the full table in reserve (O(|table|) via scratch_ranks), retract, and close with zero heap allocation.'
     - 'OOB pages, ref_count >= MAX_REFS, demand < |table|, and committed + (demand - shared) > capacity leave ledger unchanged.'
 
   shared_pin_non_theft:
@@ -43,29 +43,29 @@ equations:
     domain: 'four-state row lifecycle under stop and completion events'
     codomain: CloseDecision
     invariants:
-    - 'First Stop on OpenIssued(t) transitions to StoppedIssued(t) while holding pins and suffix demand.'
-    - 'Matching completion ticket t discharges pins and suffix demand exactly once and transitions to ClosedSpent.'
-    - 'Stale, crossed, or duplicate post-stop completions cannot decrement a peer row''s shared pin.'
+    - 'First Stop on OpenIssued(t) without matching completion transitions to StoppedIssued(t) while holding pins and suffix demand; simultaneous Stop + matching completion t discharges immediately to ClosedSpent.'
+    - 'Matching completion ticket t on StoppedIssued(t) discharges pins and suffix demand once to ClosedSpent; non-stop matching completion on OpenIssued(t) returns CompletedToIdle (OpenIdle) without discharging.'
+    - 'Stale, crossed, or duplicate post-stop completions and ClosedSpent grow/retract calls cannot decrement a peer row''s shared pin.'
 
   growth_debt_preservation:
     formula: |
-      PRE: |table| < demand /\ page < capacity /\ refs[page] == 0
+      PRE: state in {OpenIdle, OpenIssued(_)} /\ |table| < demand /\ page < capacity /\ refs[page] == 0
       POST: refs'[page] = 1 /\ pinned' = pinned + 1 /\ committed' = committed
-    domain: 'grow(table, demand, page)'
+    domain: 'grow(table, demand, state, page)'
     codomain: bool
     invariants:
     - 'Claiming an unpinned page trades 1 unit of reserved suffix demand for 1 physical pin.'
-    - 'committed is strictly preserved across every accepted grow.'
+    - 'committed is strictly preserved across every accepted grow, and stopped/spent rows are rejected.'
 
   retraction_private_only_release:
     formula: |
-      PRE: issued == completed /\ clear_from <= |table| <= demand /\ forall p in table[clear_from..]: refs[p] == 1
+      PRE: state == OpenIdle /\ issued == completed /\ clear_from <= |table| <= demand /\ distinct(table) /\ (forall p in table[..clear_from]: refs[p] > 0) /\ (forall p in table[clear_from..]: refs[p] == 1)
       POST: forall p in table[clear_from..]: refs'[p] = 0 /\ pinned' = pinned - (|table| - clear_from) /\ committed' = committed
-    domain: 'retract(table, demand, issued, completed, clear_from)'
+    domain: 'retract(table, demand, state, issued, completed, clear_from)'
     codomain: bool
     invariants:
-    - 'Retraction is forbidden while an execution step is in-flight (issued != completed).'
-    - 'Any suffix page with refs[p] > 1 (shared with a peer) causes atomic rejection.'
+    - 'Retraction is forbidden unless the row is OpenIdle with issued == completed (ClosedSpent and in-flight rows are rejected).'
+    - 'Any suffix page with refs[p] > 1 or any duplicate alias across the full table (including prefix/suffix boundary) causes atomic rejection.'
 
 falsification_tests:
 - id: FALSIFY-KVLEDGER-001
