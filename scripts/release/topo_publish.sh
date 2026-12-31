@@ -15,6 +15,8 @@ MAX_PARALLEL="2"
 POLL_TIMEOUT_S="300"
 POLL_INTERVAL_S="5"
 EXTRA_MANIFESTS=()
+IN_SELF_TEST="0"
+ACTIVE_PIDS=()
 
 usage() {
     cat <<'EOF'
@@ -23,10 +25,10 @@ Usage: topo_publish.sh [OPTIONS]
 Options:
   --plan                   Print deterministic Kahn levels (level<TAB>crate) and exit
   --dry-run                Simulate per-level publishing without invoking cargo publish
-  --target X.Y.Z           Target crate version (default: workspace version from cargo metadata)
-  --max-parallel N         Bounded concurrency per DAG level (default: 2)
+  --target X.Y.Z           Validate workspace crate versions match X.Y.Z (fail-closed on mismatch)
+  --max-parallel N         Bounded concurrency per DAG level (positive integer, default: 2)
   --extra-manifest PATH    Include an additional out-of-workspace Cargo.toml (repeatable)
-  --self-test              Run built-in anti-vacuity, cycle, diamond DAG, and skip tests
+  --self-test              Run built-in anti-vacuity, cycle, DAG, OIDC, and CLI tests
   -h, --help               Show this help message
 EOF
 }
@@ -40,10 +42,38 @@ require_cmd() {
     command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
+cleanup_children() {
+    local pid
+    if [ "${#ACTIVE_PIDS[@]}" -gt 0 ]; then
+        for pid in "${ACTIVE_PIDS[@]}"; do
+            kill "$pid" 2>/dev/null || true
+        done
+        for pid in "${ACTIVE_PIDS[@]}"; do
+            wait "$pid" 2>/dev/null || true
+        done
+        ACTIVE_PIDS=()
+    fi
+}
+
+trap 'cleanup_children; exit 130' INT
+trap 'cleanup_children; exit 143' TERM
+
+# Resolve an existing file path to its physical absolute path (bash 3.2+ portable).
+canonicalize_path() {
+    local p="$1"
+    local dir base
+    [ -f "$p" ] || die "manifest file not found: $p"
+    dir=$(cd "$(dirname "$p")" && pwd -P)
+    base=$(basename "$p")
+    printf '%s/%s' "$dir" "$base"
+}
+
 # Compute Cargo sparse-index URL for a crate name (RFC 2789).
 sparse_index_url() {
+    local raw="${1:-}"
     local name_lc len c1 c2
-    name_lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    [ -n "$raw" ] || die "sparse_index_url: empty crate name"
+    name_lc=$(printf '%s' "$raw" | LC_ALL=C tr '[:upper:]' '[:lower:]')
     len=${#name_lc}
     if [ "$len" -eq 1 ]; then
         printf 'https://index.crates.io/1/%s' "$name_lc"
@@ -59,17 +89,23 @@ sparse_index_url() {
     fi
 }
 
+# OIDC guard: clear ambient static crates.io tokens unless TOPO_PUBLISH_USE_OIDC=1.
+sanitize_registry_tokens() {
+    if [ "${TOPO_PUBLISH_USE_OIDC:-0}" != "1" ]; then
+        unset CARGO_REGISTRY_TOKEN CARGO_REGISTRIES_CRATES_IO_TOKEN
+    fi
+}
+
 # Return 0 if crate is already live (and not yanked) at target version on sparse index.
-# Test hook: TOPO_PUBLISH_LIVE_LIST (comma-separated crate names) is honored ONLY when
-# TOPO_PUBLISH_TEST_SEAM=1 (used exclusively by --self-test).
+# Test hook is honored ONLY inside --self-test (IN_SELF_TEST=1).
 crate_is_live() {
     local crate="$1"
     local ver="$2"
     local url body
 
-    if [ "${TOPO_PUBLISH_TEST_SEAM:-0}" = "1" ]; then
+    if [ "$IN_SELF_TEST" = "1" ] && [ "${TOPO_PUBLISH_TEST_SEAM:-0}" = "1" ]; then
         case ",${TOPO_PUBLISH_LIVE_LIST:-}," in
-            *,"${crate}",*) return 0 ;;
+            *,"${crate}@${ver}",*|*,"${crate}",*) return 0 ;;
             *) return 1 ;;
         esac
     fi
@@ -79,29 +115,37 @@ crate_is_live() {
     printf '%s\n' "$body" | jq -s -e --arg v "$ver" 'any(.[]; .vers == $v and (.yanked | not))' >/dev/null 2>&1
 }
 
-# Extract publishable packages and intra-universe normal/build edges from one or more
+# Extract publishable crates.io packages and intra-universe normal/build edges from one or more
 # cargo-metadata JSON streams, then compute exact deterministic Kahn levels via awk.
-# Output lines: level<TAB>crate<TAB>manifest_path
+# Output lines: level<TAB>crate<TAB>version<TAB>manifest_path<TAB>source_kind
 compute_kahn_levels_from_metadata() {
     local edges_tsv jq_filter
-    jq_filter='[.[] | .workspace_members as $wm | .packages[] | select((.id as $id | $wm | index($id)) != null) | select(.publish == null or (.publish | length > 0))] | unique_by(.name) as $pkgs | ($pkgs | map(.name)) as $names | $pkgs[] | .name as $n | .manifest_path as $mp | ([.dependencies[] | select((.kind == null) or (.kind == "build")) | .name | select(. as $d | ($names | index($d)) != null and $d != $n)] | unique) as $deps | if ($deps | length) == 0 then "\($n)\t\t\($mp)" else $deps[] | "\($n)\t\(.)\t\($mp)" end'
+    jq_filter='[.[] | .workspace_members as $wm | .packages[] | select((.id as $id | $wm | index($id)) != null) | select(.publish == null or ((.publish | type) == "array" and (.publish | index("crates-io") != null)))] as $pkgs | ($pkgs | group_by(.name) | map(select(length > 1) | .[0].name)) as $dups | if ($dups | length) > 0 then error("duplicate publishable crate name(s): " + ($dups | join(", "))) else . end | if any($pkgs[]; (.version // "") == "") then error("publishable package missing version in cargo metadata") else . end | ($pkgs | map(.name)) as $names | $pkgs[] | .name as $n | .version as $ver | .manifest_path as $mp | (if .__topo_extra == true then "extra" else "workspace" end) as $src | ([.dependencies[] | select((.kind == null) or (.kind == "build")) | .name | select(. as $d | ($names | index($d)) != null)] | unique) as $deps | if ($deps | length) == 0 then "\($n)\t\t\($ver)\t\($mp)\t\($src)" else $deps[] | "\($n)\t\(.)\t\($ver)\t\($mp)\t\($src)" end'
     edges_tsv=$(jq -s -r "$jq_filter") || die "failed to parse cargo metadata JSON"
 
-    printf '%s\n' "$edges_tsv" | awk -F '\t' '
+    printf '%s\n' "$edges_tsv" | LC_ALL=C awk -F '\t' '
     BEGIN {
         n_nodes = 0
     }
     NF >= 1 && $1 != "" {
         u = $1
         d = $2
-        mp = $3
+        v = $3
+        mp = $4
+        src = $5
         if (!(u in nodes)) {
             nodes[u] = 1
             indeg[u] = 0
             n_nodes++
         }
+        if (v != "") {
+            pkg_ver[u] = v
+        }
         if (mp != "") {
             manifest[u] = mp
+        }
+        if (src != "") {
+            source_kind[u] = src
         }
         if (d != "") {
             if (!(d in nodes)) {
@@ -163,10 +207,10 @@ compute_kahn_levels_from_metadata() {
                 u = cur[i]
                 done[u] = 1
                 emitted++
-                printf "%d\t%s\t%s\n", level, u, manifest[u]
+                printf "%d\t%s\t%s\t%s\t%s\n", level, u, pkg_ver[u], manifest[u], source_kind[u]
                 for (k = 1; k <= adj_cnt[u]; k++) {
-                    v = adj[u, k]
-                    indeg[v]--
+                    w = adj[u, k]
+                    indeg[w]--
                 }
             }
             level++
@@ -175,26 +219,44 @@ compute_kahn_levels_from_metadata() {
 }
 
 # Collect cargo metadata JSON for the current workspace plus any --extra-manifest paths.
+# Each --extra-manifest is filtered strictly to its own manifest_path to avoid leaking
+# unrelated members of a foreign workspace.
 collect_metadata_stream() {
-    local m
-    cargo metadata --no-deps --format-version 1
+    local m canon_m extra_json
+    cargo metadata --no-deps --format-version 1 | jq -c '{workspace_members: .workspace_members, packages: [.packages[] | . + {__topo_extra: false}]}'
     if [ "${#EXTRA_MANIFESTS[@]}" -gt 0 ]; then
         for m in "${EXTRA_MANIFESTS[@]}"; do
             [ -f "$m" ] || die "extra manifest not found: $m"
-            cargo metadata --no-deps --format-version 1 --manifest-path "$m"
+            canon_m=$(canonicalize_path "$m")
+            extra_json=$(cargo metadata --no-deps --format-version 1 --manifest-path "$canon_m" | jq -c --arg mp "$canon_m" '([.packages[] | select(.manifest_path == $mp) | . + {__topo_extra: true}]) as $matched | if ($matched | length) == 0 then error("no package matched --extra-manifest " + $mp) else {workspace_members: ($matched | map(.id)), packages: $matched} end') || die "failed to resolve --extra-manifest: $m"
+            printf '%s\n' "$extra_json"
         done
     fi
 }
 
-# Resolve default target version from workspace root metadata.
-detect_target_version() {
-    local ver
-    ver=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version // empty')
-    [ -n "$ver" ] || die "unable to determine target version; pass --target X.Y.Z"
-    printf '%s' "$ver"
+# Validate plan versions: every crate must have a non-empty version, and if --target is set,
+# all primary workspace crates must match --target (fail-closed on mismatch). Extra-manifest
+# crates retain and poll their own manifest versions.
+validate_plan_versions() {
+    local plan_text="$1"
+    local target_ver="$2"
+    local lvl crate ver manifest src
+    local mismatches=()
+
+    while IFS=$'\t' read -r lvl crate ver manifest src; do
+        [ -n "$crate" ] || continue
+        [ -n "$ver" ] || die "crate $crate has empty version in plan"
+        if [ -n "$target_ver" ] && [ "$src" = "workspace" ] && [ "$ver" != "$target_ver" ]; then
+            mismatches+=("${crate}=${ver}")
+        fi
+    done <<< "$plan_text"
+
+    if [ "${#mismatches[@]}" -gt 0 ]; then
+        die "workspace crate version mismatch against --target ${target_ver}: ${mismatches[*]}"
+    fi
 }
 
-# Publish one crate with adaptive HTTP 429 exponential backoff.
+# Publish one crate with Cargo default verification and adaptive HTTP 429 exponential backoff.
 publish_one_crate() {
     local crate="$1"
     local manifest="$2"
@@ -202,7 +264,8 @@ publish_one_crate() {
     local attempt=1
     local max_attempts=4
     local backoff=15
-    local out rc
+    local out=""
+    local rc=0
 
     if crate_is_live "$crate" "$ver"; then
         printf 'SKIP(already-live)\t%s\t%s\n' "$crate" "$ver"
@@ -214,14 +277,11 @@ publish_one_crate() {
         return 0
     fi
 
-    # OIDC guard: clear ambient token unless TOPO_PUBLISH_USE_OIDC=1 is explicitly set.
-    if [ "${TOPO_PUBLISH_USE_OIDC:-0}" != "1" ]; then
-        unset CARGO_REGISTRY_TOKEN
-    fi
+    sanitize_registry_tokens
 
     while [ "$attempt" -le "$max_attempts" ]; do
         set +e
-        out=$(cargo publish --manifest-path "$manifest" --package "$crate" --no-verify 2>&1)
+        out=$(cargo publish --manifest-path "$manifest" --package "$crate" 2>&1)
         rc=$?
         set -e
         if [ "$rc" -eq 0 ]; then
@@ -230,10 +290,14 @@ publish_one_crate() {
         fi
         case "$out" in
             *"already exists"*|*"already uploaded"*)
-                printf 'SKIP(already-uploaded)\t%s\t%s\n' "$crate" "$ver"
-                return 0
+                if crate_is_live "$crate" "$ver"; then
+                    printf 'SKIP(already-uploaded)\t%s\t%s\n' "$crate" "$ver"
+                    return 0
+                fi
+                printf 'FAIL\t%s\t%s\n' "$crate" "$out" >&2
+                return 1
                 ;;
-            *"429"*|*"Too Many Requests"*|*"rate limit"*)
+            *"status 429"*|*"HTTP 429"*|*"429 Too Many Requests"*|*"Too Many Requests"*|*"too many requests"*|*"rate limit"*)
                 printf 'RETRY(429)\t%s\tattempt=%d/%d\tsleep=%ds\n' "$crate" "$attempt" "$max_attempts" "$backoff" >&2
                 sleep "$backoff"
                 backoff=$((backoff * 2))
@@ -246,29 +310,31 @@ publish_one_crate() {
         esac
     done
 
-    printf 'FAIL(rate-limit-exhausted)\t%s\n' "$crate" >&2
+    printf 'FAIL(rate-limit-exhausted)\t%s\t%s\n' "$crate" "$out" >&2
     return 1
 }
 
-# Single sparse-index readiness poll for all newly published crates in one level.
+# Single sparse-index readiness poll for all crates in one level (crate=ver pairs).
 poll_level_sparse_index() {
-    local ver="$1"
+    local lvl_num="$1"
     shift
-    local crates=("$@")
-    local start_ts now elapsed pending c
+    local pairs=("$@")
+    local start_ts now elapsed pending pair c v
 
-    [ "${#crates[@]}" -gt 0 ] || return 0
+    [ "${#pairs[@]}" -gt 0 ] || return 0
     if [ "$MODE" = "dry-run" ]; then
-        printf 'DRY-RUN(poll-level)\tcount=%d\tver=%s\n' "${#crates[@]}" "$ver"
+        printf 'DRY-RUN(poll-level)\tlevel=%s\tcount=%d\tcrates=%s\n' "$lvl_num" "${#pairs[@]}" "${pairs[*]}"
         return 0
     fi
 
     start_ts=$(date +%s)
     while true; do
         pending=()
-        for c in "${crates[@]}"; do
-            if ! crate_is_live "$c" "$ver"; then
-                pending+=("$c")
+        for pair in "${pairs[@]}"; do
+            c=${pair%%=*}
+            v=${pair#*=}
+            if ! crate_is_live "$c" "$v"; then
+                pending+=("$pair")
             fi
         done
         if [ "${#pending[@]}" -eq 0 ]; then
@@ -283,56 +349,64 @@ poll_level_sparse_index() {
     done
 }
 
-# Execute a computed plan (level<TAB>crate<TAB>manifest_path lines) level by level.
+# Execute a computed plan (level<TAB>crate<TAB>version<TAB>manifest_path<TAB>source_kind) level by level,
+# polling the sparse index after EVERY level including max_level.
 execute_plan() {
     local plan_text="$1"
-    local ver="$2"
-    local max_level cur_lvl lvl crate manifest
+    local target_ver="$2"
+    local max_level cur_lvl lvl crate ver manifest src
     local lvl_crates=()
+    local lvl_vers=()
     local lvl_manifests=()
-    local pids=()
+    local lvl_pairs=()
     local i pid fail=0
 
-    max_level=$(printf '%s\n' "$plan_text" | awk -F '\t' 'NF >= 2 && $1 > m { m = $1 } END { print m + 0 }')
+    validate_plan_versions "$plan_text" "$target_ver"
+
+    max_level=$(printf '%s\n' "$plan_text" | LC_ALL=C awk -F '\t' 'NF >= 2 && $1 > m { m = $1 } END { print m + 0 }')
 
     for ((cur_lvl = 0; cur_lvl <= max_level; cur_lvl++)); do
         lvl_crates=()
+        lvl_vers=()
         lvl_manifests=()
-        while IFS=$'\t' read -r lvl crate manifest; do
+        lvl_pairs=()
+        while IFS=$'\t' read -r lvl crate ver manifest src; do
             [ -n "$crate" ] || continue
             if [ "$lvl" = "$cur_lvl" ]; then
                 lvl_crates+=("$crate")
+                lvl_vers+=("$ver")
                 lvl_manifests+=("$manifest")
+                lvl_pairs+=("${crate}=${ver}")
             fi
         done <<< "$plan_text"
 
         [ "${#lvl_crates[@]}" -gt 0 ] || continue
 
-        pids=()
+        ACTIVE_PIDS=()
         for i in "${!lvl_crates[@]}"; do
-            publish_one_crate "${lvl_crates[$i]}" "${lvl_manifests[$i]}" "$ver" &
-            pids+=("$!")
-            if [ "${#pids[@]}" -ge "$MAX_PARALLEL" ]; then
-                for pid in "${pids[@]}"; do
+            publish_one_crate "${lvl_crates[$i]}" "${lvl_manifests[$i]}" "${lvl_vers[$i]}" &
+            ACTIVE_PIDS+=("$!")
+            if [ "${#ACTIVE_PIDS[@]}" -ge "$MAX_PARALLEL" ]; then
+                for pid in "${ACTIVE_PIDS[@]}"; do
                     wait "$pid" || fail=1
                 done
-                pids=()
+                ACTIVE_PIDS=()
                 [ "$fail" -eq 0 ] || die "level $cur_lvl publish failed"
             fi
         done
-        for pid in "${pids[@]}"; do
+        for pid in "${ACTIVE_PIDS[@]}"; do
             wait "$pid" || fail=1
         done
+        ACTIVE_PIDS=()
         [ "$fail" -eq 0 ] || die "level $cur_lvl publish failed"
 
-        if [ "$cur_lvl" -lt "$max_level" ]; then
-            poll_level_sparse_index "$ver" "${lvl_crates[@]}"
-        fi
+        poll_level_sparse_index "$cur_lvl" "${lvl_pairs[@]}"
     done
 }
 
 run_self_test() {
-    local out rc diamond_json cycle_json empty_json diamond_plan dry_out expected
+    local out rc diamond_json cycle_json self_cycle_json dup_json empty_json diamond_plan dry_out expected poll_cnt
+    IN_SELF_TEST="1"
 
     # 1. Anti-vacuity: empty publishable crate universe MUST fail
     empty_json='{"packages":[],"workspace_members":[]}'
@@ -346,46 +420,129 @@ run_self_test() {
         *) die "self-test 1 FAILED: expected anti-vacuity message, got: $out" ;;
     esac
 
-    # 2. Cycle detection: a <-> b MUST fail and name both cycle members
+    # 2a. Cycle detection: a <-> b MUST fail and name both cycle members
     cycle_json='{"workspace_members":["a 0.1.0","b 0.1.0"],"packages":[{"id":"a 0.1.0","name":"a","version":"0.1.0","publish":null,"manifest_path":"/virtual/a/Cargo.toml","dependencies":[{"name":"b","kind":null}]},{"id":"b 0.1.0","name":"b","version":"0.1.0","publish":null,"manifest_path":"/virtual/b/Cargo.toml","dependencies":[{"name":"a","kind":null}]}]}'
     set +e
     out=$(printf '%s\n' "$cycle_json" | compute_kahn_levels_from_metadata 2>&1)
     rc=$?
     set -e
-    [ "$rc" -ne 0 ] || die "self-test 2 FAILED: cycle did not fail"
+    [ "$rc" -ne 0 ] || die "self-test 2a FAILED: cycle did not fail"
     case "$out" in
         *"cycle detected among: a, b"*) ;;
-        *) die "self-test 2 FAILED: expected cycle a, b message, got: $out" ;;
+        *) die "self-test 2a FAILED: expected cycle a, b message, got: $out" ;;
     esac
 
-    # 3. Diamond DAG + dev-dep cycle ignored + publish=[] excluded
-    diamond_json='{"workspace_members":["core 1.2.3","mid-a 1.2.3","mid-b 1.2.3","app 1.2.3","internal 1.2.3"],"packages":[{"id":"core 1.2.3","name":"core","version":"1.2.3","publish":null,"manifest_path":"/virtual/core/Cargo.toml","dependencies":[{"name":"app","kind":"dev"}]},{"id":"mid-b 1.2.3","name":"mid-b","version":"1.2.3","publish":null,"manifest_path":"/virtual/mid-b/Cargo.toml","dependencies":[{"name":"core","kind":null}]},{"id":"mid-a 1.2.3","name":"mid-a","version":"1.2.3","publish":null,"manifest_path":"/virtual/mid-a/Cargo.toml","dependencies":[{"name":"core","kind":"build"}]},{"id":"app 1.2.3","name":"app","version":"1.2.3","publish":null,"manifest_path":"/virtual/app/Cargo.toml","dependencies":[{"name":"mid-a","kind":null},{"name":"mid-b","kind":null}]},{"id":"internal 1.2.3","name":"internal","version":"1.2.3","publish":[],"manifest_path":"/virtual/internal/Cargo.toml","dependencies":[]}]}'
-    diamond_plan=$(printf '%s\n' "$diamond_json" | compute_kahn_levels_from_metadata)
-    out=$(printf '%s\n' "$diamond_plan" | awk -F '\t' '{print $1 "\t" $2}')
-    expected=$(printf '0\tcore\n1\tmid-a\n1\tmid-b\n2\tapp')
-    [ "$out" = "$expected" ] || die "self-test 3 FAILED: expected diamond DAG"
+    # 2b. Self-cycle detection: self -> self MUST NOT be masked
+    self_cycle_json='{"workspace_members":["solo 0.1.0"],"packages":[{"id":"solo 0.1.0","name":"solo","version":"0.1.0","publish":null,"manifest_path":"/virtual/solo/Cargo.toml","dependencies":[{"name":"solo","kind":null}]}]}'
+    set +e
+    out=$(printf '%s\n' "$self_cycle_json" | compute_kahn_levels_from_metadata 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 2b FAILED: self-cycle did not fail"
+    case "$out" in
+        *"cycle detected among: solo"*) ;;
+        *) die "self-test 2b FAILED: expected cycle solo message, got: $out" ;;
+    esac
 
-    # 4. Already-live skip + OIDC token guard
+    # 3. Diamond DAG + dev-dep cycle ignored + publish=[] and publish=["private"] excluded
+    #    + publish=["crates-io"] included + per-crate versions preserved
+    diamond_json='{"workspace_members":["core 1.2.3","mid-a 1.2.3","mid-b 1.2.3","app 1.2.3","internal 1.2.3","priv 1.2.3","extra-pkg 9.9.9"],"packages":[{"id":"core 1.2.3","name":"core","version":"1.2.3","publish":null,"manifest_path":"/virtual/core/Cargo.toml","dependencies":[{"name":"app","kind":"dev"}]},{"id":"mid-b 1.2.3","name":"mid-b","version":"1.2.3","publish":["crates-io"],"manifest_path":"/virtual/mid-b/Cargo.toml","dependencies":[{"name":"core","kind":null}]},{"id":"mid-a 1.2.3","name":"mid-a","version":"1.2.3","publish":null,"manifest_path":"/virtual/mid-a/Cargo.toml","dependencies":[{"name":"core","kind":"build"}]},{"id":"app 1.2.3","name":"app","version":"1.2.3","publish":null,"manifest_path":"/virtual/app/Cargo.toml","dependencies":[{"name":"mid-a","kind":null},{"name":"mid-b","kind":null}]},{"id":"internal 1.2.3","name":"internal","version":"1.2.3","publish":[],"manifest_path":"/virtual/internal/Cargo.toml","dependencies":[]},{"id":"priv 1.2.3","name":"priv","version":"1.2.3","publish":["private-registry"],"manifest_path":"/virtual/priv/Cargo.toml","dependencies":[]},{"id":"extra-pkg 9.9.9","name":"extra-pkg","version":"9.9.9","publish":null,"__topo_extra":true,"manifest_path":"/virtual/extra/Cargo.toml","dependencies":[{"name":"core","kind":null}]}]}'
+    diamond_plan=$(printf '%s\n' "$diamond_json" | compute_kahn_levels_from_metadata)
+    out=$(printf '%s\n' "$diamond_plan" | LC_ALL=C awk -F '\t' '{print $1 "\t" $2 "\t" $3 "\t" $5}')
+    expected=$(printf '0\tcore\t1.2.3\tworkspace\n1\textra-pkg\t9.9.9\textra\n1\tmid-a\t1.2.3\tworkspace\n1\tmid-b\t1.2.3\tworkspace\n2\tapp\t1.2.3\tworkspace')
+    [ "$out" = "$expected" ] || die "self-test 3 FAILED: expected diamond DAG with per-crate versions, got: $out"
+
+    # 4. Duplicate crate name MUST fail closed (no silent deduplication)
+    dup_json='{"workspace_members":["dup 1.0.0","dup 2.0.0"],"packages":[{"id":"dup 1.0.0","name":"dup","version":"1.0.0","publish":null,"manifest_path":"/virtual/dup1/Cargo.toml","dependencies":[]},{"id":"dup 2.0.0","name":"dup","version":"2.0.0","publish":null,"manifest_path":"/virtual/dup2/Cargo.toml","dependencies":[]}]}'
+    set +e
+    out=$(printf '%s\n' "$dup_json" | compute_kahn_levels_from_metadata 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 4 FAILED: duplicate crate name did not fail"
+    case "$out" in
+        *"duplicate publishable crate name"*) ;;
+        *) die "self-test 4 FAILED: expected duplicate error, got: $out" ;;
+    esac
+
+    # 5. Already-live skip + ALL-level poll (including max_level) + --target validation
     MODE="dry-run"
     MAX_PARALLEL="2"
-    dry_out=$(TOPO_PUBLISH_TEST_SEAM=1 TOPO_PUBLISH_LIVE_LIST="core" execute_plan "$diamond_plan" "1.2.3")
+    dry_out=$(TOPO_PUBLISH_TEST_SEAM=1 TOPO_PUBLISH_LIVE_LIST="core@1.2.3" execute_plan "$diamond_plan" "1.2.3")
     case "$dry_out" in
-        *"SKIP(already-live)"*"core"*) ;;
-        *) die "self-test 4 FAILED: expected SKIP(already-live) for core, got: $dry_out" ;;
+        *"SKIP(already-live)"*"core"*"1.2.3"*) ;;
+        *) die "self-test 5 FAILED: expected SKIP(already-live) for core@1.2.3, got: $dry_out" ;;
     esac
     case "$dry_out" in
-        *"DRY-RUN(publish)"*"app"*) ;;
-        *) die "self-test 4 FAILED: expected DRY-RUN(publish) for app, got: $dry_out" ;;
+        *"DRY-RUN(publish)"*"extra-pkg"*"9.9.9"*) ;;
+        *) die "self-test 5 FAILED: expected per-crate version 9.9.9 for extra-pkg, got: $dry_out" ;;
+    esac
+    case "$dry_out" in
+        *"DRY-RUN(poll-level)"*"level=2"*"app=1.2.3"*) ;;
+        *) die "self-test 5 FAILED: max_level (level=2) was not polled: $dry_out" ;;
+    esac
+    poll_cnt=$(printf '%s\n' "$dry_out" | grep -c '^DRY-RUN(poll-level)' || true)
+    [ "$poll_cnt" -eq 3 ] || die "self-test 5 FAILED: expected 3 poll-level lines (levels 0,1,2), got $poll_cnt"
+
+    # Workspace version mismatch against --target MUST fail closed
+    set +e
+    out=$(validate_plan_versions "$diamond_plan" "9.0.0" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 5 FAILED: workspace version mismatch did not fail"
+    case "$out" in
+        *"version mismatch"*) ;;
+        *) die "self-test 5 FAILED: expected version mismatch message, got: $out" ;;
     esac
 
-    # Verify OIDC guard unsets CARGO_REGISTRY_TOKEN when TOPO_PUBLISH_USE_OIDC != 1
-    out=$(CARGO_REGISTRY_TOKEN="stale-secret" TOPO_PUBLISH_USE_OIDC=0 bash -c '
-        if [ "${TOPO_PUBLISH_USE_OIDC:-0}" != "1" ]; then unset CARGO_REGISTRY_TOKEN; fi
-        printf "%s" "${CARGO_REGISTRY_TOKEN:-UNSET}"
-    ')
-    [ "$out" = "UNSET" ] || die "self-test 4 FAILED: CARGO_REGISTRY_TOKEN was not unset"
+    # 6. Non-vacuous OIDC guard: invokes actual sanitize_registry_tokens helper
+    local tok_var1="CARGO_REGISTRY_TOKEN"
+    local tok_var2="CARGO_REGISTRIES_CRATES_IO_TOKEN"
+    local sentinel_a="self-test-sentinel-a"
+    local sentinel_b="self-test-sentinel-b"
+    out=$(
+        export "${tok_var1}=${sentinel_a}"
+        export "${tok_var2}=${sentinel_b}"
+        TOPO_PUBLISH_USE_OIDC="0"
+        sanitize_registry_tokens
+        printf '%s|%s' "${CARGO_REGISTRY_TOKEN:-UNSET}" "${CARGO_REGISTRIES_CRATES_IO_TOKEN:-UNSET}"
+    )
+    [ "$out" = "UNSET|UNSET" ] || die "self-test 6 FAILED: sanitize_registry_tokens did not clear both tokens (got: $out)"
 
-    printf 'topo_publish --self-test: PASS (4/4: anti-vacuity, cycle, diamond-dag, already-live-skip+oidc-guard)\n'
+    out=$(
+        export "${tok_var1}=${sentinel_a}"
+        export "${tok_var2}=${sentinel_b}"
+        TOPO_PUBLISH_USE_OIDC="1"
+        sanitize_registry_tokens
+        printf '%s|%s' "${CARGO_REGISTRY_TOKEN:-UNSET}" "${CARGO_REGISTRIES_CRATES_IO_TOKEN:-UNSET}"
+    )
+    [ "$out" = "${sentinel_a}|${sentinel_b}" ] || die "self-test 6 FAILED: sanitize_registry_tokens cleared tokens under OIDC=1 (got: $out)"
+
+    # 7. CLI & sparse_index_url edge cases
+    set +e
+    out=$(parse_args --max-parallel 00 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 7 FAILED: --max-parallel 00 did not fail"
+
+    set +e
+    out=$(canonicalize_path "/nonexistent/topo_publish/Cargo.toml" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 7 FAILED: missing --extra-manifest did not fail"
+
+    set +e
+    out=$(sparse_index_url "" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || die "self-test 7 FAILED: sparse_index_url empty string did not fail"
+
+    [ "$(sparse_index_url "a")" = "https://index.crates.io/1/a" ] || die "self-test 7 FAILED: len-1 URL"
+    [ "$(sparse_index_url "ab")" = "https://index.crates.io/2/ab" ] || die "self-test 7 FAILED: len-2 URL"
+    [ "$(sparse_index_url "abc")" = "https://index.crates.io/3/a/abc" ] || die "self-test 7 FAILED: len-3 URL"
+    [ "$(sparse_index_url "Aprender")" = "https://index.crates.io/ap/re/aprender" ] || die "self-test 7 FAILED: len-4+ URL"
+
+    IN_SELF_TEST="0"
+    printf 'topo_publish --self-test: PASS (7/7: anti-vacuity, cycles+self-cycle, diamond+registries, dup-fail, all-level-poll+target-check, oidc-guard, cli+urls)\n'
 }
 
 parse_args() {
@@ -411,7 +568,7 @@ parse_args() {
             --max-parallel)
                 [ "$#" -ge 2 ] || die "--max-parallel requires an integer argument"
                 case "$2" in
-                    ''|*[!0-9]*|0) die "--max-parallel must be a positive integer (got: $2)" ;;
+                    ''|*[!0-9]*|0*) die "--max-parallel must be a positive integer (got: $2)" ;;
                 esac
                 MAX_PARALLEL="$2"
                 shift 2
@@ -443,16 +600,16 @@ main() {
     fi
 
     require_cmd cargo
+    if [ "$MODE" = "publish" ] || [ "$MODE" = "dry-run" ]; then
+        require_cmd curl
+    fi
+
     local plan_text
     plan_text=$(collect_metadata_stream | compute_kahn_levels_from_metadata)
 
     if [ "$MODE" = "plan" ]; then
-        printf '%s\n' "$plan_text" | awk -F '\t' '{ printf "%s\t%s\n", $1, $2 }'
+        printf '%s\n' "$plan_text" | LC_ALL=C awk -F '\t' '{ printf "%s\t%s\n", $1, $2 }'
         exit 0
-    fi
-
-    if [ -z "$TARGET_VERSION" ]; then
-        TARGET_VERSION=$(detect_target_version)
     fi
 
     execute_plan "$plan_text" "$TARGET_VERSION"

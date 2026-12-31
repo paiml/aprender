@@ -8,21 +8,21 @@
 
 ## 1. Root Cause Summary (`v0.83.2` Wall-Clock Analysis)
 
-The `v0.83.2` release cut required roughly seven hours of wall-clock time across serial verification, manual tag-unlock coordination, and sequential crate publishing with per-crate sleep delays. The target for Release Train v2 is an end-to-end cut time of `<= 25 min` on a green merge commit (`MC`).
+The `v0.83.2` release cut required roughly seven hours of wall-clock time across serial verification, manual coordination overhead, and sequential crate publishing with fixed per-crate sleep delays. The target for Release Train v2 is an end-to-end cut time of `<= 25 min` on a green merge commit (`MC`) without weakening any existing release, branch, or tag protection gate.
 
-Primary bottlenecks eliminated in v2:
+Primary bottlenecks addressed in v2:
 1. **Serial Pre-Tag Gates**: Clean-room verification, `models_t1`, and crate-contents/preflight ran sequentially instead of concurrently against the same `MC`.
-2. **Prolonged `main` Freeze**: Holding `main` frozen across the entire multi-hour release window stalled unrelated PR merges and accumulated merge conflicts.
-3. **Static Publish List & Per-Crate Sleeps**: Manually maintained `publish-order.txt` drifted as crates were added/renamed, and sequential `cargo publish` with fixed per-crate sleeps serialized 84+ crates across ~15+ minutes of pure idle wait.
+2. **Release-Window Serialization**: Coordinating multi-hour serial verification against `main` stalled routine development merges and accumulated merge conflicts.
+3. **Static Publish List & Per-Crate Sleeps**: Manually maintained `publish-order.txt` drifted as crates were added/renamed, and sequential `cargo publish` with fixed per-crate sleeps serialized 82+ workspace crates across ~15+ minutes of pure idle wait.
 4. **Non-Idempotent Post-Tag Resume**: Partial publish or binary-asset failures required manual recovery instead of safe, idempotent re-entry.
 
 ---
 
-## 2. Zero `main` Freeze & Linear History Invariant
+## 2. Pinned-Commit Execution & Linear History Invariant
 
-Release Train v2 eliminates prolonged `main` freezes:
-- **Bump-on-`main`**: The version-bump PR lands directly on `main` as merge commit `MC`, preserving strict linear history and the `R4` ancestor invariant (`tag_sha` is a direct ancestor of `origin/main`).
-- **Immediate Lift**: As soon as `MC` merges on `main`, normal PR merges resume immediately; Stage 1 and Stage 2 release jobs execute against the pinned `MC` SHA without blocking subsequent development commits on `main`.
+Release Train v2 preserves all required branch protection and linear-history guarantees while decoupling verification runtime from unrelated merges:
+- **Bump-on-`main`**: The version-bump PR lands on `main` through standard required checks as merge commit `MC`, preserving strict linear history and the linear-history ancestor invariant (`tag_sha` is a direct ancestor of `origin/main`).
+- **Pinned `MC` Execution**: Stage 1 and Stage 2 release workflows check out and verify the exact pinned `MC` SHA, keeping all existing `main` branch protection rules and required checks intact.
 
 ---
 
@@ -32,20 +32,19 @@ Release Train v2 eliminates prolonged `main` freezes:
 
 All three verification legs run in parallel on `MC`:
 ```text
-MC ──┬── clean-room(MC, SHA-deduped)
+MC ──┬── clean-room(MC, attested SHA-deduped)
      ├── models_t1 (PTY-detached)
      └── crate-contents + preflight
 ```
-- **SHA-Deduped Clean-Room**: Reuses an existing green clean-room receipt if `MC` was already verified.
+- **Attested SHA-Deduped Clean-Room**: May reuse an existing green clean-room receipt only when all fail-closed integrity and freshness checks pass: exact `MC` commit SHA match, exact Git tree SHA match, exact clean-room container image digest match, and bounded receipt age (TTL). Any mismatch, missing attestation, or expired receipt fails closed and triggers a fresh clean-room verification run.
 - **PTY-Detached `models_t1`**: Runs model verification detached from interactive PTY hang risks.
 - **Crate-Contents + Preflight**: Verifies tarball contents, license/README metadata, and workspace version alignment in parallel.
 
-### Scoped Tag Gate (`tags-locked` Ruleset `24454023`)
+### Operator-Approved Tag Gate
 
 Once all three Stage 1 legs are green on `MC`:
-- **Patch Cuts (`vX.Y.Z`, `Z > 0`)**: Auto-approved; the Release App tags `MC` directly.
-- **Minor & Major Cuts (`vX.Y.0`)**: Gated by a single 1-click approval in GitHub Environment `release-minor`.
-- **Least-Privilege Bypass**: The `tags-locked` ruleset (`24454023`) bypass is strictly scoped to the Release App invoked from `.github/workflows/release.yml` on `main`.
+- Tag creation remains strictly operator-approved under the repository's tag-protection ruleset for both patch (`vX.Y.Z`) and minor/major (`vX.Y.0`) cuts.
+- No automated workflow bypasses tag protection without explicit operator approval.
 
 ### Stage 2 — Post-Tag Idempotent Parallel Release
 
@@ -54,24 +53,25 @@ vX.Y.Z tag ──┬── binary-release (18 assets)
              └── topo_publish.sh (auto-Kahn + OIDC)
                       │
                       ▼
-       verify 18/18 assets + 84/84 crates + post_publish_smoke PASS
+       verify 18/18 assets + all crates live + post_publish_smoke PASS
                       │
                       ▼
        publish GitHub release (draft=false) + close milestone
 ```
-- **Idempotent Resume**: Both `binary-release` and `topo_publish.sh` check already-published artifacts/versions and skip completed units cleanly on retry.
-- **Release Gate**: The GitHub release transitions from `draft=true` to `draft=false` and the milestone closes only after 18/18 binary assets, 84/84 crates on crates.io, and `post_publish_smoke` all pass.
+- **Crate Count Reconciliation**: The primary workspace contains `82` publishable crates (resolved dynamically from `cargo metadata`); when bundled with `2` out-of-workspace crates passed via `--extra-manifest`, the full release set is `84` crates.
+- **Idempotent Resume**: Both `binary-release` and `topo_publish.sh` check already-published artifacts/versions (confirming crates are live and unyanked on `index.crates.io`) and skip completed units cleanly on retry.
+- **Release Gate**: The GitHub release transitions from `draft=true` to `draft=false` and the milestone closes only after 18/18 binary assets, all planned crates (82 workspace + any `--extra-manifest` crates) are confirmed live and unyanked on crates.io, and `post_publish_smoke` passes.
 
 ---
 
 ## 4. Auto-Topological Publisher (`scripts/release/topo_publish.sh`)
 
 `scripts/release/topo_publish.sh` replaces static publish lists with a zero-Python (`bash + jq + awk`) DAG publisher:
-1. **Dynamic Kahn Levels**: Extracts all publishable workspace crates (`publish != []`, plus optional `--extra-manifest` for out-of-workspace `provable-contracts*`) from `cargo metadata --no-deps --format-version 1`, using `normal` + `build` dependencies (excluding `dev` dependencies) to compute deterministic lexicographical Kahn topological levels.
-2. **Fail-Closed & Anti-Vacuity**: Refuses empty crate sets (`0` crates) and refuses dependency cycles (reporting the exact unvisited cycle members).
-3. **Single Sparse-Index Poll per Level**: Publishes crates within each level under bounded concurrency (`--max-parallel N`, default `2`) with adaptive HTTP 429 exponential backoff, then polls the Cargo sparse index (`https://index.crates.io/...`) once per level before advancing to the next level.
-4. **Idempotent Skip & OIDC Guard**: Skips any crate already live at `--target X.Y.Z` on the sparse index, and runs `unset CARGO_REGISTRY_TOKEN` unless `TOPO_PUBLISH_USE_OIDC=1` is explicitly set.
-5. **Self-Testing (`--self-test`)**: Verifies empty-universe anti-vacuity, cycle detection, multi-level diamond DAG ordering, and already-live skip behavior before any release run.
+1. **Dynamic Kahn Levels**: Extracts all publishable crates.io workspace crates (`publish == null` or `publish` containing `"crates-io"`, plus optional `--extra-manifest` for out-of-workspace crates filtered strictly to each manifest's own package) from `cargo metadata --no-deps --format-version 1`, using `normal` + `build` dependencies (excluding `dev` dependencies) to compute deterministic ASCII-sorted Kahn topological levels with per-crate versions.
+2. **Fail-Closed & Anti-Vacuity**: Refuses empty crate sets (`0` crates), refuses duplicate crate names across manifests, refuses dependency cycles including self-cycles (reporting the exact unvisited cycle members), and fails closed if any workspace crate version disagrees with `--target X.Y.Z`.
+3. **Full Verification & Every-Level Sparse-Index Poll**: Runs `cargo publish` with Cargo's default package verification enabled (no `--no-verify`) under bounded concurrency (`--max-parallel N`, default `2`) with strict HTTP 429 exponential backoff, then polls the Cargo sparse index (`https://index.crates.io/...`) for every crate's own version after **every** DAG level—including the final level—before exiting.
+4. **Idempotent Skip & OIDC Guard**: Skips any crate confirmed live and unyanked at its target version on the sparse index, verifies crates.io live status before treating an "already exists/uploaded" response as a skip, and clears both `CARGO_REGISTRY_TOKEN` and `CARGO_REGISTRIES_CRATES_IO_TOKEN` unless `TOPO_PUBLISH_USE_OIDC=1` is explicitly set.
+5. **Self-Testing (`--self-test`)**: Verifies empty-universe anti-vacuity, 2-node and self-cycle detection, multi-level diamond DAG + registry filtering, duplicate crate rejection, already-live skip + all-level polling + `--target` mismatch failure, non-vacuous OIDC token stripping, and CLI/URL edge cases before any release run.
 
 ---
 
@@ -79,7 +79,7 @@ vX.Y.Z tag ──┬── binary-release (18 assets)
 
 1. **PR 1 (`v0.83.3`, `paiml/aprender`)**:
    - Lands `docs/specifications/release-train-v2-spec.md` and `scripts/release/topo_publish.sh` (`--plan`, `--dry-run`, `--target`, `--max-parallel`, `--extra-manifest`, `--self-test`).
-   - Zero impact on existing `v0.83.2` release workflows while allowing immediate `--plan` and `--dry-run` validation.
-2. **PR 2 (`v0.84.0`, `paiml/aprender` + `paiml/infra`)**:
-   - Wires Stage 1 / Scoped Tag Gate / Stage 2 into `.github/workflows/release.yml` calling `scripts/release/topo_publish.sh`.
-   - Configures priority `mem48` release runner pool and scoped `tags-locked` (`24454023`) Release App bypass in `paiml/infra`.
+   - Zero impact on existing release workflows while allowing immediate `--plan`, `--dry-run`, and `--self-test` validation.
+2. **PR 2 (`v0.84.0`, `paiml/aprender` + CI infrastructure configuration)**:
+   - Wires Stage 1 / Operator-Approved Tag Gate / Stage 2 into `.github/workflows/release.yml` calling `scripts/release/topo_publish.sh`.
+   - Configures dedicated high-memory release runners in CI infrastructure configuration while preserving existing branch and tag-protection rulesets.
