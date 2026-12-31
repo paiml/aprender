@@ -1032,20 +1032,44 @@ serve_row "$d/manifest.jsonl" llama.cpp $P stream 0 "$d/llama-$P-stream.json"; s
 run_judge "$d"; GOT_RC=$?
 got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"].get("mode")=="stream"][0]; print(c["verdict"], c["engines"]["apr"]["why"])' "$d/receipt.json" 2>/dev/null)
 case "$got" in "RED protocol fault: stream_truncated"*) ok "J/R2: a protocol_fault is named on the apr entry" ;; *) broke "J/R2 protocol fault: '$got'" ;; esac
-# #9999: failing apr code cells surface reported.stderr_tail in top-level failure reasons and classify startup timeouts.
+# #9999: end-to-end driver + judge test: failing apr code surfaces stderr_tail & startup_timeout in top-level reasons.
 d=$(newcase j_code_stderr_tail); control_green "$d"
-cat > "$d/apr-code-$P.json" <<'JSON'
-{"text": null, "protocol_fault": "startup_timeout: apr code server readiness timed out (exit 3)", "reported": {"stderr_tail": "Error: apr serve did not become ready within 120s"}}
+cat > "$d/prompt.json" <<'JSON'
+{"id": "golden-2plus2", "messages": [{"role": "user", "content": "2+2"}]}
 JSON
+cat > "$d/fake-apr" <<'SH'
+#!/bin/sh
+if [ "$1" = "code" ] && [ "$2" = "--help" ]; then echo "--no-gpu --max-tokens --thinking"; exit 0; fi
+echo "Error: apr serve did not become ready within 120s" >&2
+exit 1
+SH
+chmod +x "$d/fake-apr"
+python3 scripts/lib/crux_apr_code.py --apr "$d/fake-apr" --model m.gguf --prompt-file "$d/prompt.json" --max-tokens 8 --out "$d/apr-code-$P.json"
+DRV_RC=$?
+[ "$DRV_RC" -eq 3 ] && ok "J/#9999: crux_apr_code driver exits 3 on readiness timeout" || broke "J/#9999 driver rc=$DRV_RC"
 ROW_VERB=code row "$d/manifest.jsonl" apr $P 3 "$d/apr-code-$P.json" ""
 for e in llama hf; do serve_json "$d" $e $P code "$T4"; done
 ROW_VERB=code row "$d/manifest.jsonl" llama.cpp $P 0 "$d/llama-$P-code.json" ""
 ROW_VERB=code row "$d/manifest.jsonl" hf $P 0 "$d/hf-$P-code.json" ""
 run_judge "$d"; GOT_RC=$?
 got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"]["verb"]=="code"][0]; print(c["verdict"], " | ".join(c["reasons"]))' "$d/receipt.json" 2>/dev/null)
-case "$got" in "RED "*"startup_timeout"*"stderr: Error: apr serve did not become ready within 120s"*) ok "J/#9999: apr code failure surfaces stderr_tail and startup_timeout in top-level reasons" ;; *) broke "J/#9999 code stderr_tail: '$got'" ;; esac
-cls=$(python3 -c 'import sys; sys.path.insert(0,"scripts/lib"); import crux_inference_judge as j; print(j.classify_not_ran("exit 3 (protocol fault: startup_timeout: apr code server readiness timed out (exit 3)); stderr: did not become ready"))' 2>/dev/null)
-[ "$cls" = "timed_out" ] && ok "J/#9999: startup_timeout classifies as timed_out (not unclassified)" || broke "J/#9999 classify: '$cls'"
+case "$got" in "RED "*"startup_timeout: apr code server readiness timed out (exit 1)"*"stderr: Error: apr serve did not become ready within 120s"*) ok "J/#9999: apr code failure surfaces driver startup_timeout and stderr_tail in top-level reasons" ;; *) broke "J/#9999 code stderr_tail: '$got'" ;; esac
+cls=$(python3 -c 'import json,sys; sys.path.insert(0,"scripts/lib"); import crux_inference_judge as j; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"]["verb"]=="code"][0]; print(j.classify_not_ran(" | ".join(c["reasons"])))' "$d/receipt.json" 2>/dev/null)
+[ "$cls" = "timed_out" ] && ok "J/#9999: actual judge reason classifies as timed_out (not unclassified)" || broke "J/#9999 classify: '$cls'"
+# #9999: green apr code JSON cell stays GREEN with backend_verified=False; _stderr_tail_suffix handles empty & >200 chars.
+d=$(newcase j_code_apr_json_green); control_green "$d"
+cat > "$d/apr-code-$P.json" <<'JSON'
+{"text": "<answer>4</answer>", "protocol_fault": null, "refused": null, "reported": {"stderr_tail": ""}}
+JSON
+ROW_VERB=code row "$d/manifest.jsonl" apr $P 0 "$d/apr-code-$P.json" ""
+for e in llama hf; do serve_json "$d" $e $P code "$T4"; done
+ROW_VERB=code row "$d/manifest.jsonl" llama.cpp $P 0 "$d/llama-$P-code.json" ""
+ROW_VERB=code row "$d/manifest.jsonl" hf $P 0 "$d/hf-$P-code.json" ""
+run_judge "$d"; GOT_RC=$?
+got=$(python3 -c 'import json,sys; c=[x for x in json.load(open(sys.argv[1]))["cells"] if x["key"]["verb"]=="code"][0]; print(c["verdict"], c["engines"]["apr"].get("backend_verified"))' "$d/receipt.json" 2>/dev/null)
+[ "$got" = "GREEN False" ] && ok "J/#9999: successful apr code JSON cell is GREEN with backend_verified=False" || broke "J/#9999 green code: '$got'"
+sfx=$(python3 -c 'import sys; sys.path.insert(0,"scripts/lib"); import crux_inference_judge as j; a=j._stderr_tail_suffix({"reported":{"stderr_tail":"  \n "}}); b=j._stderr_tail_suffix({"reported":{"stderr_tail":"x"*260}}); print(repr(a), len(b), b.startswith("; stderr: "))' 2>/dev/null)
+[ "$sfx" = "'' 210 True" ] && ok "J/#9999: _stderr_tail_suffix skips whitespace and clips to last 200 chars" || broke "J/#9999 suffix: '$sfx'"
 # dd's admitted_by_sha: a prompt the certification did not admit FOR THIS MODEL is RED, even if right.
 d=$(newcase j_not_admitted); control_green "$d"
 apr_out "$d" golden-paris "<answer>Paris</answer>" gpu false; llama_out "$d" golden-paris "What is the capital of France?" "<answer>Paris</answer>"
