@@ -241,7 +241,7 @@ command -v curl >/dev/null 2>&1 || fail serve "curl missing"
 if command -v curl >/dev/null 2>&1; then
   for attempt in 1 2 3 4 5; do
     PORT=$((20000 + RANDOM % 30000))
-    "$APR_BIN" serve run "$FIXTURE" --port "$PORT" --host 127.0.0.1 --no-gpu --offline >"$TMP/serve.log" 2>&1 &
+    "$APR_BIN" serve run "$FIXTURE" --port "$PORT" --host 127.0.0.1 --gpu-layers 0 --offline >"$TMP/serve.log" 2>&1 &
     SERVE_PID=$!
     READY=0
     for _ in $(seq 1 100); do
