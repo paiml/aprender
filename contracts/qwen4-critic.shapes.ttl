@@ -1,0 +1,215 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix critic: <https://aprender.dev/critic#> .
+
+critic:ReviewReportShape
+    a sh:NodeShape ;
+    sh:targetClass critic:ReviewReport ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path critic:pass ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "contracts" "concurrency" "security" ) ;
+    ] ;
+    sh:property [
+        sh:path critic:verdict ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "PASS" "BLOCK" ) ;
+    ] ;
+    sh:property [
+        sh:path critic:commitSha ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9a-f]{7,40}$" ;
+    ] ;
+    sh:property [
+        sh:path critic:modelDigest ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^sha256:[0-9a-f]{64}$" ;
+    ] ;
+    sh:property [
+        sh:path critic:thinkTokenCount ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+    ] ;
+    sh:property [
+        sh:path critic:hasFinding ;
+        sh:nodeKind sh:IRI ;
+        sh:class critic:Finding ;
+        sh:maxCount 3 ;
+    ] ;
+    sh:or (
+        [
+            sh:property [
+                sh:path critic:verdict ;
+                sh:hasValue "PASS" ;
+            ] ;
+            sh:property [
+                sh:path critic:hasFinding ;
+                sh:maxCount 0 ;
+            ] ;
+        ]
+        [
+            sh:property [
+                sh:path critic:verdict ;
+                sh:hasValue "BLOCK" ;
+            ] ;
+            sh:property [
+                sh:path critic:hasFinding ;
+                sh:minCount 1 ;
+                sh:maxCount 3 ;
+            ] ;
+        ]
+    ) .
+
+critic:FindingShape
+    a sh:NodeShape ;
+    sh:targetClass critic:Finding ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path critic:findingId ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^F-[0-9]{3}$" ;
+    ] ;
+    sh:property [
+        sh:path critic:filePath ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minLength 1 ;
+        sh:maxLength 256 ;
+        sh:pattern "^[A-Za-z0-9_][A-Za-z0-9_./-]*$" ;
+    ] ;
+    sh:property [
+        sh:path critic:lineStart ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 1 ;
+        sh:lessThanOrEquals critic:lineEnd ;
+    ] ;
+    sh:property [
+        sh:path critic:lineEnd ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 1 ;
+    ] ;
+    sh:property [
+        sh:path critic:severity ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "low" "medium" "high" "critical" ) ;
+    ] ;
+    sh:property [
+        sh:path critic:invariantId ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minLength 3 ;
+    ] ;
+    sh:property [
+        sh:path critic:claim ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minLength 10 ;
+    ] ;
+    sh:property [
+        sh:path critic:artifactKind ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "rust_test" "shacl_query" "pmat_rule" "bashrs_lint" ) ;
+    ] ;
+    sh:property [
+        sh:path critic:artifactCode ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minLength 1 ;
+    ] .
+
+critic:CheckpointReceiptShape
+    a sh:NodeShape ;
+    sh:targetClass critic:CheckpointReceipt ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path critic:pleSha256 ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9a-f]{64}$" ;
+    ] ;
+    sh:property [
+        sh:path critic:deltaSurvivalRatio ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.90 ;
+        sh:maxInclusive 1.00 ;
+    ] ;
+    sh:property [
+        sh:path critic:verifiedRecall ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.75 ;
+        sh:maxInclusive 1.00 ;
+    ] ;
+    sh:property [
+        sh:path critic:falsificationPrecision ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.85 ;
+        sh:maxInclusive 1.00 ;
+    ] ;
+    sh:property [
+        sh:path critic:cleanFalsePositiveRate ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.00 ;
+        sh:maxInclusive 0.05 ;
+    ] ;
+    sh:property [
+        sh:path critic:p95LatencySec ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.00 ;
+        sh:maxInclusive 45.00 ;
+    ] ;
+    sh:property [
+        sh:path critic:peakRamGib ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.00 ;
+        sh:maxInclusive 95.00 ;
+    ] ;
+    sh:property [
+        sh:path critic:gpuCpuCosine ;
+        sh:datatype xsd:decimal ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.999 ;
+        sh:maxInclusive 1.00 ;
+    ] .

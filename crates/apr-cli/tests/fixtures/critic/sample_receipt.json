@@ -1,0 +1,11 @@
+{
+  "checkpoint_id": "grpo-20261231T010000Z",
+  "ple_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "delta_survival_ratio": "0.942000",
+  "verified_recall": "0.790000",
+  "falsification_precision": "0.864000",
+  "clean_false_positive_rate": "0.040000",
+  "p95_latency_sec": "28.400000",
+  "peak_ram_gib": "64.200000",
+  "gpu_cpu_cosine": "0.999810"
+}

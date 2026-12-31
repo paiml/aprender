@@ -1,0 +1,278 @@
+use std::path::Path;
+
+use super::envelope::{
+    emit_receipt_nt, emit_report_nt, parse_diff_post_image_lines, parse_wire_envelope,
+    validate_repo_relative_path, validate_report_semantics, CheckpointReceiptInput,
+};
+use super::mutator::{
+    generate_mutation_rows, mutate_rust_source, weaken_shacl_ttl, RustMutationKind,
+};
+use super::orchestrate::{check_gpu_lock_free, run_orchestrate, OrchestrateConfig};
+use super::review::{evaluate_pass_completion, should_fail_exit, ReviewOutcome};
+use super::verifier::{
+    aggregate_finding_rewards, export_rest_sft_rows, normalize_and_filter_groups,
+    scan_rust_test_ast, score_single_rollout, CandidateFinding, RolloutItem, ScoredRollout,
+};
+
+const FIXTURE_VALID_BLOCK: &str =
+    include_str!("../../../tests/fixtures/critic/valid_block_report.txt");
+const FIXTURE_VALID_PASS: &str =
+    include_str!("../../../tests/fixtures/critic/valid_pass_report.txt");
+const FIXTURE_INVALID_SPRAY: &str =
+    include_str!("../../../tests/fixtures/critic/invalid_spray_report.txt");
+const FIXTURE_INVALID_TRAVERSAL: &str =
+    include_str!("../../../tests/fixtures/critic/invalid_path_traversal.txt");
+const FIXTURE_INVALID_EMPTY_THINK: &str =
+    include_str!("../../../tests/fixtures/critic/invalid_empty_think.txt");
+const FIXTURE_SAMPLE_RECEIPT: &str =
+    include_str!("../../../tests/fixtures/critic/sample_receipt.json");
+
+#[test]
+fn envelope_parses_valid_block_and_pass_fixtures_and_emits_sorted_nt() {
+    let (toks_b, rep_b) = parse_wire_envelope(FIXTURE_VALID_BLOCK, true).expect("valid block");
+    assert!(toks_b > 0);
+    assert!(validate_report_semantics(&rep_b, None).is_ok());
+    let nt_b = emit_report_nt(
+        &rep_b,
+        "0123456789abcdef",
+        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        toks_b,
+    );
+    assert!(nt_b.contains("<https://aprender.dev/critic#ReviewReport>"));
+    assert!(nt_b.contains("<https://aprender.dev/critic#Finding>"));
+
+    let (toks_p, rep_p) = parse_wire_envelope(FIXTURE_VALID_PASS, true).expect("valid pass");
+    assert!(toks_p > 0);
+    assert!(validate_report_semantics(&rep_p, None).is_ok());
+    let nt_p = emit_report_nt(
+        &rep_p,
+        "0123456789abcdef",
+        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        toks_p,
+    );
+    assert!(!nt_p.contains("hasFinding"));
+
+    let receipt: CheckpointReceiptInput =
+        serde_json::from_str(FIXTURE_SAMPLE_RECEIPT).expect("valid receipt json");
+    let nt_r = emit_receipt_nt(&receipt);
+    assert!(nt_r.contains("<https://aprender.dev/critic#CheckpointReceipt>"));
+}
+
+#[test]
+fn envelope_rejects_spray_traversal_empty_think_and_non_intersecting_diff() {
+    let (_, spray) = parse_wire_envelope(FIXTURE_INVALID_SPRAY, true).expect("json parses");
+    assert!(validate_report_semantics(&spray, None).is_err());
+
+    let (_, trav) = parse_wire_envelope(FIXTURE_INVALID_TRAVERSAL, true).expect("json parses");
+    assert!(validate_report_semantics(&trav, None).is_err());
+
+    assert!(parse_wire_envelope(FIXTURE_INVALID_EMPTY_THINK, true).is_err());
+    assert!(parse_wire_envelope(FIXTURE_INVALID_EMPTY_THINK, false).is_ok());
+
+    assert!(validate_repo_relative_path("../etc/passwd").is_err());
+    assert!(validate_repo_relative_path("/abs/path.rs").is_err());
+    assert!(validate_repo_relative_path("crates/a\\b.rs").is_err());
+    assert!(validate_repo_relative_path("crates/apr-cli/src/lib.rs").is_ok());
+
+    let diff = "\
+--- a/crates/aprender-core/src/kv_cache.rs
++++ b/crates/aprender-core/src/kv_cache.rs
+@@ -10,2 +10,2 @@
+-let a = 1;
++let a = 2;
+";
+    let diff_lines = parse_diff_post_image_lines(diff);
+    let (_, rep_b) = parse_wire_envelope(FIXTURE_VALID_BLOCK, true).expect("valid block");
+    assert!(validate_report_semantics(&rep_b, Some(&diff_lines)).is_err());
+}
+
+#[test]
+fn mutator_applies_all_four_rust_mutations_surgically_and_weakens_shacl() {
+    let src = r#"use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn demo(xs: &[u8], i: usize, flag: &AtomicUsize) -> Result<u8, &'static str> {
+    if i < xs.len() {
+        let _ = flag.load(Ordering::Acquire);
+        let v = xs.get(i).ok_or("oob")?;
+        debug_assert!(i < xs.len());
+        unsafe {
+            let _ = *xs.as_ptr().add(i);
+        }
+        return Ok(*v);
+    }
+    Err("oob")
+}
+"#;
+
+    let m1 = mutate_rust_source(src, RustMutationKind::BoundsLessToLessEq, 0)
+        .expect("mut1")
+        .expect("applied");
+    assert!(m1.contains("if i <= xs.len()"));
+    assert_eq!(m1.lines().count(), src.lines().count());
+
+    let m2 = mutate_rust_source(src, RustMutationKind::TryToUnwrap, 0)
+        .expect("mut2")
+        .expect("applied");
+    assert!(m2.contains(".ok_or(\"oob\").unwrap()"));
+
+    let m3 = mutate_rust_source(src, RustMutationKind::AtomicOrderingRelaxed, 0)
+        .expect("mut3")
+        .expect("applied");
+    assert!(m3.contains("Ordering::Relaxed"));
+
+    let m4 = mutate_rust_source(src, RustMutationKind::StripUnsafePrecond, 0)
+        .expect("mut4")
+        .expect("applied");
+    assert!(!m4.contains("debug_assert!"));
+    assert!(m4.contains("unsafe {"));
+
+    let rows = generate_mutation_rows(src, false, 42).expect("rows");
+    assert_eq!(rows.len(), 4);
+
+    let ttl = "critic:S a sh:NodeShape ; sh:closed true ; sh:property [ sh:minCount 1 ] .";
+    let weakened = weaken_shacl_ttl(ttl).expect("weakened");
+    assert!(weakened.contains("sh:minCount 0"));
+}
+
+#[test]
+fn ast_security_blocks_host_escapes_and_allows_pure_unit_tests() {
+    let safe = "#[test]\nfn ok() { assert_eq!(2 + 2, 4); }";
+    assert!(scan_rust_test_ast(safe).is_ok());
+
+    let bad_path = "#[path = \"/etc/passwd\"]\nmod leak;";
+    assert!(scan_rust_test_ast(bad_path).is_err());
+
+    let bad_inc = "const S: &str = include_str!(\"../../secret.txt\");";
+    assert!(scan_rust_test_ast(bad_inc).is_err());
+
+    let bad_net = "fn f() { let _ = std::net::TcpStream::connect(\"1.1.1.1:80\"); }";
+    assert!(scan_rust_test_ast(bad_net).is_err());
+
+    let bad_cmd = "fn f() { let _ = std::process::Command::new(\"sh\"); }";
+    assert!(scan_rust_test_ast(bad_cmd).is_err());
+
+    let bad_fs = "fn f() { let _ = std::fs::write(\"/tmp/x\", b\"1\"); }";
+    assert!(scan_rust_test_ast(bad_fs).is_err());
+}
+
+#[test]
+fn reward_math_enforces_anti_spray_and_clean_control_bounds() {
+    assert!((aggregate_finding_rewards(&[1.0]) - 1.0).abs() < 1e-9);
+    // 1 splitter (+1.0) + 1 compiling non-splitter (+0.15) => mean 0.575 - 0.15 = 0.425
+    assert!((aggregate_finding_rewards(&[1.0, 0.15]) - 0.425).abs() < 1e-9);
+    assert!((aggregate_finding_rewards(&[]) - (-1.0)).abs() < 1e-9);
+
+    let clean_pass = RolloutItem {
+        diff_id: "clean-1".to_string(),
+        base_worktree: ".".to_string(),
+        mutant_worktree: ".".to_string(),
+        is_clean_control: true,
+        pass: "contracts".to_string(),
+        reasoning_effort: "high".to_string(),
+        rollout_idx: 0,
+        verdict: "PASS".to_string(),
+        stage0_valid: true,
+        think_tokens: 12,
+        prompt: "p".to_string(),
+        raw_completion: "r".to_string(),
+        findings: Vec::new(),
+    };
+    let s_clean = score_single_rollout(&clean_pass, Path::new("/nonexistent"), 5);
+    assert!((s_clean.reward - 0.50).abs() < 1e-9);
+
+    let mut clean_fp = clean_pass.clone();
+    clean_fp.verdict = "BLOCK".to_string();
+    let s_fp = score_single_rollout(&clean_fp, Path::new("/nonexistent"), 5);
+    assert!((s_fp.reward - (-1.00)).abs() < 1e-9);
+
+    let mut mutant_fn = clean_pass.clone();
+    mutant_fn.is_clean_control = false;
+    let s_fn = score_single_rollout(&mutant_fn, Path::new("/nonexistent"), 5);
+    assert!((s_fn.reward - 0.00).abs() < 1e-9);
+
+    let mut ast_violation = mutant_fn;
+    ast_violation.verdict = "BLOCK".to_string();
+    ast_violation.findings = vec![CandidateFinding {
+        id: "F-001".to_string(),
+        file: "src/lib.rs".to_string(),
+        artifact_kind: "rust_test".to_string(),
+        artifact_code: "fn x() { let _ = std::process::Command::new(\"id\"); }".to_string(),
+    }];
+    let s_ast = score_single_rollout(&ast_violation, Path::new("/nonexistent"), 5);
+    assert!((s_ast.reward - (-1.00)).abs() < 1e-9);
+}
+
+#[test]
+fn group_filter_and_rest_export_drop_zero_signal_groups() {
+    let mk = |diff_id: &str, idx: u32, reward: f64| ScoredRollout {
+        diff_id: diff_id.to_string(),
+        rollout_idx: idx,
+        reward,
+        advantage: 0.0,
+        think_tokens: 10,
+        prompt: "diff".to_string(),
+        raw_completion: format!("<think>\nok\n</think>\n{{\"idx\":{idx}}}"),
+        finding_receipts: Vec::new(),
+    };
+
+    let scored = vec![
+        mk("flat", 0, 0.5),
+        mk("flat", 1, 0.5),
+        mk("signal", 0, 1.0),
+        mk("signal", 1, 0.0),
+    ];
+
+    let (kept, dropped) = normalize_and_filter_groups(scored.clone());
+    assert_eq!(dropped, 1);
+    assert_eq!(kept.len(), 2);
+    assert!(kept[0].advantage > 0.0);
+    assert!(kept[1].advantage < 0.0);
+
+    let sft = export_rest_sft_rows(&scored, 0.99);
+    assert_eq!(sft.len(), 1);
+    assert_eq!(sft[0].diff_id, "signal");
+}
+
+#[test]
+fn review_shadow_and_enforce_ignore_block_text_inside_think() {
+    let sneaky_pass = "<think>\nConsidering whether \"verdict\":\"BLOCK\" applies; it does not.\n</think>\n{\"pass\":\"contracts\",\"verdict\":\"PASS\",\"findings\":[]}";
+    let p_pass = evaluate_pass_completion("contracts", sneaky_pass, None);
+    assert!(p_pass.envelope_valid);
+    assert!(!p_pass.blocked);
+    assert_eq!(p_pass.verdict, "PASS");
+
+    let p_block = evaluate_pass_completion("concurrency", FIXTURE_VALID_BLOCK, None);
+    assert!(p_block.envelope_valid);
+    assert!(p_block.blocked);
+
+    let outcome = ReviewOutcome {
+        passes: vec![p_pass, p_block],
+        any_validated_block: true,
+    };
+    assert!(!should_fail_exit(&outcome, false));
+    assert!(should_fail_exit(&outcome, true));
+}
+
+#[test]
+fn orchestrator_dry_run_and_gpu_lock_check() {
+    let missing_lock = std::env::temp_dir().join("qwen4-critic-nonexistent-gpu.lock");
+    let cfg = OrchestrateConfig {
+        epoch_id: "20261231T010000Z".to_string(),
+        model_path: "/var/lib/qwen4-critic/models/qwen3.5-9b.apr".to_string(),
+        corpus_jsonl: "/var/lib/qwen4-critic/corpus/nightly.jsonl".to_string(),
+        work_dir: "/var/lib/qwen4-critic/work".to_string(),
+        gpu_lock_path: missing_lock.display().to_string(),
+        vendor_dir: "/srv/cargo-vendor".to_string(),
+        max_workers: 4,
+        min_reward: 0.99,
+        lora_rank: 32,
+        shapes_ttl: "contracts/qwen4-critic.shapes.ttl".to_string(),
+    };
+    let stages = run_orchestrate(&cfg, true).expect("dry run");
+    assert_eq!(stages.len(), 6);
+    assert_eq!(stages[0].name, "gpu-lock-check");
+    assert_eq!(stages[5].name, "graduation-shacl-validate");
+
+    assert!(check_gpu_lock_free(&missing_lock).is_ok());
+    assert!(check_gpu_lock_free(Path::new("/etc/hosts")).is_err());
+}

@@ -1,0 +1,70 @@
+metadata:
+  version: 2.0.0
+  kind: schema
+  description: |
+    QWEN4-CRITIC-001 graduation and fail-closed verification contract (QC-001 through QC-008).
+    Governs the two-segment <think>/JSON wire envelope, repo-relative path policy, W3C Turtle
+    SHACL validation (contracts/qwen4-critic.shapes.ttl), surgical AST fault injection, bounded
+    dual-worktree Bubblewrap verification with anti-spray reward shaping, and zero-weight shadow
+    review until graduation. Unified with PRM-001 (Prometheus) and PVHF-001 (#10098, #10102).
+    Implementation: crates/apr-cli/src/commands/critic/.
+  references:
+    - "docs/specifications/qwen4-critic-001.md"
+    - "docs/specifications/PRM-001-prometheus.md"
+    - "contracts/qwen4-critic.shapes.ttl"
+
+equations:
+  anti_spray_reward:
+    formula: "R(f_1..f_k) = max(-1.0, (1/k) * sum(r_j) - 0.15 * count(r_j < 1.0))"
+  group_advantage:
+    formula: "A_i = (R_i - mean(R)) / (std(R) + 1e-8) for groups with std(R) >= 1e-6"
+
+falsification_tests:
+  - id: QC-001
+    name: wire_envelope_and_shacl_conformance
+    prediction: "Every valid PASS/BLOCK review envelope and graduation receipt emits deterministic sorted N-Triples accepted by pv shape-validate (exit 0); malformed envelopes, empty high-effort <think>, path traversal, or PASS-with-findings fail closed (non-zero)."
+    test_harness: "cargo test -p apr-cli --lib commands::critic::tests::envelope"
+    expected_output: "exit 0"
+    if_fails: "Malformed or spray critic output could enter the ledger or bypass SHACL validation."
+  - id: QC-002
+    name: surgical_ast_mutation_and_shacl_weakening
+    prediction: "Seeded Rust AST mutations (MUT-RS-001..004) and SHACL weakening (MUT-PV-001) produce valid minimal diffs that preserve surrounding source formatting."
+    test_harness: "cargo test -p apr-cli --lib commands::critic::tests::mutator"
+    expected_output: "exit 0"
+    if_fails: "Synthetic fault corpus generation produces noisy or broken diffs."
+  - id: QC-003
+    name: ast_security_scanner_blocks_host_escapes
+    prediction: "Pre-execution syn AST scanner rejects #[path], escaping include_*!, std::net, std::process::Command, and std::fs mutations with reward -1.00."
+    test_harness: "cargo test -p apr-cli --lib commands::critic::tests::ast_security"
+    expected_output: "exit 0"
+    if_fails: "Generated falsification tests could attempt host escape or side effects."
+  - id: QC-004
+    name: anti_spray_reward_and_clean_control_bounds
+    prediction: "Clean control PASS scores +0.50, clean control BLOCK scores -1.00, mutant false negative scores 0.00, and non-splitting findings incur -0.15 penalty per finding."
+    test_harness: "cargo test -p apr-cli --lib commands::critic::tests::reward_math"
+    expected_output: "exit 0"
+    if_fails: "Model can reward-hack via finding spray or rubber-stamping."
+  - id: QC-005
+    name: zero_signal_group_filtering_and_rest_sft_export
+    prediction: "Groups with std(R) < 1e-6 are dropped; ReST-SFT export retains only rollouts meeting min_reward."
+    test_harness: "cargo test -p apr-cli --lib commands::critic::tests::group_filter_and_rest_export"
+    expected_output: "exit 0"
+    if_fails: "Degenerate zero-variance rollouts or unverified samples pollute training."
+  - id: QC-006
+    name: shadow_review_parses_envelope_not_substrings
+    prediction: "apr critic review parses completions via envelope parser (ignoring BLOCK text inside <think>), defaults to zero-weight shadow exit 0, and exits non-zero only under --enforce on a validated BLOCK."
+    test_harness: "cargo test -p apr-cli --lib commands::critic::tests::review_shadow_and_enforce"
+    expected_output: "exit 0"
+    if_fails: "Shadow lane either false-triggers on <think> text or blocks merges before graduation."
+  - id: QC-007
+    name: orchestrator_dry_run_checks_gpu_lock_and_stages
+    prediction: "apr critic orchestrate --dry-run validates stage ordering (gpu-lock -> rollout -> verify -> export-sft -> finetune -> receipt-nt) without mutating host state."
+    test_harness: "cargo test -p apr-cli --lib commands::critic::tests::orchestrator_dry_run"
+    expected_output: "exit 0"
+    if_fails: "Overnight training loop could collide with co-tenant GPU workloads."
+  - id: QC-008
+    name: shacl_turtle_conformance_via_pv_cli
+    prediction: "pv shape-validate --shapes contracts/qwen4-critic.shapes.ttl exits 0 on valid report/receipt N-Triples and exits 1 (violation) on invalid PASS-with-finding N-Triples."
+    test_harness: "pv shape-validate --shapes contracts/qwen4-critic.shapes.ttl crates/apr-cli/tests/fixtures/critic/invalid_pass_with_finding.nt"
+    expected_output: "exit 1"
+    if_fails: "SHACL Turtle contract is vacuous or refused by pv."

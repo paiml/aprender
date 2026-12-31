@@ -47,6 +47,8 @@ pub(crate) mod compile;
 pub(crate) mod constrained_run;
 pub(crate) mod convert;
 pub(crate) mod copy_tag;
+/// QWEN4-CRITIC-001: `apr critic` neurosymbolic PR critic tooling.
+pub(crate) mod critic;
 pub(crate) mod ddp_metrics_classifier;
 pub(crate) mod ddp_metrics_lint;
 pub(crate) mod debug;
