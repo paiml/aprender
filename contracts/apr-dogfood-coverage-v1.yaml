@@ -115,7 +115,7 @@ metadata:
       note: >
         covered may never DECREASE for any binary; total may never decrease
         without a reconciliation finding recording which direction moved.
-      apr: {total: 406, covered: 144}
+      apr: {total: 411, covered: 144}
       aprender-orchestrate: {total: 189, covered: 0}
       pv: {total: 54, covered: 0}
       aprender-test-cli: {total: 40, covered: 0}
@@ -186,7 +186,7 @@ metadata:
         cannot assert that a feature works, and quality_1_10 is never derived from
         it -- severity comes from the 0.63.0 ledger.
       entrypoint-and-mcp: {total: 123, covered: 9}           # 7.3% of cluster,  6.2% of gate effort
-      apr-core-commands: {total: 120, covered: 39}          # 33.1% of cluster, 27.1% of gate effort
+      apr-core-commands: {total: 125, covered: 39}          # 31.2% of cluster, 27.1% of gate effort
       contracts-pv: {total: 116, covered: 0}                #  ZERO -- one contract-CLI harness, 116 rows
       http-orchestrate-banco: {total: 96, covered: 0}       #  ZERO -- one HTTP harness, the cheapest large win
       data-pipeline: {total: 77, covered: 0}                #  ZERO
@@ -210,7 +210,7 @@ metadata:
         the 3.8% coverage of that band is why.
       q1_2: {total: 80, covered: 58}     # 72.5%
       q3_4: {total: 49, covered: 27}     # 55.1%
-      q5_6: {total: 757, covered: 29}    # 3.8%
+      q5_6: {total: 762, covered: 29}    # 3.8%
       q7_8: {total: 39, covered: 10}      # 25.6%
       q9_10: {total: 22, covered: 20}    # 90.9%
 

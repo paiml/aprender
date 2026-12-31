@@ -59,14 +59,16 @@ pub(crate) fn run(command: &CriticCommands, json: bool, quiet: bool) -> Result<(
                 report_path: report.as_deref(),
                 receipt_path: receipt.as_deref(),
                 diff_path: diff.as_deref(),
-                out_path: out,
-                commit_sha,
-                model_digest,
+                out_path: out.as_ref(),
+                commit_sha: commit_sha.as_ref(),
+                model_digest: model_digest.as_ref(),
                 high_effort: !*low_effort,
             },
             &mode,
         ),
-        CriticCommands::Mutate { input, out, seed } => cmd_mutate(input, out, *seed, &mode),
+        CriticCommands::Mutate { input, out, seed } => {
+            cmd_mutate(input.as_ref(), out.as_ref(), *seed, &mode)
+        }
         CriticCommands::Verify {
             rollouts,
             out,
@@ -77,10 +79,10 @@ pub(crate) fn run(command: &CriticCommands, json: bool, quiet: bool) -> Result<(
             min_reward,
         } => cmd_verify(
             &VerifyRequest {
-                rollouts_path: rollouts,
-                out_path: out,
+                rollouts_path: rollouts.as_ref(),
+                out_path: out.as_ref(),
                 max_workers: *max_workers,
-                vendor_dir,
+                vendor_dir: vendor_dir.as_ref(),
                 timeout_secs: *timeout_secs,
                 export_sft: export_sft.as_deref(),
                 min_reward: *min_reward,
@@ -93,8 +95,17 @@ pub(crate) fn run(command: &CriticCommands, json: bool, quiet: bool) -> Result<(
             model,
             ledger,
             enforce,
-        } => cmd_review(diff, endpoint, model, ledger.as_deref(), *enforce, &mode),
-        CriticCommands::Orchestrate { config, dry_run } => cmd_orchestrate(config, *dry_run, &mode),
+        } => cmd_review(
+            diff.as_ref(),
+            endpoint.as_ref(),
+            model.as_ref(),
+            ledger.as_deref(),
+            *enforce,
+            &mode,
+        ),
+        CriticCommands::Orchestrate { config, dry_run } => {
+            cmd_orchestrate(config.as_ref(), *dry_run, &mode)
+        }
     }
 }
 

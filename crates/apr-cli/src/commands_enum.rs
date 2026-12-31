@@ -1065,30 +1065,30 @@ pub enum CriticCommands {
     EmitNt {
         /// Path to a raw `<think>/JSON` or JSON review report file.
         #[arg(long, value_name = "FILE")]
-        report: Option<PathBuf>,
+        report: Option<InputFile>,
         /// Path to a graduation receipt JSON file.
         #[arg(long, value_name = "FILE")]
-        receipt: Option<PathBuf>,
+        receipt: Option<InputFile>,
         /// Optional unified diff file for post-image line intersection validation.
         #[arg(long, value_name = "PATCH")]
-        diff: Option<PathBuf>,
+        diff: Option<InputFile>,
         /// Output `.nt` file path.
         #[arg(long, value_name = "OUT")]
-        out: PathBuf,
+        out: OutputPath,
         /// Commit SHA embedded in emitted report URIs.
         #[arg(
             long,
             default_value = "0000000000000000000000000000000000000000",
             value_name = "SHA"
         )]
-        commit_sha: String,
+        commit_sha: FreeText,
         /// Model digest embedded in emitted report URIs.
         #[arg(
             long,
             default_value = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             value_name = "DIGEST"
         )]
-        model_digest: String,
+        model_digest: FreeText,
         /// Allow empty `<think>` traces (low reasoning effort).
         #[arg(long)]
         low_effort: bool,
@@ -1097,10 +1097,10 @@ pub enum CriticCommands {
     Mutate {
         /// Input `.rs` or `.ttl` file.
         #[arg(long, value_name = "FILE")]
-        input: PathBuf,
+        input: InputFile,
         /// Output JSONL path.
         #[arg(long, value_name = "OUT")]
-        out: PathBuf,
+        out: OutputPath,
         /// Deterministic PRNG seed.
         #[arg(long, default_value_t = 20_261_231)]
         seed: u64,
@@ -1109,22 +1109,22 @@ pub enum CriticCommands {
     Verify {
         /// Input rollout JSONL file.
         #[arg(long, value_name = "FILE")]
-        rollouts: PathBuf,
+        rollouts: InputFile,
         /// Output scored JSONL file.
         #[arg(long, value_name = "OUT")]
-        out: PathBuf,
+        out: OutputPath,
         /// Maximum concurrent sandbox workers (default: 1).
         #[arg(long, default_value_t = 1)]
         max_workers: usize,
         /// Read-only offline Cargo vendor directory mounted inside bwrap.
         #[arg(long, default_value = "/srv/cargo-vendor", value_name = "DIR")]
-        vendor_dir: PathBuf,
+        vendor_dir: DirPath,
         /// Per-command sandbox wall-clock timeout in seconds.
         #[arg(long, default_value_t = 45)]
         timeout_secs: u64,
         /// Optional path to export verified Stage-A ReST-SFT JSONL rows.
         #[arg(long, value_name = "FILE")]
-        export_sft: Option<PathBuf>,
+        export_sft: Option<OutputPath>,
         /// Minimum rollout reward required for ReST-SFT export.
         #[arg(long, default_value_t = 0.99)]
         min_reward: f64,
@@ -1133,20 +1133,20 @@ pub enum CriticCommands {
     Review {
         /// Diff slice file to review.
         #[arg(long, value_name = "PATCH")]
-        diff: PathBuf,
+        diff: InputFile,
         /// OpenAI-compatible chat completions endpoint.
         #[arg(
             long,
             default_value = "http://127.0.0.1:8080/v1/chat/completions",
             value_name = "URL"
         )]
-        endpoint: String,
+        endpoint: FreeText,
         /// Served model identifier.
         #[arg(long, default_value = "qwen3.5-9b", value_name = "MODEL")]
-        model: String,
+        model: ModelRef,
         /// Optional JSONL shadow ledger path to append structured audit rows.
         #[arg(long, value_name = "FILE")]
-        ledger: Option<PathBuf>,
+        ledger: Option<OutputPath>,
         /// Exit non-zero on a validated BLOCK verdict (default: zero-weight shadow exit 0).
         #[arg(long)]
         enforce: bool,
@@ -1155,7 +1155,7 @@ pub enum CriticCommands {
     Orchestrate {
         /// Path to `OrchestrateConfig` JSON file.
         #[arg(long, value_name = "FILE")]
-        config: PathBuf,
+        config: ConfigPath,
         /// Print planned stages without executing host commands.
         #[arg(long)]
         dry_run: bool,
