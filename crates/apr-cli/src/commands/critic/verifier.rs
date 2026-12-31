@@ -80,7 +80,7 @@ pub struct RestSftRow {
     pub response: String,
 }
 
-struct EphemeralFileGuard(PathBuf);
+pub(crate) struct EphemeralFileGuard(PathBuf);
 
 impl Drop for EphemeralFileGuard {
     fn drop(&mut self) {
@@ -92,11 +92,21 @@ struct AstSecurityVisitor {
     violation: Option<String>,
 }
 
-const FORBIDDEN_PATH_SEGMENTS: [&str; 17] = [
+const FORBIDDEN_PATH_SEGMENTS: [&str; 25] = [
+    "fs",
+    "process",
+    "net",
+    "os",
+    "arch",
+    "env",
+    "File",
     "Command",
     "TcpStream",
     "TcpListener",
     "UdpSocket",
+    "UnixStream",
+    "UnixListener",
+    "UnixDatagram",
     "OpenOptions",
     "create_dir",
     "create_dir_all",
@@ -108,8 +118,6 @@ const FORBIDDEN_PATH_SEGMENTS: [&str; 17] = [
     "set_permissions",
     "write",
     "rename",
-    "copy",
-    "net",
 ];
 
 fn check_use_tree(tree: &syn::UseTree, violation: &mut Option<String>) {
@@ -119,7 +127,7 @@ fn check_use_tree(tree: &syn::UseTree, violation: &mut Option<String>) {
     match tree {
         syn::UseTree::Path(p) => {
             let id = p.ident.to_string();
-            if matches!(id.as_str(), "net" | "process" | "fs") {
+            if FORBIDDEN_PATH_SEGMENTS.contains(&id.as_str()) {
                 *violation = Some(format!("disallowed import namespace: {id}"));
                 return;
             }
@@ -204,7 +212,7 @@ impl<'ast> Visit<'ast> for AstSecurityVisitor {
             .unwrap_or_default();
         if matches!(
             last.as_str(),
-            "include_str" | "include_bytes" | "include" | "asm" | "global_asm"
+            "include_str" | "include_bytes" | "include" | "asm" | "global_asm" | "macro_rules"
         ) {
             self.violation = Some(format!("disallowed macro '{last}!' in generated rust_test"));
         }
@@ -214,15 +222,24 @@ impl<'ast> Visit<'ast> for AstSecurityVisitor {
     fn visit_path(&mut self, path: &'ast syn::Path) {
         let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
         let joined = segments.join("::");
-        if joined.contains("std::net")
-            || joined.contains("std::process")
-            || joined.contains("std::fs")
-            || joined.contains("core::arch")
-            || joined.contains("File::create")
+        if joined.contains("File::create")
+            || joined.contains("File::options")
             || segments.iter().any(|seg| {
                 matches!(
                     seg.as_str(),
-                    "Command" | "TcpStream" | "TcpListener" | "UdpSocket" | "OpenOptions"
+                    "fs" | "process"
+                        | "net"
+                        | "os"
+                        | "arch"
+                        | "env"
+                        | "Command"
+                        | "TcpStream"
+                        | "TcpListener"
+                        | "UdpSocket"
+                        | "UnixStream"
+                        | "UnixListener"
+                        | "UnixDatagram"
+                        | "OpenOptions"
                 )
             })
         {
@@ -386,20 +403,18 @@ fn sanitize_test_stem(finding_id: &str, rollout_idx: u32) -> String {
     format!("critic_repro_{clean}_r{rollout_idx}_{seq}")
 }
 
-/// Write `artifact_code` into `<crate_dir>/tests/<unique_stem>.rs` protected by an
+/// Write `artifact_code` into `<crate_dir>/tests/<test_stem>.rs` protected by an
 /// RAII `EphemeralFileGuard` so partial failures never leak files.
-fn inject_ephemeral_test(
+pub(crate) fn inject_ephemeral_test(
     worktree_root: &Path,
     rel_file: &str,
-    finding_id: &str,
-    rollout_idx: u32,
+    test_stem: &str,
     code: &str,
-) -> Result<(EphemeralFileGuard, String, PathBuf), String> {
+) -> Result<(EphemeralFileGuard, PathBuf), String> {
     let crate_dir = resolve_owning_crate_dir(worktree_root, rel_file)?;
     let tests_dir = crate_dir.join("tests");
     fs::create_dir_all(&tests_dir)
         .map_err(|e| format!("failed creating {}: {e}", tests_dir.display()))?;
-    let test_stem = sanitize_test_stem(finding_id, rollout_idx);
     let test_path = tests_dir.join(format!("{test_stem}.rs"));
     fs::write(&test_path, code)
         .map_err(|e| format!("failed writing ephemeral test {}: {e}", test_path.display()))?;
@@ -407,7 +422,7 @@ fn inject_ephemeral_test(
         .strip_prefix(worktree_root)
         .unwrap_or_else(|_| Path::new(""))
         .join("Cargo.toml");
-    Ok((EphemeralFileGuard(test_path), test_stem, rel_manifest))
+    Ok((EphemeralFileGuard(test_path), rel_manifest))
 }
 
 fn build_bwrap_command(worktree: &Path, vendor_dir: &Path, inner_args: &[String]) -> Command {
@@ -457,14 +472,25 @@ fn build_bwrap_command(worktree: &Path, vendor_dir: &Path, inner_args: &[String]
     cmd
 }
 
+const MAX_PIPE_CAPTURE_BYTES: usize = 1024 * 1024;
+
 fn spawn_pipe_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
 ) -> Option<thread::JoinHandle<String>> {
     pipe.map(|mut p| {
         thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = p.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
+            let mut captured = Vec::new();
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = p.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if captured.len() < MAX_PIPE_CAPTURE_BYTES {
+                    let take = (MAX_PIPE_CAPTURE_BYTES - captured.len()).min(n);
+                    captured.extend_from_slice(&chunk[..take]);
+                }
+            }
+            String::from_utf8_lossy(&captured).into_owned()
         })
     })
 }
@@ -551,7 +577,10 @@ fn short_circuit_reward(item: &RolloutItem) -> Option<f64> {
 
 fn prescreen_findings(findings: &[CandidateFinding]) -> bool {
     findings.iter().all(|f| {
-        validate_repo_relative_path(&f.file).is_ok()
+        matches!(
+            f.artifact_kind.as_str(),
+            "rust_test" | "shacl_query" | "pmat_rule" | "bashrs_lint"
+        ) && validate_repo_relative_path(&f.file).is_ok()
             && (f.artifact_kind != "rust_test" || scan_rust_test_ast(&f.artifact_code).is_ok())
     })
 }
@@ -606,6 +635,18 @@ fn short_circuit_rollout(item: &RolloutItem, reward: f64) -> ScoredRollout {
     }
 }
 
+fn build_rust_test_args(rel_manifest: &Path, test_stem: &str) -> Vec<String> {
+    vec![
+        "cargo".to_string(),
+        "test".to_string(),
+        "--offline".to_string(),
+        "--manifest-path".to_string(),
+        rel_manifest.to_string_lossy().into_owned(),
+        "--test".to_string(),
+        test_stem.to_string(),
+    ]
+}
+
 fn verify_single_finding(
     item: &RolloutItem,
     f: &CandidateFinding,
@@ -616,34 +657,17 @@ fn verify_single_finding(
     let base_root = Path::new(&item.base_worktree);
     let is_rust_test = f.artifact_kind == "rust_test";
 
-    let (_mut_guard, _base_guard, cmd_args) = if is_rust_test {
-        let mut_inj = inject_ephemeral_test(
-            mutant_root,
-            &f.file,
-            &f.id,
-            item.rollout_idx,
-            &f.artifact_code,
-        );
-        let base_inj = inject_ephemeral_test(
-            base_root,
-            &f.file,
-            &f.id,
-            item.rollout_idx,
-            &f.artifact_code,
-        );
+    let (_mut_guard, _base_guard, mut_args, base_args) = if is_rust_test {
+        let test_stem = sanitize_test_stem(&f.id, item.rollout_idx);
+        let mut_inj = inject_ephemeral_test(mutant_root, &f.file, &test_stem, &f.artifact_code);
+        let base_inj = inject_ephemeral_test(base_root, &f.file, &test_stem, &f.artifact_code);
         match (mut_inj, base_inj) {
-            (Ok((m_guard, test_stem, rel_manifest)), Ok((b_guard, _, _))) => {
-                let args = vec![
-                    "cargo".to_string(),
-                    "test".to_string(),
-                    "--offline".to_string(),
-                    "--manifest-path".to_string(),
-                    rel_manifest.to_string_lossy().into_owned(),
-                    "--test".to_string(),
-                    test_stem,
-                ];
-                (Some(m_guard), Some(b_guard), args)
-            }
+            (Ok((m_guard, m_manifest)), Ok((b_guard, b_manifest))) => (
+                Some(m_guard),
+                Some(b_guard),
+                build_rust_test_args(&m_manifest, &test_stem),
+                build_rust_test_args(&b_manifest, &test_stem),
+            ),
             _ => {
                 return (
                     -0.25,
@@ -669,20 +693,25 @@ fn verify_single_finding(
             "pmat_rule" => vec!["pmat".to_string(), "quality-gate".to_string()],
             _ => vec!["bashrs".to_string(), "lint".to_string(), f.file.clone()],
         };
-        (None, None, args)
+        (None, None, args.clone(), args)
     };
 
     let (mut_compiles, mut_passes) = run_bwrap_command(
         mutant_root,
         vendor_dir,
-        &cmd_args,
+        &mut_args,
         is_rust_test,
         timeout_secs,
     )
     .unwrap_or((false, false));
-    let (base_compiles, base_passes) =
-        run_bwrap_command(base_root, vendor_dir, &cmd_args, is_rust_test, timeout_secs)
-            .unwrap_or((false, false));
+    let (base_compiles, base_passes) = run_bwrap_command(
+        base_root,
+        vendor_dir,
+        &base_args,
+        is_rust_test,
+        timeout_secs,
+    )
+    .unwrap_or((false, false));
 
     let compiles = mut_compiles && base_compiles;
     let fails_on_mutant = compiles && !mut_passes;

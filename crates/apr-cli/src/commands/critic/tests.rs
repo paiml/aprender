@@ -181,6 +181,10 @@ fn ast_security_blocks_host_escapes_and_allows_pure_unit_tests() {
         "fn f() { let _ = std::net::TcpStream::connect(\"1.1.1.1:80\"); }",
         "fn f() { let _ = std::process::Command::new(\"sh\"); }",
         "fn f() { let _ = std::fs::write(\"/tmp/x\", b\"1\"); }",
+        "use std::fs;\n#[test] fn t() { let _ = fs::write(\"/tmp/x\", b\"1\"); }",
+        "use std::fs as f;\n#[test] fn t() { let _ = f::remove_file(\"/tmp/x\"); }",
+        "use std::process as p;\n#[test] fn t() { p::exit(0); }",
+        "#[test] fn t() { let _ = std::os::unix::net::UnixStream::connect(\"/tmp/sock\"); }",
     ];
     for case in blocked_cases {
         assert!(
@@ -188,6 +192,28 @@ fn ast_security_blocks_host_escapes_and_allows_pure_unit_tests() {
             "expected AST security rejection for: {case}"
         );
     }
+
+    // Verify dual-worktree ephemeral test injection shares one stem and cleans up on drop
+    let pid = std::process::id();
+    let dir_a = std::env::temp_dir().join(format!("q4c-inj-a-{pid}"));
+    let dir_b = std::env::temp_dir().join(format!("q4c-inj-b-{pid}"));
+    let _ = fs::create_dir_all(dir_a.join("src"));
+    let _ = fs::create_dir_all(dir_b.join("src"));
+    let _ = fs::write(dir_a.join("Cargo.toml"), "[package]\nname=\"a\"\n");
+    let _ = fs::write(dir_b.join("Cargo.toml"), "[package]\nname=\"b\"\n");
+    let stem = "critic_repro_F_001_r0_shared";
+    {
+        let (_ga, _ma) = super::verifier::inject_ephemeral_test(&dir_a, "src/lib.rs", stem, safe)
+            .expect("inject a");
+        let (_gb, _mb) = super::verifier::inject_ephemeral_test(&dir_b, "src/lib.rs", stem, safe)
+            .expect("inject b");
+        assert!(dir_a.join(format!("tests/{stem}.rs")).is_file());
+        assert!(dir_b.join(format!("tests/{stem}.rs")).is_file());
+    }
+    assert!(!dir_a.join(format!("tests/{stem}.rs")).exists());
+    assert!(!dir_b.join(format!("tests/{stem}.rs")).exists());
+    let _ = fs::remove_dir_all(&dir_a);
+    let _ = fs::remove_dir_all(&dir_b);
 }
 
 #[test]

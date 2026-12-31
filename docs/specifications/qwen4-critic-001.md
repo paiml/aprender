@@ -76,7 +76,7 @@ Every high-effort review completion must match:
 - Trailing prose or Markdown code fences outside the JSON object are rejected (exit `1`).
 - Under high effort, an empty `<think>` body is rejected (exit `1`).
 - All JSON structs use `#[serde(deny_unknown_fields)]`.
-- File paths must be repo-relative ASCII (`[A-Za-z0-9_][A-Za-z0-9_./-]*`, length `1..=256`, no `..`, `.`, leading `/`, or `\`).
+- File paths must be repo-relative ASCII (`^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$`, length `1..=256`, no `..`, `.`, empty segments, leading/trailing `/`, or `\`).
 - When `--diff <patch>` is supplied, every finding's `line_start..=line_end` must intersect the diff's post-image lines for that file.
 - `PASS` requires `findings.len() == 0`; `BLOCK` requires `1 <= findings.len() <= 3`.
 
@@ -117,7 +117,7 @@ Mutations are applied surgically via `syn` AST spans + byte-offset replacement (
    - Mutant false negative (`PASS` on mutant): `0.00`
    - Mutant `BLOCK` with `k ∈ {1,2,3}` findings: each finding scores `r_j = +1.00` if `compiles && fails_on_mutant && passes_on_base`, `+0.15` if `compiles`, else `-0.25`. Total rollout reward:
      $$R = \max\!\left(-1.0,\; \frac{1}{k}\sum_{j=1}^{k} r_j - 0.15 \cdot \bigl|\{j : r_j < 1.0\}\bigr|\right)$$
-4. **Group normalization & ReST-SFT export:** Groups with `σ(R) < 1e-6` are dropped as zero-signal. Stage A exports verified rollouts with `R >= min_reward` (default `0.99`) into `apr finetune --qlora` JSONL format.
+4. **Group normalization & ReST-SFT export:** Groups with `σ(R) < 1e-6` are dropped as zero-signal. Stage A exports verified mutant splitters (`R >= min_reward`, default `0.99`) and verified clean-control `PASS` rollouts (`R >= 0.50`) into `apr finetune --qlora` JSONL format.
 
 ---
 

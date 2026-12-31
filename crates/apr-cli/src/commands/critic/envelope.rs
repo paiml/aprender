@@ -118,6 +118,8 @@ pub fn validate_repo_relative_path(raw_path: &str) -> Result<(), String> {
 /// Validate an identifier safe for embedding inside a W3C N-Triples IRI segment.
 pub fn validate_iri_token(label: &str, value: &str) -> Result<(), String> {
     if value.is_empty()
+        || value == "."
+        || value == ".."
         || value.len() > 128
         || !value
             .chars()
@@ -152,7 +154,10 @@ fn is_lower_hex(s: &str) -> bool {
 }
 
 fn validate_decimal(label: &str, value: &str) -> Result<(), String> {
-    if value.is_empty() || value.parse::<f64>().ok().is_none_or(|v| !v.is_finite()) {
+    let lexical_ok = !value.is_empty()
+        && !value.contains(['e', 'E'])
+        && value.parse::<f64>().ok().is_some_and(f64::is_finite);
+    if !lexical_ok {
         return Err(format!("invalid decimal {label}: {value}"));
     }
     Ok(())
@@ -181,34 +186,54 @@ fn parse_hunk_new_start(hunk: &str) -> Option<u32> {
     after_plus[..num_end].parse::<u32>().ok()
 }
 
-/// Extract post-image line numbers per file from a unified diff.
-pub fn parse_diff_post_image_lines(diff_text: &str) -> BTreeMap<String, BTreeSet<u32>> {
-    let mut allowed: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
-    let mut current_file: Option<String> = None;
-    let mut current_line: u32 = 0;
-    let mut in_hunk = false;
+struct DiffCursor {
+    current_file: Option<String>,
+    current_line: u32,
+    in_hunk: bool,
+}
 
-    for line in diff_text.lines() {
-        if line.starts_with("diff --git ") || line == "+++ /dev/null" {
-            current_file = None;
-            in_hunk = false;
-        } else if let Some(rest) = line.strip_prefix("+++ b/") {
-            current_file = Some(rest.trim().to_string());
-            in_hunk = false;
-        } else if let Some(hunk) = line.strip_prefix("@@ ") {
-            if let Some(start) = parse_hunk_new_start(hunk) {
-                current_line = start;
-                in_hunk = true;
+impl DiffCursor {
+    fn step(&mut self, line: &str, allowed: &mut BTreeMap<String, BTreeSet<u32>>) {
+        if line.starts_with("diff --git ") || (!self.in_hunk && line == "+++ /dev/null") {
+            self.current_file = None;
+            self.in_hunk = false;
+            return;
+        }
+        if !self.in_hunk {
+            if let Some(rest) = line.strip_prefix("+++ b/") {
+                self.current_file = Some(rest.trim().to_string());
+                return;
             }
-        } else if in_hunk && (line.starts_with('+') || line.starts_with(' ')) {
-            if let Some(ref file) = current_file {
+        }
+        if let Some(hunk) = line.strip_prefix("@@ ") {
+            if let Some(start) = parse_hunk_new_start(hunk) {
+                self.current_line = start;
+                self.in_hunk = true;
+            }
+            return;
+        }
+        if self.in_hunk && (line.starts_with('+') || line.starts_with(' ')) {
+            if let Some(ref file) = self.current_file {
                 allowed
                     .entry(file.clone())
                     .or_default()
-                    .insert(current_line);
-                current_line = current_line.saturating_add(1);
+                    .insert(self.current_line);
+                self.current_line = self.current_line.saturating_add(1);
             }
         }
+    }
+}
+
+/// Extract post-image line numbers per file from a unified diff.
+pub fn parse_diff_post_image_lines(diff_text: &str) -> BTreeMap<String, BTreeSet<u32>> {
+    let mut allowed: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    let mut cursor = DiffCursor {
+        current_file: None,
+        current_line: 0,
+        in_hunk: false,
+    };
+    for line in diff_text.lines() {
+        cursor.step(line, &mut allowed);
     }
     allowed
 }
@@ -344,6 +369,12 @@ pub fn emit_report_nt(
     model_digest: &str,
     think_tokens: usize,
 ) -> Result<String, String> {
+    if !matches!(
+        report.pass.as_str(),
+        "contracts" | "concurrency" | "security"
+    ) {
+        return Err(format!("invalid review pass: {}", report.pass));
+    }
     validate_report_provenance(commit_sha, model_digest)?;
     let mut triples = BTreeSet::new();
     let report_uri = format!("{CRITIC_NS}report/{commit_sha}/{}", report.pass);
