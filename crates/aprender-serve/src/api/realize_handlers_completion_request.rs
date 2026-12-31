@@ -14,6 +14,7 @@
             logprobs: None,
             user: None,
             stream_options: None,
+            seed: None,
         };
         let json = serde_json::to_string(&request).expect("serialize");
         assert!(json.contains("llama2"));
@@ -39,6 +40,7 @@
             logprobs: None,
             user: None,
             stream_options: None,
+            seed: None,
         };
         let json = serde_json::to_string(&request).expect("serialize");
         assert!(!json.contains("max_tokens"));
@@ -62,6 +64,7 @@
             logprobs: None,
             user: None,
             stream_options: None,
+            seed: None,
         };
         let debug = format!("{:?}", request);
         assert!(debug.contains("CompletionRequest"));
@@ -83,6 +86,7 @@
             logprobs: None,
             user: None,
             stream_options: None,
+            seed: None,
         };
         let cloned = request.clone();
         assert_eq!(cloned.model, "test");

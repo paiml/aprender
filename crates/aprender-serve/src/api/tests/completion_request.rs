@@ -27,6 +27,7 @@ fn test_completion_request_with_stop_sequences() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let json = serde_json::to_string(&req).expect("serialize");
@@ -57,6 +58,7 @@ fn test_completion_request_traits() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let cloned = req.clone();
