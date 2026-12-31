@@ -128,15 +128,20 @@ equations:
       == 0) => EmitAndRetire
     - recv == cur and !cancelled and queue_has_room and !final_chunk and !eos and
       remaining > 0 => EmitAndContinue
-    - retired_count <= 1 per slot and every settle after GatePhase::Retired returns
-      IgnoreStale
+    - retired_count <= 1 per slot and StreamSettlementGate::on_step_complete returns
+      IgnoreStale for every call after GatePhase::Retired
+    - StreamTicket::next uses checked_add(1) returning None at u64::MAX so generations
+      never wrap and collide with stale tickets
     preconditions:
-    - each active batch step carries the StreamTicket assigned to its stream slot
-    - Phase 1 logical stop transitions Active -> Stopping without retiring physical
-      KV
+    - each active batch step calls begin_step and carries the StreamTicket assigned
+      to its stream slot
+    - Phase 1 logical stop transitions Active -> Stopping when step_in_flight is true,
+      or Active -> Retired immediately when idle so no slot can strand in Stopping
+    - on DeferBackpressure the caller retains the pending step output and retries
+      on_step_complete after release_credit (or calls request_stop and settles)
     postconditions:
-    - physical KV retirement occurs at most once per slot and only on a matching active
-      batch step completion
+    - physical KV retirement occurs at most once per slot (on matching completion
+      or on idle request_stop)
     - queue_in_flight <= queue_capacity at every step
 
 falsification_tests:
@@ -394,19 +399,22 @@ proof_obligations:
 - id: ASC-INV-007
   type: invariant
   property: Logical stop silences output immediately while deferring physical KV
-    retirement until the matching active batch step completes
-  formal: for all stream gates g, request_stop(g) preserves retired_count(g) == 0
-    and silences all subsequent output; retire_kv == true iff received_ticket ==
+    retirement when a batch step is in flight (and retiring immediately when idle)
+  formal: for all stream gates g, request_stop(g) never increments retired_count(g)
+    when step_in_flight(g) or phase(g) != Active, and retires immediately (Active ->
+    Retired, retired_count += 1) when Active and idle; StreamSettlementGate::on_step_complete
+    returns IgnoreStale once phase(g) == Retired; retire_kv == true iff received_ticket ==
     current_ticket and phase != Retired and (cancelled or (queue_has_room and
     (final_chunk or eos or remaining == 0))); retired_count(g) <= 1 and
     queue_in_flight(g) <= queue_capacity(g)
-  applies_to: api/stream_gate.rs::settle, api/stream_gate.rs::StreamSettlementGate
+  applies_to: api/stream_gate.rs::settle, api/stream_gate.rs::StreamSettlementGate (Phase 1 verified primitive; serving-loop integration tracked in aprender#9981 follow-up)
   discharged_by: FALSIFY-SERVE-CANCEL-012, FALSIFY-SERVE-CANCEL-013
   notes: >-
-    aprender#9981 Slice 2. Decouples logical cancellation (Phase 1) from physical
-    KV teardown (Phase 2) via monotonic StreamTicket fencing and bounded stream
-    queue credit, remaining unconditional (not feature-gated on cuda) so default
-    CI test jobs exercise every branch and adversarial fault-replay seed.
+    aprender#9981 Slice 2 (Phase 1 primitive). Decouples logical cancellation (Phase 1)
+    from physical KV teardown (Phase 2) via checked monotonic StreamTicket fencing,
+    in-flight step tracking, and bounded stream queue credit, remaining unconditional
+    (not feature-gated on cuda) so default CI test jobs exercise every branch and
+    adversarial fault-replay seed. Serving-loop wiring is deferred to follow-up slices.
 
 kani_harnesses:
 - id: KANI-SERVE-CANCEL-001
@@ -434,5 +442,5 @@ qa_gate:
     CancelToken as a required field, and that scheduler's decode loop polls it
   - Stream settlement separates Phase 1 logical stop from Phase 2 physical KV
     retirement via StreamTicket fencing and bounded downstream queue credit
-  pass_criteria: All thirteen FALSIFY-SERVE-CANCEL falsifiers pass, and each has been
-    mutation-verified by removing the mechanism it covers and observing RED
+  pass_criteria: All thirteen FALSIFY-SERVE-CANCEL falsifiers pass (001-011 mutation-verified
+    against serving handlers; 012-013 verify the Phase 1 stream_gate primitive)

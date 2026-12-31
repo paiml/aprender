@@ -7,10 +7,14 @@
 pub struct StreamTicket(pub u64);
 
 impl StreamTicket {
-    /// Advance to the next ticket generation.
+    /// Advance to the next strictly monotonic ticket generation, returning `None`
+    /// on `u64::MAX` exhaustion so generations never wrap and collide with stale tickets.
     #[must_use]
-    pub const fn next(self) -> Self {
-        Self(self.0.wrapping_add(1))
+    pub const fn next(self) -> Option<Self> {
+        match self.0.checked_add(1) {
+            Some(v) => Some(Self(v)),
+            None => None,
+        }
     }
 }
 
@@ -102,23 +106,31 @@ pub enum GatePhase {
     Retired,
 }
 
-/// Stateful per-slot settlement gate enforcing bounded credit and single retirement.
+/// Stateful per-slot settlement gate enforcing bounded credit, in-flight step
+/// tracking, and single physical KV retirement.
+///
+/// Caller contract for [`SettleAction::DeferBackpressure`]: the gate does not buffer
+/// token payloads; when `DeferBackpressure` is returned, the caller must retain the
+/// pending step output and retry [`Self::on_step_complete`] after [`Self::release_credit`]
+/// (or call [`Self::request_stop`] and settle to [`SettleAction::SilenceAndRetire`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSettlementGate {
     ticket: StreamTicket,
     phase: GatePhase,
+    step_in_flight: bool,
     queue_capacity: usize,
     queue_in_flight: usize,
     retired_count: usize,
 }
 
 impl StreamSettlementGate {
-    /// Create an active gate bound to `ticket` with bounded downstream `queue_capacity`.
+    /// Create an active idle gate bound to `ticket` with bounded downstream `queue_capacity`.
     #[must_use]
     pub const fn new(ticket: StreamTicket, queue_capacity: usize) -> Self {
         Self {
             ticket,
             phase: GatePhase::Active,
+            step_in_flight: false,
             queue_capacity,
             queue_in_flight: 0,
             retired_count: 0,
@@ -133,6 +145,11 @@ impl StreamSettlementGate {
     /// Current lifecycle phase.
     pub const fn phase(&self) -> GatePhase {
         self.phase
+    }
+
+    /// Whether a batch step is currently in flight for this slot.
+    pub const fn step_in_flight(&self) -> bool {
+        self.step_in_flight
     }
 
     /// Whether the bounded downstream stream queue has room for one more chunk.
@@ -150,10 +167,34 @@ impl StreamSettlementGate {
         self.retired_count
     }
 
-    /// Record Phase 1 logical stop without retiring physical KV.
-    pub fn request_stop(&mut self) {
-        if self.phase == GatePhase::Active {
+    /// Mark a batch step as in-flight for this slot. Returns `false` if already
+    /// in-flight or no longer [`GatePhase::Active`].
+    pub fn begin_step(&mut self) -> bool {
+        if self.phase != GatePhase::Active || self.step_in_flight {
+            return false;
+        }
+        self.step_in_flight = true;
+        true
+    }
+
+    /// Record Phase 1 logical stop.
+    ///
+    /// - When a step is in flight (`step_in_flight == true`), transitions `Active -> Stopping`
+    ///   and returns `false` so physical KV retirement waits for the matching step completion.
+    /// - When idle (`step_in_flight == false`), transitions `Active -> Retired` immediately
+    ///   and returns `true` so an idle slot can never strand in `Stopping`.
+    /// - Once `Stopping` or `Retired`, this is a no-op returning `false`.
+    pub fn request_stop(&mut self) -> bool {
+        if self.phase != GatePhase::Active {
+            return false;
+        }
+        if self.step_in_flight {
             self.phase = GatePhase::Stopping;
+            false
+        } else {
+            self.phase = GatePhase::Retired;
+            self.retired_count += 1;
+            true
         }
     }
 
@@ -185,7 +226,10 @@ impl StreamSettlementGate {
         self.queue_in_flight += usize::from(d.consume_credit);
         if d.retire_kv {
             self.phase = GatePhase::Retired;
+            self.step_in_flight = false;
             self.retired_count += 1;
+        } else if d.action == SettleAction::EmitAndContinue {
+            self.step_in_flight = false;
         }
         d
     }

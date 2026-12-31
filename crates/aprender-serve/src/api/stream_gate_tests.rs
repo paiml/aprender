@@ -94,8 +94,9 @@ fn stale_tickets_have_zero_effects_in_every_phase() {
         assert_eq!(gate.retired_count(), 0);
     }
 
-    // Also fenced while Phase 1 stop is active.
-    gate.request_stop();
+    // Also fenced while Phase 1 stop is active with a step in flight.
+    assert!(gate.begin_step());
+    assert!(!gate.request_stop());
     assert_eq!(gate.phase(), GatePhase::Stopping);
     let d = gate.on_step_complete(StreamTicket(9), 0, true, true);
     assert_eq!(d.action, SettleAction::IgnoreStale);
@@ -104,23 +105,45 @@ fn stale_tickets_have_zero_effects_in_every_phase() {
 }
 
 #[test]
+fn stop_while_idle_retires_immediately_without_stranding() {
+    let cur = StreamTicket(17);
+    let mut gate = StreamSettlementGate::new(cur, 2);
+    assert!(!gate.step_in_flight());
+
+    // Stopping an idle slot retires KV immediately instead of stranding in Stopping.
+    assert!(gate.request_stop());
+    assert_eq!(gate.phase(), GatePhase::Retired);
+    assert_eq!(gate.retired_count(), 1);
+    assert!(!gate.begin_step());
+
+    // Second stop is a no-op and subsequent settles are fenced as stale.
+    assert!(!gate.request_stop());
+    assert_eq!(gate.retired_count(), 1);
+    let d = gate.on_step_complete(cur, 0, true, true);
+    assert_eq!(d.action, SettleAction::IgnoreStale);
+    assert_eq!(gate.retired_count(), 1);
+}
+
+#[test]
 fn cancel_before_completion_defers_kv_retirement_until_matching_step() {
     let cur = StreamTicket(7);
     let mut gate = StreamSettlementGate::new(cur, 2);
 
     // Emit one normal chunk first.
+    assert!(gate.begin_step());
     let d1 = gate.on_step_complete(cur, 5, false, false);
     assert_eq!(d1.action, SettleAction::EmitAndContinue);
     assert_eq!(gate.queue_in_flight(), 1);
     assert_eq!(gate.retired_count(), 0);
 
-    // Phase 1: logical stop silences future output but does NOT retire KV yet.
-    gate.request_stop();
+    // Start next step, then Phase 1 logical stop silences future output without retiring KV yet.
+    assert!(gate.begin_step());
+    assert!(!gate.request_stop());
     assert_eq!(gate.phase(), GatePhase::Stopping);
     assert_eq!(gate.retired_count(), 0);
 
     // Stale ticket cannot complete Phase 2 retirement.
-    let d_stale = gate.on_step_complete(cur.next(), 4, false, false);
+    let d_stale = gate.on_step_complete(cur.next().expect("non-max"), 4, false, false);
     assert_eq!(d_stale.action, SettleAction::IgnoreStale);
     assert_eq!(gate.phase(), GatePhase::Stopping);
     assert_eq!(gate.retired_count(), 0);
@@ -202,14 +225,16 @@ fn cancel_under_full_backpressure_retires_without_deadlock() {
     );
     assert!(!gate.queue_has_room());
 
-    // Deferred while active.
+    // Deferred while active with step in flight.
+    assert!(gate.begin_step());
     assert_eq!(
         gate.on_step_complete(cur, 4, false, false).action,
         SettleAction::DeferBackpressure
     );
+    assert!(gate.step_in_flight());
 
     // Client disconnects while downstream queue is completely full.
-    gate.request_stop();
+    assert!(!gate.request_stop());
     let d = gate.on_step_complete(cur, 4, false, false);
     assert_eq!(d.action, SettleAction::SilenceAndRetire);
     assert!(!d.emit_output);
@@ -225,11 +250,12 @@ fn zero_capacity_queue_defers_active_and_retires_on_stop() {
     let mut gate = StreamSettlementGate::new(cur, 0);
     assert!(!gate.queue_has_room());
 
+    assert!(gate.begin_step());
     let d1 = gate.on_step_complete(cur, 1, false, false);
     assert_eq!(d1.action, SettleAction::DeferBackpressure);
     assert_eq!(gate.retired_count(), 0);
 
-    gate.request_stop();
+    assert!(!gate.request_stop());
     let d2 = gate.on_step_complete(cur, 1, false, false);
     assert_eq!(d2.action, SettleAction::SilenceAndRetire);
     assert_eq!(gate.phase(), GatePhase::Retired);
@@ -255,7 +281,8 @@ fn idempotent_double_settle_rejection_after_emit_or_silence_retire() {
         let cur = StreamTicket(99);
         let mut gate = StreamSettlementGate::new(cur, 4);
         if cancel_first {
-            gate.request_stop();
+            assert!(gate.begin_step());
+            assert!(!gate.request_stop());
         }
         let first = gate.on_step_complete(cur, 0, true, true);
         assert!(first.retire_kv);
@@ -265,7 +292,7 @@ fn idempotent_double_settle_rejection_after_emit_or_silence_retire() {
         let inflight_after_first = gate.queue_in_flight();
 
         // Duplicate settles with matching and non-matching tickets are all rejected.
-        for ticket in [cur, cur.next(), StreamTicket(0)] {
+        for ticket in [cur, cur.next().expect("non-max"), StreamTicket(0)] {
             for (rem, fin, eos) in [(5, false, false), (0, true, true), (1, false, true)] {
                 let dup = gate.on_step_complete(ticket, rem, fin, eos);
                 assert_eq!(dup.action, SettleAction::IgnoreStale);
@@ -281,10 +308,14 @@ fn idempotent_double_settle_rejection_after_emit_or_silence_retire() {
 }
 
 #[test]
-fn stream_ticket_next_wraps_without_panic() {
-    assert_eq!(StreamTicket(0).next(), StreamTicket(1));
-    assert_eq!(StreamTicket(u64::MAX).next(), StreamTicket(0));
-    assert_ne!(StreamTicket(u64::MAX).next(), StreamTicket(u64::MAX));
+fn stream_ticket_next_checked_rejects_u64_max_wrap() {
+    assert_eq!(StreamTicket(0).next(), Some(StreamTicket(1)));
+    assert_eq!(
+        StreamTicket(u64::MAX - 1).next(),
+        Some(StreamTicket(u64::MAX))
+    );
+    // Exhaustion fails closed instead of wrapping to 0 and colliding with stale tickets.
+    assert_eq!(StreamTicket(u64::MAX).next(), None);
 }
 
 struct XorShift64(u64);
@@ -363,12 +394,22 @@ fn replay_step(
 
     match rng.next_u64() % 10 {
         0 => {
-            gate.request_stop();
+            let was_idle_active = phase_before == GatePhase::Active && !gate.step_in_flight();
+            let retired_now = gate.request_stop();
+            assert_eq!(retired_now, was_idle_active);
             assert!(phase_rank(gate.phase()) >= phase_rank(phase_before));
-            assert_eq!(gate.retired_count(), retired_before);
+            assert_eq!(
+                gate.retired_count(),
+                retired_before + usize::from(was_idle_active)
+            );
             assert_eq!(gate.queue_in_flight(), inflight_before);
         },
-        1..=2 => {
+        1 => {
+            let _ = gate.begin_step();
+            assert_eq!(gate.phase(), phase_before);
+            assert_eq!(gate.retired_count(), retired_before);
+        },
+        2 => {
             let drain = (rng.next_u64() % 3 + 1) as usize;
             gate.release_credit(drain);
             assert!(gate.queue_in_flight() <= inflight_before);
@@ -378,7 +419,7 @@ fn replay_step(
         _ => {
             let ticket = match rng.next_u64() % 4 {
                 0 => StreamTicket(cur.0 - 1),
-                1 => cur.next(),
+                1 => cur.next().expect("replay cur < u64::MAX"),
                 _ => cur,
             };
             let remaining = (rng.next_u64() % 4) as usize;
