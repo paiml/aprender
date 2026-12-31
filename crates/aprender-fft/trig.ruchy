@@ -1,0 +1,33 @@
+-- Taylor polynomials for `sin` and `cos` on `0 <= x <= pi/4`, evaluated by
+-- Estrin's scheme (binary tree of products in x^2, x^4, x^8) instead of a
+-- serial Horner loop.
+--
+-- Uses only +, -, * and / on f64 (no host libm, no FMA), so every host
+-- (x86-64, arm64, WebAssembly) produces the same bits.
+
+-- `sin x` for `0 <= x <= pi/4`, to `x^17`. The first term left out is under 1e-19.
+def sin_small (x : f64) : f64 :=
+  let x2 := x * x
+  let x4 := x2 * x2
+  let x8 := x4 * x4
+  let p0 := (-1.0 / 6.0) + x2 * (1.0 / 120.0)
+  let p1 := (-1.0 / 5040.0) + x2 * (1.0 / 362880.0)
+  let p2 := (-1.0 / 39916800.0) + x2 * (1.0 / 6227020800.0)
+  let p3 := (-1.0 / 1307674368000.0) + x2 * (1.0 / 355687428096000.0)
+  let q0 := p0 + x4 * p1
+  let q1 := p2 + x4 * p3
+  x + x * x2 * (q0 + x8 * q1)
+
+-- `cos x` for `0 <= x <= pi/4`, to `x^18`. The first term left out is under 1e-20.
+def cos_small (x : f64) : f64 :=
+  let x2 := x * x
+  let x4 := x2 * x2
+  let x8 := x4 * x4
+  let p0 := 1.0 + x2 * (-1.0 / 2.0)
+  let p1 := (1.0 / 24.0) + x2 * (-1.0 / 720.0)
+  let p2 := (1.0 / 40320.0) + x2 * (-1.0 / 3628800.0)
+  let p3 := (1.0 / 479001600.0) + x2 * (-1.0 / 87178291200.0)
+  let p4 := (1.0 / 20922789888000.0) + x2 * (-1.0 / 6402373705728000.0)
+  let q0 := p0 + x4 * p1
+  let q1 := p2 + x4 * p3
+  q0 + x8 * (q1 + x8 * p4)

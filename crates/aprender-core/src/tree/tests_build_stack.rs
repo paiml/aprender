@@ -217,3 +217,108 @@ fn deep_trees_fit_on_a_small_stack() {
             .expect("the tree fits on the small stack");
     }
 }
+
+fn tree_node_count(root: &TreeNode) -> usize {
+    let (mut pending, mut count) = (vec![root], 0);
+    while let Some(cur) = pending.pop() {
+        count += 1;
+        if let TreeNode::Node(n) = cur {
+            pending.extend([&*n.left, &*n.right]);
+        }
+    }
+    count
+}
+
+fn build_tree_fault(x: &Matrix<f32>, y: &[usize], max_depth: Option<usize>, fault: u8) -> TreeNode {
+    let mk = |c, n, imp| {
+        TreeNode::Leaf(Leaf {
+            class_label: c,
+            n_samples: n,
+            impurity: imp,
+        })
+    };
+    let mut root = mk(0, 0, 0.0);
+    let mut pending = vec![(&mut root, Cow::Borrowed(x), Cow::Borrowed(y), 0usize)];
+    while let Some((slot, x, y, depth)) = pending.pop() {
+        let (n, imp) = (y.len(), gini_impurity(&y));
+        let limit = match (fault, max_depth) {
+            (4, Some(m)) => depth > m,
+            (5, Some(m)) => depth + 1 >= m,
+            (_, Some(m)) => depth >= m,
+            (_, None) => false,
+        };
+        if limit || fault == 3 || check_stopping_criteria(&y, depth, None).is_some() {
+            *slot = mk(majority_class(&y), n, imp);
+            continue;
+        }
+        let split = find_best_split(&x, &y)
+            .and_then(|(f, t, _)| Some((f, t, split_indices_by_threshold(&x, f, t, n)?)));
+        let Some((feature_idx, threshold, (li, ri))) = split else {
+            *slot = mk(majority_class(&y), n, imp);
+            continue;
+        };
+        let ((lm, ly), (rm, ry)) = (
+            split_data_by_indices(&x, &y, &li),
+            split_data_by_indices(&x, &y, &ri),
+        );
+        *slot = TreeNode::Node(Node {
+            feature_idx,
+            threshold,
+            impurity: imp,
+            n_node_samples: n,
+            left: Box::new(mk(0, 0, 0.0)),
+            right: Box::new(mk(0, 0, 0.0)),
+        });
+        if let TreeNode::Node(node) = slot {
+            let (l, r) = (Cow::Owned(lm), Cow::Owned(rm));
+            if fault == 1 {
+                pending.push((&mut node.left, r, Cow::Owned(ry), depth + 1));
+                pending.push((&mut node.right, l, Cow::Owned(ly), depth + 1));
+            } else {
+                if fault != 2 {
+                    pending.push((&mut node.right, r, Cow::Owned(ry), depth + 1));
+                }
+                pending.push((&mut node.left, l, Cow::Owned(ly), depth + 1));
+            }
+        }
+    }
+    root
+}
+
+#[test]
+fn shared_table_matches_and_catches_faults() {
+    let Some(table) = provable_contracts::workspace_file_or_skip!(
+        "shared_table_matches_and_catches_faults",
+        "contracts/fixtures/decision-tree-stack-cases.tsv"
+    ) else {
+        return;
+    };
+    let mut caught = [false; 5];
+    for line in table.lines().skip(1).filter(|l| !l.trim().is_empty()) {
+        let c: Vec<&str> = line.split('\t').collect();
+        let md = (c[1] != "none").then(|| c[1].parse::<usize>().expect("depth"));
+        let xs: Vec<f32> = c[2].split(',').map(|v| v.parse().expect("x")).collect();
+        let ys: Vec<usize> = c[3].split(',').map(|v| v.parse().expect("y")).collect();
+        let exp: (usize, usize) = (c[4].parse().expect("nodes"), c[5].parse().expect("depth"));
+        let x = Matrix::from_vec(xs.len(), 1, xs.clone()).expect("shape");
+        let (got, want) = (
+            build_tree(&x, &ys, 0, md),
+            build_tree_recursive(&x, &ys, 0, md),
+        );
+        assert_eq!(format!("{got:?}"), format!("{want:?}"), "cls {}", c[0]);
+        assert_eq!((tree_node_count(&got), got.depth()), exp, "{}", c[0]);
+        let yv = Vector::from_slice(&xs);
+        let reg = build_regression_tree(&x, &yv, 0, md, 2, 1);
+        let rref = build_regression_tree_recursive(&x, &yv, 0, md, 2, 1);
+        assert_eq!(format!("{reg:?}"), format!("{rref:?}"), "reg {}", c[0]);
+        for (i, f) in (1u8..=5).enumerate() {
+            caught[i] |= format!("{:?}", build_tree_fault(&x, &ys, md, f)) != format!("{want:?}");
+        }
+        drop_tree(Some(got));
+        drop_regression_tree(Some(reg));
+    }
+    assert!(
+        caught.iter().all(|&c| c),
+        "uncaught planted fault: {caught:?}"
+    );
+}
