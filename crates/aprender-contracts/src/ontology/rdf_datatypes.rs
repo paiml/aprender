@@ -2,11 +2,13 @@
 //! [`DATATYPES`] is refused, never waved through; there is no other list.
 
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+const RDF_HTML: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#HTML";
 
-/// The datatypes that are read, all of XSD: those whose texts are checked here and by `sh:datatype`. There is no
-/// other list. Apache Jena checks the texts of some datatypes outside XSD too (`cdt:List`).
+/// The datatypes that are read, all of XSD (plus `rdf:HTML`): those whose texts are checked here and by
+/// `sh:datatype`. There is no other list. Apache Jena checks the texts of some datatypes outside XSD too (`cdt:List`).
 pub(crate) const DATATYPES: &[&str] = &[
     "string",
+    "anyURI",
     "boolean",
     "decimal",
     "integer",
@@ -28,21 +30,25 @@ pub(crate) const DATATYPES: &[&str] = &[
     "dateTime",
 ];
 
-/// The XSD name of a datatype that is read.
+/// The XSD (or `rdf:HTML`) local name of a datatype that is read.
 pub(crate) fn supported(datatype: &str) -> Result<&str, String> {
+    if datatype == RDF_HTML {
+        return Ok("HTML");
+    }
     datatype
         .strip_prefix(XSD)
         .filter(|name| DATATYPES.contains(name))
         .ok_or_else(|| format!("datatype <{datatype}> is not supported"))
 }
 
-/// A literal must be in the lexical space of its datatype, which must be one of [`DATATYPES`].
+/// A literal must be in the lexical space of its datatype, which must be one of [`DATATYPES`] (or `rdf:HTML`).
 pub(crate) fn literal(value: &str, datatype: &str) -> Result<(), String> {
     let name = supported(datatype)?;
     // Every type but the string has the `collapse` whitespace facet.
     let v = value.trim_matches([' ', '\t', '\r', '\n']);
     let ok = match name {
-        "string" => true,
+        "string" | "HTML" => true,
+        "anyURI" => !v.chars().any(|c| c.is_whitespace() || c.is_ascii_control()),
         "boolean" => matches!(v, "true" | "false" | "1" | "0"),
         "decimal" => decimal(v),
         "double" | "float" => double(v),

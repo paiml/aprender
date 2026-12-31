@@ -447,6 +447,17 @@ pub(crate) struct RealProfileResults {
     kernel_launch_overhead_us: f64,
 }
 
+impl RealProfileResults {
+    pub(crate) fn telemetry_inputs(&self) -> (f64, &str, Vec<(&str, u64, f64)>) {
+        let hs = self
+            .hotspots
+            .iter()
+            .map(|h| (h.name.as_str(), h.count as u64, h.time_us))
+            .collect();
+        (self.total_inference_us, self.backend.as_str(), hs)
+    }
+}
+
 /// Ollama baseline measurement
 #[derive(Debug, Clone)]
 struct OllamaBaseline {

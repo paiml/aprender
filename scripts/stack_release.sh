@@ -46,9 +46,7 @@ fi
 
 # Commit
 git add Cargo.toml Cargo.lock 2>/dev/null || git add Cargo.toml
-git commit --no-verify -m "chore: bump $CRATE_NAME to $NEW_VER (Refs $MSG_SUFFIX)
-
-Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"
+git commit --no-verify -m "chore: bump $CRATE_NAME to $NEW_VER (Refs $MSG_SUFFIX)"
 
 # Tag and push
 git tag "v${NEW_VER}"

@@ -182,6 +182,7 @@ fn strict_in_and_has_value_take_the_term_as_written() {
     let entry = InEntry {
         lexical: iri,
         datatype: IRI_ENTRY.into(),
+        lang: None,
     };
     s.properties[0].r#in = Some(vec![entry.clone()]);
     s.properties[0].has_value = Some(entry);

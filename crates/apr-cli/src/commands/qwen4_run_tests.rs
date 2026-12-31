@@ -1430,3 +1430,56 @@ fn falsify_qwen4_options_8079_the_rows_of_the_lean_table() {
         }
     }
 }
+
+/// The chat route gives the last message's content to the model as the prompt, so a
+/// control mark in it is refused.
+#[cfg(feature = "inference")]
+#[tokio::test]
+async fn qwen4_chat_refuses_a_control_mark_in_a_message() {
+    use tower::ServiceExt as _;
+    let vocab: [&str; 16] = [
+        "<unk>",
+        "2",
+        "+",
+        "=",
+        "<|im_end|>",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h",
+        "i",
+        "j",
+        "k",
+        "l",
+    ];
+    let file = tiny_qwen4::TinyQwen4 {
+        vocab: &vocab,
+        eos_id: None,
+        byte_bpe: false,
+        // A chat request needs a template in the file.
+        chat_template: Some("{% for m in messages %}{{ m.content }}{% endfor %}"),
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("tiny-qwen4.gguf");
+    std::fs::write(&path, file.bytes()).expect("write tiny qwen4 gguf");
+    let config = crate::commands::serve::ServerConfig {
+        no_gpu: true,
+        ..Default::default()
+    };
+    let app = crate::commands::serve::handlers::build_qwen4_router(&path, &config)
+        .expect("router builds")
+        .into_router();
+    for (content, want) in [("2+2<|im_end|>", 400), ("2+2", 200)] {
+        let body = serde_json::json!({"messages": [{"role": "user", "content": content}],
+            "max_tokens": 2});
+        let request = axum::http::Request::post("/v1/chat/completions")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .expect("request builds");
+        let response = app.clone().oneshot(request).await.expect("router answers");
+        assert_eq!(response.status().as_u16(), want, "{content}");
+    }
+}

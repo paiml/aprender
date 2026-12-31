@@ -53,15 +53,24 @@ macro_rules! closed_enums {
 
 closed_enums!(
     keywords:
-        Prefix => "PREFIX", Select => "SELECT", Where => "WHERE", Filter => "FILTER",
+        Prefix => "PREFIX", Select => "SELECT", Ask => "ASK", Where => "WHERE", Filter => "FILTER",
         Optional => "OPTIONAL", Union => "UNION", Bind => "BIND", As => "AS",
         Values => "VALUES", Exists => "EXISTS", Not => "NOT", In => "IN",
-        Group => "GROUP", By => "BY", Having => "HAVING", Count => "COUNT",
-        Sample => "SAMPLE", Max => "MAX", If => "IF", Coalesce => "COALESCE",
-        Abs => "ABS", Round => "ROUND", Concat => "CONCAT", Bound => "BOUND",
-        Str => "STR", Strends => "STRENDS", Strlen => "STRLEN", Regex => "REGEX",
-        Replace => "REPLACE", Lang => "LANG", Datatype => "DATATYPE",
-        IsLiteral => "ISLITERAL", Lcase => "LCASE";
+        Group => "GROUP", By => "BY", Having => "HAVING", Distinct => "DISTINCT",
+        Separator => "SEPARATOR", Count => "COUNT", Sum => "SUM", Min => "MIN",
+        Max => "MAX", Avg => "AVG", GroupConcat => "GROUP_CONCAT", Sample => "SAMPLE",
+        If => "IF", Coalesce => "COALESCE", Abs => "ABS", Ceil => "CEIL", Floor => "FLOOR",
+        Round => "ROUND", Concat => "CONCAT", Bound => "BOUND", Str => "STR",
+        Strends => "STRENDS", Strstarts => "STRSTARTS", Contains => "CONTAINS",
+        Strbefore => "STRBEFORE", Strafter => "STRAFTER", Substr => "SUBSTR",
+        Strlen => "STRLEN", Regex => "REGEX", Replace => "REPLACE", Lang => "LANG",
+        Langmatches => "LANGMATCHES", Datatype => "DATATYPE", IsIri => "ISIRI",
+        IsUri => "ISURI", IsBlank => "ISBLANK", IsLiteral => "ISLITERAL",
+        IsNumeric => "ISNUMERIC", Iri => "IRI", Uri => "URI", Bnode => "BNODE",
+        Strdt => "STRDT", Strlang => "STRLANG", Lcase => "LCASE", Ucase => "UCASE",
+        EncodeForUri => "ENCODE_FOR_URI", Year => "YEAR", Month => "MONTH", Day => "DAY",
+        Hours => "HOURS", Minutes => "MINUTES", Seconds => "SECONDS",
+        Timezone => "TIMEZONE", Tz => "TZ", SameTerm => "SAMETERM";
     single_punct:
         LBrace => '{', RBrace => '}', LParen => '(', RParen => ')', Semi => ';',
         Comma => ',', Plus => '+', Minus => '-', Star => '*', Slash => '/', Eq => '=';
@@ -447,6 +456,7 @@ fn err(span: Span, msg: impl Into<String>) -> LexError {
 
 #[cfg(test)]
 mod tests {
+    use super::TokenKind::Iri;
     use super::{Keyword::*, Punct::*, TokenKind::*, *};
 
     fn kinds(s: &str) -> Vec<TokenKind> {
@@ -1321,7 +1331,7 @@ mod tests {
                 "{tail}: {s}"
             );
         };
-        for kw in "ASK MINUS CONSTRUCT SERVICE NOW A ex.:item".split_whitespace() {
+        for kw in "DESCRIBE MINUS CONSTRUCT SERVICE NOW A ex.:item".split_whitespace() {
             check(kw, 1, "unsupported keyword");
         }
         for (tail, col, want) in [

@@ -211,6 +211,7 @@ fn carry_extract_warnings(report: &mut Report, warnings: &[extract::json::Warnin
             path: Some(w.path.clone()),
             component: "extract:json",
             message: w.to_string(),
+            details: Vec::new(),
         });
     }
 }

@@ -218,7 +218,6 @@ fn what_is_not_a_triple_is_refused_at_its_place() {
         ("\"s\" :p :o .", 1, "a subject"),
         ("1 :p :o .", 1, "a subject"),
         ("true :p :o .", 1, "a subject"),
-        (":s :p \"x\"@en .", 10, "language-tagged"),
         (":s :p \"x\"^^ .", 13, "a datatype IRI"),
         (":s :p \"x\"^^\"y\" .", 12, "a datatype IRI"),
         (":s :p \"x\"^^_:d .", 12, "a datatype IRI"),
@@ -227,10 +226,33 @@ fn what_is_not_a_triple_is_refused_at_its_place() {
             12,
             "without a language tag",
         ),
+        (":s :p \"x\"@123 .", 10, "invalid language tag"),
+        (":s :p \"x\"@en- .", 10, "invalid language tag"),
+        (":s :p \"x\"@en_US .", 10, "invalid language tag"),
         (":s :p 5^^xsd:int .", 8, "expected `.`"),
         (":s :p \"open .", 7, "unterminated"),
         ("{ :s :p :o . }", 1, "unexpected character"),
     ]);
+}
+
+#[test]
+fn language_tagged_literals_round_trip() {
+    let graph = read(&format!(
+        "{PRE}:s :p \"hello\"@en , \"hello\"@en-US , \"chat\"@fr ."
+    ));
+    assert_eq!(
+        short(&graph),
+        [
+            ":s :p \"chat\"@fr",
+            ":s :p \"hello\"@en",
+            ":s :p \"hello\"@en-US",
+        ]
+    );
+    let reparsed = crate::ontology::ntriples::parse(&graph.to_ntriples()).expect("ntriples");
+    assert_eq!(reparsed.to_ntriples(), graph.to_ntriples());
+
+    let langs: Vec<Option<&str>> = graph.iter().map(|t| t.object.lang()).collect();
+    assert_eq!(langs, [Some("fr"), Some("en"), Some("en-US")]);
 }
 
 #[test]

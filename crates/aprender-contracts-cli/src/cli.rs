@@ -132,13 +132,41 @@ pub enum Commands {
         #[command(flatten)]
         release: Box<ReleaseArgs>,
     },
-    /// Judge an N-Triples data graph by shapes in the contract YAML dialect (aprender#7561). Exit 0 conforms, 1 violations, 2 unreadable input, 3 nothing judged
+    /// Judge an RDF data graph (`.ttl`/`.nt`) by SHACL shapes (`.ttl`, `.nt`, or `.yaml`). Exit 0 conforms, 1 violations, 2 malformed input, 3 refused
     ShapeValidate {
-        /// The data graph, N-Triples without blank nodes
+        /// The data graph (`.ttl` or `.nt`)
         data: PathBuf,
-        /// YAML with a `shapes:` list (or one `shape:` block)
+        /// SHACL shapes file (`.ttl`, `.nt`, or `.yaml`)
         #[arg(long)]
         shapes: PathBuf,
+        /// Output format: text (default), nt, ttl, or json
+        #[arg(long, value_enum, default_value_t = ShapeFormat::Text)]
+        format: ShapeFormat,
+    },
+    /// DX-1: Print deterministic SHACL target summary and SPARQL BGP join plan
+    #[command(name = "shape-explain")]
+    ShapeExplain {
+        /// SHACL shapes file (`.ttl` or `.nt`)
+        #[arg(long)]
+        shapes: PathBuf,
+        /// Optional RDF data graph (`.ttl` or `.nt`) for target counts and index selectivity
+        data: Option<PathBuf>,
+    },
+    /// DX-3: Static closed-subset and W3C SHACL Appendix A safety check
+    #[command(name = "shape-check")]
+    ShapeCheck {
+        /// SHACL shapes file (`.ttl`, `.nt`, or `.yaml`)
+        #[arg(long)]
+        shapes: PathBuf,
+    },
+    /// DX-5: Run SHACL validation and emit deterministic JSON telemetry
+    #[command(name = "shape-stats")]
+    ShapeStats {
+        /// SHACL shapes file (`.ttl` or `.nt`)
+        #[arg(long)]
+        shapes: PathBuf,
+        /// RDF data graph (`.ttl` or `.nt`)
+        data: PathBuf,
     },
     /// Σ as OWL and its advisory TBox (ONT-001 §3.8, ONT-2c)
     Ontology {
@@ -746,6 +774,20 @@ pub enum CensusFormat {
     /// Human-readable table.
     Table,
     /// The bytes `contracts/census.json` carries.
+    Json,
+}
+
+/// Output format for `pv shape-validate` (PVSHACL-001 C8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum ShapeFormat {
+    /// Human-readable summary lines.
+    #[default]
+    Text,
+    /// Canonical sorted N-Triples (`sh:ValidationReport`).
+    Nt,
+    /// Prefixed Turtle (`sh:ValidationReport`).
+    Ttl,
+    /// Deterministic JSON report.
     Json,
 }
 

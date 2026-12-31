@@ -1,4 +1,3 @@
-
 /// #169: SafeTensors CUDA backend — format parity with GGUF GPU path.
 #[cfg(feature = "cuda")]
 fn try_safetensors_cuda_backend(
@@ -13,11 +12,9 @@ fn try_safetensors_cuda_backend(
     // build, not just SafeTensors CUDA ones (aprender#3956).
     let model_lock = state.safetensors_cuda_model()?;
     // PERF-039: fail closed rather than silently dropping `ignore_eos`.
-    if let Some(r) = super::openai_handlers::reject_unsupported_ignore_eos(
-        state,
-        request,
-        "SafeTensors CUDA",
-    ) {
+    if let Some(r) =
+        super::openai_handlers::reject_unsupported_ignore_eos(state, request, "SafeTensors CUDA")
+    {
         return Some(r);
     }
     let tokenizer = match require_tokenizer_refusing_logprobs(state, request, "SafeTensors CUDA") {
@@ -54,7 +51,7 @@ fn try_safetensors_cuda_backend(
                 )
                     .into_response(),
             );
-        }
+        },
     };
 
     let output_ids = match model.generate_until(&input_ids, max_tokens, &stop_ids) {
@@ -68,10 +65,12 @@ fn try_safetensors_cuda_backend(
                 )
                     .into_response(),
             );
-        }
+        },
     };
 
-    let output_text = tokenizer.decode(&output_ids).unwrap_or_else(|_| String::from("[decode error]"));
+    let output_text = tokenizer
+        .decode(&output_ids)
+        .unwrap_or_else(|_| String::from("[decode error]"));
     let completion_tokens = output_ids.len();
     let prompt_tokens = input_ids.len();
 
@@ -79,8 +78,12 @@ fn try_safetensors_cuda_backend(
     // previously ignored request.stop entirely — the returned message kept the stop string
     // and ran to max_tokens. Reuse the shared finalize_chat_text helper so it matches every
     // other non-streaming chat backend (stop truncation + "stop" finish_reason precedence).
-    let (output_text, finish_reason) =
-        finalize_chat_text(output_text, request.stop.as_deref(), completion_tokens, max_tokens);
+    let (output_text, finish_reason) = finalize_chat_text(
+        output_text,
+        request.stop.as_deref(),
+        completion_tokens,
+        max_tokens,
+    );
 
     let body = format!(
         r#"{{"id":"{}","object":"chat.completion","model":"{}","choices":[{{"index":0,"message":{{"role":"assistant","content":{}}},"finish_reason":"{}"}}],"usage":{{"prompt_tokens":{},"completion_tokens":{},"total_tokens":{}}}}}"#,
@@ -93,10 +96,13 @@ fn try_safetensors_cuda_backend(
         prompt_tokens + completion_tokens,
     );
 
-    Some((
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
-        body,
-    ).into_response())
+    Some(
+        (
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+    )
 }
 
 /// CUDA-optimized backend (true streaming support).
@@ -111,7 +117,11 @@ async fn try_cuda_backend(
 ) -> Option<Response> {
     // PMAT-821: config now built by chat_quantized_config (in openai_handlers.rs).
     let ttft_trace = std::env::var("TTFT_TRACE").is_ok();
-    let t0 = if ttft_trace { Some(std::time::Instant::now()) } else { None };
+    let t0 = if ttft_trace {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    };
 
     let cuda_model_lock = state.cuda_model()?;
     let tokenizer = match require_tokenizer(state) {
@@ -122,15 +132,25 @@ async fn try_cuda_backend(
     let arch_hint = state.model_architecture();
     // D5: refused before any path (streaming, batch scheduler, direct) takes the
     // model, so the client gets a 400 rather than a 500 or a mid-stream error.
-    let tokenized =
-        tokenize_chat_prompt(&tokenizer, &request.messages, arch_hint.as_deref(), request.thinking(), request.tools.as_deref(), state);
-    let prompt_ids =
-        match fit_serving_context(state, tokenized) {
-            Ok(ids) => ids,
-            Err(r) => return Some(r),
-        };
+    let tokenized = tokenize_chat_prompt(
+        &tokenizer,
+        &request.messages,
+        arch_hint.as_deref(),
+        request.thinking(),
+        request.tools.as_deref(),
+        state,
+    );
+    let prompt_ids = match fit_serving_context(state, tokenized) {
+        Ok(ids) => ids,
+        Err(r) => return Some(r),
+    };
     if let Some(t) = t0 {
-        eprintln!("[TTFT] {:>20}: {:>7.2}ms ({}tok)", "tokenize", t.elapsed().as_secs_f64() * 1000.0, prompt_ids.len());
+        eprintln!(
+            "[TTFT] {:>20}: {:>7.2}ms ({}tok)",
+            "tokenize",
+            t.elapsed().as_secs_f64() * 1000.0,
+            prompt_ids.len()
+        );
     }
     let prompt_tokens = prompt_ids.len();
     // PMAT-821: build the config via chat_quantized_config so ALL request sampling
@@ -343,8 +363,7 @@ fn dispatch_cuda_stream(
             let mut cuda_model = cuda_model_clone.write().expect("operation failed");
             let generate_start = std::time::Instant::now();
             // Stops when the client goes away — see `streaming_token_sink`.
-            let sink =
-                crate::api::openai_handlers::streaming_token_sink(tx.clone(), sink_metrics);
+            let sink = crate::api::openai_handlers::streaming_token_sink(tx.clone(), sink_metrics);
             let result = dense_cuda_turn(
                 &mut cuda_model,
                 &prompt_ids,
@@ -434,7 +453,13 @@ fn cuda_direct_collect(
     let generated = match dense_cuda_turn(&mut cuda_model, prompt_ids, q_config, logprobs, |_| true)
     {
         Ok(g) => g,
-        Err(e) => return Err(fail_response(state, crate::api::generation_error_status(&e), e)),
+        Err(e) => {
+            return Err(fail_response(
+                state,
+                crate::api::generation_error_status(&e),
+                e,
+            ))
+        },
     };
     let _ = timing_tx.send(phase_split(&mut cuda_model, generate_start));
     let tokens: Vec<u32> = generated.iter().skip(prompt_tokens).copied().collect();
@@ -500,9 +525,9 @@ fn phase_split(
 fn dense_cpu_session(
     model: &Arc<crate::gguf::OwnedQuantizedModel>,
 ) -> crate::gguf::dense_session::DenseSession {
-    crate::gguf::dense_session::DenseSession::new(
-        crate::gguf::dense_session::DenseForward::cpu(Arc::clone(model)),
-    )
+    crate::gguf::dense_session::DenseSession::new(crate::gguf::dense_session::DenseForward::cpu(
+        Arc::clone(model),
+    ))
 }
 
 /// The prompt and reply of a non-streaming quantized turn, and the record of
@@ -602,11 +627,17 @@ fn try_quantized_backend(
     };
     // GH-319: Use actual model architecture for chat template detection
     let arch_hint = state.model_architecture();
-    let prompt_ids =
-        match tokenize_chat_prompt(&tokenizer, &request.messages, arch_hint.as_deref(), request.thinking(), request.tools.as_deref(), state) {
-            Ok(ids) => ids,
-            Err(r) => return Some(r),
-        };
+    let prompt_ids = match tokenize_chat_prompt(
+        &tokenizer,
+        &request.messages,
+        arch_hint.as_deref(),
+        request.thinking(),
+        request.tools.as_deref(),
+        state,
+    ) {
+        Ok(ids) => ids,
+        Err(r) => return Some(r),
+    };
     let prompt_tokens = prompt_ids.len();
     // PMAT-821: build the config via chat_quantized_config so ALL request sampling
     // params (top_p/repeat_penalty/repeat_last_n/seed) reach the sampler — the prior
@@ -632,7 +663,13 @@ fn try_quantized_backend(
     let max_tokens = match quantized_model.effective_max_tokens(prompt_tokens, q_config.max_tokens)
     {
         Ok(budget) => budget,
-        Err(e) => return Some(fail_response(state, crate::api::generation_error_status(&e), e)),
+        Err(e) => {
+            return Some(fail_response(
+                state,
+                crate::api::generation_error_status(&e),
+                e,
+            ))
+        },
     };
 
     if request.stream {
@@ -671,7 +708,13 @@ fn try_quantized_backend(
     );
     let (generated, steps) = match turn {
         Ok(turn) => turn,
-        Err(e) => return Some(fail_response(state, crate::api::generation_error_status(&e), e)),
+        Err(e) => {
+            return Some(fail_response(
+                state,
+                crate::api::generation_error_status(&e),
+                e,
+            ))
+        },
     };
     let logprobs = steps.map(|steps| super::ChatLogprobs::from_steps(&tokenizer, &steps));
 
@@ -738,16 +781,23 @@ fn try_apr_transformer_backend(
     ) {
         return Some(r);
     }
-    let tokenizer = match require_tokenizer_refusing_logprobs(state, request, "APR transformer (f32)") {
-        Ok(t) => t,
-        Err(r) => return Some(r),
-    };
-    let arch_hint = state.model_architecture();
-    let prompt_ids =
-        match tokenize_chat_prompt(&tokenizer, &request.messages, arch_hint.as_deref(), request.thinking(), request.tools.as_deref(), state) {
-            Ok(ids) => ids,
+    let tokenizer =
+        match require_tokenizer_refusing_logprobs(state, request, "APR transformer (f32)") {
+            Ok(t) => t,
             Err(r) => return Some(r),
         };
+    let arch_hint = state.model_architecture();
+    let prompt_ids = match tokenize_chat_prompt(
+        &tokenizer,
+        &request.messages,
+        arch_hint.as_deref(),
+        request.thinking(),
+        request.tools.as_deref(),
+        state,
+    ) {
+        Ok(ids) => ids,
+        Err(r) => return Some(r),
+    };
     let prompt_tokens = prompt_ids.len();
     let max_tokens = request.max_tokens.unwrap_or(256);
 
@@ -843,19 +893,24 @@ fn registry_prompt_ids(
     request: &ChatCompletionRequest,
     tokenizer: &BPETokenizer,
 ) -> Result<Vec<u32>, Response> {
-    let prompt_text = match crate::api::realize_handlers::format_chat_messages_for_state_thinking_tools(
-        state,
-        &request.messages,
-        Some(&request.model),
-        request.thinking(),
-        request.tools.as_deref(),
-    ) {
-        Ok(p) => p,
-        Err(e) => return Err(fail_response(state, StatusCode::BAD_REQUEST, e.to_string())),
-    };
+    let prompt_text =
+        match crate::api::realize_handlers::format_chat_messages_for_state_thinking_tools(
+            state,
+            &request.messages,
+            Some(&request.model),
+            request.thinking(),
+            request.tools.as_deref(),
+        ) {
+            Ok(p) => p,
+            Err(e) => return Err(fail_response(state, StatusCode::BAD_REQUEST, e.to_string())),
+        };
     let prompt_ids = tokenizer.encode(&prompt_text);
     if prompt_ids.is_empty() {
-        return Err(fail_response(state, StatusCode::BAD_REQUEST, "Messages cannot be empty"));
+        return Err(fail_response(
+            state,
+            StatusCode::BAD_REQUEST,
+            "Messages cannot be empty",
+        ));
     }
     Ok(prompt_ids)
 }
@@ -883,11 +938,9 @@ fn registry_fallback(
     cancel: &CancelToken,
 ) -> Response {
     // PERF-039: fail closed rather than silently dropping `ignore_eos`.
-    if let Some(r) = super::openai_handlers::reject_unsupported_ignore_eos(
-        state,
-        request,
-        "dense registry",
-    ) {
+    if let Some(r) =
+        super::openai_handlers::reject_unsupported_ignore_eos(state, request, "dense registry")
+    {
         return r;
     }
     // #4971: no logprobs here either, so refuse rather than drop them.
@@ -1058,11 +1111,17 @@ async fn try_apr_q4k_chat_backend(
         Err(r) => return Some(r),
     };
     let arch_hint = state.model_architecture();
-    let prompt_ids =
-        match tokenize_chat_prompt(&tokenizer, &request.messages, arch_hint.as_deref(), request.thinking(), request.tools.as_deref(), state) {
-            Ok(ids) => ids,
-            Err(r) => return Some(r),
-        };
+    let prompt_ids = match tokenize_chat_prompt(
+        &tokenizer,
+        &request.messages,
+        arch_hint.as_deref(),
+        request.thinking(),
+        request.tools.as_deref(),
+        state,
+    ) {
+        Ok(ids) => ids,
+        Err(r) => return Some(r),
+    };
     let prompt_tokens = prompt_ids.len();
     let (max_tokens, temperature, _eos_single) =
         chat_gen_params(request, &tokenizer, state.model_eos_token_id());
@@ -1106,7 +1165,7 @@ async fn try_apr_q4k_chat_backend(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Q4K thread dropped response",
             ))
-        }
+        },
     };
 
     let resp = match result {
@@ -1117,18 +1176,12 @@ async fn try_apr_q4k_chat_backend(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Q4K generation failed: {e}"),
             ))
-        }
+        },
     };
 
     let text = match tokenizer.decode(&resp.output_tokens) {
         Ok(t) => clean_chat_output(&t),
-        Err(e) => {
-            return Some(fail_response(
-                state,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                e,
-            ))
-        }
+        Err(e) => return Some(fail_response(state, StatusCode::INTERNAL_SERVER_ERROR, e)),
     };
     let completion_tokens = resp.tokens_generated;
     state
@@ -1170,6 +1223,74 @@ fn log_chat_request(state: &AppState, request: &ChatCompletionRequest) {
     );
 }
 
+/// Message text is encoded as text: a request whose role, content or tool text spells a
+/// control mark of the loaded model is a 400 that names the message.
+fn marked_request_refusal(state: &AppState, request: &ChatCompletionRequest) -> Option<Response> {
+    use crate::control_marks::{as_written, refuse_control_marks, ControlMarks};
+
+    let mapped = state.mapped_gguf_model();
+    let own = mapped
+        .as_ref()
+        .is_some_and(|m| m.model.metadata.contains_key("tokenizer.chat_template"));
+    let marks = mapped.as_ref().map_or_else(
+        || {
+            let tokenizer = state
+                .get_tokenizer(Some(&request.model))
+                .or_else(|_| state.get_tokenizer(None));
+            tokenizer.map_or_else(
+                |_| ControlMarks::unread(),
+                |t| ControlMarks::from_tokenizer(&t, state.cached_eos_token_id),
+            )
+        },
+        |m| ControlMarks::from_gguf(&m.model),
+    );
+    let written: Vec<_> = request
+        .messages
+        .iter()
+        .map(|m| as_written(&m.content, own))
+        .collect();
+    let messages: Vec<Vec<&str>> = request
+        .messages
+        .iter()
+        .zip(&written)
+        .map(|(m, content)| vec![m.role.as_str(), content])
+        .collect();
+    // only the model's own template is told about tools; inspect raw unescaped fields as
+    // well as serialized parameters so JSON escaping cannot mask a control mark
+    let mut tools = String::new();
+    if let Some(list) = request.tools.as_ref().filter(|t| own && !t.is_empty()) {
+        for tool in list {
+            tools.push_str(&tool.tool_type);
+            tools.push('\n');
+            tools.push_str(&tool.function.name);
+            tools.push('\n');
+            tools.push_str(&tool.function.description);
+            tools.push('\n');
+            if let Some(params) = &tool.function.parameters {
+                match serde_json::to_string(params) {
+                    Ok(s) => {
+                        tools.push_str(&s);
+                        tools.push('\n');
+                    },
+                    Err(_) => {
+                        return Some(fail_response(
+                            state,
+                            StatusCode::BAD_REQUEST,
+                            "a tool definition could not be checked for control marks".to_string(),
+                        ));
+                    },
+                }
+            }
+        }
+    }
+    let refusal = refuse_control_marks(&marks, &messages, &tools);
+    Some(fail_response(
+        state,
+        StatusCode::BAD_REQUEST,
+        refusal.err()?,
+    ))
+}
+
 /// What is answered before any backend is tried. #3723: two spellings of the thinking toggle
 /// that disagree are refused, never picked between. #4971: so is `top_logprobs`
 /// without `logprobs: true`. #3568 PR 4: a `response_format` is
@@ -1185,7 +1306,10 @@ async fn answered_before_the_chain(
     // aprender#8824: an out-of-range top_p is refused first, before the model lookup and
     // before any backend, as the generate routes refuse it (aprender#8808). Ollama
     // `/api/chat` and `/api/generate` reach this path with their `options.top_p`.
-    if let Some(msg) = request.top_p.and_then(|p| super::types::top_p_refusal(f64::from(p))) {
+    if let Some(msg) = request
+        .top_p
+        .and_then(|p| super::types::top_p_refusal(f64::from(p)))
+    {
         return Some(fail_response(state, StatusCode::BAD_REQUEST, msg));
     }
     if let Err((status, msg)) = state.apply_request_model(&mut request.model) {
@@ -1193,6 +1317,9 @@ async fn answered_before_the_chain(
     }
     if let Some(reason) = request.field_conflict() {
         return Some(fail_response(state, StatusCode::BAD_REQUEST, reason));
+    }
+    if let Some(refused) = marked_request_refusal(state, request) {
+        return Some(refused);
     }
     try_constrained_chat(state, request, request_id, trace_level, start, cancel).await
 }
@@ -1276,15 +1403,31 @@ pub async fn openai_chat_completions_handler(
     }
 
     #[cfg(feature = "cuda")]
-    if let Some(r) =
-        try_cuda_backend(&state, &request, &request_id, trace_level.as_deref(), start, &cancel).await
+    if let Some(r) = try_cuda_backend(
+        &state,
+        &request,
+        &request_id,
+        trace_level.as_deref(),
+        start,
+        &cancel,
+    )
+    .await
     {
         return r;
     }
 
     // ALB-110: APR Q4K GPU backend via dedicated inference thread
     #[cfg(feature = "cuda")]
-    if let Some(r) = try_apr_q4k_chat_backend(&state, &request, &request_id, trace_level.as_deref(), start, &cancel).await {
+    if let Some(r) = try_apr_q4k_chat_backend(
+        &state,
+        &request,
+        &request_id,
+        trace_level.as_deref(),
+        start,
+        &cancel,
+    )
+    .await
+    {
         return r;
     }
 
@@ -1321,9 +1464,7 @@ fn cpu_chat_backends(
     start: Instant,
     cancel: &CancelToken,
 ) -> Response {
-    if let Some(r) =
-        try_quantized_backend(state, request, request_id, trace_level, start, cancel)
-    {
+    if let Some(r) = try_quantized_backend(state, request, request_id, trace_level, start, cancel) {
         return r;
     }
     if let Some(r) =
@@ -1374,7 +1515,13 @@ fn stop_tokens_unless_ignore_eos(
 fn moe_models(
     state: &AppState,
     raw_arch: &str,
-) -> Result<(Arc<crate::gguf::MappedGGUFModel>, Arc<crate::gguf::OwnedQuantizedModel>), Response> {
+) -> Result<
+    (
+        Arc<crate::gguf::MappedGGUFModel>,
+        Arc<crate::gguf::OwnedQuantizedModel>,
+    ),
+    Response,
+> {
     let mapped = match state.mapped_gguf_model() {
         Some(m) => m,
         None => {
@@ -1393,7 +1540,7 @@ fn moe_models(
                 "qwen3_moe arch detected but mapped GGUF not retained in AppState. \
                  See aprender#1789 + contracts/qwen3-moe-serve-dispatch-v1.yaml.",
             ));
-        }
+        },
     };
     let quantized = match state.quantized_model() {
         Some(q) => q.clone(),
@@ -1404,7 +1551,7 @@ fn moe_models(
                 "qwen3_moe arch detected but no OwnedQuantizedModel in AppState. \
                  See aprender#1789.",
             ));
-        }
+        },
     };
     Ok((mapped, quantized))
 }
@@ -1562,8 +1709,17 @@ fn try_qwen3_moe_backend(
     // `stream_mode: "replayed"` every other CUDA chat stream declares.
     if request.stream && state.moe_no_gpu() {
         return Some(moe_stream_cpu(
-            state, request, request_id, start, &mapped, &quantized, &input_ids, &gen_config, tokenizer,
-            max_tokens, prompt_token_count,
+            state,
+            request,
+            request_id,
+            start,
+            &mapped,
+            &quantized,
+            &input_ids,
+            &gen_config,
+            tokenizer,
+            max_tokens,
+            prompt_token_count,
         ));
     }
 
@@ -1585,14 +1741,16 @@ fn try_qwen3_moe_backend(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("qwen3_moe generation failed: {e}"),
             ));
-        }
+        },
     };
 
     let generated_ids: Vec<u32> = tokens[input_ids.len()..].to_vec();
     let completion_tokens = generated_ids.len();
 
     if request.stream {
-        state.metrics.record_success(completion_tokens, start.elapsed());
+        state
+            .metrics
+            .record_success(completion_tokens, start.elapsed());
         return Some(pregenerated_sse_response(
             generated_ids,
             tokenizer,
@@ -1614,7 +1772,7 @@ fn try_qwen3_moe_backend(
         Err(e) => {
             state.metrics.record_failure();
             return Some(fail_response(state, StatusCode::INTERNAL_SERVER_ERROR, e));
-        }
+        },
     };
 
     let duration = start.elapsed();

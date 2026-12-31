@@ -194,6 +194,11 @@ pub(crate) struct Qwen4CpuSession {
 
 #[cfg(feature = "inference")]
 impl Qwen4CpuSession {
+    /// The control marks of the loaded file.
+    pub(crate) fn control_marks(&self) -> realizar::control_marks::ControlMarks {
+        realizar::control_marks::ControlMarks::from_gguf(&self.gguf)
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self> {
         Self::open_with_ctx(path, QWEN4_DEFAULT_CLI_CTX)
     }
@@ -256,7 +261,7 @@ impl Qwen4CpuSession {
     pub(crate) fn prompt_text(&self, path: &Path, prompt: &str, chat: bool, thinking: Option<bool>) -> Result<String> {
         if prompt.is_empty() { return Err(CliError::ValidationFailed("Qwen4 prompt must not be empty".into())); }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        realizar::infer::gguf_prompt_text(&self.gguf, name, prompt, chat, thinking).map_err(crate::commands::run::inference_error)
+        realizar::infer::gguf_message_prompt_text(&self.gguf, name, prompt, chat, thinking).map_err(crate::commands::run::inference_error)
     }
 
     /// The text this file is sent for a conversation (#8079): every message, through its template.

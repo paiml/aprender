@@ -20,6 +20,7 @@ const THIS_VAR: &str = "this";
 macro_rules! closed_ast_enums {
     (refusals: $($rv:ident => $rc:literal),* $(,)?;
      builtins: $($bk:ident => ($bf:ident, $bmin:expr, $bmax:expr)),* $(,)?;
+     aggs: $($ag:ident),* $(,)?;
      casts: $($ci:literal => $cv:ident),* $(,)?) => {
         /// Named refusal or parse-error category (PVSHACL-001 exit 3).
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,9 +39,9 @@ macro_rules! closed_ast_enums {
             match kw { $(Keyword::$bk => Some((BuiltinFunc::$bf, $bmin, $bmax)),)* _ => None }
         }
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum AggFunc { Count, Sample, Max }
+        pub enum AggFunc { $($ag),* }
         fn agg_from_kw(kw: Keyword) -> Option<AggFunc> {
-            match kw { Keyword::Count => Some(AggFunc::Count), Keyword::Sample => Some(AggFunc::Sample), Keyword::Max => Some(AggFunc::Max), _ => None }
+            match kw { $(Keyword::$ag => Some(AggFunc::$ag),)* _ => None }
         }
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum CastType { $($cv),* }
@@ -61,11 +62,18 @@ closed_ast_enums!(
         DuplicatePrefix => "duplicate-prefix", UnresolvedImport => "unresolved-import",
         TooDeep => "too-deep", InvalidIri => "invalid-iri";
     builtins:
-        If => (If, 3, 3), Coalesce => (Coalesce, 1, usize::MAX), Abs => (Abs, 1, 1),
-        Round => (Round, 1, 1), Concat => (Concat, 0, usize::MAX), Bound => (Bound, 1, 1),
-        Str => (Str, 1, 1), Strends => (Strends, 2, 2), Strlen => (Strlen, 1, 1),
-        Regex => (Regex, 2, 3), Replace => (Replace, 3, 4), Lang => (Lang, 1, 1),
-        Datatype => (Datatype, 1, 1), IsLiteral => (IsLiteral, 1, 1), Lcase => (Lcase, 1, 1);
+        If => (If, 3, 3), Coalesce => (Coalesce, 1, usize::MAX), Abs => (Abs, 1, 1), Ceil => (Ceil, 1, 1),
+        Floor => (Floor, 1, 1), Round => (Round, 1, 1), Concat => (Concat, 0, usize::MAX), Bound => (Bound, 1, 1),
+        Str => (Str, 1, 1), Strends => (Strends, 2, 2), Strstarts => (Strstarts, 2, 2), Contains => (Contains, 2, 2),
+        Strbefore => (Strbefore, 2, 2), Strafter => (Strafter, 2, 2), Substr => (Substr, 2, 3), Strlen => (Strlen, 1, 1),
+        Regex => (Regex, 2, 3), Replace => (Replace, 3, 4), Lang => (Lang, 1, 1), Langmatches => (Langmatches, 2, 2),
+        Datatype => (Datatype, 1, 1), IsIri => (IsIri, 1, 1), IsUri => (IsUri, 1, 1), IsBlank => (IsBlank, 1, 1),
+        IsLiteral => (IsLiteral, 1, 1), IsNumeric => (IsNumeric, 1, 1), Iri => (Iri, 1, 1), Uri => (Uri, 1, 1),
+        Bnode => (Bnode, 0, 1), Strdt => (Strdt, 2, 2), Strlang => (Strlang, 2, 2), Lcase => (Lcase, 1, 1),
+        Ucase => (Ucase, 1, 1), EncodeForUri => (EncodeForUri, 1, 1), Year => (Year, 1, 1), Month => (Month, 1, 1),
+        Day => (Day, 1, 1), Hours => (Hours, 1, 1), Minutes => (Minutes, 1, 1), Seconds => (Seconds, 1, 1),
+        Timezone => (Timezone, 1, 1), Tz => (Tz, 1, 1), SameTerm => (SameTerm, 2, 2);
+    aggs: Count, Sum, Min, Max, Avg, GroupConcat, Sample;
     casts:
         "http://www.w3.org/2001/XMLSchema#integer" => Integer,
         "http://www.w3.org/2001/XMLSchema#decimal" => Decimal,
@@ -134,6 +142,18 @@ pub struct Query {
     pub body: Vec<Pattern>,
     pub group_by: Vec<GroupCondition>,
     pub having: Vec<Expr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskQuery {
+    pub prefixes: BTreeMap<String, String>,
+    pub body: Vec<Pattern>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedQuery {
+    Select(Query),
+    Ask(AskQuery),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,7 +239,9 @@ pub enum Expr {
     },
     Aggregate {
         func: AggFunc,
+        distinct: bool,
         arg: Option<Box<Expr>>,
+        separator: Option<String>,
     },
     Exists {
         negated: bool,
@@ -235,6 +257,16 @@ fn mk_lit(value: String, datatype: &str, lang: Option<String>) -> Literal {
     }
 }
 
+fn parser_for(input: &str, declared: &BTreeMap<String, String>) -> Result<Parser, ParseError> {
+    let tokens = lex(input).map_err(|e| err_at(R::Lex, e.span, e.message))?;
+    Ok(Parser {
+        tokens,
+        pos: 0,
+        depth: 0,
+        prefixes: declared.clone(),
+    })
+}
+
 /// Parse a standalone SHACL-SPARQL `SELECT` query with no external `sh:prefixes`.
 pub fn parse_query(input: &str) -> Result<Query, ParseError> {
     parse_query_with_prefixes(input, &BTreeMap::new())
@@ -245,14 +277,33 @@ pub fn parse_query_with_prefixes(
     input: &str,
     declared: &BTreeMap<String, String>,
 ) -> Result<Query, ParseError> {
-    let tokens = lex(input).map_err(|e| err_at(R::Lex, e.span, e.message))?;
-    Parser {
-        tokens,
-        pos: 0,
-        depth: 0,
-        prefixes: declared.clone(),
+    parser_for(input, declared)?.parse_query()
+}
+
+/// Parse a standalone SHACL-SPARQL `ASK` query with no external `sh:prefixes`.
+pub fn parse_ask(input: &str) -> Result<AskQuery, ParseError> {
+    let mut p = parser_for(input, &BTreeMap::new())?;
+    p.parse_prefixes()?;
+    p.parse_ask_body()
+}
+
+/// Parse a standalone SPARQL 1.1 `SELECT` or `ASK` query with no external `sh:prefixes`.
+pub fn parse_sparql(input: &str) -> Result<ParsedQuery, ParseError> {
+    parse_sparql_with_prefixes(input, &BTreeMap::new())
+}
+
+/// Parse a SPARQL 1.1 `SELECT` or `ASK` query with pre-declared `sh:prefixes` bindings.
+pub fn parse_sparql_with_prefixes(
+    input: &str,
+    declared: &BTreeMap<String, String>,
+) -> Result<ParsedQuery, ParseError> {
+    let mut p = parser_for(input, declared)?;
+    p.parse_prefixes()?;
+    if p.at_kw(Keyword::Ask) {
+        Ok(ParsedQuery::Ask(p.parse_ask_body()?))
+    } else {
+        Ok(ParsedQuery::Select(p.parse_select_body()?))
     }
-    .parse_query()
 }
 
 /// Resolve `sh:prefixes`/`sh:declare` (transitively over `sh:prefixes` and `owl:imports`).
@@ -530,7 +581,7 @@ impl Parser {
         }
     }
 
-    fn parse_query(&mut self) -> Result<Query, ParseError> {
+    fn parse_prefixes(&mut self) -> Result<(), ParseError> {
         while self.eat_kw(Keyword::Prefix) {
             let sp = self.span();
             let Some(Token {
@@ -554,6 +605,15 @@ impl Parser {
             checked_iri(ns.clone(), nsp)?;
             self.prefixes.insert(pfx, ns);
         }
+        Ok(())
+    }
+
+    fn parse_query(&mut self) -> Result<Query, ParseError> {
+        self.parse_prefixes()?;
+        self.parse_select_body()
+    }
+
+    fn parse_select_body(&mut self) -> Result<Query, ParseError> {
         let projection = self.parse_select()?;
         let _ = self.eat_kw(Keyword::Where);
         let body = self.parse_group()?;
@@ -568,6 +628,19 @@ impl Parser {
             body,
             group_by,
             having,
+        })
+    }
+
+    fn parse_ask_body(&mut self) -> Result<AskQuery, ParseError> {
+        self.expect_kw(Keyword::Ask)?;
+        let _ = self.eat_kw(Keyword::Where);
+        let body = self.parse_group()?;
+        if self.peek().is_some() {
+            return Err(self.fail(R::Syntax, "unexpected trailing token"));
+        }
+        Ok(AskQuery {
+            prefixes: self.prefixes.clone(),
+            body,
         })
     }
 
@@ -850,6 +923,7 @@ impl Parser {
                     | TokenKind::Iri(_)
                     | TokenKind::PrefixedName(_, _)
                     | TokenKind::RdfType
+                    | TokenKind::Punct(Punct::LParen)
             )
         )
     }
@@ -860,18 +934,30 @@ impl Parser {
             self.reject_path_quantifier()?;
             return Ok(Predicate::Var(v));
         }
-        let first = self.parse_path_step()?;
-        if !self.at_p(Punct::Slash) {
-            return Ok(Predicate::Iri(first));
-        }
-        let mut steps = vec![first];
+        let mut steps = self.parse_path_atom()?;
         while self.eat_p(Punct::Slash) {
-            steps.push(self.parse_path_step()?);
+            steps.extend(self.parse_path_atom()?);
         }
-        Ok(Predicate::Sequence(steps))
+        if steps.len() == 1 {
+            Ok(Predicate::Iri(steps.swap_remove(0)))
+        } else {
+            Ok(Predicate::Sequence(steps))
+        }
     }
 
-    fn parse_path_step(&mut self) -> Result<String, ParseError> {
+    fn parse_path_atom(&mut self) -> Result<Vec<String>, ParseError> {
+        if self.eat_p(Punct::LParen) {
+            let steps = self.nested(|p| {
+                let mut inner = p.parse_path_atom()?;
+                while p.eat_p(Punct::Slash) {
+                    inner.extend(p.parse_path_atom()?);
+                }
+                p.expect_p(Punct::RParen)?;
+                Ok(inner)
+            })?;
+            self.reject_path_quantifier()?;
+            return Ok(steps);
+        }
         let iri = if matches!(self.kind(), Some(TokenKind::RdfType)) {
             self.pos += 1;
             RDF_TYPE.to_string()
@@ -879,7 +965,7 @@ impl Parser {
             self.resolve_iri()?.0
         };
         self.reject_path_quantifier()?;
-        Ok(iri)
+        Ok(vec![iri])
     }
 
     fn reject_path_quantifier(&self) -> Result<(), ParseError> {
@@ -1185,13 +1271,35 @@ impl Parser {
         }
         self.pos += 1;
         self.expect_p(Punct::LParen)?;
+        let distinct = self.eat_kw(Keyword::Distinct);
         let arg = if agg == AggFunc::Count && self.eat_p(Punct::Star) {
             None
         } else {
             Some(Box::new(self.parse_expr(false)?))
         };
+        let separator = if agg == AggFunc::GroupConcat && self.eat_p(Punct::Semi) {
+            self.expect_kw(Keyword::Separator)?;
+            self.expect_p(Punct::Eq)?;
+            Some(self.expect_string_lit()?)
+        } else {
+            None
+        };
         self.expect_p(Punct::RParen)?;
-        Ok(Expr::Aggregate { func: agg, arg })
+        Ok(Expr::Aggregate {
+            func: agg,
+            distinct,
+            arg,
+            separator,
+        })
+    }
+
+    fn expect_string_lit(&mut self) -> Result<String, ParseError> {
+        let sp = self.span();
+        if let Some(TokenKind::StringLit(s)) = self.kind().cloned() {
+            self.pos += 1;
+            return Ok(s);
+        }
+        Err(err_at(R::Syntax, sp, "expected string literal"))
     }
 
     fn parse_builtin(

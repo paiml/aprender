@@ -281,6 +281,7 @@ mod tests {
         let e = |s: &str| InEntry {
             lexical: s.into(),
             datatype: "xsd:string".into(),
+            lang: None,
         };
         let rx = |s: &str| Some((s.to_string(), regex::Regex::new(s).expect("regex")));
         let mut sup = p("x");
@@ -311,6 +312,7 @@ mod tests {
                 b.r#in = Some(vec![InEntry {
                     lexical: "c".into(),
                     datatype: "xsd:string".into(),
+                    lang: None,
                 }])
             }),
             ("in", |b| b.r#in = None),
@@ -329,6 +331,7 @@ mod tests {
         sup.has_value = Some(crate::ontology::shapes::InEntry {
             lexical: "a".into(),
             datatype: "xsd:string".into(),
+            lang: None,
         });
         sup.pattern = Some(("a".into(), regex::Regex::new("a").expect("regex")));
         assert!(weakened(&sup, &sup.clone()).is_empty());
