@@ -770,3 +770,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/apr_transformer/generation.rs::temperature_zero_or_top_k_one_is_the_argmax
       evidence: apr_transformer/generation.rs::temperature_zero_or_top_k_one_is_the_argmax (contracts/sampling-algorithms-v1.yaml, SA-EQ-004/SA-EQ-009), invokes sample_from_logits on T=0 and top_k=1 greedy dispatch (companion tests a_sampled_step_draws_off_the_argmax and top_k_bounds_the_draw in generation.rs exercise the non-greedy draw_seeded/draw branch); proves unit-temperature softmax identity and unified neutral-parameter/greedy equivalence
+  - module: ProvableContracts/Theorems/Inference/EmbeddingGemma2Forward.lean
+    model_of: realizar::gguf::forward_embedding_gemma2::EmbeddingGemma2::embed
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/inference/forward/forward_embedding_gemma2_tests.rs::embeds_to_a_unit_vector_of_the_output_width_eg2
+      evidence: FALSIFY-EG2-001..008 (contracts/embeddinggemma2-forward-v1.yaml), verifies layer attention kinds, windowed/global attention weights, gated GELU vs SiLU separation, padding-invariant mean pooling, projection commutativity, L2 unit norm, Matryoshka prefix re-normalization, and padded-batch invariance
