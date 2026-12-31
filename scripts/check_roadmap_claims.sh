@@ -52,25 +52,28 @@ check_tree() {
   fi
 
   local count_hits
-  count_hits=$(grep -nE '[0-9][0-9,]*\+?[[:space:]-]+(crate|crates|subcommand|subcommands|CLI commands?|tests?|provable contracts?)\b' "$roadmap" || true)
+  count_hits=$(grep -nE '(\*\*)?[0-9][0-9,]*\+?(\*\*)?[[:space:]-]+([a-zA-Z-]+[[:space:]]+)?(crate|crates|subcommand|subcommands|CLI commands?|tests?|provable contracts?|chapters?)\b' "$roadmap" || true)
   if [ -n "$count_hits" ]; then
     printf 'FAIL  ROADMAP.md carries hardcoded count(s) (violates FALSIFY-RC-001):\n%s\n' "$count_hits" >&2
     fails=$((fails + 1))
   fi
 
   local withdrawn_hits
-  withdrawn_hits=$(grep -nE '1\.2[–-]1\.37×|1\.2[–-]1\.37x|1\.371×|1\.371x' "$roadmap" || true)
+  withdrawn_hits=$(grep -nE '1\.2[–-]1\.37×|1\.2[–-]1\.37x|1\.371×|1\.371x|431 vs 277' "$roadmap" || true)
   if [ -n "$withdrawn_hits" ]; then
     printf 'FAIL  ROADMAP.md cites withdrawn beat claim(s) (violates FALSIFY-RC-002):\n%s\n' "$withdrawn_hits" >&2
     fails=$((fails + 1))
   fi
 
-  local caveat_hits
-  caveat_hits=$(grep -nE '#7477|issues/7477' "$readme" || true)
-  if [ -n "$caveat_hits" ]; then
-    printf 'FAIL  README.md cites closed #7477 as an active caveat (violates FALSIFY-RC-003):\n%s\n' "$caveat_hits" >&2
-    fails=$((fails + 1))
-  fi
+  local caveat_hits f
+  for f in "$readme" "$dir/docs/readme/prose/05-quickstart.md" "$dir/docs/readme/crate.md"; do
+    [ -f "$f" ] || continue
+    caveat_hits=$(grep -nE '#7477|issues/7477' "$f" || true)
+    if [ -n "$caveat_hits" ]; then
+      printf 'FAIL  %s cites closed #7477 as an active caveat (violates FALSIFY-RC-003):\n%s\n' "$f" "$caveat_hits" >&2
+      fails=$((fails + 1))
+    fi
+  done
 
   if [ "$fails" -ne 0 ]; then
     return 1
@@ -130,7 +133,16 @@ if [ "$SELF_TEST" -eq 1 ]; then
     exit 1
   fi
 
-  printf 'PASS  check_roadmap_claims.sh --self-test (5/5 cases)\n'
+  # Mutant 5: empty README.md must fail (anti-vacuity)
+  mkdir -p "$st/empty-readme"
+  cp "$st/good/ROADMAP.md" "$st/empty-readme/ROADMAP.md"
+  : > "$st/empty-readme/README.md"
+  if check_tree "$st/empty-readme" >/dev/null 2>&1; then
+    printf 'FAIL  self-test: empty README.md survived\n' >&2
+    exit 1
+  fi
+
+  printf 'PASS  check_roadmap_claims.sh --self-test (6/6 cases)\n'
   exit 0
 fi
 

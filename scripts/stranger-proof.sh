@@ -33,7 +33,7 @@ usage() {
 }
 
 JSON_ESCAPE() {
-  sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r' | awk 'BEGIN{ORS=""} {gsub(/\t/,"\\t"); if (NR>1) print "\\n"; print}'
+  tr -d '\000-\010\013-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'BEGIN{ORS=""} {gsub(/\t/,"\\t"); if (NR>1) print "\\n"; print}'
 }
 
 die_setup() {
@@ -92,16 +92,17 @@ if [ "$SELF_TEST" -eq 1 ]; then
   }
   trap cleanup_st EXIT
   fake="$st/apr"
-  cat > "$fake" <<EOF
-#!/usr/bin/env bash
-if [ "\${1:-}" = "run" ]; then
-  printf '%s\n' '{"tokens":[0,0,0,0],"completion_tokens":4,"status":"ok","backend":{"ran":"cpu"},"tok_per_sec":0}'
-  exit 0
-fi
-exec "$APR_BIN" "\$@"
-EOF
+  apr_q=$(printf '%q' "$APR_BIN")
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "${1:-}" = "run" ]; then\n'
+    printf '  printf %s\n' "'"'{"tokens":[0,0,0,0],"completion_tokens":4,"status":"ok","backend":{"ran":"cpu"},"tok_per_sec":0}\n'"'"
+    printf '  exit 0\n'
+    printf 'fi\n'
+    printf 'exec %s "$@"\n' "$apr_q"
+  } > "$fake"
   chmod +x "$fake"
-  if "$ROOT/scripts/stranger-proof.sh" --apr "$fake" --receipt "$st/receipt.json" >"$st/out.txt" 2>&1; then
+  if bash "${BASH_SOURCE[0]}" --apr "$fake" --receipt "$st/receipt.json" >"$st/out.txt" 2>&1; then
     rc=0
   else
     rc=$?
@@ -125,7 +126,9 @@ cleanup() {
     kill "$SERVE_PID" 2>/dev/null || true
     wait "$SERVE_PID" 2>/dev/null || true
   fi
-  rm -rf "$TMP"
+  if [ -n "${TMP:-}" ] && [ "$TMP" != "/" ]; then
+    rm -rf -- "${TMP:?}"
+  fi
 }
 trap cleanup EXIT
 
@@ -170,7 +173,8 @@ fi
 
 # 3. devices
 if "$APR_BIN" devices --offline --json >"$TMP/devices.json" 2>"$TMP/devices.err"; then
-  if grep -Eq '"schema":[[:space:]]*"apr-devices-v1"' "$TMP/devices.json" && grep -q '"kind": "cpu"' "$TMP/devices.json"; then
+  FLAT=$(tr -d '[:space:]' <"$TMP/devices.json" 2>/dev/null || true)
+  if printf '%s' "$FLAT" | grep -Fq '"schema":"apr-devices-v1"' && printf '%s' "$FLAT" | grep -Fq '"kind":"cpu"'; then
     pass devices "apr-devices-v1 with a CPU entry"
   else
     fail devices "devices JSON missing schema or CPU entry"
@@ -253,7 +257,8 @@ if command -v curl >/dev/null 2>&1; then
       CODE=$(curl -sS -o "$TMP/completion.json" -w '%{http_code}' \
         -X POST "http://127.0.0.1:$PORT/v1/completions" \
         -H 'content-type: application/json' \
-        -d '{"model":"tiny-qwen4","prompt":"Hi","max_tokens":4,"temperature":0}' 2>"$TMP/curl.err" || echo 000)
+        -d '{"model":"tiny-qwen4","prompt":"Hi","max_tokens":4,"temperature":0}' 2>"$TMP/curl.err" || true)
+      [ -n "$CODE" ] || CODE=000
       kill "$SERVE_PID" 2>/dev/null || true
       wait "$SERVE_PID" 2>/dev/null || true
       SERVE_PID=""

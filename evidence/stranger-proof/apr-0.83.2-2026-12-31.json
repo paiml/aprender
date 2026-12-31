@@ -1,6 +1,6 @@
 {
   "schema": "apr-stranger-proof-v1",
-  "generated_at_utc": "2026-12-31T17:34:15Z",
+  "generated_at_utc": "2026-12-31T17:47:48Z",
   "apr_bin": "apr",
   "apr_version": "apr 0.83.2 (cecfb4dc9)",
   "host": "Linux x86_64",
@@ -13,8 +13,8 @@
     {"name": "fixture", "status": "PASS", "detail": "sha256 3c73bc6955b80a551975bc4654f2c1dc7939e07703b6ab6767af05bb853dc6fe"},
     {"name": "inspect", "status": "PASS", "detail": "GGUF qwen4exp, 6360 params, 50 tensors"},
     {"name": "validate", "status": "PASS", "detail": "50/50 tensors pass integrity validation"},
-    {"name": "infer", "status": "PASS", "detail": "tokens=[4,11,9,7] on CPU, 1466.9 tok/s"},
-    {"name": "serve", "status": "PASS", "detail": "HTTP 200 /v1/completions on 127.0.0.1:47133, 4 completion tokens"}
+    {"name": "infer", "status": "PASS", "detail": "tokens=[4,11,9,7] on CPU, 803.6 tok/s"},
+    {"name": "serve", "status": "PASS", "detail": "HTTP 200 /v1/completions on 127.0.0.1:22268, 4 completion tokens"}
   ],
   "verdict": "pass"
 }

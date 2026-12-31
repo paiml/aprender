@@ -38,8 +38,8 @@ canonical, issue-linked roadmap is
 | v0.50–v0.58 | ✅ Released | Correctness wave & GPU QLoRA training end-to-end (RTX 4090 `sm_89` + GB10 `sm_121`) |
 | v0.59–v0.78 | ✅ Released | Pillar-1 sklearn breadth, Qwen3.5/Qwen4 inference bring-up, `pv` ontology/SHACL engine, first-run foundations |
 | v0.79–v0.83.1 | ✅ Released | Release hardening, Lean 4 contract proofs, Arm NEON/CUDA kernel parity, `apr` CLI consolidation |
-| **v0.83.2** | ✅ **Current** | **SHACL engine & offline stranger proof** — W3C SHACL Core validation in `pv`, `scripts/stranger-proof.sh` offline end-to-end proof (`STRANGER-READY-001`, `#10163`) |
-| **v0.83.3** | 🔧 In flight | **Patch Hardening** — `sm_89` CUDA nightly parity (`#10030`), release gate hardening (`#10150`), NEON matvec (`#9715`), `STRANGER-READY-001` CI/release gate (`#10164`/`#10165`) |
+| **v0.83.2** | ✅ **Current** | **SHACL engine** — W3C SHACL Core validation in `pv` and release gate hardening |
+| **v0.83.3** | 🔧 In flight | **Patch Hardening** — `sm_89` CUDA nightly parity (`#10030`), release gate hardening (`#10150`), NEON matvec (`#9715`), `STRANGER-READY-001` offline proof (`scripts/stranger-proof.sh`) + `ROADMAP.md`/`README.md` truthfulness (`#10164`/`#10165`) |
 | **v0.83.4** | 📋 Planned | **World Lander** — integer-only `aprender-world` + Lean 4 laws & Kani replay (`#9784`–`#9787`) |
 | **v0.84.0** | 📋 Planned | **Speed Close** — `SPEED-CLOSE` (`#8992`), Qwen4 decode (`#8079`), `BEAT-2X-001` (`#9818`–`#9822`), online stranger first-run & fixture hygiene (`#10167`) |
 | **v0.85.0–v0.85.1** | 📋 Planned | **Model Lifecycle & Verified Weights** — `QWEN4-CRITIC-001` (`#10156`), `PVHF-001` (`#10098`/`#10102`), `APR-PUBLISH-001` (`#10042`), macOS `aarch64` installer + signatures (`#10166`) |
@@ -47,16 +47,17 @@ canonical, issue-linked roadmap is
 
 ### 🧭 Stranger Readiness (`STRANGER-READY-001`, `#10163`)
 
-Every release cut from `v0.83.3` onward requires an offline, zero-dependency stranger
-proof against the built `apr` binary (`scripts/stranger-proof.sh` + pinned fixture
-`tests/fixtures/stranger/tiny-qwen4.gguf` + `--self-test` forged-binary falsifier).
+`STRANGER-READY-001` (`#10163`) introduces an offline, zero-dependency stranger
+proof against any installed `apr` binary (`scripts/stranger-proof.sh` + pinned fixture
+`tests/fixtures/stranger/tiny-qwen4.gguf` + `--self-test` forged-binary falsifier) and
+targets making it a required release cut gate from `v0.83.3` onward.
 Receipts live under [`evidence/stranger-proof/`](evidence/stranger-proof/), and the
 2026-12-31 audit is recorded in
 [`docs/audits/roadmap-usefulness-2026-12-31.md`](docs/audits/roadmap-usefulness-2026-12-31.md).
 
 ### 🎯 The mission (north star)
 
-**One pure-Rust binary that REPLACES and BEATS the four incumbents at what each does
+**One pure-Rust binary that REPLACES and BEATS the five incumbents at what each does
 best** — where "beat" is not parity but a *falsifiable, CI-gated benchmark* that fails
 the build if `apr` regresses below the incumbent's pinned baseline. The cross-cutting
 wedge none of the four have: **provable, contract-gated correctness.**
@@ -178,7 +179,7 @@ architecture — see the canonical roadmap linked above.
   - cross_validation.rs - Model evaluation workflow
   - model_persistence.rs - Save/load demonstration
 - [x] **Documentation**: EXTREME TDD Book
-  - 90+ chapter structure on GitHub Pages
+  - Multi-chapter structure on GitHub Pages
   - Complete case study: Cross-Validation
   - RED-GREEN-REFACTOR methodology
   - Live at https://paiml.github.io/aprender/
@@ -279,7 +280,7 @@ architecture — see the canonical roadmap linked above.
   - ChaosConfig from renacer integration
   - Property-based testing with proptest
   - Fuzz testing infrastructure with cargo-fuzz
-  - 41 new tests (6 property + 14 integration + 1 fuzz target)
+  - Property, integration, and fuzz test coverage
 - [x] **Refactoring**
   - Reduced tree module complexity: 10 → 7 cyclomatic, 22 → 13 cognitive
   - Reduced grid search complexity: 9 → 4 cyclomatic, 23 → 6 cognitive
@@ -428,7 +429,7 @@ architecture — see the canonical roadmap linked above.
 - Zero critical SATD violations (1 low-priority Bayesian Blocks TODO)
 - All quality gates passing
 - Comprehensive EXTREME TDD book with case studies
-- mdbook tests: 0 failures across 119 chapters
+- mdbook tests: 0 failures across all book chapters
 
 ### Released ✅
 
@@ -491,7 +492,7 @@ architecture — see the canonical roadmap linked above.
   - Zombie Mitigation: SIGINT resiliency for `apr serve`
   - RAII Model Fixtures: Automated setup/teardown
 - [x] **QA Matrix**
-  - 21-cell test matrix (Modality × Format × Trace)
+  - Multi-cell test matrix (Modality × Format × Trace)
   - Full traceability with `--trace` flag
   - Performance regression baselines
 - [x] **Documentation**
