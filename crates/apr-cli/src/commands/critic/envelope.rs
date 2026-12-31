@@ -10,7 +10,6 @@ pub const CRITIC_NS: &str = "https://aprender.dev/critic#";
 pub const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 pub const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 pub const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
-pub const XSD_DECIMAL: &str = "http://www.w3.org/2001/XMLSchema#decimal";
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -45,13 +44,16 @@ pub struct FalsificationArtifact {
 pub struct CheckpointReceiptInput {
     pub checkpoint_id: String,
     pub ple_sha256: String,
-    pub delta_survival_ratio: String,
-    pub verified_recall: String,
-    pub falsification_precision: String,
-    pub clean_false_positive_rate: String,
-    pub p95_latency_sec: String,
-    pub peak_ram_gib: String,
-    pub gpu_cpu_cosine: String,
+    pub delta_survival_bps: u32,
+    pub verified_recall_bps: u32,
+    pub falsification_precision_bps: u32,
+    pub clean_false_positive_bps: u32,
+    pub p95_latency_ms: u32,
+    pub peak_ram_mib: u32,
+    pub gpu_cpu_cosine_milli: u32,
+    pub embedded_vocab_size: u32,
+    pub kld_vs_base_micro: u32,
+    pub verdict_axioms_sha256: String,
 }
 
 /// Parse the two-segment `<think>\n...\n</think>\n{json}` wire envelope.
@@ -153,30 +155,73 @@ fn is_lower_hex(s: &str) -> bool {
         .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
-fn validate_decimal(label: &str, value: &str) -> Result<(), String> {
-    let lexical_ok = !value.is_empty()
-        && !value.contains(['e', 'E'])
-        && value.parse::<f64>().ok().is_some_and(f64::is_finite);
-    if !lexical_ok {
-        return Err(format!("invalid decimal {label}: {value}"));
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && is_lower_hex(s)
+}
+
+/// Validate receipt metadata, digests, and integer bounds before emitting N-Triples.
+pub fn validate_receipt(r: &CheckpointReceiptInput) -> Result<(), String> {
+    validate_iri_token("checkpoint_id", &r.checkpoint_id)?;
+    if !is_valid_sha256_hex(&r.ple_sha256) {
+        return Err(format!("invalid ple_sha256: {}", r.ple_sha256));
+    }
+    if !is_valid_sha256_hex(&r.verdict_axioms_sha256) {
+        return Err(format!(
+            "invalid verdict_axioms_sha256: {}",
+            r.verdict_axioms_sha256
+        ));
+    }
+    if r.embedded_vocab_size < 248_000 {
+        return Err(format!(
+            "embedded_vocab_size {} below Qwen4 floor 248000",
+            r.embedded_vocab_size
+        ));
+    }
+    if r.p95_latency_ms == 0 || r.p95_latency_ms >= 45_000 {
+        return Err(format!(
+            "p95_latency_ms {} out of bounds (1..=44999)",
+            r.p95_latency_ms
+        ));
     }
     Ok(())
 }
 
-/// Validate receipt metadata and decimal fields before emitting N-Triples.
-pub fn validate_receipt(r: &CheckpointReceiptInput) -> Result<(), String> {
-    validate_iri_token("checkpoint_id", &r.checkpoint_id)?;
-    if r.ple_sha256.len() != 64 || !is_lower_hex(&r.ple_sha256) {
-        return Err(format!("invalid ple_sha256: {}", r.ple_sha256));
+fn parse_diff_plus_header(line: &str) -> Option<String> {
+    let raw = line.strip_prefix("+++ ")?;
+    let path_part = raw.split('\t').next().unwrap_or(raw).trim();
+    if path_part == "/dev/null" {
+        return None;
     }
-    validate_decimal("delta_survival_ratio", &r.delta_survival_ratio)?;
-    validate_decimal("verified_recall", &r.verified_recall)?;
-    validate_decimal("falsification_precision", &r.falsification_precision)?;
-    validate_decimal("clean_false_positive_rate", &r.clean_false_positive_rate)?;
-    validate_decimal("p95_latency_sec", &r.p95_latency_sec)?;
-    validate_decimal("peak_ram_gib", &r.peak_ram_gib)?;
-    validate_decimal("gpu_cpu_cosine", &r.gpu_cpu_cosine)?;
-    Ok(())
+    let unquoted = if path_part.starts_with('"') && path_part.ends_with('"') && path_part.len() >= 2
+    {
+        unquote_git_path(&path_part[1..path_part.len() - 1])
+    } else {
+        path_part.to_string()
+    };
+    unquoted.strip_prefix("b/").map(str::to_string)
+}
+
+fn unquote_git_path(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn parse_hunk_new_start(hunk: &str) -> Option<u32> {
@@ -199,11 +244,9 @@ impl DiffCursor {
             self.in_hunk = false;
             return;
         }
-        if !self.in_hunk {
-            if let Some(rest) = line.strip_prefix("+++ b/") {
-                self.current_file = Some(rest.trim().to_string());
-                return;
-            }
+        if !self.in_hunk && line.starts_with("+++ ") {
+            self.current_file = parse_diff_plus_header(line);
+            return;
         }
         if let Some(hunk) = line.strip_prefix("@@ ") {
             if let Some(start) = parse_hunk_new_start(hunk) {
@@ -276,19 +319,39 @@ fn is_valid_finding_id(id: &str) -> bool {
         .is_some_and(|digits| digits.len() == 3 && digits.chars().all(|c| c.is_ascii_digit()))
 }
 
+fn is_valid_invariant_id(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("PV-") else {
+        return false;
+    };
+    let Some((domain, num)) = rest.rsplit_once('-') else {
+        return false;
+    };
+    !domain.is_empty()
+        && domain.chars().all(|c| c.is_ascii_uppercase())
+        && num.len() == 3
+        && num.chars().all(|c| c.is_ascii_digit())
+}
+
 fn validate_finding_fields(f: &Finding) -> Result<(), String> {
     if !is_valid_finding_id(&f.id) {
         return Err(format!("invalid finding id '{}' (expected F-NNN)", f.id));
     }
     validate_repo_relative_path(&f.file)?;
-    if !matches!(f.severity.as_str(), "low" | "medium" | "high" | "critical") {
+    if !matches!(f.severity.as_str(), "medium" | "high" | "critical") {
         return Err(format!("invalid severity '{}' in {}", f.severity, f.id));
     }
-    if f.invariant_violated.len() < 3 {
-        return Err(format!("invariant_violated too short in {}", f.id));
+    if !is_valid_invariant_id(&f.invariant_violated) {
+        return Err(format!(
+            "invalid invariant_violated '{}' in {} (expected PV-<DOMAIN>-NNN)",
+            f.invariant_violated, f.id
+        ));
     }
-    if f.claim.len() < 10 {
-        return Err(format!("claim too short in {}", f.id));
+    if !(16..=512).contains(&f.claim.len()) {
+        return Err(format!(
+            "claim length {} out of bounds (16..=512) in {}",
+            f.claim.len(),
+            f.id
+        ));
     }
     Ok(())
 }
@@ -303,8 +366,11 @@ fn validate_finding_artifact_and_range(f: &Finding) -> Result<(), String> {
             f.falsification_artifact.kind, f.id
         ));
     }
-    if f.falsification_artifact.code.trim().is_empty() {
-        return Err(format!("empty falsification artifact code in {}", f.id));
+    if f.falsification_artifact.code.trim().len() < 20 {
+        return Err(format!(
+            "falsification artifact code shorter than 20 chars in {}",
+            f.id
+        ));
     }
     if f.line_start == 0 || f.line_start > f.line_end {
         return Err(format!(
@@ -511,45 +577,63 @@ pub fn emit_receipt_nt(r: &CheckpointReceiptInput) -> Result<String, String> {
     ));
     triples.insert(triple_lit(
         &uri,
-        &format!("{CRITIC_NS}deltaSurvivalRatio"),
-        &r.delta_survival_ratio,
-        XSD_DECIMAL,
+        &format!("{CRITIC_NS}deltaSurvivalBps"),
+        &r.delta_survival_bps.to_string(),
+        XSD_INTEGER,
     ));
     triples.insert(triple_lit(
         &uri,
-        &format!("{CRITIC_NS}verifiedRecall"),
-        &r.verified_recall,
-        XSD_DECIMAL,
+        &format!("{CRITIC_NS}verifiedRecallBps"),
+        &r.verified_recall_bps.to_string(),
+        XSD_INTEGER,
     ));
     triples.insert(triple_lit(
         &uri,
-        &format!("{CRITIC_NS}falsificationPrecision"),
-        &r.falsification_precision,
-        XSD_DECIMAL,
+        &format!("{CRITIC_NS}falsificationPrecisionBps"),
+        &r.falsification_precision_bps.to_string(),
+        XSD_INTEGER,
     ));
     triples.insert(triple_lit(
         &uri,
-        &format!("{CRITIC_NS}cleanFalsePositiveRate"),
-        &r.clean_false_positive_rate,
-        XSD_DECIMAL,
+        &format!("{CRITIC_NS}cleanFalsePositiveBps"),
+        &r.clean_false_positive_bps.to_string(),
+        XSD_INTEGER,
     ));
     triples.insert(triple_lit(
         &uri,
-        &format!("{CRITIC_NS}p95LatencySec"),
-        &r.p95_latency_sec,
-        XSD_DECIMAL,
+        &format!("{CRITIC_NS}p95LatencyMs"),
+        &r.p95_latency_ms.to_string(),
+        XSD_INTEGER,
     ));
     triples.insert(triple_lit(
         &uri,
-        &format!("{CRITIC_NS}peakRamGib"),
-        &r.peak_ram_gib,
-        XSD_DECIMAL,
+        &format!("{CRITIC_NS}peakRamMib"),
+        &r.peak_ram_mib.to_string(),
+        XSD_INTEGER,
     ));
     triples.insert(triple_lit(
         &uri,
-        &format!("{CRITIC_NS}gpuCpuCosine"),
-        &r.gpu_cpu_cosine,
-        XSD_DECIMAL,
+        &format!("{CRITIC_NS}gpuCpuCosineMilli"),
+        &r.gpu_cpu_cosine_milli.to_string(),
+        XSD_INTEGER,
+    ));
+    triples.insert(triple_lit(
+        &uri,
+        &format!("{CRITIC_NS}embeddedVocabSize"),
+        &r.embedded_vocab_size.to_string(),
+        XSD_INTEGER,
+    ));
+    triples.insert(triple_lit(
+        &uri,
+        &format!("{CRITIC_NS}kldVsBaseMicro"),
+        &r.kld_vs_base_micro.to_string(),
+        XSD_INTEGER,
+    ));
+    triples.insert(triple_lit(
+        &uri,
+        &format!("{CRITIC_NS}verdictAxiomsSha256"),
+        &r.verdict_axioms_sha256,
+        XSD_STRING,
     ));
 
     let mut out = triples.into_iter().collect::<Vec<_>>().join("\n");

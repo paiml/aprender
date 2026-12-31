@@ -233,7 +233,8 @@ fn cmd_verify(req: &VerifyRequest<'_>, mode: &OutputMode) -> Result<()> {
 
     let mut sft_count = 0usize;
     if let Some(sft_path) = req.export_sft {
-        let sft_rows = verifier::export_rest_sft_rows(&raw_scored, req.min_reward);
+        let min_reward_milli = (req.min_reward * 1000.0).round() as i32;
+        let sft_rows = verifier::export_rest_sft_rows(&raw_scored, min_reward_milli);
         sft_count = sft_rows.len();
         let mut sft_lines = Vec::with_capacity(sft_rows.len());
         for row in &sft_rows {

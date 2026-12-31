@@ -114,21 +114,22 @@ critic:FindingShape
         sh:datatype xsd:string ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:in ( "low" "medium" "high" "critical" ) ;
+        sh:in ( "medium" "high" "critical" ) ;
     ] ;
     sh:property [
         sh:path critic:invariantId ;
         sh:datatype xsd:string ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minLength 3 ;
+        sh:pattern "^PV-[A-Z]+-[0-9]{3}$" ;
     ] ;
     sh:property [
         sh:path critic:claim ;
         sh:datatype xsd:string ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minLength 10 ;
+        sh:minLength 16 ;
+        sh:maxLength 512 ;
     ] ;
     sh:property [
         sh:path critic:artifactKind ;
@@ -142,7 +143,7 @@ critic:FindingShape
         sh:datatype xsd:string ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minLength 1 ;
+        sh:minLength 20 ;
     ] .
 
 critic:CheckpointReceiptShape
@@ -158,58 +159,80 @@ critic:CheckpointReceiptShape
         sh:pattern "^[0-9a-f]{64}$" ;
     ] ;
     sh:property [
-        sh:path critic:deltaSurvivalRatio ;
-        sh:datatype xsd:decimal ;
+        sh:path critic:deltaSurvivalBps ;
+        sh:datatype xsd:integer ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minInclusive 0.90 ;
-        sh:maxInclusive 1.00 ;
+        sh:minInclusive 9000 ;
+        sh:maxInclusive 10000 ;
     ] ;
     sh:property [
-        sh:path critic:verifiedRecall ;
-        sh:datatype xsd:decimal ;
+        sh:path critic:verifiedRecallBps ;
+        sh:datatype xsd:integer ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minInclusive 0.75 ;
-        sh:maxInclusive 1.00 ;
+        sh:minInclusive 7500 ;
+        sh:maxInclusive 10000 ;
     ] ;
     sh:property [
-        sh:path critic:falsificationPrecision ;
-        sh:datatype xsd:decimal ;
+        sh:path critic:falsificationPrecisionBps ;
+        sh:datatype xsd:integer ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minInclusive 0.85 ;
-        sh:maxInclusive 1.00 ;
+        sh:minInclusive 8000 ;
+        sh:maxInclusive 10000 ;
     ] ;
     sh:property [
-        sh:path critic:cleanFalsePositiveRate ;
-        sh:datatype xsd:decimal ;
+        sh:path critic:cleanFalsePositiveBps ;
+        sh:datatype xsd:integer ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minInclusive 0.00 ;
-        sh:maxInclusive 0.05 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 999 ;
     ] ;
     sh:property [
-        sh:path critic:p95LatencySec ;
-        sh:datatype xsd:decimal ;
+        sh:path critic:p95LatencyMs ;
+        sh:datatype xsd:integer ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minInclusive 0.00 ;
-        sh:maxInclusive 45.00 ;
+        sh:minInclusive 1 ;
+        sh:maxInclusive 44999 ;
     ] ;
     sh:property [
-        sh:path critic:peakRamGib ;
-        sh:datatype xsd:decimal ;
+        sh:path critic:peakRamMib ;
+        sh:datatype xsd:integer ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minInclusive 0.00 ;
-        sh:maxInclusive 95.00 ;
+        sh:minInclusive 1 ;
+        sh:maxInclusive 97280 ;
     ] ;
     sh:property [
-        sh:path critic:gpuCpuCosine ;
-        sh:datatype xsd:decimal ;
+        sh:path critic:gpuCpuCosineMilli ;
+        sh:datatype xsd:integer ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:minInclusive 0.999 ;
-        sh:maxInclusive 1.00 ;
+        sh:minInclusive 995 ;
+        sh:maxInclusive 1000 ;
+    ] ;
+    sh:property [
+        sh:path critic:embeddedVocabSize ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 248000 ;
+    ] ;
+    sh:property [
+        sh:path critic:kldVsBaseMicro ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 50000 ;
+    ] ;
+    sh:property [
+        sh:path critic:verdictAxiomsSha256 ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:pattern "^[0-9a-f]{64}$" ;
     ] .

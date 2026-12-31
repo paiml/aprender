@@ -35,4 +35,4 @@ Run `apr critic --help` for the complete subcommand and option list.
 
 - Source: [`crates/apr-cli/src/commands/critic/mod.rs`](https://github.com/paiml/aprender/blob/main/crates/apr-cli/src/commands/critic/mod.rs)
 - Contract: [`contracts/qwen4-critic.yaml`](https://github.com/paiml/aprender/blob/main/contracts/qwen4-critic.yaml)
-- Specification: [`docs/specifications/qwen4-critic-001.md`](https://github.com/paiml/aprender/blob/main/docs/specifications/qwen4-critic-001.md)
+- Specification: [`docs/specifications/apr-studio-critic-001.md`](https://github.com/paiml/aprender/blob/main/docs/specifications/apr-studio-critic-001.md)

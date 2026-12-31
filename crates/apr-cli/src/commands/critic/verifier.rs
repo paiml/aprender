@@ -60,7 +60,7 @@ pub struct FindingReceipt {
 pub struct ScoredRollout {
     pub diff_id: String,
     pub rollout_idx: u32,
-    pub reward: f64,
+    pub reward_milli: i32,
     pub advantage: f64,
     pub think_tokens: usize,
     #[serde(default)]
@@ -75,9 +75,17 @@ pub struct ScoredRollout {
 #[derive(Debug, Clone, Serialize)]
 pub struct RestSftRow {
     pub diff_id: String,
-    pub reward: f64,
+    pub reward_milli: i32,
     pub instruction: String,
     pub response: String,
+}
+
+pub(crate) struct EphemeralDirGuard(PathBuf);
+
+impl Drop for EphemeralDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 pub(crate) struct EphemeralFileGuard(PathBuf);
@@ -300,19 +308,20 @@ pub fn resolve_owning_crate_dir(worktree_root: &Path, rel_file: &str) -> Result<
     Ok(worktree_root.to_path_buf())
 }
 
-/// Anti-spray multi-finding reward aggregation:
-/// `R = max(-1.0, mean(r_j) - 0.15 * count(r_j < 1.0))`.
-pub fn aggregate_finding_rewards(per_finding: &[f64]) -> f64 {
-    if per_finding.is_empty() {
-        return -1.0;
+/// Anti-spray multi-finding deterministic integer millipoint reward aggregation (PO-009):
+/// `R_milli = max(-1000, sum(r_j).div_euclid(k) - 150 * count(r_j < 1000))`.
+pub fn aggregate_finding_rewards_milli(per_finding_milli: &[i32]) -> i32 {
+    if per_finding_milli.is_empty() || per_finding_milli.len() > 3 {
+        return -1000;
     }
-    let k = per_finding.len() as f64;
-    let mean = per_finding.iter().sum::<f64>() / k;
-    let non_splitting = per_finding.iter().filter(|&&r| r < 1.0).count() as f64;
-    (mean - 0.15 * non_splitting).max(-1.0)
+    let k = per_finding_milli.len() as i32;
+    let sum: i32 = per_finding_milli.iter().copied().sum();
+    let non_splitting = per_finding_milli.iter().filter(|&&r| r < 1000).count() as i32;
+    (sum.div_euclid(k) - 150 * non_splitting).max(-1000)
 }
 
-/// Normalize GRPO advantages per `diff_id` group and drop zero-signal groups (`std < 1e-6`).
+/// Normalize GRPO advantages per `diff_id` group and drop zero-signal groups
+/// where `min(reward_milli) == max(reward_milli)`.
 pub fn normalize_and_filter_groups(scored: Vec<ScoredRollout>) -> (Vec<ScoredRollout>, usize) {
     let mut by_diff: HashMap<String, Vec<ScoredRollout>> = HashMap::new();
     for item in scored {
@@ -329,21 +338,27 @@ pub fn normalize_and_filter_groups(scored: Vec<ScoredRollout>) -> (Vec<ScoredRol
         let Some(mut group) = by_diff.remove(&key) else {
             continue;
         };
-        let n = group.len() as f64;
-        if n == 0.0 {
+        if group.is_empty() {
             continue;
         }
-        let mean = group.iter().map(|x| x.reward).sum::<f64>() / n;
-        let var = group.iter().map(|x| (x.reward - mean).powi(2)).sum::<f64>() / n;
-        let std = var.sqrt();
-
-        if std < 1.0e-6 {
+        let min_r = group.iter().map(|x| x.reward_milli).min().unwrap_or(0);
+        let max_r = group.iter().map(|x| x.reward_milli).max().unwrap_or(0);
+        if min_r == max_r {
             dropped_groups += 1;
             continue;
         }
 
+        let n = group.len() as f64;
+        let mean = group.iter().map(|x| f64::from(x.reward_milli)).sum::<f64>() / n;
+        let var = group
+            .iter()
+            .map(|x| (f64::from(x.reward_milli) - mean).powi(2))
+            .sum::<f64>()
+            / n;
+        let std = var.sqrt();
+
         for item in &mut group {
-            item.advantage = (item.reward - mean) / (std + 1.0e-8);
+            item.advantage = (f64::from(item.reward_milli) - mean) / (std + 1.0e-8);
         }
         group.sort_by_key(|item| item.rollout_idx);
         kept.extend(group);
@@ -352,18 +367,19 @@ pub fn normalize_and_filter_groups(scored: Vec<ScoredRollout>) -> (Vec<ScoredRol
 }
 
 /// Export verified rollouts into Stage-A ReST-SFT JSONL rows:
-/// keeps mutant splitters (`reward >= min_reward`) AND verified clean-control `PASS`
-/// rollouts (`is_clean_control && reward >= 0.50`) so SFT preserves clean-PASS calibration.
-pub fn export_rest_sft_rows(scored: &[ScoredRollout], min_reward: f64) -> Vec<RestSftRow> {
+/// keeps mutant splitters (`reward_milli >= min_reward_milli`) AND verified clean-control `PASS`
+/// rollouts (`is_clean_control && reward_milli >= 500`) so SFT preserves clean-PASS calibration.
+pub fn export_rest_sft_rows(scored: &[ScoredRollout], min_reward_milli: i32) -> Vec<RestSftRow> {
     scored
         .iter()
         .filter(|r| {
             !r.raw_completion.is_empty()
-                && (r.reward >= min_reward || (r.is_clean_control && r.reward >= 0.50))
+                && (r.reward_milli >= min_reward_milli
+                    || (r.is_clean_control && r.reward_milli >= 500))
         })
         .map(|r| RestSftRow {
             diff_id: r.diff_id.clone(),
-            reward: r.reward,
+            reward_milli: r.reward_milli,
             instruction: r.prompt.clone(),
             response: r.raw_completion.clone(),
         })
@@ -423,7 +439,12 @@ pub(crate) fn inject_ephemeral_test(
     Ok((EphemeralFileGuard(test_path), rel_manifest))
 }
 
-fn build_bwrap_command(worktree: &Path, vendor_dir: &Path, inner_args: &[String]) -> Command {
+pub(crate) fn build_bwrap_command(
+    worktree: &Path,
+    vendor_dir: &Path,
+    target_dir: &Path,
+    inner_args: &[String],
+) -> Command {
     let mut cmd = Command::new("/usr/bin/bwrap");
     cmd.args([
         "--unshare-all",
@@ -454,12 +475,19 @@ fn build_bwrap_command(worktree: &Path, vendor_dir: &Path, inner_args: &[String]
         "PATH",
         "/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin",
         "--setenv",
+        "HOME",
+        "/tmp/home",
+        "--setenv",
+        "CARGO_HOME",
+        "/cargo-vendor",
+        "--setenv",
         "CARGO_NET_OFFLINE",
         "true",
         "--setenv",
         "CARGO_TARGET_DIR",
         "/tmp/target",
     ]);
+    cmd.arg("--bind").arg(target_dir).arg("/tmp/target");
     if vendor_dir.exists() {
         cmd.arg("--ro-bind").arg(vendor_dir).arg("/cargo-vendor");
     }
@@ -468,6 +496,29 @@ fn build_bwrap_command(worktree: &Path, vendor_dir: &Path, inner_args: &[String]
     cmd.args(inner_args);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd
+}
+
+/// Parse `cargo test --no-run --message-format=json` stdout to find the compiled test binary path.
+pub(crate) fn extract_compiled_test_executable(stdout: &str, test_stem: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if val.get("reason").and_then(|v| v.as_str()) != Some("compiler-artifact") {
+            continue;
+        }
+        let target_name = val
+            .get("target")
+            .and_then(|t| t.get("name"))
+            .and_then(|n| n.as_str());
+        let exe = val.get("executable").and_then(|e| e.as_str());
+        if target_name == Some(test_stem) {
+            if let Some(path) = exe {
+                return Some(path.to_string());
+            }
+        }
+    }
+    None
 }
 
 const MAX_PIPE_CAPTURE_BYTES: usize = 1024 * 1024;
@@ -514,14 +565,14 @@ fn wait_with_timeout(
     }
 }
 
-fn run_bwrap_command(
+fn run_bwrap_raw(
     worktree: &Path,
     vendor_dir: &Path,
+    target_dir: &Path,
     inner_args: &[String],
-    is_rust_test: bool,
     timeout_secs: u64,
-) -> Result<(bool, bool), String> {
-    let mut cmd = build_bwrap_command(worktree, vendor_dir, inner_args);
+) -> Result<(Option<i32>, String, String), String> {
+    let mut cmd = build_bwrap_command(worktree, vendor_dir, target_dir, inner_args);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("bwrap spawn failed: {e}"))?;
@@ -537,38 +588,94 @@ fn run_bwrap_command(
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
 
-    let Some(st) = status else {
+    Ok((status.and_then(|st| st.code()), stdout, stderr))
+}
+
+fn run_two_stage_rust_test(
+    worktree: &Path,
+    vendor_dir: &Path,
+    rel_manifest: &Path,
+    test_stem: &str,
+    timeout_secs: u64,
+) -> Result<(bool, bool), String> {
+    let seq = EPHEMERAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let target_dir =
+        std::env::temp_dir().join(format!("apr-critic-target-{}-{seq}", std::process::id()));
+    fs::create_dir_all(&target_dir).map_err(|e| format!("create persistent target dir: {e}"))?;
+    let _target_guard = EphemeralDirGuard(target_dir.clone());
+
+    let compile_args = vec![
+        "cargo".to_string(),
+        "test".to_string(),
+        "--offline".to_string(),
+        "--no-run".to_string(),
+        "--message-format=json".to_string(),
+        "--manifest-path".to_string(),
+        rel_manifest.to_string_lossy().into_owned(),
+        "--test".to_string(),
+        test_stem.to_string(),
+    ];
+    let compile_timeout = timeout_secs.max(180);
+    let (code_a, out_a, _err_a) = run_bwrap_raw(
+        worktree,
+        vendor_dir,
+        &target_dir,
+        &compile_args,
+        compile_timeout,
+    )?;
+    if code_a != Some(0) {
+        return Ok((false, false));
+    }
+    let Some(exe_path) = extract_compiled_test_executable(&out_a, test_stem) else {
         return Ok((false, false));
     };
 
-    if is_rust_test {
-        Ok(classify_cargo_test_outcome(st.code(), &stdout, &stderr))
-    } else {
-        let runnable = matches!(st.code(), Some(0 | 1));
-        Ok((runnable, st.success()))
-    }
+    // Step 2b: execute compiled binary directly under --ro-bind /work (no recompile)
+    let run_args = vec![exe_path, "--nocapture".to_string()];
+    let (code_b, out_b, err_b) =
+        run_bwrap_raw(worktree, vendor_dir, &target_dir, &run_args, timeout_secs)?;
+    Ok(classify_cargo_test_outcome(code_b, &out_b, &err_b))
 }
 
-fn short_circuit_reward(item: &RolloutItem) -> Option<f64> {
+fn run_bwrap_non_rust_command(
+    worktree: &Path,
+    vendor_dir: &Path,
+    inner_args: &[String],
+    timeout_secs: u64,
+) -> Result<(bool, bool), String> {
+    let seq = EPHEMERAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let target_dir =
+        std::env::temp_dir().join(format!("apr-critic-aux-{}-{seq}", std::process::id()));
+    fs::create_dir_all(&target_dir).map_err(|e| format!("create aux target dir: {e}"))?;
+    let _target_guard = EphemeralDirGuard(target_dir.clone());
+    let (code, _out, _err) =
+        run_bwrap_raw(worktree, vendor_dir, &target_dir, inner_args, timeout_secs)?;
+    let Some(rc) = code else {
+        return Ok((false, false));
+    };
+    Ok((matches!(rc, 0 | 1), rc == 0))
+}
+
+fn short_circuit_reward_milli(item: &RolloutItem) -> Option<i32> {
     if !item.stage0_valid {
-        return Some(-1.00);
+        return Some(-1000);
     }
     if item.is_clean_control {
         return Some(if item.verdict == "PASS" && item.findings.is_empty() {
-            0.50
+            500
         } else {
-            -1.00
+            -1000
         });
     }
     if item.verdict == "PASS" {
         return Some(if item.findings.is_empty() {
-            0.00
+            -150
         } else {
-            -1.00
+            -1000
         });
     }
     if item.verdict != "BLOCK" || item.findings.is_empty() || item.findings.len() > 3 {
-        return Some(-1.00);
+        return Some(-1000);
     }
     None
 }
@@ -590,11 +697,11 @@ pub fn score_single_rollout(
     vendor_dir: &Path,
     timeout_secs: u64,
 ) -> ScoredRollout {
-    if let Some(reward) = short_circuit_reward(item) {
-        return short_circuit_rollout(item, reward);
+    if let Some(reward_milli) = short_circuit_reward_milli(item) {
+        return short_circuit_rollout(item, reward_milli);
     }
     if !prescreen_findings(&item.findings) {
-        return short_circuit_rollout(item, -1.00);
+        return short_circuit_rollout(item, -1000);
     }
 
     let mut scores = Vec::with_capacity(item.findings.len());
@@ -609,7 +716,7 @@ pub fn score_single_rollout(
     ScoredRollout {
         diff_id: item.diff_id.clone(),
         rollout_idx: item.rollout_idx,
-        reward: aggregate_finding_rewards(&scores),
+        reward_milli: aggregate_finding_rewards_milli(&scores),
         advantage: 0.0,
         think_tokens: item.think_tokens,
         is_clean_control: item.is_clean_control,
@@ -619,11 +726,11 @@ pub fn score_single_rollout(
     }
 }
 
-fn short_circuit_rollout(item: &RolloutItem, reward: f64) -> ScoredRollout {
+fn short_circuit_rollout(item: &RolloutItem, reward_milli: i32) -> ScoredRollout {
     ScoredRollout {
         diff_id: item.diff_id.clone(),
         rollout_idx: item.rollout_idx,
-        reward,
+        reward_milli,
         advantage: 0.0,
         think_tokens: item.think_tokens,
         is_clean_control: item.is_clean_control,
@@ -633,52 +740,43 @@ fn short_circuit_rollout(item: &RolloutItem, reward: f64) -> ScoredRollout {
     }
 }
 
-fn build_rust_test_args(rel_manifest: &Path, test_stem: &str) -> Vec<String> {
-    vec![
-        "cargo".to_string(),
-        "test".to_string(),
-        "--offline".to_string(),
-        "--manifest-path".to_string(),
-        rel_manifest.to_string_lossy().into_owned(),
-        "--test".to_string(),
-        test_stem.to_string(),
-    ]
-}
-
 fn verify_single_finding(
     item: &RolloutItem,
     f: &CandidateFinding,
     vendor_dir: &Path,
     timeout_secs: u64,
-) -> (f64, FindingReceipt) {
+) -> (i32, FindingReceipt) {
     let mutant_root = Path::new(&item.mutant_worktree);
     let base_root = Path::new(&item.base_worktree);
-    let is_rust_test = f.artifact_kind == "rust_test";
 
-    let (_mut_guard, _base_guard, mut_args, base_args) = if is_rust_test {
+    let (mut_res, base_res) = if f.artifact_kind == "rust_test" {
         let test_stem = sanitize_test_stem(&f.id, item.rollout_idx);
         let mut_inj = inject_ephemeral_test(mutant_root, &f.file, &test_stem, &f.artifact_code);
         let base_inj = inject_ephemeral_test(base_root, &f.file, &test_stem, &f.artifact_code);
-        match (mut_inj, base_inj) {
-            (Ok((m_guard, m_manifest)), Ok((b_guard, b_manifest))) => (
-                Some(m_guard),
-                Some(b_guard),
-                build_rust_test_args(&m_manifest, &test_stem),
-                build_rust_test_args(&b_manifest, &test_stem),
-            ),
-            _ => {
-                return (
-                    -0.25,
-                    FindingReceipt {
-                        finding_id: f.id.clone(),
-                        compiles_cleanly: false,
-                        fails_on_mutant: false,
-                        passes_on_base: false,
-                        reward_millipoints: -250,
-                    },
-                );
-            }
-        }
+        let (Ok((_m_guard, m_manifest)), Ok((_b_guard, b_manifest))) = (mut_inj, base_inj) else {
+            return (
+                -250,
+                FindingReceipt {
+                    finding_id: f.id.clone(),
+                    compiles_cleanly: false,
+                    fails_on_mutant: false,
+                    passes_on_base: false,
+                    reward_millipoints: -250,
+                },
+            );
+        };
+        let mr = run_two_stage_rust_test(
+            mutant_root,
+            vendor_dir,
+            &m_manifest,
+            &test_stem,
+            timeout_secs,
+        )
+        .unwrap_or((false, false));
+        let br =
+            run_two_stage_rust_test(base_root, vendor_dir, &b_manifest, &test_stem, timeout_secs)
+                .unwrap_or((false, false));
+        (mr, br)
     } else {
         let args = match f.artifact_kind.as_str() {
             "shacl_query" => vec![
@@ -691,35 +789,22 @@ fn verify_single_finding(
             "pmat_rule" => vec!["pmat".to_string(), "quality-gate".to_string()],
             _ => vec!["bashrs".to_string(), "lint".to_string(), f.file.clone()],
         };
-        (None, None, args.clone(), args)
+        let mr = run_bwrap_non_rust_command(mutant_root, vendor_dir, &args, timeout_secs)
+            .unwrap_or((false, false));
+        let br = run_bwrap_non_rust_command(base_root, vendor_dir, &args, timeout_secs)
+            .unwrap_or((false, false));
+        (mr, br)
     };
 
-    let (mut_compiles, mut_passes) = run_bwrap_command(
-        mutant_root,
-        vendor_dir,
-        &mut_args,
-        is_rust_test,
-        timeout_secs,
-    )
-    .unwrap_or((false, false));
-    let (base_compiles, base_passes) = run_bwrap_command(
-        base_root,
-        vendor_dir,
-        &base_args,
-        is_rust_test,
-        timeout_secs,
-    )
-    .unwrap_or((false, false));
-
-    let compiles = mut_compiles && base_compiles;
-    let fails_on_mutant = compiles && !mut_passes;
-    let passes_on_base = compiles && base_passes;
+    let compiles = mut_res.0 && base_res.0;
+    let fails_on_mutant = compiles && !mut_res.1;
+    let passes_on_base = compiles && base_res.1;
     let r_k = if fails_on_mutant && passes_on_base {
-        1.00
+        1000
     } else if compiles {
-        0.15
+        150
     } else {
-        -0.25
+        -250
     };
 
     (
@@ -729,12 +814,13 @@ fn verify_single_finding(
             compiles_cleanly: compiles,
             fails_on_mutant,
             passes_on_base,
-            reward_millipoints: (r_k * 1000.0) as i32,
+            reward_millipoints: r_k,
         },
     )
 }
 
-/// Score a batch of rollouts with a bounded worker thread pool (`max_workers >= 1`).
+/// Score a batch of rollouts with a bounded worker thread pool (`max_workers >= 1`),
+/// preserving deterministic input order and filling any failed slot with a Stage-0 error (`-1000`).
 pub fn score_batch_bounded(
     items: Vec<RolloutItem>,
     vendor_dir: &Path,
@@ -749,16 +835,21 @@ pub fn score_batch_bounded(
             .collect();
     }
 
+    let fallbacks: Vec<ScoredRollout> = items
+        .iter()
+        .map(|item| short_circuit_rollout(item, -1000))
+        .collect();
+    let total = items.len();
     let queue = Arc::new(Mutex::new(
         items.into_iter().enumerate().collect::<Vec<_>>(),
     ));
-    let results = Arc::new(Mutex::new(Vec::<(usize, ScoredRollout)>::new()));
+    let slots: Arc<Mutex<Vec<Option<ScoredRollout>>>> = Arc::new(Mutex::new(vec![None; total]));
     let vendor = Arc::new(vendor_dir.to_path_buf());
 
     let mut handles = Vec::with_capacity(workers);
     for _ in 0..workers {
         let q = Arc::clone(&queue);
-        let res = Arc::clone(&results);
+        let s = Arc::clone(&slots);
         let v = Arc::clone(&vendor);
         handles.push(thread::spawn(move || loop {
             let next = {
@@ -771,8 +862,10 @@ pub fn score_batch_bounded(
                 break;
             };
             let scored = score_single_rollout(&item, &v, timeout_secs);
-            if let Ok(mut out) = res.lock() {
-                out.push((idx, scored));
+            if let Ok(mut out) = s.lock() {
+                if let Some(slot) = out.get_mut(idx) {
+                    *slot = Some(scored);
+                }
             }
         }));
     }
@@ -781,10 +874,13 @@ pub fn score_batch_bounded(
         let _ = h.join();
     }
 
-    let mut collected = match results.lock() {
+    let completed = match slots.lock() {
         Ok(mut guard) => std::mem::take(&mut *guard),
-        Err(_) => Vec::new(),
+        Err(_) => vec![None; total],
     };
-    collected.sort_by_key(|(idx, _)| *idx);
-    collected.into_iter().map(|(_, s)| s).collect()
+    completed
+        .into_iter()
+        .zip(fallbacks)
+        .map(|(maybe, fallback)| maybe.unwrap_or(fallback))
+        .collect()
 }

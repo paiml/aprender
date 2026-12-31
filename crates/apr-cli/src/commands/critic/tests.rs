@@ -11,9 +11,9 @@ use super::mutator::{
 use super::orchestrate::{acquire_gpu_lock, run_orchestrate, OrchestrateConfig};
 use super::review::{evaluate_pass_completion, should_fail_exit, ReviewOutcome};
 use super::verifier::{
-    aggregate_finding_rewards, classify_cargo_test_outcome, export_rest_sft_rows,
-    normalize_and_filter_groups, scan_rust_test_ast, score_single_rollout, CandidateFinding,
-    RolloutItem, ScoredRollout,
+    aggregate_finding_rewards_milli, build_bwrap_command, classify_cargo_test_outcome,
+    export_rest_sft_rows, extract_compiled_test_executable, normalize_and_filter_groups,
+    scan_rust_test_ast, score_single_rollout, CandidateFinding, RolloutItem, ScoredRollout,
 };
 
 const FIXTURE_VALID_BLOCK: &str =
@@ -69,6 +69,16 @@ fn envelope_parses_valid_block_and_pass_fixtures_and_emits_sorted_nt() {
         serde_json::from_str(FIXTURE_SAMPLE_RECEIPT).expect("valid receipt json");
     let nt_r = emit_receipt_nt(&receipt).expect("emit receipt nt");
     assert!(nt_r.contains("<https://aprender.dev/critic#CheckpointReceipt>"));
+    assert!(nt_r.contains("<https://aprender.dev/critic#embeddedVocabSize> \"248320\""));
+    assert!(nt_r.contains("<https://aprender.dev/critic#kldVsBaseMicro> \"4100\""));
+
+    let mut bad_vocab = receipt.clone();
+    bad_vocab.embedded_vocab_size = 151_936;
+    assert!(emit_receipt_nt(&bad_vocab).is_err());
+
+    let mut bad_latency = receipt;
+    bad_latency.p95_latency_ms = 45_000;
+    assert!(emit_receipt_nt(&bad_latency).is_err());
 }
 
 #[test]
@@ -92,12 +102,18 @@ fn envelope_rejects_spray_traversal_empty_think_and_non_intersecting_diff() {
 
     let diff = "\
 diff --git a/crates/aprender-core/src/kv_cache.rs b/crates/aprender-core/src/kv_cache.rs
---- a/crates/aprender-core/src/kv_cache.rs
-+++ b/crates/aprender-core/src/kv_cache.rs
+--- a/crates/aprender-core/src/kv_cache.rs\t2026-12-31 00:00:00 +0000
++++ b/crates/aprender-core/src/kv_cache.rs\t2026-12-31 00:00:00 +0000
 @@ -10,2 +10,3 @@
 -let a = 1;
 +let a = 2;
 +++comment_like_plus_line
++let after_plus = 3;
+diff --git \"a/crates/quoted_file.rs\" \"b/crates/quoted_file.rs\"
+--- \"a/crates/quoted_file.rs\"
++++ \"b/crates/quoted_file.rs\"
+@@ -1,1 +1,1 @@
++let q = 1;
 diff --git a/crates/deleted.rs b/crates/deleted.rs
 --- a/crates/deleted.rs
 +++ /dev/null
@@ -110,10 +126,24 @@ diff --git a/crates/deleted.rs b/crates/deleted.rs
         .expect("kv_cache present");
     assert!(kv_lines.contains(&10));
     assert!(kv_lines.contains(&11));
+    assert!(kv_lines.contains(&12));
+    assert!(diff_lines
+        .get("crates/quoted_file.rs")
+        .is_some_and(|s| s.contains(&1)));
     assert!(!diff_lines.contains_key("crates/deleted.rs"));
 
-    let (_, rep_b) = parse_wire_envelope(FIXTURE_VALID_BLOCK, true).expect("valid block");
+    let (_, mut rep_b) = parse_wire_envelope(FIXTURE_VALID_BLOCK, true).expect("valid block");
     assert!(validate_report_semantics(&rep_b, Some(&diff_lines)).is_err());
+
+    // Strict field validation (ocds B4)
+    rep_b.findings[0].severity = "low".to_string();
+    assert!(validate_report_semantics(&rep_b, None).is_err());
+    rep_b.findings[0].severity = "critical".to_string();
+    rep_b.findings[0].invariant_violated = "bad".to_string();
+    assert!(validate_report_semantics(&rep_b, None).is_err());
+    rep_b.findings[0].invariant_violated = "PV-MEM-014".to_string();
+    rep_b.findings[0].claim = "too short".to_string();
+    assert!(validate_report_semantics(&rep_b, None).is_err());
 }
 
 #[test]
@@ -245,10 +275,43 @@ fn reward_math_enforces_anti_spray_and_libtest_classification() {
         (false, false)
     );
 
-    assert!((aggregate_finding_rewards(&[1.0]) - 1.0).abs() < 1e-9);
-    // 1 splitter (+1.0) + 1 compiling non-splitter (+0.15) => mean 0.575 - 0.15 = 0.425
-    assert!((aggregate_finding_rewards(&[1.0, 0.15]) - 0.425).abs() < 1e-9);
-    assert!((aggregate_finding_rewards(&[]) - (-1.0)).abs() < 1e-9);
+    assert_eq!(aggregate_finding_rewards_milli(&[1000]), 1000);
+    // 1 splitter (+1000) + 1 compiling non-splitter (+150) => div_euclid(1150, 2) = 575 - 150 = 425
+    assert_eq!(aggregate_finding_rewards_milli(&[1000, 150]), 425);
+    // Negative sum uses Euclidean floor division (ocds M9): (-250 + 150) = -100, (-250 - 250 + 150) = -350 => div_euclid(3) = -117 - 450 = -567
+    assert_eq!(aggregate_finding_rewards_milli(&[-250, -250, 150]), -567);
+    assert_eq!(aggregate_finding_rewards_milli(&[]), -1000);
+
+    // Verify bwrap command sets CARGO_HOME, HOME, persistent /tmp/target bind, and --ro-bind /work (ocds B1/B5)
+    let cmd = build_bwrap_command(
+        Path::new("/tmp/wt"),
+        Path::new("/srv/cargo-vendor"),
+        Path::new("/tmp/tdir"),
+        &["cargo".to_string(), "test".to_string()],
+    );
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args
+        .windows(3)
+        .any(|w| w == ["--setenv", "CARGO_HOME", "/cargo-vendor"]));
+    assert!(args
+        .windows(3)
+        .any(|w| w == ["--setenv", "HOME", "/tmp/home"]));
+    assert!(args
+        .windows(3)
+        .any(|w| w == ["--bind", "/tmp/tdir", "/tmp/target"]));
+    assert!(args
+        .windows(3)
+        .any(|w| w == ["--ro-bind", "/tmp/wt", "/work"]));
+
+    // Verify JSON compiler-artifact executable extraction for Step 2a -> Step 2b
+    let json_stdout = r#"{"reason":"compiler-artifact","target":{"name":"critic_repro_F_001"},"executable":"/tmp/target/debug/deps/critic_repro_F_001-abc"}"#;
+    assert_eq!(
+        extract_compiled_test_executable(json_stdout, "critic_repro_F_001").as_deref(),
+        Some("/tmp/target/debug/deps/critic_repro_F_001-abc")
+    );
 
     let clean_pass = RolloutItem {
         diff_id: "clean-1".to_string(),
@@ -266,17 +329,18 @@ fn reward_math_enforces_anti_spray_and_libtest_classification() {
         findings: Vec::new(),
     };
     let s_clean = score_single_rollout(&clean_pass, Path::new("/nonexistent"), 5);
-    assert!((s_clean.reward - 0.50).abs() < 1e-9);
+    assert_eq!(s_clean.reward_milli, 500);
 
     let mut clean_fp = clean_pass.clone();
     clean_fp.verdict = "BLOCK".to_string();
     let s_fp = score_single_rollout(&clean_fp, Path::new("/nonexistent"), 5);
-    assert!((s_fp.reward - (-1.00)).abs() < 1e-9);
+    assert_eq!(s_fp.reward_milli, -1000);
 
+    // Mutant false negative PASS scores -150 milli so recall beats abstention (ocds M9)
     let mut mutant_fn = clean_pass.clone();
     mutant_fn.is_clean_control = false;
     let s_fn = score_single_rollout(&mutant_fn, Path::new("/nonexistent"), 5);
-    assert!((s_fn.reward - 0.00).abs() < 1e-9);
+    assert_eq!(s_fn.reward_milli, -150);
 
     // Path traversal rejected inside score_single_rollout even if stage0_valid == true
     let mut bad_path = mutant_fn.clone();
@@ -288,7 +352,7 @@ fn reward_math_enforces_anti_spray_and_libtest_classification() {
         artifact_code: "#[test] fn t() { assert!(true); }".to_string(),
     }];
     let s_path = score_single_rollout(&bad_path, Path::new("/nonexistent"), 5);
-    assert!((s_path.reward - (-1.00)).abs() < 1e-9);
+    assert_eq!(s_path.reward_milli, -1000);
 
     let mut ast_violation = mutant_fn;
     ast_violation.verdict = "BLOCK".to_string();
@@ -300,15 +364,15 @@ fn reward_math_enforces_anti_spray_and_libtest_classification() {
             .to_string(),
     }];
     let s_ast = score_single_rollout(&ast_violation, Path::new("/nonexistent"), 5);
-    assert!((s_ast.reward - (-1.00)).abs() < 1e-9);
+    assert_eq!(s_ast.reward_milli, -1000);
 }
 
 #[test]
 fn group_filter_and_rest_export_drop_zero_signal_groups() {
-    let mk = |diff_id: &str, idx: u32, reward: f64, is_clean_control: bool| ScoredRollout {
+    let mk = |diff_id: &str, idx: u32, reward_milli: i32, is_clean_control: bool| ScoredRollout {
         diff_id: diff_id.to_string(),
         rollout_idx: idx,
-        reward,
+        reward_milli,
         advantage: 0.0,
         think_tokens: 10,
         is_clean_control,
@@ -318,10 +382,10 @@ fn group_filter_and_rest_export_drop_zero_signal_groups() {
     };
 
     let scored = vec![
-        mk("flat", 0, 0.5, true),
-        mk("flat", 1, 0.5, true),
-        mk("signal", 0, 1.0, false),
-        mk("signal", 1, 0.0, false),
+        mk("flat", 0, 500, true),
+        mk("flat", 1, 500, true),
+        mk("signal", 0, 1000, false),
+        mk("signal", 1, -150, false),
     ];
 
     let (kept, dropped) = normalize_and_filter_groups(scored.clone());
@@ -330,8 +394,8 @@ fn group_filter_and_rest_export_drop_zero_signal_groups() {
     assert!(kept[0].advantage > 0.0);
     assert!(kept[1].advantage < 0.0);
 
-    // ReST-SFT retains BOTH verified mutant splitter (1.0) AND verified clean-control PASS (0.50).
-    let sft = export_rest_sft_rows(&scored, 0.99);
+    // ReST-SFT retains BOTH verified mutant splitter (1000) AND verified clean-control PASS (500).
+    let sft = export_rest_sft_rows(&scored, 990);
     assert_eq!(sft.len(), 3);
 }
 

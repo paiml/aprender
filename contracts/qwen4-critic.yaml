@@ -1,23 +1,23 @@
 metadata:
-  version: 2.0.0
+  version: 2.1.0
   kind: schema
   description: |
-    QWEN4-CRITIC-001 graduation and fail-closed verification contract (QC-001 through QC-008).
+    APR-STUDIO-CRITIC-001 (v2.1.0) graduation and fail-closed verification contract (QC-001..QC-008).
     Governs the two-segment <think>/JSON wire envelope, repo-relative path policy, W3C Turtle
-    SHACL validation (contracts/qwen4-critic.shapes.ttl), surgical AST fault injection, bounded
-    dual-worktree Bubblewrap verification with anti-spray reward shaping, and zero-weight shadow
-    review until graduation. Unified with PRM-001 (Prometheus) and PVHF-001 (#10098, #10102).
+    SHACL validation (contracts/qwen4-critic.shapes.ttl), surgical AST fault injection, two-stage
+    Bubblewrap verification with deterministic integer millipoint anti-spray reward shaping
+    (div_euclid, mutant PASS = -150 milli), and zero-weight shadow review until graduation.
     Implementation: crates/apr-cli/src/commands/critic/.
   references:
-    - "docs/specifications/qwen4-critic-001.md"
+    - "docs/specifications/apr-studio-critic-001.md"
     - "docs/specifications/PRM-001-prometheus.md"
     - "contracts/qwen4-critic.shapes.ttl"
 
 equations:
-  anti_spray_reward:
-    formula: "R(f_1..f_k) = max(-1.0, (1/k) * sum(r_j) - 0.15 * count(r_j < 1.0))"
+  anti_spray_reward_milli:
+    formula: "R_milli(f_1..f_k) = max(-1000, sum(r_j).div_euclid(k) - 150 * count(r_j < 1000))"
   group_advantage:
-    formula: "A_i = (R_i - mean(R)) / (std(R) + 1e-8) for groups with std(R) >= 1e-6"
+    formula: "A_i = (R_i - mean(R)) / (std(R) + 1e-8) for groups where min(R_milli) != max(R_milli)"
 
 falsification_tests:
   - id: FALSIFY-QC-001
@@ -40,13 +40,13 @@ falsification_tests:
     if_fails: "Generated falsification tests could attempt host escape or side effects."
   - id: FALSIFY-QC-004
     name: anti_spray_reward_and_libtest_classification
-    prediction: "Clean control PASS scores +0.50, clean control BLOCK scores -1.00, mutant false negative scores 0.00, non-splitting findings incur -0.15 penalty, and libtest stdout FAILED with exit 101 classifies as compiled=true passed=false."
+    prediction: "Clean control PASS scores +500 milli, clean control BLOCK scores -1000 milli, mutant false negative PASS scores -150 milli, non-splitting findings incur -150 milli penalty via div_euclid, and libtest stdout FAILED with exit 101 classifies as compiled=true passed=false."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::reward_math"
     expected_output: "exit 0"
     if_fails: "Model can reward-hack or true-positive Rust tests are misclassified as compile failures."
   - id: FALSIFY-QC-005
     name: zero_signal_group_filtering_and_rest_sft_export
-    prediction: "Groups with std(R) < 1e-6 are dropped; ReST-SFT export retains verified splitters (R >= min_reward) and verified clean-control PASS rows (R >= 0.50)."
+    prediction: "Groups with min(R_milli) == max(R_milli) are dropped; ReST-SFT export retains verified splitters (R_milli >= min_reward_milli) and verified clean-control PASS rows (R_milli >= 500)."
     test_harness: "cargo test -p apr-cli --lib commands::critic::tests::group_filter_and_rest_export"
     expected_output: "exit 0"
     if_fails: "Degenerate zero-variance rollouts pollute training or clean-PASS calibration collapses."
