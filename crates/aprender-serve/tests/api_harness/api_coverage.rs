@@ -829,6 +829,7 @@ fn test_completion_request_serialization() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let json = serde_json::to_string(&request).expect("should serialize");
@@ -2761,6 +2762,7 @@ fn test_completion_request_with_multiple_stop_sequences() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let json = serde_json::to_string(&request).expect("should serialize");
@@ -3807,6 +3809,7 @@ fn test_completion_request_with_all_params() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let json = serde_json::to_string(&request).expect("should serialize");
@@ -4435,6 +4438,7 @@ fn test_completion_request_stop_sequences() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
     let json1 = serde_json::to_string(&no_stop).expect("serialize");
     assert!(!json1.contains("stop"));
@@ -4458,6 +4462,7 @@ fn test_completion_request_stop_sequences() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
     let json2 = serde_json::to_string(&multi_stop).expect("serialize");
     assert!(json2.contains("```"));
