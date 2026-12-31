@@ -23,6 +23,8 @@ guard-tree filter|bash scripts/ci/guard_tree_filter.sh --self-test
 guard-tree (cargo-free)|bash scripts/guard_tree.sh --no-cargo
 readme contract count|bash scripts/check_readme_claims.sh --claim contract_count
 readme states no count|bash scripts/check_readme_claims.sh --claim no_counts
+roadmap claims self-test|bash scripts/check_roadmap_claims.sh --self-test
+roadmap claims|bash scripts/check_roadmap_claims.sh
 STEPS
 }
 

@@ -4,57 +4,74 @@ Next Generation Machine Learning in Pure Rust
 
 ## Current status
 
-> **v0.59.0** (2026-07-04) — `cargo install aprender` → `apr`.
-> **Actively shipping** the four-pillar **BEAT campaign** (below). v0.55–v0.58 was a
-> **QLoRA training-correctness wave** (now CI-enforced on two silicons); v0.59 is a
-> **Pillar-1 sklearn breadth + provable-parity** release (ROC/PR curves, poly +
-> multi-class SVC, encoder Pipeline — each behind a per-PR falsifiable parity gate).
-> The earlier "3-month hiatus" was closed out; development resumed at v0.42.
+> **v0.83.2** (2026-12-31) — `cargo install aprender` → `apr`.
+> **Active release train**: `v0.83.3 — Patch Hardening` → `v0.83.4 — World Lander` →
+> `v0.84.0 — Speed Close` → `v0.85.0 — Model Lifecycle` → `v0.85.1 — Verified Weights` →
+> `v0.86.0 — Wasm Workbench`. Live milestone status lives on
+> [GitHub Milestones](https://github.com/paiml/aprender/milestones).
 
-Aprender is now an **86-crate monorepo** spanning model **training**, **inference**
-(realizar), **SIMD/GPU compute** (trueno), and a **104-subcommand `apr` CLI** — well
-beyond the single-algorithm releases this file originally tracked. 25,300+ tests,
-1,400+ provable contracts. *(Live counts drift; read them from the tree. The README
-states none, and [`contracts/readme-claims-v1.yaml`](contracts/readme-claims-v1.yaml)
-keeps it that way.)*
+Aprender is a pure-Rust monorepo spanning model **training**, **inference**,
+**SIMD/GPU compute**, **provable contracts (`pv`)**, and the **`apr` CLI**.
+*(Live workspace package, subcommand, test, and contract counts drift with every
+merge; read them directly from `Cargo.toml`, `apr --help`, and `pv`. Both `README.md`
+and this file state no hardcoded counts — enforced by
+[`contracts/readme-claims-v1.yaml`](contracts/readme-claims-v1.yaml) and
+[`contracts/roadmap-claims-v1.yaml`](contracts/roadmap-claims-v1.yaml).)*
 
 **This file is a high-level version overview, not the working backlog.** The
 canonical, issue-linked roadmap is
 [`docs/roadmaps/roadmap.yaml`](docs/roadmaps/roadmap.yaml); per-release detail is in
-[`CHANGELOG.md`](CHANGELOG.md) and active design specs in
+[`CHANGELOG.md`](CHANGELOG.md), measured competitor scoreboards are in
+[`docs/BEATS.md`](docs/BEATS.md), and active design specs live in
 [`docs/specifications/`](docs/specifications/).
 
 | Version | Status | Headline |
 |---------|--------|----------|
 | v0.1.0 | ✅ Released | Foundation — Linear Regression + K-Means |
-| v0.2.0–v0.4.1 | ✅ Released | TOP 10 ML algorithms, trees/ensembles, cross-validation, graph algorithms, stats |
+| v0.2.0–v0.4.1 | ✅ Released | Classical ML algorithms, trees/ensembles, cross-validation, graph algorithms, stats |
 | v0.7.x | ✅ Released | ARIMA, text processing, Bayesian inference, GLMs, ICA |
 | v0.11–v0.30 | ✅ Released | Monorepo consolidation, `apr` CLI, APR/GGUF/SafeTensors formats, quantization, inference server |
 | v0.31–v0.34 | ✅ Released | MoE serving, distillation pipeline, MODEL-1 code model, provable-contract expansion |
 | v0.35.x | ✅ Released | Hiatus close-out (eval/distill fixes, book completeness, DX) |
-| v0.36–v0.41 | ✅ Released | sklearn-parity breadth — model-selection stack, 13 metrics, preprocessing, `datasets` |
-| v0.42–v0.49 | ✅ Released | **Four-pillar BEAT campaign** — CI-gated falsifiable wins vs sklearn / PyTorch / Unsloth / Ollama (below) |
-| v0.50–v0.54 | ✅ Released | Correctness wave — sampling params, Blackwell-GPU coherence, Gemma CPU, APR-format safety, RoPE/LoRA/MCP, `apr-format` leaf extraction (each contract-backed) |
-| v0.55–v0.58 | ✅ Released | **GPU QLoRA training actually works** — a 6-defect cascade fixed (deadlock → loss-window → cross-stream NaN → wrong-model → stale-adapter eval → CPU-only eval), each with a mutation-verified falsifier + contract; runnable `--merge`; rank-aware auto-lr; CI-enforced nightly on two silicons |
-| **v0.59.0** | ✅ **Current** | **Pillar-1 sklearn breadth + provable-parity** — `roc_curve`/`precision_recall_curve` (PMAT-730), polynomial kernel + One-vs-One multi-class SVC (PMAT-735), encoder→estimator Pipeline gate (PMAT-733); each behind a per-PR falsifiable sklearn-parity beat. Closed a gates-or-theater hole (gaussiannb beat was never wired); CUDA lane gains opt-in `cuda-check` PR trigger; roadmap backlog reconciled |
-| _in flight_ | 🔧 Hardening | apr-code tool-call flip envelope measurement; `SVC-SMO-WSS-001` (libsvm 2nd-order WSS so multi-class SVC hits parity at default C=1); promote the cross-silicon CUDA lane from opt-in toward a required training-path gate |
-| _next_ | 📋 Planned | tracked in [`docs/roadmaps/roadmap.yaml`](docs/roadmaps/roadmap.yaml) |
+| v0.36–v0.41 | ✅ Released | sklearn-parity breadth — model-selection stack, metrics, preprocessing, `datasets` |
+| v0.42–v0.49 | ✅ Released | **Four-pillar BEAT campaign** — CI-gated falsifiable checks vs sklearn / PyTorch / Unsloth / Ollama (authoritative numbers in [`docs/BEATS.md`](docs/BEATS.md)) |
+| v0.50–v0.58 | ✅ Released | Correctness wave & GPU QLoRA training end-to-end (RTX 4090 `sm_89` + GB10 `sm_121`) |
+| v0.59–v0.78 | ✅ Released | Pillar-1 sklearn breadth, Qwen3.5/Qwen4 inference bring-up, `pv` ontology/SHACL engine, first-run foundations |
+| v0.79–v0.83.1 | ✅ Released | Release hardening, Lean 4 contract proofs, Arm NEON/CUDA kernel parity, `apr` CLI consolidation |
+| **v0.83.2** | ✅ **Current** | **SHACL engine** — W3C SHACL Core validation in `pv` and release gate hardening |
+| **v0.83.3** | 🔧 In flight | **Patch Hardening** — `sm_89` CUDA nightly parity (`#10030`), release gate hardening (`#10150`), NEON matvec (`#9715`), `STRANGER-READY-001` offline proof (`scripts/stranger-proof.sh`) + `ROADMAP.md`/`README.md` truthfulness (`#10164`/`#10165`) |
+| **v0.83.4** | 📋 Planned | **World Lander** — integer-only `aprender-world` + Lean 4 laws & Kani replay (`#9784`–`#9787`) |
+| **v0.84.0** | 📋 Planned | **Speed Close** — `SPEED-CLOSE` (`#8992`), Qwen4 decode (`#8079`), `BEAT-2X-001` (`#9818`–`#9822`), online stranger first-run & fixture hygiene (`#10167`) |
+| **v0.85.0–v0.85.1** | 📋 Planned | **Model Lifecycle & Verified Weights** — `QWEN4-CRITIC-001` (`#10156`), `PVHF-001` (`#10098`/`#10102`), `APR-PUBLISH-001` (`#10042`), macOS `aarch64` installer + signatures (`#10166`) |
+| **v0.86.0+** | 📋 Planned | **Wasm Workbench, Serving Scale & Frontier Scale** — tracked on GitHub Milestones & [`docs/roadmaps/roadmap.yaml`](docs/roadmaps/roadmap.yaml) |
+
+### 🧭 Stranger Readiness (`STRANGER-READY-001`, `#10163`)
+
+`STRANGER-READY-001` (`#10163`) introduces an offline, zero-dependency stranger
+proof against any installed `apr` binary (`scripts/stranger-proof.sh` + pinned fixture
+`tests/fixtures/stranger/tiny-qwen4.gguf` + `--self-test` forged-binary falsifier) and
+targets making it a required release cut gate from `v0.83.3` onward.
+Receipts live under [`evidence/stranger-proof/`](evidence/stranger-proof/), and the
+2026-12-31 audit is recorded in
+[`docs/audits/roadmap-usefulness-2026-12-31.md`](docs/audits/roadmap-usefulness-2026-12-31.md).
 
 ### 🎯 The mission (north star)
 
-**One pure-Rust binary that REPLACES and BEATS the four incumbents at what each does
+**One pure-Rust binary that REPLACES and BEATS the five incumbents at what each does
 best** — where "beat" is not parity but a *falsifiable, CI-gated benchmark* that fails
 the build if `apr` regresses below the incumbent's pinned baseline. The cross-cutting
-wedge none of the four have: **provable, contract-gated correctness.**
+wedge none of the five have: **provable, contract-gated correctness.**
+**Single source of truth for all numeric speed/parity claims and withdrawals:**
+[`docs/BEATS.md`](docs/BEATS.md).
 
-| Pillar | Incumbent | Signature strength | ✅ WON beat (CI-gated falsifier) |
-|--------|-----------|--------------------|----------------------------------|
-| **P1** | scikit-learn | Classical-ML breadth & ergonomics | LinearRegression **2.0× faster** (LAPACK-free O(nd)); **5 per-PR parity gates**: iris-RF + GaussianNB accuracy, metric parity (ROC/PR/AUC/log-loss ≤1e-4), multi-class SVC (ties sklearn 0.98 on Iris), encoder Pipeline (matches `make_pipeline`). *(LAPACK-bound Ridge/Lasso/KMeans/PCA honestly conceded.)* |
-| **P2** | PyTorch | Tensors + autograd + training | Autograd gradients **≡ PyTorch, max\|Δ\|=5e-7**. *(Training speed conceded — ~11× MKL gap; the win is provable gradient correctness.)* |
-| **P3** | Unsloth | Fast low-VRAM PEFT (LoRA/QLoRA) | NF4 quant **≡ bitsandbytes (4.9e-7)** + LoRA-merge forward-**equivalence (1.5e-8)**; **GPU QLoRA training runs correct end-to-end** (6-defect cascade fixed, trains+validates at GPU speed), **CI-enforced nightly on two silicons** (RTX 4090 sm_89 + GB10 Blackwell sm_121, v0.58). *(GPU-Triton tok/s conceded.)* |
-| **P4** | Ollama / llama.cpp | Fast local quantized inference | **Fail-closed correctness** — `apr` rejects 10/10 semantically-broken models that Ollama/llama.cpp silently run; decode **1.2–1.37× on RTX 4090**. |
+| Pillar | Incumbent | Signature strength | Status (authoritative numbers in [`docs/BEATS.md`](docs/BEATS.md)) |
+|--------|-----------|--------------------|--------------------------------------------------------------------|
+| **P1** | scikit-learn | Classical-ML breadth & ergonomics | ✅ **WON** on LAPACK-free O(nd) tasks (LinearRegression, NB, GMM) + per-PR sklearn parity gates; LAPACK/BLAS-bound PCA/Ridge/Lasso/KMeans honestly recorded as narrow losses. |
+| **P2** | PyTorch | Tensors + autograd + training | ✅ **WON** on autograd gradient equivalence + deploy footprint & cold-start; dense MLP training speed recorded as narrow loss. |
+| **P3** | Unsloth | Fast low-VRAM PEFT (LoRA/QLoRA) | ✅ **WON** on NF4/LoRA-merge equivalence + cold-start; GPU QLoRA training CI-enforced nightly on RTX 4090 `sm_89` + GB10 `sm_121`. |
+| **P4** | Ollama / llama.cpp | Fast local quantized inference | ✅ **WON** on fail-closed model validation; GPU decode vs Ollama is at measured **parity** (`docs/BEATS.md`, no-collapse floor); single-request `c=1` decode vs `llama.cpp` is a **narrow loss** tracked in `v0.84.0 — Speed Close` (`#8992`). |
 
-All four beats are **adversarially mutation-verified** — a deliberately injected
+All four pillar beats are **adversarially mutation-verified** — a deliberately injected
 regression must make the gate FAIL, or the gate is theater. Cross-cutting through-line:
 the model is trained → fine-tuned → distilled → served as one CODE model
 (qwen2.5-coder), measured by the apr-code-parity matrix. As of v0.55–v0.57 the
@@ -162,7 +179,7 @@ architecture — see the canonical roadmap linked above.
   - cross_validation.rs - Model evaluation workflow
   - model_persistence.rs - Save/load demonstration
 - [x] **Documentation**: EXTREME TDD Book
-  - 90+ chapter structure on GitHub Pages
+  - Multi-chapter structure on GitHub Pages
   - Complete case study: Cross-Validation
   - RED-GREEN-REFACTOR methodology
   - Live at https://paiml.github.io/aprender/
@@ -203,8 +220,8 @@ architecture — see the canonical roadmap linked above.
 - [x] Metrics: R², MSE, RMSE, MAE, inertia, silhouette_score
 - [x] Estimator/UnsupervisedEstimator/Transformer traits
 - [x] Property-based tests (19 proptest properties)
-- [x] Unit tests (120 tests)
-- [x] Doc tests (13 tests)
+- [x] Unit tests
+- [x] Doc tests
 - [x] Examples: boston_housing, iris_clustering, dataframe_basics
 - [x] Benchmarks: linear_regression, kmeans
 
@@ -263,7 +280,7 @@ architecture — see the canonical roadmap linked above.
   - ChaosConfig from renacer integration
   - Property-based testing with proptest
   - Fuzz testing infrastructure with cargo-fuzz
-  - 41 new tests (6 property + 14 integration + 1 fuzz target)
+  - Property, integration, and fuzz test coverage
 - [x] **Refactoring**
   - Reduced tree module complexity: 10 → 7 cyclomatic, 22 → 13 cognitive
   - Reduced grid search complexity: 9 → 4 cyclomatic, 23 → 6 cognitive
@@ -412,7 +429,7 @@ architecture — see the canonical roadmap linked above.
 - Zero critical SATD violations (1 low-priority Bayesian Blocks TODO)
 - All quality gates passing
 - Comprehensive EXTREME TDD book with case studies
-- mdbook tests: 0 failures across 119 chapters
+- mdbook tests: 0 failures across all book chapters
 
 ### Released ✅
 
@@ -475,7 +492,7 @@ architecture — see the canonical roadmap linked above.
   - Zombie Mitigation: SIGINT resiliency for `apr serve`
   - RAII Model Fixtures: Automated setup/teardown
 - [x] **QA Matrix**
-  - 21-cell test matrix (Modality × Format × Trace)
+  - Multi-cell test matrix (Modality × Format × Trace)
   - Full traceability with `--trace` flag
   - Performance regression baselines
 - [x] **Documentation**
