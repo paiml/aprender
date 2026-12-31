@@ -1160,6 +1160,38 @@ float rounding is not covered, except where an entry says that the values may be
 **`ProvableContracts.Theorems.Text.MessageCases`**
 - Proves nothing new. It runs the model on a table of short cases, which the test above reads too.
 
+## Training & Core Algorithms
+
+**`ProvableContracts.Theorems.BpeMerge.QueueEquiv`** (`contracts/bpe-merge-queue-v1.yaml`)
+- Proved: priority-queue BPE merge execution matches single-pass rule application (`queue_merges_eq_passes`, `queue_token_ids_eq_passes`) and byte-initialized token sequences under `NoSelfLeft(rules)` over unbounded `Nat` / pure lists.
+- Code: `MergeIndex::encode` in `crates/aprender-train/src/tokenizer/merge_index.rs`.
+- Test: `crates/aprender-train/src/tokenizer/merge_index.rs::bpe_merge_queue_shared_table_and_faults` (shared fixture `contracts/fixtures/bpe-merge-queue-cases.tsv`).
+- Not proved: fixed-width `u32`/`usize` indexing (`NONE = u32::MAX`), `HashMap`/`BinaryHeap` runtime internals, or Rust-to-model extraction (`test_witnessed`).
+
+**`ProvableContracts.Theorems.DecisionTree.StackBuild`** (`contracts/decision-tree-stack-v1.yaml`)
+- Proved: explicit-stack decision tree construction matches recursive tree construction (`buildStack_eq_buildRec`, `buildSlot_eq_buildRec`, `buildStackOpt_eq_buildRecOpt`) and terminates without recursion over exact real numbers (`ℝ`).
+- Code: explicit-stack tree builder in `crates/aprender-core/src/tree/`.
+- Test: `crates/aprender-core/src/tree/tests_build_stack.rs::shared_table_matches_and_catches_faults` (shared fixture `contracts/fixtures/decision-tree-stack-cases.tsv`).
+- Not proved: IEEE-754 `f32` Gini/MSE rounding or Rust memory-drop semantics (`test_witnessed`).
+
+**`ProvableContracts.Theorems.LoRA.FrozenBaseGrad`** (`contracts/lora-frozen-base-grad-v1.yaml`)
+- Proved: freezing base weights during LoRA backward preserves exact adjoint gradients for all trained adapter parameters, matches unfrozen backward on trained parameters, propagates gradients across mixed-input ops, accumulates across batches, and preserves optimizer steps over `ℝ`, while planted faults are refuted.
+- Code: `TransformerTrainer::freeze_base_weights` in `crates/aprender-train/src/train/transformer_trainer/trainer.rs`.
+- Test: `crates/aprender-train/src/train/transformer_trainer/tests.rs::test_ent_lora_002_shared_case_table_and_faults` (shared fixture `contracts/fixtures/lora-frozen-base-cases.tsv`).
+- Not proved: IEEE-754 `f32` rounding or Rust autograd tape pointer/aliasing behavior (`test_witnessed`).
+
+**`ProvableContracts.Theorems.MatMul.TiledFlip`** (`contracts/matmul-tiled-flip-v1.yaml`)
+- Proved: flat-buffer tiled matrix transposition produces `dst[j * rows + i] = src[i * cols + j]` for all dimensions, positive tile sizes, and tile traversal permutations (`gridFlip_entry`), ignores tail elements past `rows * cols`, and refutes planted-fault transpositions over arbitrary element types.
+- Code: `transpose` in `crates/aprender-train/src/autograd/ops/matmul.rs`.
+- Test: `crates/aprender-train/src/autograd/ops/matmul.rs::transpose_shared_table_and_fault_mutants` (shared fixture `contracts/fixtures/matmul-tiled-flip-cases.tsv`).
+- Not proved: SIMD/BLIS microkernel instruction lowering or Rust slice bounds codegen (`test_witnessed`).
+
+**`ProvableContracts.Theorems.RowSumGrad.BackwardRowSum`** (`contracts/softmax-backward-row-v1.yaml`)
+- Proved: hoisting the per-row dot product in softmax backward matches per-column recomputation (`hoisted_eq_per_column`), equals the explicit Jacobian-vector product (`hoisted_eq_jacobian_vjp`), gives exact directional and coordinate partial derivatives for full and masked softmax over `ℝ`, preserves masked zeros and zero row sums, and refutes 6 planted faults.
+- Code: `softmax_backward_row` in `crates/aprender-train/src/autograd/ops/attention.rs`.
+- Test: `crates/aprender-train/src/autograd/ops/attention.rs::softmax_backward_row_shared_table_and_faults` (shared fixture `contracts/fixtures/softmax-backward-row-cases.tsv`).
+- Not proved: IEEE-754 `f32` rounding, signed-zero accumulation order, or Inf/NaN propagation (`test_witnessed`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

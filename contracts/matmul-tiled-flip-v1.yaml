@@ -1,5 +1,9 @@
 metadata:
   kind: kernel
+  valid_under:
+    world: committed
+  depends_on:
+    - transpose-kernel-v1
   version: 1.0.0
   created: '2026-12-25'
   author: PAIML Engineering

@@ -596,6 +596,7 @@
       "setfit-apr-v1.yaml",
       "setfit-encoder-conformance-v1.yaml",
       "sgd-momentum-lrsched-v1.yaml",
+      "softmax-backward-row-v1.yaml",
       "svm-v1.yaml",
       "train-classify-train-loop-v1.yaml",
       "train-loader-try-load-apr-v1.yaml",

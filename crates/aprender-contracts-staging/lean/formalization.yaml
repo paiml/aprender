@@ -739,7 +739,7 @@ models:
     relation:
       kind: test_witnessed
       test: crates/aprender-train/src/autograd/ops/attention.rs::softmax_backward_row_shared_table_and_faults
-      evidence: FALSIFY-ATTENTION-BACKWARD-003..004 (contracts/attention-backward-v1.yaml), shared TSV table and fault mutants over softmax_backward_row
+      evidence: FALSIFY-SBR-001..002 (contracts/softmax-backward-row-v1.yaml), shared TSV table and fault mutants over softmax_backward_row
   - module: ProvableContracts/Theorems/MatMul/TiledFlip.lean
     model_of: entrenar::autograd::ops::matmul::transpose
     relation:
