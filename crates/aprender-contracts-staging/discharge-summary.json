@@ -1,5 +1,5 @@
 {
-  "tree_sha": "36a858f8b3ec7818a93c0948d7671c2d71f4e03a",
+  "tree_sha": "eff6e75b21deee9e244a223d58fbaadf85031517",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "687/687",
+  "challenges_closed": "693/693",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "f8bfe6cba15cbbf6aaa7df27f1b44697b9a24b7fe7fca1a153467b385794012d",
+      "blake3": "9c12ebf4d72a0ec9ba125b3333473cc8c73721861586bccde6714ebe4d11ed6e",
       "theorems": []
     },
     {
@@ -1939,6 +1939,14 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Sampling/AprSampleEquiv.lean",
+      "blake3": "b84986e06b1d577556d5ed98c420c73955bc60325f580a4555ba718089270bcd",
+      "theorems": [
+        "ProvableContracts.Theorems.Sampling.AprSampleEquiv.sa_temperature_identity",
+        "ProvableContracts.Theorems.Sampling.AprSampleEquiv.sa_apr_neutral_params_equiv"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Sampling/BlockArgmax.lean",
       "blake3": "f9d4d09070e183aaab763a0f5edbd1092fa26a0b4750830e2d6a315035281f13",
       "theorems": [
@@ -1972,6 +1980,14 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Sampling/RepeatPenaltyVec.lean",
+      "blake3": "555b8788ff45120732738e21ffcc3a3bd9d067304b814d5e45b5bb00777d756c",
+      "theorems": [
+        "ProvableContracts.Theorems.Sampling.RepeatPenaltyVec.sa_repeat_penalty_unity_identity",
+        "ProvableContracts.Theorems.Sampling.RepeatPenaltyVec.sa_repeat_penalty_demotes_repeated_token"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Sampling/SeededDraw.lean",
       "blake3": "581028446b339b0f01683ab2aa9e1f3790964088070770d784f6324eda054289",
       "theorems": [
@@ -1995,6 +2011,14 @@
         "ProvableContracts.Sampling.SeededDraw.draw_sees_the_weights",
         "ProvableContracts.Sampling.SeededDraw.draw_cases_hold",
         "ProvableContracts.Sampling.SeededDraw.pick_cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sampling/SimdArgmax.lean",
+      "blake3": "3dd3183cd9428403a3e55b2267b7fc6dc29a728d1f3aa5e4041a64a552d7014a",
+      "theorems": [
+        "ProvableContracts.Theorems.Sampling.SimdArgmax.argmaxLast_is_last_max",
+        "ProvableContracts.Theorems.Sampling.SimdArgmax.sa_simd_scalar_argmax_equiv"
       ]
     },
     {

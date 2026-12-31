@@ -299,6 +299,37 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Not proved: that the sort and the selection of the standard library do what they promise. With a
   NaN among the logits everything is sorted, as before.
 
+**`ProvableContracts.Theorems.Sampling.SimdArgmax`**
+- Proved: 4-lane strided SIMD reduction (`argmaxSimd4`) with index-ordered horizontal merge
+  (`betterPair`) and scalar tail fold returns the exact same last-maximum token index as scalar
+  `argmaxLast`, including on ties.
+- Code: `argmax` in `crates/aprender-serve/src/sampling.rs` and `argmax_f32_wasm_simd128` in
+  `crates/aprender-serve/src/inference/wasm_simd_bookend.rs`.
+- Test: `argmax_case_table` (`cargo test -p aprender-serve --lib argmax_case_table`).
+- Not proved: IEEE-754 `f32` NaN handling (the SIMD path falls back to scalar on NaN) and machine
+  intrinsic bit-encodings.
+
+**`ProvableContracts.Theorems.Sampling.RepeatPenaltyVec`**
+- Proved: applying repeat penalty with `ρ = 1` over any trailing `last_n` window leaves the entire
+  logit list unchanged; for `ρ ≥ 1`, a repeated token with positive logit strictly weaker than an
+  unpenalized competitor after division by `ρ` is never selected by `argmaxLast`.
+- Code: `OwnedQuantizedModel::apply_repeat_penalty` in
+  `crates/aprender-serve/src/gguf/inference/generate_quantized.rs`.
+- Test: `test_repeat_penalty_changes_greedy_argmax_away_from_repeated_token` and
+  `test_repeat_penalty_unity_is_byte_identical_no_op`.
+- Not proved: IEEE-754 `f32` rounding, NaN logits, and in-place slice mutation.
+
+**`ProvableContracts.Theorems.Sampling.AprSampleEquiv`**
+- Proved: at temperature `T = 1`, `SeededDraw.probs 1` equals unscaled softmax; under non-greedy
+  neutral parameters (`T > 0`, `k = 0` or `k ≥ len` with `k ≠ 1`, `p ≥ 1`), `aprSample` retains
+  all tokens and equals temperature-only sampling; at `T = 0`, `aprSample` dispatches to
+  `argmaxLast`, returning an in-bounds last global maximum on non-empty logits.
+- Code: `is_greedy` / `draw` in `crates/aprender-serve/src/sampling.rs` and `sample_from_logits` in
+  `crates/aprender-serve/src/apr_transformer/generation.rs`.
+- Test: `temperature_zero_or_top_k_one_is_the_argmax` and
+  `apr_transformer::generation::top_p_top_k_tests::{neutral_params_byte_identical_to_legacy, top_k_ge_vocab_is_neutral, greedy_unaffected_by_top_k_top_p}`.
+- Not proved: IEEE-754 `f32` rounding, NaN logits, and `exp` overflow.
+
 ## 8-Bit Storage
 
 **`ProvableContracts.Theorems.Quantization.Q8BlockBound`**

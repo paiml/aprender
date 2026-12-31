@@ -752,3 +752,21 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/tree/tests_build_stack.rs::shared_table_matches_and_catches_faults
       evidence: FALSIFY-DTS-001 (contracts/decision-tree-stack-v1.yaml), tree::helpers::tests_build_stack::trees_match_the_recursive_builders and shared_table_matches_and_catches_faults
+  - module: ProvableContracts/Theorems/Sampling/SimdArgmax.lean
+    model_of: realizar::sampling::argmax
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/sampling.rs::argmax_case_table
+      evidence: sampling.rs::argmax_case_table (contracts/sampling-algorithms-v1.yaml, SA-EQ-005), tests realizar::sampling::argmax including last-maximum tie-breaking; proves 4-lane strided SIMD argmax equivalence to scalar last-maximum argmax
+  - module: ProvableContracts/Theorems/Sampling/RepeatPenaltyVec.lean
+    model_of: realizar::gguf::inference::generation::OwnedQuantizedModel::apply_repeat_penalty
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/gguf/inference/generation_argmax_basic.rs::test_repeat_penalty_changes_greedy_argmax_away_from_repeated_token
+      evidence: generation_argmax_basic.rs (contracts/sampling-algorithms-v1.yaml, SA-EQ-006/SA-BND-007), invokes OwnedQuantizedModel::apply_repeat_penalty and OwnedQuantizedModel::argmax; proves rho=1 unity identity and argmax demotion of repeated tokens
+  - module: ProvableContracts/Theorems/Sampling/AprSampleEquiv.lean
+    model_of: realizar::apr_transformer::generation::sample_from_logits
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/apr_transformer/generation.rs::temperature_zero_or_top_k_one_is_the_argmax
+      evidence: apr_transformer/generation.rs::temperature_zero_or_top_k_one_is_the_argmax (contracts/sampling-algorithms-v1.yaml, SA-EQ-004/SA-EQ-009), invokes sample_from_logits on T=0 and top_k=1 greedy dispatch (companion tests a_sampled_step_draws_off_the_argmax and top_k_bounds_the_draw in generation.rs exercise the non-greedy draw_seeded/draw branch); proves unit-temperature softmax identity and unified neutral-parameter/greedy equivalence
