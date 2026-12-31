@@ -381,8 +381,19 @@ async fn split_response(resp: Response) -> (StatusCode, axum::body::Bytes) {
     (status, bytes)
 }
 
+/// A request refused for its message text is answered as it is: a 400, not a turn.
+fn refused(inner: &Response) -> bool {
+    inner
+        .extensions()
+        .get::<super::message_text::Refused>()
+        .is_some()
+}
+
 /// Re-shape an OpenAI-chat [`Response`] into an Ollama `/api/chat` body.
 pub(crate) async fn reshape_openai_to_ollama_chat(model: String, inner: Response) -> Response {
+    if refused(&inner) {
+        return inner;
+    }
     let (status, body) = split_response(inner).await;
     let (content, prompt_tokens, eval_count) = openai_response_to_parts(status, &body);
     let done_reason = openai_done_reason(status, &body);
@@ -404,6 +415,9 @@ pub(crate) async fn reshape_openai_to_ollama_chat(model: String, inner: Response
 /// Re-shape an OpenAI-chat [`Response`] into an Ollama `/api/generate` body
 /// (flat `response` field, no nested `message`).
 pub(crate) async fn reshape_openai_to_ollama_generate(model: String, inner: Response) -> Response {
+    if refused(&inner) {
+        return inner;
+    }
     let (status, body) = split_response(inner).await;
     let (content, prompt_tokens, eval_count) = openai_response_to_parts(status, &body);
     let done_reason = openai_done_reason(status, &body);
@@ -639,6 +653,9 @@ pub(crate) async fn reshape_openai_to_ollama_ndjson(
     model: String,
     inner: Response,
 ) -> Response {
+    if refused(&inner) {
+        return inner;
+    }
     let (status, body) = split_response(inner).await;
     let (content, prompt_tokens, eval_count) = openai_response_to_parts(status, &body);
     let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<String, String>>(2);

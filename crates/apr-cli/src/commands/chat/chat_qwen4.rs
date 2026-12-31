@@ -8,6 +8,7 @@ use crate::commands::qwen4_run::{decode_for_run, open_for_run};
 use crate::commands::qwen4_run::{Qwen4CpuSession, Qwen4Sampling};
 use colored::Colorize;
 use realizar::chat_template::ChatMessage;
+use realizar::control_marks::{refuse_control_marks, ControlMarks};
 use std::path::Path;
 
 /// What a user asked for that this session has not built, refused by name.
@@ -104,6 +105,16 @@ impl Memory {
 }
 
 /// The loaded model and the conversation so far.
+/// Why `messages` cannot be rendered: one of them spells a control mark of the model. A Qwen4
+/// chat is rendered by the file's own template, so each field stands as typed.
+fn refuse_marked(marks: &ControlMarks, messages: &[ChatMessage]) -> Result<(), String> {
+    let turns: Vec<_> = messages
+        .iter()
+        .map(|m| vec![m.role.as_str(), m.content.as_str()])
+        .collect();
+    refuse_control_marks(marks, &turns, "")
+}
+
 struct Conversation<'a> {
     sess: Qwen4CpuSession,
     config: &'a ChatConfig,
@@ -117,6 +128,13 @@ impl Conversation<'_> {
     /// fails, or ends inside its thinking, leaves the history as it was.
     fn turn(&mut self, input: &str) -> Result<(), CliError> {
         let messages = self.memory.sent(input);
+        // message text is encoded as text: a turn that spells a control mark is not sent
+        let marks = self.sess.control_marks();
+        if let Err(e) = refuse_marked(&marks, &messages) {
+            let shown = render_assistant_turn(Err(e), &mut self.failed);
+            println!("{} {shown}\n", "Assistant:".blue().bold());
+            return Ok(());
+        }
         let use_gpu = self.config.accel_forced && !self.config.force_cpu;
         let max_tokens = self.config.max_tokens;
         let decoded = self
@@ -133,7 +151,7 @@ impl Conversation<'_> {
                 let counts = format!("[{prompt_n} prompt tokens, {made} generated, {why}]");
                 println!("{}", counts.dimmed());
                 if let Some(answer) = answer_part(&text, self.config.thinking) {
-                    self.memory.keep(input, answer);
+                    self.memory.keep(input, &marks.removed_from(answer));
                 } else {
                     println!("The reply ended while still thinking: this turn is not kept.");
                 }

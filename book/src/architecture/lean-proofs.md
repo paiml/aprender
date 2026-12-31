@@ -299,6 +299,37 @@ The penalty for repeated tokens has an older file, `Theorems/Sampling/RepeatPena
 - Not proved: that the sort and the selection of the standard library do what they promise. With a
   NaN among the logits everything is sorted, as before.
 
+**`ProvableContracts.Theorems.Sampling.SimdArgmax`**
+- Proved: 4-lane strided SIMD reduction (`argmaxSimd4`) with index-ordered horizontal merge
+  (`betterPair`) and scalar tail fold returns the exact same last-maximum token index as scalar
+  `argmaxLast`, including on ties.
+- Code: `argmax` in `crates/aprender-serve/src/sampling.rs` and `argmax_f32_wasm_simd128` in
+  `crates/aprender-serve/src/inference/wasm_simd_bookend.rs`.
+- Test: `argmax_case_table` (`cargo test -p aprender-serve --lib argmax_case_table`).
+- Not proved: IEEE-754 `f32` NaN handling (the SIMD path falls back to scalar on NaN) and machine
+  intrinsic bit-encodings.
+
+**`ProvableContracts.Theorems.Sampling.RepeatPenaltyVec`**
+- Proved: applying repeat penalty with `ρ = 1` over any trailing `last_n` window leaves the entire
+  logit list unchanged; for `ρ ≥ 1`, a repeated token with positive logit strictly weaker than an
+  unpenalized competitor after division by `ρ` is never selected by `argmaxLast`.
+- Code: `OwnedQuantizedModel::apply_repeat_penalty` in
+  `crates/aprender-serve/src/gguf/inference/generate_quantized.rs`.
+- Test: `test_repeat_penalty_changes_greedy_argmax_away_from_repeated_token` and
+  `test_repeat_penalty_unity_is_byte_identical_no_op`.
+- Not proved: IEEE-754 `f32` rounding, NaN logits, and in-place slice mutation.
+
+**`ProvableContracts.Theorems.Sampling.AprSampleEquiv`**
+- Proved: at temperature `T = 1`, `SeededDraw.probs 1` equals unscaled softmax; under non-greedy
+  neutral parameters (`T > 0`, `k = 0` or `k ≥ len` with `k ≠ 1`, `p ≥ 1`), `aprSample` retains
+  all tokens and equals temperature-only sampling; at `T = 0`, `aprSample` dispatches to
+  `argmaxLast`, returning an in-bounds last global maximum on non-empty logits.
+- Code: `is_greedy` / `draw` in `crates/aprender-serve/src/sampling.rs` and `sample_from_logits` in
+  `crates/aprender-serve/src/apr_transformer/generation.rs`.
+- Test: `temperature_zero_or_top_k_one_is_the_argmax` and
+  `apr_transformer::generation::top_p_top_k_tests::{neutral_params_byte_identical_to_legacy, top_k_ge_vocab_is_neutral, greedy_unaffected_by_top_k_top_p}`.
+- Not proved: IEEE-754 `f32` rounding, NaN logits, and `exp` overflow.
+
 ## 8-Bit Storage
 
 **`ProvableContracts.Theorems.Quantization.Q8BlockBound`**
@@ -1130,6 +1161,67 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `crates/aprender-cgp/src/analysis/roofline_coupled.rs`.
 - Test: `crates/aprender-cgp/src/analysis/roofline_coupled_tests.rs::p2_dram_ceiling_tightens_nominal_bandwidth` (plus graph+host and coupled-bound tests in the same file).
 - Not proved: IEEE-754 `f64` division rounding or hardware-measured P2/P0 memory clock transitions.
+## Messages
+
+**`ProvableContracts.Theorems.Text.MessageText`**
+- Proved: message text is encoded as text. Before the chat template writes a request, the check
+  accepts it exactly if no field, no joined text and not the tool text holds a mark of the model,
+  although only the end of a joined text is read. The number it names is that of the first message
+  at fault. Taking marks out of a reply one after another ends and leaves none.
+  Covers the tokens the model file marks as control tokens, and also turn marks and `<|name|>`
+  tokens; other tokens it marks as user-defined are read as before.
+- Code: `refuse_control_marks` and `removed_from` in `crates/aprender-serve/src/control_marks.rs`.
+  `apr run` on a Qwen4 file asks through `gguf_message_prompt_text`; `apr chat` on one asks before
+  every turn, in `crates/apr-cli/src/commands/chat/chat_qwen4.rs`.
+- Test: `a_mark_joined_from_two_fields_or_two_messages_is_refused`, and for the two Qwen4 commands
+  `apr_run_refuses_a_control_mark_in_a_chat_prompt`, `apr_chat_refuses_a_control_mark_in_a_turn` and
+  `apr_chat_remembers_a_reply_without_its_marks`.
+- Not proved: that a tokenizer makes a control token only out of a listed mark, a mark that the
+  template and a field spell together, and a template that trims some fields and not others. A route
+  whose prompt is the content of the last message alone passes that content as the only field. No
+  theorem says that every entrance asks the check; the tests of each entrance show it.
+
+**`ProvableContracts.Theorems.Text.MessageSearch`**
+- Proved: the search of the program finds a mark exactly if one stands in the text, also where no
+  vocabulary was read, and the loop that takes marks out of a reply leaves none.
+- Code: `spelled_in` and `removed_from` in `crates/aprender-serve/src/control_marks.rs`.
+- Test: `the_cases_of_the_model_hold`, on the table in
+  `ProvableContracts.Theorems.Text.MessageCases`.
+
+**`ProvableContracts.Theorems.Text.MessageCases`**
+- Proves nothing new. It runs the model on a table of short cases, which the test above reads too.
+
+## Training & Core Algorithms
+
+**`ProvableContracts.Theorems.BpeMerge.QueueEquiv`** (`contracts/bpe-merge-queue-v1.yaml`)
+- Proved: priority-queue BPE merge execution matches single-pass rule application (`queue_merges_eq_passes`, `queue_token_ids_eq_passes`) and byte-initialized token sequences under `NoSelfLeft(rules)` over unbounded `Nat` / pure lists.
+- Code: `MergeIndex::encode` in `crates/aprender-train/src/tokenizer/merge_index.rs`.
+- Test: `crates/aprender-train/src/tokenizer/merge_index.rs::bpe_merge_queue_shared_table_and_faults` (shared fixture `contracts/fixtures/bpe-merge-queue-cases.tsv`).
+- Not proved: fixed-width `u32`/`usize` indexing (`NONE = u32::MAX`), `HashMap`/`BinaryHeap` runtime internals, or Rust-to-model extraction (`test_witnessed`).
+
+**`ProvableContracts.Theorems.DecisionTree.StackBuild`** (`contracts/decision-tree-stack-v1.yaml`)
+- Proved: polymorphic over abstract `{S L N : Type}` and `SplitRule S L N`, explicit-stack decision tree construction matches recursive tree construction (`buildStack_eq_buildRec`, `buildSlot_eq_buildRec`, `buildStackOpt_eq_buildRecOpt`), and unbounded-depth construction terminates without recursion under `ShrinkingRule S L N`.
+- Code: explicit-stack tree builder in `crates/aprender-core/src/tree/`.
+- Test: `crates/aprender-core/src/tree/tests_build_stack.rs::shared_table_matches_and_catches_faults` (shared fixture `contracts/fixtures/decision-tree-stack-cases.tsv`).
+- Not proved: IEEE-754 `f32` Gini/MSE rounding or Rust memory-drop semantics (`test_witnessed`).
+
+**`ProvableContracts.Theorems.LoRA.FrozenBaseGrad`** (`contracts/lora-frozen-base-grad-v1.yaml`)
+- Proved: freezing base weights during LoRA backward preserves exact adjoint gradients for all trained adapter parameters, matches unfrozen backward on trained parameters, propagates gradients across mixed-input ops, accumulates across batches, and preserves optimizer steps over `ℝ`, while planted faults are refuted.
+- Code: `TransformerTrainer::freeze_base_weights` in `crates/aprender-train/src/train/transformer_trainer/trainer.rs`.
+- Test: `crates/aprender-train/src/train/transformer_trainer/tests.rs::test_ent_lora_002_shared_case_table_and_faults` (shared fixture `contracts/fixtures/lora-frozen-base-cases.tsv`).
+- Not proved: IEEE-754 `f32` rounding or Rust autograd tape pointer/aliasing behavior (`test_witnessed`).
+
+**`ProvableContracts.Theorems.MatMul.TiledFlip`** (`contracts/matmul-tiled-flip-v1.yaml`)
+- Proved: polymorphic over arbitrary element types `{α : Type}`, flat-buffer tiled matrix transposition produces `dst[j * rows + i] = src[i * cols + j]` for all dimensions, positive tile sizes, and tile traversal permutations (`gridFlip_entry`), ignores tail elements past `rows * cols`, and refutes planted-fault transpositions (universal specification refuted at `ℕ`).
+- Code: `transpose` in `crates/aprender-train/src/autograd/ops/matmul.rs`.
+- Test: `crates/aprender-train/src/autograd/ops/matmul.rs::transpose_shared_table_and_fault_mutants` (shared fixture `contracts/fixtures/matmul-tiled-flip-cases.tsv`).
+- Not proved: SIMD/BLIS microkernel instruction lowering or Rust slice bounds codegen (`test_witnessed`).
+
+**`ProvableContracts.Theorems.RowSumGrad.BackwardRowSum`** (`contracts/softmax-backward-row-v1.yaml`)
+- Proved: over `ℝ`, hoisting the per-row dot product in softmax backward matches per-column recomputation (`hoisted_eq_per_column`), equals the explicit Jacobian-vector product (`hoisted_eq_jacobian_vjp`), gives exact directional (`rowProb_vjp_directional_hasDerivAt`) and coordinate partial (`rowProb_vjp_partial_hasDerivAt`) derivatives for full softmax and the coordinate partial derivative (`masked_rowProb_vjp_partial_hasDerivAt`) for masked softmax, preserves masked zeros and zero row sums, and refutes 6 planted faults.
+- Code: `softmax_backward_row` in `crates/aprender-train/src/autograd/ops/attention.rs`.
+- Test: `crates/aprender-train/src/autograd/ops/attention.rs::softmax_backward_row_shared_table_and_faults` (shared fixture `contracts/fixtures/softmax-backward-row-cases.tsv`).
+- Not proved: masked directional derivatives, IEEE-754 `f32` rounding, signed-zero accumulation order, or Inf/NaN propagation (`test_witnessed`).
 
 ## Definitions Without a Proof
 

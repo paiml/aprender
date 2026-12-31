@@ -8,6 +8,8 @@ pub mod auth;
 pub(crate) mod cluster_config;
 #[cfg(feature = "inference")]
 pub mod handlers;
+#[cfg(feature = "inference")]
+pub(crate) mod message_text;
 pub(crate) mod model_name;
 #[cfg(feature = "inference")]
 pub mod ollama;

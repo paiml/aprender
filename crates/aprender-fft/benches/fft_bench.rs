@@ -1,7 +1,7 @@
 #![allow(missing_docs, clippy::expect_used, clippy::disallowed_methods)]
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use std::hint::black_box;
-use trueno_fft::{Complex, FftPlan};
+use trueno_fft::{bluestein_fft, Complex, FftPlan};
 
 fn bench_fft_forward(c: &mut Criterion) {
     let mut group = c.benchmark_group("fft_forward");
@@ -64,5 +64,42 @@ fn bench_fft_r2c(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_fft_forward, bench_fft_inverse, bench_fft_r2c);
+fn bench_plan_new(c: &mut Criterion) {
+    let mut group = c.benchmark_group("fft_plan_new");
+    for &n in &[256, 1024, 4096] {
+        group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
+            b.iter(|| black_box(FftPlan::new(black_box(n)).expect("valid plan")));
+        });
+    }
+    group.finish();
+}
+
+fn bench_bluestein(c: &mut Criterion) {
+    let mut group = c.benchmark_group("fft_bluestein");
+    for &n in &[127, 1000] {
+        let input: Vec<Complex> = (0..n)
+            .map(|i| Complex {
+                re: (i as f32).sin(),
+                im: 0.0,
+            })
+            .collect();
+        let mut output = vec![Complex { re: 0.0, im: 0.0 }; n];
+        group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
+            b.iter(|| {
+                bluestein_fft(black_box(&input), &mut output, false).expect("bluestein ok");
+                black_box(&output);
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_fft_forward,
+    bench_fft_inverse,
+    bench_fft_r2c,
+    bench_plan_new,
+    bench_bluestein
+);
 criterion_main!(benches);

@@ -315,10 +315,10 @@ impl TinyQwen4<'_> {
             b.extend(9u32.to_le_bytes()); // ARRAY
             b.extend(5u32.to_le_bytes()); // INT32
             b.extend((self.vocab.len() as u64).to_le_bytes());
-            for i in 0..self.vocab.len() {
-                let kind: i32 = match i {
-                    0..=2 => 3,
-                    3 | 4 => 4,
+            for tok in self.vocab {
+                let kind: i32 = match *tok {
+                    "<|endoftext|>" | "<|im_start|>" | "<|im_end|>" => 3,
+                    "<think>" | "</think>" | "<pad0>" | "<pad2>" => 4,
                     _ => 1,
                 };
                 b.extend(kind.to_le_bytes());

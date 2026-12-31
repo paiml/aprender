@@ -201,6 +201,7 @@ pub mod constrain;
 /// Converts GGUF models to APR format for fair comparison.
 /// All weights are dequantized to F32 for WASM compatibility.
 pub mod contract_gate;
+pub mod control_marks;
 pub mod convert;
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 mod cpu_matvec;

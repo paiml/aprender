@@ -226,7 +226,8 @@ where
     let encode = |text: &str| -> Option<Vec<u32>> { mapped.encode(text) };
     let decode = |tokens: &[u32]| -> String { mapped.model.decode(tokens) };
 
-    run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode)
+    let marks = ControlMarks::from_gguf(&mapped.model);
+    run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode, &marks)
 }
 
 /// Batch inference for APR models.
@@ -301,7 +302,8 @@ where
         decode_apr_tokens_with(decoder.tokenizer(&config.model_path), tokens)
     };
 
-    run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode)
+    let marks = ControlMarks::from_model_file(&config.model_path);
+    run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode, &marks)
 }
 
 
@@ -438,6 +440,8 @@ fn init_batch_model(
     }
 }
 
+use crate::control_marks::{refuse_control_marks, ControlMarks};
+
 /// Core batch processing loop.
 #[allow(clippy::too_many_arguments)]
 fn run_batch_loop<R, W, E, D>(
@@ -449,6 +453,7 @@ fn run_batch_loop<R, W, E, D>(
     mut batch_model: BatchModel,
     encode: &E,
     decode: &D,
+    marks: &ControlMarks,
 ) -> Result<BatchStats>
 where
     R: std::io::BufRead,
@@ -495,13 +500,17 @@ where
             "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
             batch_prompt.prompt
         );
-        let input_tokens = match encode(&chat_prompt) {
-            Some(tokens) => tokens,
-            None => {
+        let message = [vec!["user", batch_prompt.prompt.as_str()]];
+        let encoded = refuse_control_marks(marks, &message, "").and_then(|()| {
+            encode(&chat_prompt).ok_or_else(|| "Tokenizer encode failed".to_string())
+        });
+        let input_tokens = match encoded {
+            Ok(tokens) => tokens,
+            Err(error) => {
                 let result = BatchResult {
                     task_id: batch_prompt.task_id, text: String::new(), tokens_generated: 0,
                     tok_per_sec: 0.0, inference_ms: 0.0, used_gpu: false,
-                    error: Some("Tokenizer encode failed".to_string()),
+                    error: Some(error),
                 };
                 stats.failed += 1;
                 writeln!(writer, "{}", serde_json::to_string(&result).unwrap_or_default())
