@@ -26,7 +26,7 @@ kani = []
 name = "provable_contracts"
 
 [dependencies]
-provable-contracts-macros = { path = "../aprender-contracts-macros", version = "0.83.1", package = "aprender-contracts-macros" }
+provable-contracts-macros = { path = "../aprender-contracts-macros", version = "0.83.2", package = "aprender-contracts-macros" }
 aprender-build-sha = { workspace = true }  # env_key, re-exported by build_helper (#4369); a leaf with no dependencies
 regex = "1"
 sha2 = { workspace = true }
