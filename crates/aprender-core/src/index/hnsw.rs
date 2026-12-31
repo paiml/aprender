@@ -47,7 +47,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug)]
 enum HnswRng {
     Thread(ThreadRng),
-    Seeded(StdRng),
+    Seeded(Box<StdRng>),
 }
 
 impl Default for HnswRng {
@@ -61,7 +61,7 @@ impl HnswRng {
         if seed == 0.0 || !seed.is_finite() {
             Self::Thread(rand::rng())
         } else {
-            Self::Seeded(StdRng::seed_from_u64(seed.to_bits()))
+            Self::Seeded(Box::new(StdRng::seed_from_u64(seed.to_bits())))
         }
     }
 
@@ -124,7 +124,7 @@ impl HNSWIndex {
     ///
     /// * `m` - Maximum connections per node (12-48 recommended)
     /// * `ef_construction` - Construction parameter (100-200 recommended)
-    /// * `seed` - Random seed (0.0 for default `ThreadRng`)
+    /// * `seed` - Random seed (`0.0`, `-0.0`, or non-finite for default `ThreadRng`)
     ///
     /// # Examples
     ///
@@ -438,18 +438,17 @@ impl HNSWIndex {
         best: &mut Vec<(usize, f64)>,
     ) {
         let neighbor_dist = Self::distance(query, &self.nodes[neighbor].vector);
-        if neighbor_dist >= worst_best_dist && best.len() >= ef {
-            return;
-        }
-        candidates.push((neighbor, neighbor_dist));
-        best.push((neighbor, neighbor_dist));
+        if neighbor_dist < worst_best_dist || best.len() < ef {
+            candidates.push((neighbor, neighbor_dist));
+            best.push((neighbor, neighbor_dist));
 
-        // Sort candidates descending (pop takes closest) and best ascending.
-        candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        best.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            // Sort candidates descending (pop takes closest) and best ascending.
+            candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            best.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        if best.len() > ef {
-            best.truncate(ef);
+            if best.len() > ef {
+                best.truncate(ef);
+            }
         }
     }
 
