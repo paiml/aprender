@@ -222,12 +222,11 @@ fi
 # 7. deterministic offline inference (the actual product)
 if "$APR_BIN" run "$FIXTURE" --prompt Hi --max-tokens 4 --json --offline >"$TMP/run.json" 2>"$TMP/run.err"; then
   FLAT=$(tr -d '[:space:]' <"$TMP/run.json" 2>/dev/null || true)
-  TOK_S=$(sed -n 's/.*"tok_per_sec":\([^,}]*\).*/\1/p' <<<"$FLAT")
   if grep -Fq "$EXPECTED_TOKENS" <<<"$FLAT" \
     && grep -Fq '"completion_tokens":4' <<<"$FLAT" \
     && grep -Fq '"status":"ok"' <<<"$FLAT" \
     && grep -Fq '"ran":"cpu"' <<<"$FLAT"; then
-    pass infer "tokens=[4,11,9,7] on CPU, ${TOK_S:-?} tok/s"
+    pass infer "tokens=[4,11,9,7] on CPU"
   else
     fail infer "run JSON did not match the pinned deterministic answer"
   fi
