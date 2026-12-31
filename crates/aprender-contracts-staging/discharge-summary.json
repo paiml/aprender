@@ -1,5 +1,5 @@
 {
-  "tree_sha": "b6bce022db6431d92052e930a50667c12a44ab66",
+  "tree_sha": "eff6e75b21deee9e244a223d58fbaadf85031517",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "586/586",
+  "challenges_closed": "693/693",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "158762cb16748574085692eb2940ae1e4036e5ca103eba66e970a1ad6bea367c",
+      "blake3": "9c12ebf4d72a0ec9ba125b3333473cc8c73721861586bccde6714ebe4d11ed6e",
       "theorems": []
     },
     {
@@ -237,6 +237,25 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/AprCode/Sovereign.lean",
+      "blake3": "868947cffa10f5b9bbab61141308f18773041fe0b8fbb4546edd6e5624814816",
+      "theorems": [
+        "ProvableContracts.Theorems.AprCode.Sovereign.airgap_blocks_external",
+        "ProvableContracts.Theorems.AprCode.Sovereign.telemetry_always_blocked",
+        "ProvableContracts.Theorems.AprCode.Sovereign.pv_code_001_airgap_and_telemetry",
+        "ProvableContracts.Theorems.AprCode.Sovereign.drop_triggers_not_consumed",
+        "ProvableContracts.Theorems.AprCode.Sovereign.ok_implies_integrity",
+        "ProvableContracts.Theorems.AprCode.Sovereign.ok_iff_integrity",
+        "ProvableContracts.Theorems.AprCode.Sovereign.readonly_eval_immutable",
+        "ProvableContracts.Theorems.AprCode.Sovereign.contract_pin_immutable",
+        "ProvableContracts.Theorems.AprCode.Sovereign.outside_workspace_blocked",
+        "ProvableContracts.Theorems.AprCode.Sovereign.allowWrite_true_iff",
+        "ProvableContracts.Theorems.AprCode.Sovereign.pass_requires_measured_green",
+        "ProvableContracts.Theorems.AprCode.Sovereign.pass_iff_measured_green",
+        "ProvableContracts.Theorems.AprCode.Sovereign.unmeasured_never_passes"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Attention/ScaledDotProduct.lean",
       "blake3": "9f05378125912528e16daed7fc2d9d3253e321b7eb1934a1321103b83a707302",
       "theorems": [
@@ -333,6 +352,26 @@
       "theorems": [
         "ProvableContracts.BatchNorm.ema_step_nonneg",
         "ProvableContracts.BatchNorm.ema_fold_nonneg"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/BpeMerge/QueueEquiv.lean",
+      "blake3": "d9233016734f19589b1f86c4f56a860db3171efd303642f8cc2e411716995323",
+      "theorems": [
+        "ProvableContracts.BpeMergeQueue.queueMeasure_stepBy_lt",
+        "ProvableContracts.BpeMergeQueue.queue_merges_eq_passes",
+        "ProvableContracts.BpeMergeQueue.queue_token_ids_eq_passes",
+        "ProvableContracts.BpeMergeQueue.queue_terminates",
+        "ProvableContracts.BpeMergeQueue.queue_token_ids_length",
+        "ProvableContracts.BpeMergeQueue.queue_unknown_maps_to_unk",
+        "ProvableContracts.BpeMergeQueue.queue_known_maps_to_id",
+        "ProvableContracts.BpeMergeQueue.queue_byte_ids_eq_passes",
+        "ProvableContracts.BpeMergeQueue.fault_skip_rule_refutes_equiv",
+        "ProvableContracts.BpeMergeQueue.fault_later_rule_first_refutes_equiv",
+        "ProvableContracts.BpeMergeQueue.fault_right_to_left_refutes_equiv",
+        "ProvableContracts.BpeMergeQueue.fault_no_pop_violates_termination",
+        "ProvableContracts.BpeMergeQueue.fault_drop_unk_refutes_equiv",
+        "ProvableContracts.BpeMergeQueue.fault_self_left_sharpness"
       ]
     },
     {
@@ -523,6 +562,69 @@
         "ProvableContracts.CrossEntropy.hasDerivAt_log_exp_add_const",
         "ProvableContracts.CrossEntropy.ce_onehot_backward",
         "ProvableContracts.CrossEntropy.cross_entropy_onehot_backward"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/DecisionTree/StackBuild.lean",
+      "blake3": "54cc9791673abd18e4cfbf1b5ea22c85760c05b97c3947aad4ddda89de17545a",
+      "theorems": [
+        "ProvableContracts.DecisionTreeStack.pow_three_children_lt",
+        "ProvableContracts.DecisionTreeStack.pow_three_slot_lt",
+        "ProvableContracts.DecisionTreeStack.buildRecOpt_stop",
+        "ProvableContracts.DecisionTreeStack.buildRecOpt_none",
+        "ProvableContracts.DecisionTreeStack.buildRecOpt_some",
+        "ProvableContracts.DecisionTreeStack.buildStackLoop_eq_evalFrames",
+        "ProvableContracts.DecisionTreeStack.buildStack_eq_buildRec",
+        "ProvableContracts.DecisionTreeStack.replaceAt_node_children",
+        "ProvableContracts.DecisionTreeStack.leafSlot_replaceAt_other",
+        "ProvableContracts.DecisionTreeStack.leafSlot_replaceAt_node_left",
+        "ProvableContracts.DecisionTreeStack.leafSlot_replaceAt_node_right",
+        "ProvableContracts.DecisionTreeStack.leafSlot_not_extend",
+        "ProvableContracts.DecisionTreeStack.validPending_leaf_step",
+        "ProvableContracts.DecisionTreeStack.validPending_split_step",
+        "ProvableContracts.DecisionTreeStack.buildSlotLoop_eq_fillSlots",
+        "ProvableContracts.DecisionTreeStack.buildSlot_eq_buildRec",
+        "ProvableContracts.DecisionTreeStack.buildStack_eq_some_buildSlot",
+        "ProvableContracts.DecisionTreeStack.buildStackOptLoop_stop",
+        "ProvableContracts.DecisionTreeStack.buildStackOptLoop_none",
+        "ProvableContracts.DecisionTreeStack.buildStackOptLoop_some",
+        "ProvableContracts.DecisionTreeStack.buildStackOptLoop_eq_evalFramesOpt",
+        "ProvableContracts.DecisionTreeStack.buildStackOpt_eq_buildRecOpt",
+        "ProvableContracts.DecisionTreeStack.dropLoop_eq_append",
+        "ProvableContracts.DecisionTreeStack.revPreorder_perm_preorder",
+        "ProvableContracts.DecisionTreeStack.preorder_length_eq_nodeCount",
+        "ProvableContracts.DecisionTreeStack.dropVisited_some_eq_revPreorder",
+        "ProvableContracts.DecisionTreeStack.dropVisited_none",
+        "ProvableContracts.DecisionTreeStack.dropVisited_perm_preorder",
+        "ProvableContracts.DecisionTreeStack.dropVisited_length_eq_nodeCount",
+        "ProvableContracts.DecisionTreeStack.mem_dropVisited_iff",
+        "ProvableContracts.DecisionTreeStack.length_filter_add_not",
+        "ProvableContracts.DecisionTreeStack.thresholdRule_decide_123",
+        "ProvableContracts.DecisionTreeStack.thresholdRule_decide_23",
+        "ProvableContracts.DecisionTreeStack.thresholdRule_decide_1",
+        "ProvableContracts.DecisionTreeStack.thresholdRule_decide_2",
+        "ProvableContracts.DecisionTreeStack.thresholdRule_decide_3",
+        "ProvableContracts.DecisionTreeStack.buildRec_witness_0",
+        "ProvableContracts.DecisionTreeStack.buildRec_witness_1",
+        "ProvableContracts.DecisionTreeStack.buildRec_witness_2",
+        "ProvableContracts.DecisionTreeStack.buildStackSwap_witness",
+        "ProvableContracts.DecisionTreeStack.fault_swap_children_refuted",
+        "ProvableContracts.DecisionTreeStack.buildSlotSwap_witness",
+        "ProvableContracts.DecisionTreeStack.fault_slot_swap_children_refuted",
+        "ProvableContracts.DecisionTreeStack.buildStackDrop_witness",
+        "ProvableContracts.DecisionTreeStack.fault_drop_open_refuted",
+        "ProvableContracts.DecisionTreeStack.buildSlotDrop_witness",
+        "ProvableContracts.DecisionTreeStack.fault_slot_drop_open_refuted",
+        "ProvableContracts.DecisionTreeStack.buildStackEarly_witness",
+        "ProvableContracts.DecisionTreeStack.fault_finish_early_refuted",
+        "ProvableContracts.DecisionTreeStack.buildSlotEarly_witness",
+        "ProvableContracts.DecisionTreeStack.fault_slot_finish_early_refuted",
+        "ProvableContracts.DecisionTreeStack.fault_depth_over_refuted",
+        "ProvableContracts.DecisionTreeStack.buildStackDepthUnder_witness",
+        "ProvableContracts.DecisionTreeStack.fault_depth_under_refuted",
+        "ProvableContracts.DecisionTreeStack.fault_slot_depth_over_refuted",
+        "ProvableContracts.DecisionTreeStack.dropVisitedSkipRight_witness",
+        "ProvableContracts.DecisionTreeStack.fault_drop_skip_child_refuted"
       ]
     },
     {
@@ -1080,6 +1182,49 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/LoRA/FrozenBaseGrad.lean",
+      "blake3": "e66864178c801e2b938558db4a36685d3f1d1a24b8d5e93357c100a4b0a75161",
+      "theorems": [
+        "ProvableContracts.LoRAFrozenBase.reqFlag_leaf",
+        "ProvableContracts.LoRAFrozenBase.reqFlag_cons",
+        "ProvableContracts.LoRAFrozenBase.freezeReq_preserves_frozen_leaf",
+        "ProvableContracts.LoRAFrozenBase.reqFlag_upward_closed",
+        "ProvableContracts.LoRAFrozenBase.reqFlag_mono",
+        "ProvableContracts.LoRAFrozenBase.edgeContrib_self",
+        "ProvableContracts.LoRAFrozenBase.edgeContrib_ne",
+        "ProvableContracts.LoRAFrozenBase.adjoint_eq",
+        "ProvableContracts.LoRAFrozenBase.runBackward_eq_init_of_not_req",
+        "ProvableContracts.LoRAFrozenBase.runBackward_eq_adjoint_of_req",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_grad_eq_adjoint",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_grad_eq_unfrozen",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_untrained_untouched",
+        "ProvableContracts.LoRAFrozenBase.mixed_input_op_propagates_grad",
+        "ProvableContracts.LoRAFrozenBase.adjoint_param_accum_eq",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_multi_batch_accum_eq_sum",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_multi_batch_accum_eq_unfrozen",
+        "ProvableContracts.LoRAFrozenBase.adapter_opt_step_eq_of_trained_grads_eq",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_opt_step_eq_unfrozen",
+        "ProvableContracts.LoRAFrozenBase.frozen_base_opt_step_preserves_base_weights",
+        "ProvableContracts.LoRAFrozenBase.real_engine_satisfies_frozen_base_spec",
+        "ProvableContracts.LoRAFrozenBase.matRow_flatIdx",
+        "ProvableContracts.LoRAFrozenBase.matCol_flatIdx",
+        "ProvableContracts.LoRAFrozenBase.flatIdx_matRow_matCol",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_A",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_B",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_X",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_grad_W_untouched",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_grad_A_directional_deriv",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_grad_B_directional_deriv",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_grad_X_directional_deriv",
+        "ProvableContracts.LoRAFrozenBase.adapter_proj_frozen_base_matches_unfrozen",
+        "ProvableContracts.LoRAFrozenBase.fault_freeze_trained_refutes_spec",
+        "ProvableContracts.LoRAFrozenBase.fault_drop_new_grad_refutes_spec",
+        "ProvableContracts.LoRAFrozenBase.fault_skip_mixed_op_refutes_spec",
+        "ProvableContracts.LoRAFrozenBase.fault_drop_old_grad_refutes_spec",
+        "ProvableContracts.LoRAFrozenBase.fault_drop_old_grad_fanout_refutes_spec"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Lora/MergeForwardEquiv.lean",
       "blake3": "737590c68cbd91480f77225e29bd4cc1ef7355ae1cd1a0c1e53f320ba4f4664b",
       "theorems": [
@@ -1150,6 +1295,38 @@
         "ProvableContracts.MatMul.TileOrder.every_cell_once",
         "ProvableContracts.MatMul.TileOrder.panel_read",
         "ProvableContracts.MatMul.TileOrder.twice_differs"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/MatMul/TiledFlip.lean",
+      "blake3": "6ceaa78539ebbad817107edde2e1703d38c583414052a39a6a3f4a4681fc339c",
+      "theorems": [
+        "ProvableContracts.MatMulTiledFlip.srcIdx_lt",
+        "ProvableContracts.MatMulTiledFlip.dstIdx_lt",
+        "ProvableContracts.MatMulTiledFlip.dstIdx_inj",
+        "ProvableContracts.MatMulTiledFlip.srcIdx_inj",
+        "ProvableContracts.MatMulTiledFlip.IsPartition.perm",
+        "ProvableContracts.MatMulTiledFlip.gridTiles_isPartition",
+        "ProvableContracts.MatMulTiledFlip.edgeRemTiles_isPartition",
+        "ProvableContracts.MatMulTiledFlip.partition_unique_tile",
+        "ProvableContracts.MatMulTiledFlip.partition_disjoint_dst",
+        "ProvableContracts.MatMulTiledFlip.partition_dst_perm_range",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_entry",
+        "ProvableContracts.MatMulTiledFlip.gridFlip_entry",
+        "ProvableContracts.MatMulTiledFlip.edgeRemFlip_entry",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_preserves_beyond",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_partition_indep",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_ignores_tail",
+        "ProvableContracts.MatMulTiledFlip.tiledFlip_involution",
+        "ProvableContracts.MatMulTiledFlip.tiledFlipBuf_length",
+        "ProvableContracts.MatMulTiledFlip.tiledFlipBuf_entry",
+        "ProvableContracts.MatMulTiledFlip.tiledFlipBuf_ignores_tail",
+        "ProvableContracts.MatMulTiledFlip.fault_swapped_target_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_swapped_coords_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_wrong_stride_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_drop_last_col_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_drop_last_row_falsifies",
+        "ProvableContracts.MatMulTiledFlip.fault_drop_remainder_falsifies"
       ]
     },
     {
@@ -1676,6 +1853,36 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Rooflab/MeasurementRigor.lean",
+      "blake3": "a81ef967962941feea7ed3f59744de0f2f92332c965cbdf3005a417037d1a352",
+      "theorems": [
+        "ProvableContracts.Theorems.Rooflab.MeasurementRigor.aa_noise_floor_gate",
+        "ProvableContracts.Theorems.Rooflab.MeasurementRigor.bounded_clock_elasticity",
+        "ProvableContracts.Theorems.Rooflab.MeasurementRigor.thermal_throttle_void",
+        "ProvableContracts.Theorems.Rooflab.MeasurementRigor.power_cap_imbalance_gate",
+        "ProvableContracts.Theorems.Rooflab.MeasurementRigor.miller_discordant_pair_se",
+        "ProvableContracts.Theorems.Rooflab.MeasurementRigor.speculative_throughput_identity",
+        "ProvableContracts.Theorems.Rooflab.MeasurementRigor.folded_pb_orthogonality"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Rooflab/RooflineV2.lean",
+      "blake3": "95b97a1ce54f5a7505d50b0f1049773535cf0b5f7a0010ed80947ea8d6b5a3f5",
+      "theorems": [
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.gdn_recurrent_state_bytes",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.p2_dram_ceiling",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.graph_host_ceiling",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_001",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_inv_002",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_003",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_mon_004",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_eq_005",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_006",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_bnd_007",
+        "ProvableContracts.Theorems.Rooflab.RooflineV2.rm71bc_inv_008"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Rope/Rope.lean",
       "blake3": "7858159da6ba7f0666f60044073c790cc4861199b3537cdbd764f8c45c954c71",
       "theorems": [
@@ -1689,11 +1896,54 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/RowSumGrad/BackwardRowSum.lean",
+      "blake3": "a11dfea5751567c912455dd052d8a75de7c3bea2c3c9f6fb5ec187d565c2168f",
+      "theorems": [
+        "ProvableContracts.RowSumGrad.rowDotLoop_eq_sum",
+        "ProvableContracts.RowSumGrad.hoisted_eq_per_column",
+        "ProvableContracts.RowSumGrad.hoisted_eq_per_column_vec",
+        "ProvableContracts.RowSumGrad.hoisted_eq_jacobian_vjp",
+        "ProvableContracts.RowSumGrad.hoisted_zero_of_masked",
+        "ProvableContracts.RowSumGrad.hoisted_sum_zero",
+        "ProvableContracts.RowSumGrad.rowProb_shift_invariant",
+        "ProvableContracts.RowSumGrad.sum_exp_pos_of_mem",
+        "ProvableContracts.RowSumGrad.rowProb_dir_hasDerivAt",
+        "ProvableContracts.RowSumGrad.rowProb_partial_hasDerivAt",
+        "ProvableContracts.RowSumGrad.rowProb_vjp_directional_hasDerivAt",
+        "ProvableContracts.RowSumGrad.rowProb_vjp_partial_hasDerivAt",
+        "ProvableContracts.RowSumGrad.rowProb_vjp_partial_deriv",
+        "ProvableContracts.RowSumGrad.masked_rowProb_vjp_partial_hasDerivAt",
+        "ProvableContracts.RowSumGrad.witnessG2_0",
+        "ProvableContracts.RowSumGrad.witnessG2_1",
+        "ProvableContracts.RowSumGrad.witnessZ2_softmax_0",
+        "ProvableContracts.RowSumGrad.witnessZ2_softmax_1",
+        "ProvableContracts.RowSumGrad.witnessZ2_dot",
+        "ProvableContracts.RowSumGrad.witnessZ2_bwd_0",
+        "ProvableContracts.RowSumGrad.witnessZ2_bwd_1",
+        "ProvableContracts.RowSumGrad.not_softmax_deriv_of_ne",
+        "ProvableContracts.RowSumGrad.not_per_column_of_not_deriv",
+        "ProvableContracts.RowSumGrad.fault_no_sum_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_wrong_grad_index_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_wrong_prob_index_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_wrong_dot_index_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_add_sum_falsifies_deriv",
+        "ProvableContracts.RowSumGrad.fault_flipped_diff_falsifies_deriv"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/SVD/NonNegative.lean",
       "blake3": "220f6fa40f300409b1815a368ecf7bfa520434ef1e8edaefca13d4dbbf9d5fe5",
       "theorems": [
         "ProvableContracts.SVD.ata_symmetric",
         "ProvableContracts.SVD.ata_psd"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sampling/AprSampleEquiv.lean",
+      "blake3": "b84986e06b1d577556d5ed98c420c73955bc60325f580a4555ba718089270bcd",
+      "theorems": [
+        "ProvableContracts.Theorems.Sampling.AprSampleEquiv.sa_temperature_identity",
+        "ProvableContracts.Theorems.Sampling.AprSampleEquiv.sa_apr_neutral_params_equiv"
       ]
     },
     {
@@ -1730,6 +1980,14 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Sampling/RepeatPenaltyVec.lean",
+      "blake3": "555b8788ff45120732738e21ffcc3a3bd9d067304b814d5e45b5bb00777d756c",
+      "theorems": [
+        "ProvableContracts.Theorems.Sampling.RepeatPenaltyVec.sa_repeat_penalty_unity_identity",
+        "ProvableContracts.Theorems.Sampling.RepeatPenaltyVec.sa_repeat_penalty_demotes_repeated_token"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Sampling/SeededDraw.lean",
       "blake3": "581028446b339b0f01683ab2aa9e1f3790964088070770d784f6324eda054289",
       "theorems": [
@@ -1753,6 +2011,14 @@
         "ProvableContracts.Sampling.SeededDraw.draw_sees_the_weights",
         "ProvableContracts.Sampling.SeededDraw.draw_cases_hold",
         "ProvableContracts.Sampling.SeededDraw.pick_cases_hold"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Sampling/SimdArgmax.lean",
+      "blake3": "3dd3183cd9428403a3e55b2267b7fc6dc29a728d1f3aa5e4041a64a552d7014a",
+      "theorems": [
+        "ProvableContracts.Theorems.Sampling.SimdArgmax.argmaxLast_is_last_max",
+        "ProvableContracts.Theorems.Sampling.SimdArgmax.sa_simd_scalar_argmax_equiv"
       ]
     },
     {
@@ -1898,6 +2164,71 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Shacl/PathClosure.lean",
+      "blake3": "d03fe572c5acb65a465fd40029383b0acb6c7fdf98e5aa39e7d9e3bed28b3c94",
+      "theorems": [
+        "ProvableContracts.Theorems.Shacl.PathClosure.bounded_monotone_stabilizes",
+        "ProvableContracts.Theorems.Shacl.PathClosure.fixed_point_persists",
+        "ProvableContracts.Theorems.Shacl.PathClosure.iter_add",
+        "ProvableContracts.Theorems.Shacl.PathClosure.existsFin_eq_true",
+        "ProvableContracts.Theorems.Shacl.PathClosure.cardFin_le",
+        "ProvableContracts.Theorems.Shacl.PathClosure.cardFin_mono",
+        "ProvableContracts.Theorems.Shacl.PathClosure.eq_of_subSet_of_cardFin_eq",
+        "ProvableContracts.Theorems.Shacl.PathClosure.bfsStep_inflationary",
+        "ProvableContracts.Theorems.Shacl.PathClosure.iter_bfsStep_base",
+        "ProvableContracts.Theorems.Shacl.PathClosure.bfsStep_stabilizes_at_n",
+        "ProvableContracts.Theorems.Shacl.PathClosure.iter_bfsStep_sound",
+        "ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_complete",
+        "ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_iff",
+        "ProvableContracts.Theorems.Shacl.PathClosure.oneOrMore_iff"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Shacl/TriBool.lean",
+      "blake3": "8352f52ca2e571fe5b276c38a38084e29a82905afaf9fb5bd0288b737a6c8093",
+      "theorems": [
+        "ProvableContracts.Theorems.Shacl.TriBool.passesFilter_true_iff",
+        "ProvableContracts.Theorems.Shacl.TriBool.and_comm",
+        "ProvableContracts.Theorems.Shacl.TriBool.and_assoc",
+        "ProvableContracts.Theorems.Shacl.TriBool.and_idem",
+        "ProvableContracts.Theorems.Shacl.TriBool.or_comm",
+        "ProvableContracts.Theorems.Shacl.TriBool.or_assoc",
+        "ProvableContracts.Theorems.Shacl.TriBool.or_idem",
+        "ProvableContracts.Theorems.Shacl.TriBool.and_true_left",
+        "ProvableContracts.Theorems.Shacl.TriBool.and_false_left",
+        "ProvableContracts.Theorems.Shacl.TriBool.and_false_right",
+        "ProvableContracts.Theorems.Shacl.TriBool.or_false_left",
+        "ProvableContracts.Theorems.Shacl.TriBool.or_true_left",
+        "ProvableContracts.Theorems.Shacl.TriBool.or_true_right",
+        "ProvableContracts.Theorems.Shacl.TriBool.and_or_distrib",
+        "ProvableContracts.Theorems.Shacl.TriBool.not_not",
+        "ProvableContracts.Theorems.Shacl.TriBool.de_morgan_and",
+        "ProvableContracts.Theorems.Shacl.TriBool.de_morgan_or",
+        "ProvableContracts.Theorems.Shacl.TriBool.err_and_true",
+        "ProvableContracts.Theorems.Shacl.TriBool.err_or_false",
+        "ProvableContracts.Theorems.Shacl.TriBool.not_err"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Shacl/VerdictLattice.lean",
+      "blake3": "276bbf13f4ee39fb71d54b207e81617e89845669a35a461a060bc9da0aac2da1",
+      "theorems": [
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_comm",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_assoc",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_idem",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_conforms_left",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_conforms_right",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_exitCode_eq_max",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_monotone",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_monotone_left",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_monotone_right",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.fail_closed_no_masking",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.violation_never_conforms",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.refused_absorbs",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.toCoreVerdict_conforms_iff"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Sigmoid/SigmoidBounded.lean",
       "blake3": "718f36b6b138fd86c43cedf7a8e9ca7b7f1e21071e6ab16e850b540eedda94bc",
       "theorems": [
@@ -2032,6 +2363,57 @@
         "ProvableContracts.TensorTranspose.swapIdx_involutive",
         "ProvableContracts.TensorTranspose.swapIdx_injective",
         "ProvableContracts.TensorTranspose.swapIdx_surjective"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Text/MessageCases.lean",
+      "blake3": "2e6f149c4daa7507678f6b0e802772d6c80ff9820f98c62754d9b249ba052bc7",
+      "theorems": []
+    },
+    {
+      "path": "ProvableContracts/Theorems/Text/MessageSearch.lean",
+      "blake3": "cfe0d27e44d1af3a872c0e008412f8c9ced6e9d3c0a8273f50c2c09a2f90556e",
+      "theorems": [
+        "ProvableContracts.MessageText.runs_clean",
+        "ProvableContracts.MessageText.runs_inside",
+        "ProvableContracts.MessageText.prefix_in_first",
+        "ProvableContracts.MessageText.inside_a_run",
+        "ProvableContracts.MessageText.after_is",
+        "ProvableContracts.MessageText.after_finds",
+        "ProvableContracts.MessageText.upTo_is",
+        "ProvableContracts.MessageText.upTo_finds",
+        "ProvableContracts.MessageText.nameIn_is",
+        "ProvableContracts.MessageText.nameIn_finds",
+        "ProvableContracts.MessageText.firstName_is",
+        "ProvableContracts.MessageText.names_are_read",
+        "ProvableContracts.MessageText.reads_program",
+        "ProvableContracts.MessageText.no_empty_mark",
+        "ProvableContracts.MessageText.oneIn_some",
+        "ProvableContracts.MessageText.oneIn_none",
+        "ProvableContracts.MessageText.removed_from_is_a_removal",
+        "ProvableContracts.MessageText.removed_from_leaves_nothing",
+        "ProvableContracts.MessageText.letters_pass_iff",
+        "ProvableContracts.MessageText.nameRun_append",
+        "ProvableContracts.MessageText.nameRun_matched_iff"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Text/MessageText.lean",
+      "blake3": "8aa886fab9769a1a09f75d0def5e56619baf0013e410eae67dcc61c1ce719aa7",
+      "theorems": [
+        "ProvableContracts.MessageText.seen_from",
+        "ProvableContracts.MessageText.fault_iff",
+        "ProvableContracts.MessageText.passes_from",
+        "ProvableContracts.MessageText.passes_iff",
+        "ProvableContracts.MessageText.first_fault",
+        "ProvableContracts.MessageText.first_message_is_named",
+        "ProvableContracts.MessageText.without_length",
+        "ProvableContracts.MessageText.skipping_eq",
+        "ProvableContracts.MessageText.removal_ends",
+        "ProvableContracts.MessageText.nothing_left",
+        "ProvableContracts.MessageText.plain_reply_stays",
+        "ProvableContracts.MessageText.le_longest",
+        "ProvableContracts.MessageText.bytes_pass_iff"
       ]
     },
     {

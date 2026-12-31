@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **aprender-serve**: `InferenceConfig` gained the public field `formatted_prompt`; struct literals must set it (`InferenceConfig::new` sets `false`).
+
 ### Changed
 
 - `apr compile` generated HTTP server (`--serve`) now binds `127.0.0.1` by default (pass `--host` to override) and enforces API-key authentication via `--api-key`, `APR_API_KEY_HASH`, or `APR_API_KEY` matching `apr serve`.
@@ -22,6 +26,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **aprender-contracts** `pv discharge check --comparator` and `pv discharge run` start the proof comparator for four Challenge files at a time, so its memory no longer grows with the number of files. The rows of all starts are judged together, and `--lake-timeout` stays one limit for all starts. A red start stops the later ones, so their errors show only after it is repaired. A run also rejects when `scripts/Comparator.lean` or the number of Challenge files changes under it.
 - `apr data quality` reads every column type. A date, decimal or other column it did not know was reported as constant, and rows that differ only there counted as duplicates. A missing value and the text `NULL` no longer give the same row. A column with a value that cannot be shown is refused by name, and so are a union or run-length column and a column name that occurs twice (before, the two columns were counted as one).
+- **`batuta deploy docker` writes a Dockerfile that serves the model (#9744)**: it installed the
+  retired `realizar` crate and never passed the model to the server. It now installs `aprender` at
+  the generator's own version, runs `apr serve run <model>`, and installs `curl` for the
+  health check. The multi-stage file builds on Debian bookworm, so the binary also starts on bases
+  with a newer glibc.
+  `--multi-stage=false` now selects the single-stage file; the flag could not be turned off before.
+- **`aprender-train` messages (#9744)**: a build without the `hub-publish` feature no longer
+  suggests `cargo install entrenar`; it names `apr publish` or `apr pull` instead.
+
+## [0.83.2] - 2026-12-31
+
+Patch release of the 0.83 line: full W3C SHACL 1.0 Core + SHACL-SPARQL validation engine, `aprender-train` alignment/merging/optimizer additions, `aprender-serve` SuffixDecoding, `aprender-physics` Wave-1 dynamics, `apr-code` scaffolding, `aprender-cgp` Rooflab analyzers, Lean 4 proof discharges, and message encoding normalization.
+Full list: https://github.com/paiml/aprender/compare/v0.83.1...v0.83.2
+
+### Added
+
+- **aprender-contracts / aprender-contracts-cli**: Train I — full W3C SHACL 1.0 Core + SHACL-SPARQL engine, DX CLI, and documentation (`#10109`); declare `pv shape-check`, `pv shape-explain`, and `pv shape-stats` in `apr-cli-commands-v1.yaml` (`#10115`).
+- **aprender-serve**: SuffixDecoding model-free speculative draft tree (`#10062`).
+- **aprender-train**: DAPO, Dr. GRPO, CISPO, GSPO, and SimPO alignment losses (`#10063`); `cu_seqlens` block-diagonal sequence packing and LongAlign weighting (`#10064`); evolutionary model merging (CMA-ES) and DELLA/RegMean merging (`#10067`); Muon Newton-Schulz and Dion orthonormal optimizers (`#10068`); `FormalProofOutcome` and `FormalProofReward` implementing `VerifiableReward` (`#9660`); `FiveArtifactDataset` for `ruchy-five-artifact-v1` JSONL schema (`#9663`).
+- **aprender-physics**: Wave-1 rigid-body dynamics foundation (`#10069`).
+- **apr-code**: sovereign coding agent scaffolding and anti-capture guards (`#10070`).
+- **aprender-cgp**: Rooflab hardware roofline contracts and kernel family analyzers (`#10071`).
+- **release / bench**: sibling-repo post-release sync manifest and self-tested checker (`#10065`); per-request prompts in parity bench receipts (`#10054`).
+
+### Fixed
+
+- **aprender-serve, apr-cli, aprender-orchestrate**: message text encoding normalization, contract, and Lean 4 proofs (`#10128`).
+- **aprender-train / apr-cli**: deploy Dockerfile auth healthcheck and `apr profile telemetry_v1` (`#10074`).
+- **lean / CI / release**: discharge CRUX-F-09 and CRUX-E-07 obligations (`#9980`); repair `aprender-physics` README/TIERS, `apr` readme lock, and 27 Lean 4 proofs (`#10110`); move `rollup_ticket` config off unproved contract (`#10066`); read models nightly checklist on `#9392` (`#9752`); `APR-ARCH-AUDIT-2026-12` spec, roadmap, and documentation updates (`#10112`, `#10113`, `#10114`, `#10116`).
 
 ## [0.83.1] - 2026-12-29
 

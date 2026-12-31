@@ -21,7 +21,9 @@
 mod dequant;
 mod gemm;
 mod gemv;
+mod multi_warp;
 
 pub use dequant::Q5KDequantKernel;
 pub use gemm::Q5KKernel;
 pub use gemv::{BatchedQ5KGemvKernel, Q5KGemvKernel};
+pub use multi_warp::MultiWarpQ5KGemvKernel;

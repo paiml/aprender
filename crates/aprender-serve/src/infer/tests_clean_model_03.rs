@@ -196,6 +196,7 @@ fn main() {
             thinking: None,
             logprobs_top_k: 0,
             constraint: None,
+            formatted_prompt: false,
         };
 
         let debug = format!("{:?}", config);

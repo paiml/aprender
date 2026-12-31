@@ -87,6 +87,11 @@ fn generate_and_print(
     input: &str,
     config: &ChatConfig,
 ) -> Result<(), CliError> {
+    // refused before generation, so the text does not enter the history
+    if let Some(error) = session.refuse_marked_turn(input, config) {
+        println!("{} [Error: {}]\n", "Assistant:".blue().bold(), error);
+        return Ok(());
+    }
     let failed_before = session.had_generate_error();
     let response = session.generate(input, config);
     let turn_failed = session.had_generate_error() && !failed_before;

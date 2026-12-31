@@ -221,6 +221,9 @@ pub async fn chat_prompt_ids_handler(
     State(state): State<AppState>,
     Json(request): Json<ChatCompletionRequest>,
 ) -> Response {
+    if let Some(refused) = marked_request_refusal(&state, &request) {
+        return refused;
+    }
     let (Some(_), Some(mapped)) = (state.qwen35_session(), state.mapped_gguf_model()) else {
         return fail_response(
             &state,

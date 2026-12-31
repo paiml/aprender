@@ -72,10 +72,7 @@ impl Writer<'_> {
     }
 
     fn term(&mut self, word: &str) -> Term {
-        let typed = |v: &str, t: &str| Term::Literal {
-            value: v.to_string(),
-            datatype: t.to_string(),
-        };
+        let typed = |v: &str, t: &str| Term::typed(v, t);
         if word == "[" {
             self.property_list()
         } else if word == "(" {
@@ -474,13 +471,13 @@ fn a_literal_that_is_not_judged_is_named() {
         "ex:i ex:p \"00:00:00.1234567890123+01:00\"^^xsd:time .",
         "ex:i ex:p \"12:00:00\"^^xsd:time .",
         "ex:i ex:p \"2024\"^^xsd:gYear .",
-        "ex:i ex:p \"x:y\"^^xsd:anyURI .",
         "ex:i ex:p \"x\"^^xsd:nonsense .",
         "ex:i ex:p \"PT0.99999999999S\"^^xsd:duration .",
     ] {
         assert!(unjudged_literal(&graph(text)).is_some(), "{text}");
     }
     for text in [
+        "ex:i ex:p \"x:y\"^^xsd:anyURI .",
         "ex:i ex:p \"0\"^^xsd:double .",
         "ex:i ex:p \"-1\"^^xsd:float .",
         "ex:i ex:p \"-0\"^^xsd:integer .",
@@ -499,10 +496,7 @@ fn a_literal_that_is_not_judged_is_named() {
         ("true ", XSD_BOOLEAN, false),
         (" 1", XSD_STRING, true),
     ] {
-        let object = Term::Literal {
-            value: value.to_string(),
-            datatype: datatype.to_string(),
-        };
+        let object = Term::typed(value, datatype);
         let mut g = Graph::new();
         g.insert_term(Term::iri(iri("ex:i")), iri("ex:p"), object);
         assert_eq!(unjudged_literal(&g).is_none(), judged, "{value:?}");
@@ -577,7 +571,7 @@ fn every_refusal_names_what_it_refuses() {
         ),
         (p("sh:class \"C\""), "", "is not an IRI"),
         (p("sh:datatype xsd:time"), "", "sh:datatype xsd:time"),
-        (p("sh:datatype xsd:anyURI"), "", "sh:datatype xsd:anyURI"),
+        (p("sh:datatype xsd:gYear"), "", "sh:datatype xsd:gYear"),
         (p("sh:nodeKind sh:Thing"), "", "sh:Thing"),
         (
             p("sh:minInclusive \"2026-01-01\"^^xsd:date"),

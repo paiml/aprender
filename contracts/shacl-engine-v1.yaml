@@ -1,0 +1,109 @@
+metadata:
+  version: "1.0.0"
+  kind: schema
+  created: "2026-12-30"
+  author: PAIML Engineering
+  description: >
+    PVSHACL-001 §5.1 — in-process SHACL Core and SHACL-SPARQL validation engine
+    contract for aprender-contracts. Governs canonical RDF term total ordering,
+    Kleene K3 three-valued filter logic, fail-closed ShaclVerdict join-semilattice
+    (Conforms < Violation < Malformed < Refused), terminating property-path closure
+    on finite graphs, and SPARQL $this pre-binding invariance.
+  references:
+    - "W3C SHACL Recommendation (2017-07-20) — Shapes Constraint Language"
+    - "W3C SPARQL 1.1 Query Language §17.2 — Filter Evaluation (three-valued logic)"
+    - "crates/aprender-contracts/src/ontology/shacl_verdict.rs — ShaclVerdict lattice"
+    - "docs/audits/pvshacl-d0-consumer-audit.md — validator exit code lattice (0/1/2/3)"
+
+equations:
+  term_total_order:
+    formula: "∀ a b c ∈ Term: (a ≤ a) ∧ (a ≤ b ∧ b ≤ a ⟹ a = b) ∧ (a ≤ b ∧ b ≤ c ⟹ a ≤ c) ∧ (a ≤ b ∨ b ≤ a)"
+    domain: "RDF terms (IRI, BlankNode, Literal with lexical form, datatype, lowercase lang)"
+    codomain: "Ordering ∈ {Less, Equal, Greater}"
+    invariants:
+      - "Term::cmp defines a strict total order compatible with Eq"
+      - "BTreeSet/BTreeMap iteration order is deterministic across runs"
+  tribool_soundness:
+    formula: "∀ x y ∈ {True, False, Error}: and(x, y) = and(y, x) ∧ or(x, y) = or(y, x) ∧ not(and(x, y)) = or(not(x), not(y)) ∧ not(not(x)) = x"
+    domain: "Kleene K3 truth values {True, False, Error} for SPARQL FILTER evaluation"
+    codomain: "{True, False, Error}"
+    invariants:
+      - "Error propagates conservatively under conjunction/disjunction per SPARQL 1.1 §17.2"
+      - "FILTER accepts a solution mapping iff effective boolean value is True"
+    lean_theorem: ProvableContracts.Theorems.Shacl.TriBool.and_comm
+  verdict_fail_closed:
+    formula: "∀ a b c ∈ ShaclVerdict: merge(a, b) = merge(b, a) ∧ merge(merge(a, b), c) = merge(a, merge(b, c)) ∧ merge(a, a) = a ∧ merge(a, Conforms) = a ∧ merge(a, Refused) = Refused ∧ exit_code(a) ≤ exit_code(merge(a, b))"
+    domain: "ShaclVerdict ∈ {Conforms=0, Violation=1, Malformed=2, Refused=3}"
+    codomain: "ShaclVerdict"
+    invariants:
+      - "Refused > Malformed > Violation > Conforms (fail-closed join-semilattice)"
+      - "No less-severe verdict can mask a Violation, Malformed, or Refused outcome"
+    lean_theorem: ProvableContracts.Theorems.Shacl.VerdictLattice.merge_monotone
+  path_closure_terminates:
+    formula: "∀ G finite ∀ p ∈ Path ∀ s ∈ Nodes(G): |visited(G, p, s)| ≤ |Nodes(G)| ∧ eval_path(G, p, s) ⊆ Nodes(G)"
+    domain: "Finite RDF graph G, SHACL property path p (zeroOrMore/oneOrMore/seq/alt/inv), start node s"
+    codomain: "Finite BTreeSet<Term> of reachable value nodes"
+    invariants:
+      - "Cyclic graphs never diverge under sh:zeroOrMorePath or sh:oneOrMorePath"
+      - "Visited-set cardinality is strictly bounded by |Nodes(G)|"
+    lean_theorem: ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_iff
+  sparql_prebind_invariance:
+    formula: "∀ Q ∈ SparqlSelect ∀ G ∀ focus ∈ Nodes(G) ∀ μ ∈ eval(Q, G, $this := focus): μ($this) = focus"
+    domain: "Closed-subset SHACL-SPARQL SELECT query Q, data graph G, focus node bound to $this"
+    codomain: "Deterministic sequence of solution mappings μ with μ($this) = focus"
+    invariants:
+      - "Pre-bound $this is never overwritten or dropped by BGP, OPTIONAL, or FILTER clauses"
+      - "Unsupported SPARQL constructs refuse with ShaclVerdict::Refused (exit 3)"
+
+proof_obligations:
+  - id: SHACL-INV-001
+    type: invariant
+    property: "Canonical RDF Term ordering is a deterministic total order"
+    formal: "∀ a b c ∈ Term: (a ≤ b ∧ b ≤ a ⟺ a = b) ∧ (a ≤ b ∧ b ≤ c ⟹ a ≤ c) ∧ (a ≤ b ∨ b ≤ a)"
+    applies_to: term_total_order
+  - id: SHACL-INV-002
+    type: invariant
+    property: "SPARQL three-valued filter logic satisfies Kleene K3 and De Morgan laws"
+    formal: "∀ x y ∈ K3: and(x, y) = and(y, x) ∧ not(and(x, y)) = or(not(x), not(y)) ∧ (ebv(x) = True ⟺ x ≠ False ∧ x ≠ Error)"
+    applies_to: tribool_soundness
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.TriBool.and_comm
+      status: proved
+  - id: SHACL-INV-003
+    type: invariant
+    property: "ShaclVerdict::merge is a fail-closed bounded join-semilattice with monotone exit codes"
+    formal: "∀ a b ∈ ShaclVerdict: (a ≠ Conforms ∨ b ≠ Conforms ⟹ merge(a, b) ≠ Conforms) ∧ exit_code(a) ≤ exit_code(merge(a, b)) ∧ merge(a, Refused) = Refused"
+    applies_to: verdict_fail_closed
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.VerdictLattice.merge_monotone
+      status: proved
+  - id: SHACL-INV-004
+    type: invariant
+    property: "Property-path closure terminates on cyclic graphs and SPARQL $this pre-binding is invariant"
+    formal: "∀ G finite ∀ s ∈ Nodes(G): |visited(G, p, s)| ≤ |Nodes(G)| ∧ (∀ μ ∈ eval(Q, G, $this := s): μ($this) = s)"
+    applies_to: path_closure_terminates
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_iff
+      status: proved
+
+falsification_tests:
+  - id: FALSIFY-SHACL-001
+    rule: "Term total order antisymmetry and transitivity"
+    prediction: "Every pair and triple of IRIs, blank nodes, typed literals, and language-tagged literals satisfies reflexivity, antisymmetry, transitivity, and totality"
+    test: "cargo test -p aprender-contracts --lib ontology::rdf"
+    if_fails: "Non-transitive or non-antisymmetric Term::cmp corrupts BTreeSet/BTreeMap indexes and breaks deterministic validation reports"
+  - id: FALSIFY-SHACL-002
+    rule: "Kleene K3 truth tables and filter rejection of Error"
+    prediction: "All 9 K3 pairs satisfy commutativity, De Morgan laws, and Error never passes a SPARQL FILTER"
+    test: "cargo test -p aprender-contracts --lib tribool_kleene_truth_tables_and_filter"
+    if_fails: "A type error in a SPARQL FILTER silently evaluates as True and misses a SHACL violation"
+  - id: FALSIFY-SHACL-003
+    rule: "ShaclVerdict fail-closed join-semilattice laws over all 16 pairs and 64 triples"
+    prediction: "Conforms is identity, Refused absorbs, exit_code is monotone, and no non-Conforms verdict is masked to Conforms"
+    test: "cargo test -p aprender-contracts --lib merge_exit_code_monotone"
+    if_fails: "A later Conforms result overwrites a Violation, Malformed, or Refused verdict and produces a false green exit 0"
+  - id: FALSIFY-SHACL-004
+    rule: "Cyclic path closure termination and $this pre-binding preservation"
+    prediction: "A 3-node cycle under sh:zeroOrMorePath/sh:oneOrMorePath terminates with exactly 3 nodes, and every SPARQL solution preserves μ($this) = focus"
+    test: "cargo test -p aprender-contracts --lib eval_cycle_self_loop_and_disconnected_nodes"
+    if_fails: "Cyclic RDF graphs cause infinite recursion or SPARQL queries drop the pre-bound focus node"
