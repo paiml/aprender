@@ -289,6 +289,11 @@ FETCH
     return "$fail"
 }
 if [ "${1:-}" = --self-test ]; then mt_self_test; exit $?; fi
+# Detach from any controlling PTY once before running local/remote legs so child tools
+# (e.g. llama-cli / CRUX smoke) write to stdout rather than /dev/tty.
+if [ "${MT_PTY_DETACHED:-0}" != 1 ] && command -v setsid > /dev/null 2>&1; then
+    MT_PTY_DETACHED=1 exec setsid -w "${BASH:-bash}" "$0" "$@" < /dev/null
+fi
 # This box must BE LOCAL_HOST: its leg runs in-process and its receipt is named after LOCAL_HOST, so a conf run on
 # another machine would measure that machine under LOCAL_HOST's name (PMAT-7497 F3). Refused before the lock.
 mt_me=$(mt_host_id "$(hostname 2> /dev/null)")
@@ -356,18 +361,18 @@ local_leg() {
     mt_version_is "$got" "$ver" "$sha" || { echo "MODELS-LEG $LOCAL_HOST NOT-THE-RELEASE: '$got' (want '$want')"; return 3; }
     if [ "$MEASURE" = crux ]; then
         local lrc cdir="$out/$LOCAL_HOST-crux"
-        mt_run_detached choom -n 1000 -- bash scripts/crux_sweep_shards.sh "$ver" --host "$LOCAL_HOST" --apr "$tdir/release/apr" --out "$cdir" --backend gpu --certification "$CERT"; lrc=$?
+        choom -n 1000 -- bash scripts/crux_sweep_shards.sh "$ver" --host "$LOCAL_HOST" --apr "$tdir/release/apr" --out "$cdir" --backend gpu --certification "$CERT"; lrc=$?
         [ ! -f "$cdir/$LREC" ] || cp -- "$cdir/$LREC" "$out/$LREC"
         return "$lrc"
     fi
     # the full ladder is LAB (#5147): a cell the host cannot take without swapping a runner job is deferred, not run (#6211)
     export LADDER_ADMIT=1
-    mt_run_detached choom -n 1000 -- bash scripts/model_ladder.sh --host "$LOCAL_HOST" --cells --out "$out"
+    choom -n 1000 -- bash scripts/model_ladder.sh --host "$LOCAL_HOST" --cells --out "$out"
 }
 
 remote_leg() {
-    # mt_fetch_commit, mt_version_is, mt_host_id and mt_run_detached go first on the stream, so the remote leg runs the code the self-test ran
-    { declare -f mt_fetch_commit mt_version_is mt_host_id mt_run_detached; cat <<HOST
+    # mt_fetch_commit and mt_version_is go first on the stream, so the remote leg runs the code the self-test ran
+    { declare -f mt_fetch_commit mt_version_is mt_host_id; cat <<HOST
 set -u
 mt_rid=\$(mt_host_id "\$(hostname 2> /dev/null)")
 [ "\$mt_rid" = "$REMOTE_HOST" ] || { echo "MODELS-LEG $REMOTE_HOST ENV: ssh $REMOTE_HOST reached a host that identifies as '\$mt_rid', not $REMOTE_HOST -- refused before the lock, the sweep and the build"; exit 3; }
@@ -399,8 +404,8 @@ mt_version_is "\$got" "$ver" "$sha" || { echo "MODELS-LEG $REMOTE_HOST NOT-THE-R
 rm -rf -- "\$dir/out"
 export LADDER_ADMIT=1  # LAB ladder: defer a cell the host cannot take (#6211)
 case $MEASURE in
-crux) mt_run_detached choom -n 1000 -- bash scripts/crux_sweep_shards.sh "$ver" --host $REMOTE_HOST --apr "\$CARGO_TARGET_DIR/release/apr" --out "\$dir/out" --backend gpu --certification "$CERT" 8>&- ;;
-*) mt_run_detached choom -n 1000 -- bash scripts/model_ladder.sh --host $REMOTE_HOST --cells --out "\$dir/out" 8>&- ;;
+crux) choom -n 1000 -- bash scripts/crux_sweep_shards.sh "$ver" --host $REMOTE_HOST --apr "\$CARGO_TARGET_DIR/release/apr" --out "\$dir/out" --backend gpu --certification "$CERT" 8>&- ;;
+*) choom -n 1000 -- bash scripts/model_ladder.sh --host $REMOTE_HOST --cells --out "\$dir/out" 8>&- ;;
 esac; lrc=\$?
 if [ -f "\$dir/out/$RREC" ]; then
   echo "---RECEIPT $REMOTE_HOST---"; cat "\$dir/out/$RREC"; echo "---END RECEIPT---"
