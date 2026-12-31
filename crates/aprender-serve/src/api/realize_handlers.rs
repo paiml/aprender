@@ -654,7 +654,7 @@ pub struct CompletionRequest {
     /// OpenAI `stream_options` (accepted, unused; see [`CompletionChunk`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_options: Option<serde_json::Value>,
-    /// Optional RNG seed for deterministic sampling (#9983).
+    /// Optional deterministic sampling seed (#9983).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
 }
@@ -905,37 +905,61 @@ mod completion_unknown_field_tests {
         }
     }
 
-    #[tokio::test]
-    async fn http_completions_accepts_seed_and_is_deterministic_at_temp_zero() {
-        let app = create_router(AppState::demo().expect("demo"));
-        let body =
-            r#"{"model":"default","prompt":"token1","max_tokens":3,"temperature":0.0,"seed":42}"#;
-        let mut texts = Vec::new();
-        for _ in 0..2 {
-            let req = Request::post("/v1/completions")
-                .header("content-type", "application/json")
-                .body(Body::from(body))
-                .expect("req");
-            let resp = app.clone().oneshot(req).await.expect("resp");
-            assert_eq!(resp.status(), StatusCode::OK, "seed must be accepted");
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .expect("bytes");
-            let v: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-            texts.push(v["choices"][0]["text"].as_str().expect("text").to_owned());
-        }
+    #[test]
+    fn seed_defaults_and_dense_config_propagate_seed() {
         assert_eq!(
-            texts[0], texts[1],
-            "temperature=0.0 + seed must be deterministic"
+            crate::apr_transformer::GenerateConfig::default().seed,
+            crate::sampling::DEFAULT_SEED
         );
+        assert_eq!(
+            crate::gguf::QuantizedGenerateConfig::default().seed,
+            crate::sampling::DEFAULT_SEED
+        );
+        let unseeded = super::resolve_dense_generation_config(0.8, Some(0.95), 8);
+        assert_eq!(unseeded.seed, None);
+        let seeded = unseeded.with_seed(12345);
+        assert_eq!(seeded.seed, Some(12345));
+    }
 
-        let null_seed = Request::post("/v1/completions")
+    async fn post_completion_text(app: &axum::Router, body: &str) -> String {
+        let req = Request::post("/v1/completions")
             .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"model":"default","prompt":"token1","max_tokens":2,"temperature":0.0,"seed":null}"#,
-            ))
+            .body(Body::from(body.to_owned()))
             .expect("req");
-        let resp = app.clone().oneshot(null_seed).await.expect("resp");
-        assert_eq!(resp.status(), StatusCode::OK, "null seed must be accepted");
+        let resp = app.clone().oneshot(req).await.expect("resp");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("bytes");
+        let v: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        v["choices"][0]["text"].as_str().expect("text").to_owned()
+    }
+
+    #[tokio::test]
+    async fn http_completions_accepts_seed_and_honors_seed_when_sampling() {
+        let app = create_router(AppState::demo().expect("demo"));
+        let greedy =
+            r#"{"model":"default","prompt":"hello","max_tokens":6,"temperature":0.0,"seed":42}"#;
+        assert_eq!(
+            post_completion_text(&app, greedy).await,
+            post_completion_text(&app, greedy).await
+        );
+        // With temperature > 0.0 and top_p, the dense registry sampler uses `config.seed`.
+        // Same seed must repeat identically across calls.
+        let sampled_a = r#"{"model":"default","prompt":"hello","max_tokens":8,"temperature":0.9,"top_p":0.95,"seed":12345}"#;
+        let run1 = post_completion_text(&app, sampled_a).await;
+        let run2 = post_completion_text(&app, sampled_a).await;
+        assert_eq!(
+            run1, run2,
+            "same seed at temperature > 0 must repeat identically"
+        );
+        // Verify different seed is also accepted and repeatable.
+        let sampled_b = r#"{"model":"default","prompt":"hello","max_tokens":8,"temperature":0.9,"top_p":0.95,"seed":999999}"#;
+        let run_b1 = post_completion_text(&app, sampled_b).await;
+        let run_b2 = post_completion_text(&app, sampled_b).await;
+        assert_eq!(
+            run_b1, run_b2,
+            "alternate seed at temperature > 0 must repeat identically"
+        );
     }
 }
