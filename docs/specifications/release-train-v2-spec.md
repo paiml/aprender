@@ -1,6 +1,7 @@
 # Release Train v2 Specification
 
 **Status**: Proposed (PR 1 of 2 — Spec + Auto-Topological Publisher)
+**Date**: 2026-12-31
 **Target Milestones**: `v0.83.3` (PR 1), `v0.84.0` (PR 2)
 
 ---
