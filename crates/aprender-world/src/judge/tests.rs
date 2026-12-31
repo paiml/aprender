@@ -33,17 +33,21 @@ fn every_broken_rule_is_refused(w: World) -> bool {
     // A clock that asks up to `n` questions a tick, until the first no.
     let asks = |n| read(&start, &|mut s, _, y, t| { (0..n).all(|_| y(s.t)); t(0, G); s.t = s.t.plus(Line::n(1)); s });
     let bad_starts = read(&|k| (k < 63).then(|| start(k)).flatten(), &w) == Err(No::BadStart)
+        && read(&|k| start(k).or_else(|| (k == 64).then(|| start(0)).flatten()), &w) == Err(No::BadStart)
         && read(&|k| start(k).map(|mut s| { s.tilt = 1; s }), &w) == Err(No::BadStart)
         && read(&|k| start(k).map(|mut s| { s.fuel = Line::n(-1); s }), &w) == Err(No::FactAtStart(0));
     type Fault = fn(World, State<Line>, Press, Yes, Tell) -> State<Line>;
-    let faults: [(Fault, No); 5] = [
+    let faults: [(Fault, No); 7] = [
         (|w, s, i, y, t| late(w, s, i, y, t, 1, 0), No::NotOneTick),
         (|w, s, i, y, t| late(w, s, i, y, t, i64::MAX, i64::MAX), No::NotOneTick),
         (|w, s, i, y, t| w(s, i, y, &mut |e, _| t(e, 0)), No::WrongGravity),
         (|w, s, i, y, t| { let mut e = w(s, i, y, t); e.tilt = TILT + 1; e }, No::TiltedTooFar),
-        (|w, s, i, y, t| { let mut e = w(s, i, y, t); e.fuel = e.fuel.plus(Line::n(1)); e }, No::FactNotKept(1)),
+        (|w, s, i, y, t| { let mut e = w(s, i, y, t); e.tilt = i64::MIN; e }, No::TiltedTooFar),
+        (|w, s, i, y, t| { let mut e = w(s, i, y, t); e.fuel = Line::n(-1); e }, No::FactNotKept(0)),
+        (|w, s, i, y, t| { let mut e = w(s, i, y, t); e.vy = e.vy.plus(Line::n(i64::MAX)).plus(Line::n(1)); e }, No::FactNotKept(4)),
     ];
-    let overflow = Line::at(T, i64::MAX).times(2) == Line(None) && Line(None).times(2) == Line(None);
+    let overflow = Line::at(T, i64::MAX).times(2) == Line(None) && Line(None).times(2) == Line(None)
+        && PUSH.iter().flatten().all(|&(s, u)| s.abs() <= BEST && u <= BEST);
     // A new reason does not compile until it stands here and above.
     let _ = |no: No| match no { No::NotOneTick | No::TooManyQuestions | No::BadStart | No::FactAtStart(_) | No::WrongGravity | No::TiltedTooFar | No::FactNotKept(_) => () };
     counted.is_ok() && most.get() == 14 && overflow && bad_starts && asks(31) == Err(No::FactNotKept(4)) && asks(32) == Err(No::TooManyQuestions) && faults.iter().all(|&(fault, no)| read(&start, &|s, i, y, t| fault(w, s, i, y, t)) == Err(no))

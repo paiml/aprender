@@ -2,7 +2,7 @@
 //! walks every tilt, every press and every answer to every question `step` asks.
 //! So far it checks all 64 starts, the 15 facts + 4 sums, gravity, tilt, and one-tick preservation.
 #![allow(clippy::large_types_passed_by_value)] // `step` takes its state by value
-use crate::{start, step, Num, Phase, Press, State, Turn, FUEL, G, M, TILT};
+use crate::{start, step, Num, Phase, Press, State, Turn, FUEL, G, M, PUSH, TILT};
 
 #[cfg(test)]
 mod tests;
@@ -62,8 +62,8 @@ impl Num for Line {
     }
 }
 
-/// Strongest push of the real craft (`PUSH`).
-const BEST: i64 = 26;
+/// Strongest push read directly from `PUSH` (last row, upright).
+const BEST: i64 = PUSH[PUSH.len() - 1][TILT as usize].1;
 const FACTS: usize = 15;
 const CEILING: usize = 13;
 type Facts = [Line; FACTS];
@@ -152,17 +152,20 @@ fn read(begin: Start, world: Rule) -> Result<u32, Refusal> {
     Ok(cases)
 }
 
+fn ensure(ok: bool, no: Refusal) -> Result<(), Refusal> {
+    ok.then_some(()).ok_or(no)
+}
+
 fn starts(begin: Start) -> Result<(), Refusal> {
-    let zero = Line::n(0);
+    ensure(
+        begin(-1).is_none() && begin(64).is_none(),
+        Refusal::BadStart,
+    )?;
     for k in 0..64 {
         let s = begin(k).ok_or(Refusal::BadStart)?;
-        if s.phase != Phase::Flying || s.tilt != 0 {
-            return Err(Refusal::BadStart);
-        }
-        for (f, fact) in facts(&s, zero, zero).iter().enumerate() {
-            if !fact.settled() {
-                return Err(Refusal::FactAtStart(f));
-            }
+        ensure(s.phase == Phase::Flying && s.tilt == 0, Refusal::BadStart)?;
+        for (f, fact) in facts(&s, Line::n(0), Line::n(0)).iter().enumerate() {
+            ensure(fact.settled(), Refusal::FactAtStart(f))?;
         }
     }
     Ok(())
@@ -187,7 +190,7 @@ fn one_tick(world: Rule, tilt: i64, i: Press, path: &mut Path) -> Result<(), Ref
         before,
         i,
         &mut |val| {
-            q += 1;
+            q = q.saturating_add(1);
             let ans = (q <= 31 && path.answer(q - 1)) || (q > 31 && q % 2 == 0);
             if q <= 31 {
                 known.learn(if ans { val } else { Line::n(-1).minus(val) });
@@ -199,15 +202,10 @@ fn one_tick(world: Rule, tilt: i64, i: Press, path: &mut Path) -> Result<(), Ref
             pull = pull.plus(Line::n(g));
         },
     );
-    (q <= 31).then_some(()).ok_or(Refusal::TooManyQuestions)?;
-    let tick = v(T).plus(Line::n(1));
-    (after.t == tick).then_some(()).ok_or(Refusal::NotOneTick)?;
-    (pull == Line::n(G))
-        .then_some(())
-        .ok_or(Refusal::WrongGravity)?;
-    (after.tilt.abs() <= TILT)
-        .then_some(())
-        .ok_or(Refusal::TiltedTooFar)?;
+    ensure(q <= 31, Refusal::TooManyQuestions)?;
+    ensure(after.t == v(T).plus(Line::n(1)), Refusal::NotOneTick)?;
+    ensure(pull == Line::n(G), Refusal::WrongGravity)?;
+    ensure((-TILT..=TILT).contains(&after.tilt), Refusal::TiltedTooFar)?;
     let goal = facts(&after, v(SUM).plus(after.t), engine);
     let end = if after.phase == Phase::Flying {
         FACTS
@@ -215,9 +213,7 @@ fn one_tick(world: Rule, tilt: i64, i: Press, path: &mut Path) -> Result<(), Ref
         CEILING
     };
     for f in 0..end {
-        if !kept(f, &goal, &old, &known) {
-            return Err(Refusal::FactNotKept(f));
-        }
+        ensure(kept(f, &goal, &old, &known), Refusal::FactNotKept(f))?;
     }
     Ok(())
 }
@@ -226,10 +222,13 @@ fn kept(f: usize, goal: &Facts, old: &Facts, known: &Known) -> bool {
     let Some((_, why)) = SUMS.iter().find(|s| s.0 == f) else {
         return known.gives(&goal[f]);
     };
+    let fair = why
+        .iter()
+        .all(|&(after, k, times)| times >= 0 && (!after || k < f));
     let left = why.iter().fold(goal[f], |acc, &(after, k, times)| {
-        acc.minus(if after { goal[k] } else { old[k] }.times(times))
+        acc.minus((if after { goal[k] } else { old[k] }).times(times))
     });
-    left.settled()
+    fair && left.settled()
 }
 
 /// What is known inside one tick: the old facts, and what the answers taught.
@@ -237,19 +236,16 @@ struct Known {
     lines: [Line; FACTS + 31],
     len: usize,
 }
-
 impl Known {
     fn new(old: &Facts) -> Known {
         let mut lines = [Line::n(0); FACTS + 31];
         lines[..FACTS].copy_from_slice(old);
         Known { lines, len: FACTS }
     }
-
     fn learn(&mut self, l: Line) {
         self.lines[self.len] = l;
         self.len += 1;
     }
-
     fn gives(&self, goal: &Line) -> bool {
         goal.settled() || self.lines[..self.len].iter().any(|k| goal.covers(k))
     }
