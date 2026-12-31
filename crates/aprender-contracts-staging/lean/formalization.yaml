@@ -722,6 +722,36 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/control_marks_tests.rs::the_cases_of_the_model_hold
       evidence: FALSIFY-MSGTEXT-001 (contracts/message-text-as-text-v1.yaml), the rows of the table in MessageCases.lean
+  - module: ProvableContracts/Theorems/BpeMerge/QueueEquiv.lean
+    model_of: entrenar::tokenizer::merge_index::MergeIndex::encode
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/tokenizer/merge_index.rs::bpe_merge_queue_shared_table_and_faults
+      evidence: FALSIFY-BMQ-001 (contracts/bpe-merge-queue-v1.yaml), shared TSV table and parity tests over MergeIndex::encode vs apply_merges
+  - module: ProvableContracts/Theorems/LoRA/FrozenBaseGrad.lean
+    model_of: entrenar::train::transformer_trainer::trainer::TransformerTrainer::freeze_base_weights
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/train/transformer_trainer/tests.rs::test_ent_lora_002_shared_case_table_and_faults
+      evidence: FALSIFY-LFBG-001, FALSIFY-LFBG-003 (contracts/lora-frozen-base-grad-v1.yaml), Rust tests test_ent_lora_002_frozen_base_trains_bit_identically and test_ent_lora_002_shared_case_table_and_faults
+  - module: ProvableContracts/Theorems/RowSumGrad/BackwardRowSum.lean
+    model_of: entrenar::autograd::ops::attention::softmax_backward_row
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/autograd/ops/attention.rs::softmax_backward_row_shared_table_and_faults
+      evidence: FALSIFY-SBR-001..002 (contracts/softmax-backward-row-v1.yaml), shared TSV table and fault mutants over softmax_backward_row
+  - module: ProvableContracts/Theorems/MatMul/TiledFlip.lean
+    model_of: entrenar::autograd::ops::matmul::transpose
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/autograd/ops/matmul.rs::transpose_shared_table_and_fault_mutants
+      evidence: FALSIFY-MTF-001..003 (contracts/matmul-tiled-flip-v1.yaml), Rust tests transpose_matches_scalar_blocks_bit_for_bit, transpose_ignores_values_past_the_matrix, transpose_shared_table_and_fault_mutants
+  - module: ProvableContracts/Theorems/DecisionTree/StackBuild.lean
+    model_of: aprender::tree::helpers::build_tree
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/tree/tests_build_stack.rs::shared_table_matches_and_catches_faults
+      evidence: FALSIFY-DTS-001 (contracts/decision-tree-stack-v1.yaml), tree::helpers::tests_build_stack::trees_match_the_recursive_builders and shared_table_matches_and_catches_faults
   - module: ProvableContracts/Theorems/Sampling/SimdArgmax.lean
     model_of: realizar::sampling::argmax
     relation:
