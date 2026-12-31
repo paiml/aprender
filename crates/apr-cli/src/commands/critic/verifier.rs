@@ -222,27 +222,25 @@ impl<'ast> Visit<'ast> for AstSecurityVisitor {
     fn visit_path(&mut self, path: &'ast syn::Path) {
         let segments: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
         let joined = segments.join("::");
-        if joined.contains("File::create")
-            || joined.contains("File::options")
-            || segments.iter().any(|seg| {
-                matches!(
-                    seg.as_str(),
-                    "fs" | "process"
-                        | "net"
-                        | "os"
-                        | "arch"
-                        | "env"
-                        | "Command"
-                        | "TcpStream"
-                        | "TcpListener"
-                        | "UdpSocket"
-                        | "UnixStream"
-                        | "UnixListener"
-                        | "UnixDatagram"
-                        | "OpenOptions"
-                )
-            })
-        {
+        if segments.iter().any(|seg| {
+            matches!(
+                seg.as_str(),
+                "fs" | "process"
+                    | "net"
+                    | "os"
+                    | "arch"
+                    | "env"
+                    | "File"
+                    | "Command"
+                    | "TcpStream"
+                    | "TcpListener"
+                    | "UdpSocket"
+                    | "UnixStream"
+                    | "UnixListener"
+                    | "UnixDatagram"
+                    | "OpenOptions"
+            )
+        }) {
             self.violation = Some(format!("disallowed host capability in test: {joined}"));
         }
         visit::visit_path(self, path);

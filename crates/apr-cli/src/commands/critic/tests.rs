@@ -185,6 +185,8 @@ fn ast_security_blocks_host_escapes_and_allows_pure_unit_tests() {
         "use std::fs as f;\n#[test] fn t() { let _ = f::remove_file(\"/tmp/x\"); }",
         "use std::process as p;\n#[test] fn t() { p::exit(0); }",
         "#[test] fn t() { let _ = std::os::unix::net::UnixStream::connect(\"/tmp/sock\"); }",
+        "#[test] fn t() { let _ = reexport::File::open(\"/etc/passwd\"); }",
+        "#[test] fn t() { macro_rules! m { () => { 1 }; } let _ = m!(); }",
     ];
     for case in blocked_cases {
         assert!(
@@ -192,8 +194,11 @@ fn ast_security_blocks_host_escapes_and_allows_pure_unit_tests() {
             "expected AST security rejection for: {case}"
         );
     }
+}
 
-    // Verify dual-worktree ephemeral test injection shares one stem and cleans up on drop
+#[test]
+fn dual_worktree_ephemeral_test_injection_shares_stem_and_cleans_up_on_drop() {
+    let safe = "#[test]\nfn ok() { assert_eq!(2 + 2, 4); }";
     let pid = std::process::id();
     let dir_a = std::env::temp_dir().join(format!("q4c-inj-a-{pid}"));
     let dir_b = std::env::temp_dir().join(format!("q4c-inj-b-{pid}"));

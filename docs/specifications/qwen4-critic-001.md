@@ -34,7 +34,7 @@ An empirical audit of `apr 0.83.2` and `#8079` identified missing runtime featur
 
 ### Stage A (`v0.85.0` — Active Now)
 - **Model:** `Qwen3.5-4B` / `Qwen3.5-9B` (already supported end-to-end in `apr serve run` and `apr finetune --qlora` `[V]`).
-- **Training loop:** **ReST / Verified Rejection-Sampled SFT** — generate rollouts, score via bounded `bwrap` dual-worktree verification (`apr critic verify`), export `R >= 0.99` verified rollouts (`--export-sft`), fine-tune via existing `apr finetune --qlora`, and merge promoted adapters via `apr finetune --merge --adapter` `[V]`.
+- **Training loop:** **ReST / Verified Rejection-Sampled SFT** — generate rollouts, score via bounded `bwrap` dual-worktree verification (`apr critic verify`), export verified mutant splitters (`R >= 0.99`) and verified clean-control `PASS` rows (`R >= 0.50`) via `--export-sft`, fine-tune via existing `apr finetune --qlora`, and merge promoted adapters via `apr finetune --merge --adapter` `[V]`.
 - **Tooling:** `apr critic` pure-Rust subcommands (`emit-nt`, `mutate`, `verify`, `review`, `orchestrate`) housed in `crates/apr-cli/src/commands/critic/` (zero new crates.io packages, zero binary debt per `scripts/check_binary_debt.sh` `[V]`).
 
 ### Stage B (`v0.85.1` — Blocked on Tracked Prerequisites)
@@ -53,7 +53,7 @@ Unlike the v1.2.0 single-tenant assumption, inference/training GPUs are shared w
 
 | Cell alias | Role | Storage & Concurrency Discipline |
 |---|---|---|
-| `arm64-gpu` | Daytime `apr serve run` shadow inference + overnight Stage-A/B `apr finetune --qlora` | Large GGUF/APR weights and rollouts live on `nas-store` (not local root NVMe). Overnight runs coordinate through the GPU lock (`apr gpu` / flock) rather than asserting an empty host (`< 500 MiB`). |
+| `arm64-gpu` | Daytime `apr serve run` shadow inference + overnight Stage-A/B `apr finetune --qlora` | Large GGUF/APR weights and rollouts live on `nas-store` (not local root NVMe). Overnight runs coordinate through an atomic `O_CREAT \| O_EXCL` (`create_new`) GPU lockfile rather than asserting an empty host (`< 500 MiB`). |
 | `cpu-verifier` | Bounded Phase B verification (`apr critic verify --max-workers N`) | Dedicated high-RAM x86_64 host (`N = 1..8`, default `1`) running offline `bwrap --unshare-all --clearenv --die-with-parent` sandboxes with 45s per-check wall-clock cap. Never runs unbounded parallel `cargo test` on shared dev hosts. |
 | `nas-store` | Immutable storage for weights, rollouts, `agent-trace-v1` blobs, and `review-corpus-v1` | Content-addressed zstd blobs + nightly second copy per `PRM-001` §2.3. |
 
@@ -109,8 +109,8 @@ Mutations are applied surgically via `syn` AST spans + byte-offset replacement (
 
 ## §6 Bounded Verifier & Anti-Spray Reward Engine (`apr critic verify`)
 
-1. **Pre-execution `syn` AST security scan:** Rejects any `rust_test` artifact containing `#[path = ...]`, path-escaping `include_*!` macros (`..` or leading `/`), `std::net`, `std::process::Command`, or filesystem mutation (`std::fs::write`, `remove_file`, `remove_dir`, `OpenOptions`). Violation reward = `-1.00`.
-2. **Isolated ephemeral test injection:** For each finding, writes `artifact_code` into an isolated scratch worktree copy under `tests/critic_repro_<id>.rs` (base and mutant copies) and executes `cargo test --offline --test critic_repro_<id>` inside `bwrap --unshare-all --clearenv --die-with-parent` with a 45s timeout and bounded `--max-workers N` (default `1`).
+1. **Pre-execution `syn` AST security scan:** Rejects any `rust_test` artifact containing `#[path = ...]`, `#[cfg_attr(..., path)]`, `extern crate`, `extern` FFI blocks, glob imports, `include_str!`/`include_bytes!`/`include!`/`asm!`/`global_asm!`/`macro_rules!`, or `fs`/`process`/`net`/`os`/`arch`/`env`/`File`/`Command`/`OpenOptions`/`Tcp*`/`Udp*`/`Unix*` across `UseTree` and `visit_path` segments. Violation reward = `-1.00`.
+2. **Isolated ephemeral test injection:** For each finding, writes `artifact_code` into an RAII-guarded `tests/critic_repro_<id>_r<rollout_idx>_<seq>.rs` (using a shared stem across base and mutant worktrees) and executes `cargo test --offline --test <stem>` inside `bwrap --unshare-all --new-session --cap-drop ALL --clearenv --die-with-parent --ro-bind <worktree> /work` with `CARGO_TARGET_DIR=/tmp/target`, concurrent 1 MiB-bounded pipe draining, a 45s timeout, and bounded `--max-workers N` (default `1`).
 3. **Anti-spray reward formula:**
    - Stage-0 invalid: `-1.00`
    - Clean negative control: `PASS` → `+0.50`, `BLOCK` → `-1.00`
