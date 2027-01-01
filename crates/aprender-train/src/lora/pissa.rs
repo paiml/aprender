@@ -86,7 +86,7 @@ pub fn pissa_init(
 /// - U_r: [d_out × rank] left singular vectors (column-major stored as row-major)
 /// - S_r: [rank] singular values (descending)
 /// - V_r: [rank × d_in] right singular vectors
-fn truncated_svd(
+pub(crate) fn truncated_svd(
     w: &[f32],
     d_out: usize,
     d_in: usize,
