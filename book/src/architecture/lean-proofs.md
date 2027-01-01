@@ -1253,6 +1253,18 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-core/src/metrics/tests_ranking_contract.rs::falsify_rk_001_hit_at_k_binary` (plus `falsify_rk_002_hit_monotone_in_k`, `falsify_rk_003_ndcg_bounded`, `falsify_rk_004_reciprocal_rank_bounded`).
 - Not proved: IEEE-754 `f32` rounding, NaN/Inf behavior in `partial_cmp`, slice-length mismatch guards, and Rust `Vec::sort_by` internals (`test_witnessed`).
 
+**`ProvableContracts.Theorems.Inference.GqaKvDimFailClosed`** (`contracts/gqa-kv-dim-fail-closed-v1.yaml`)
+- Proved: both GQA KV-cache dimension guard obligations (`GKDFC-INV-001`, `GKDFC-INV-002`) in pure Lean 4: exact fail-closed characterization `validate_gqa_kv_dims = true ↔ ValidGqaDims` with in-bounds cache and current-K/V slice indexing (`gqa_kv_dim_reject_on_violation`), and zero false positives on valid GQA, empty-cache first-token, and MHA (`num_kv_heads = num_heads`) configurations (`gqa_kv_dim_no_false_positive`).
+- Code: `validate_gqa_kv_dims` in `crates/aprender-serve/src/gguf/inference/attention_gqa.rs`.
+- Test: `crates/aprender-serve/src/gguf/inference/attention_gqa_tests.rs::test_pmat880_kcache_not_multiple_of_kv_dim_rejected` (plus `FT-GQA-KVDIM-002..007`).
+- Not proved: IEEE-754 `f32` attention arithmetic, SIMD dot/axpy numerical accuracy, and Rust `RealizarError` string formatting (`test_witnessed`).
+
+**`ProvableContracts.Theorems.Inference.KvPageLedger`** (`contracts/kv-page-ledger-v1.yaml`)
+- Proved: all 5 KV physical-page ledger obligations (`KVL-INV-001`..`KVL-INV-005`) in pure Lean 4: capacity conservation `occupied(refs) = pinned ≤ committed ≤ capacity` preserved across `new`, `reserve`, `grow`, `retract`, `discharge`, and `close` (`kvl_capacity_conservation`), atomic rejection leaving state bit-for-bit unchanged (`kvl_rejection_atomicity`), `ClosedSpent` shared-pin non-theft and exact `StoppedIssued` ticket discharge (`kvl_shared_pin_non_theft`), growth trading 1 suffix demand for 1 pin with `committed` preserved (`kvl_growth_debt_preservation`), and private-only suffix retraction when `OpenIdle` and `issued = completed` (`kvl_retraction_private_only_release`).
+- Code: `KvPageLedger` in `crates/aprender-serve/src/paged_kv/ledger.rs`.
+- Test: `crates/aprender-serve/src/paged_kv/ledger_tests.rs::reserve_credits_only_already_pinned_pages_and_conserves_capacity` (plus `FALSIFY-KVLEDGER-002..005`).
+- Not proved: Rust `Vec<u16>` heap layout, `SEEN_BIT` MSB scratch-mask encoding, `u16`/`usize` machine overflow beyond `MAX_REFS = 32767`, and multi-row scheduler orchestration (`test_witnessed`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
