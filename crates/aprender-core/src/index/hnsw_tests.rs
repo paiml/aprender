@@ -341,3 +341,44 @@ fn distance_in_one_pass_has_the_bits_of_three_passes() {
         );
     }
 }
+
+#[test]
+fn test_hnsw_seeded_builds_are_deterministic() {
+    let build = |seed: f64| {
+        let mut index = HNSWIndex::new(8, 64, seed);
+        for i in 0..40usize {
+            let a = (i as f64 * 0.37).sin();
+            let b = (i as f64 * 0.73).cos();
+            let c = ((i * 11) % 17) as f64 / 17.0;
+            index.add(format!("item_{i}"), Vector::from_slice(&[a, b, c]));
+        }
+        index
+    };
+
+    let idx1 = build(42.0);
+    let idx2 = build(42.0);
+
+    // Exact same graph topology (layer heights + neighbor lists) and entry point.
+    assert_eq!(idx1.entry_point, idx2.entry_point);
+    let topo1: Vec<_> = idx1.nodes.iter().map(|n| n.connections.clone()).collect();
+    let topo2: Vec<_> = idx2.nodes.iter().map(|n| n.connections.clone()).collect();
+    assert_eq!(topo1, topo2);
+
+    // Exact same search results across queries.
+    let query = Vector::from_slice(&[0.25, -0.5, 0.4]);
+    let res1 = idx1.search(&query, 10);
+    let res2 = idx2.search(&query, 10);
+    assert_eq!(res1, res2);
+}
+
+#[test]
+fn test_hnsw_zero_seed_and_serde_roundtrip() {
+    let mut index = HNSWIndex::new(8, 32, 0.0);
+    index.add("a", Vector::from_slice(&[1.0, 0.0, 0.0]));
+    index.add("b", Vector::from_slice(&[0.0, 1.0, 0.0]));
+    let json = serde_json::to_string(&index).expect("serialize HNSWIndex");
+    let mut restored: HNSWIndex = serde_json::from_str(&json).expect("deserialize HNSWIndex");
+    restored.add("c", Vector::from_slice(&[0.0, 0.0, 1.0]));
+    let results = restored.search(&Vector::from_slice(&[0.0, 0.0, 1.0]), 1);
+    assert_eq!(results[0].0, "c");
+}

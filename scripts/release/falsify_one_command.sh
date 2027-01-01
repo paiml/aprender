@@ -69,6 +69,7 @@ row() { # name want_rc want_calls_regex forbid_calls_regex dry cr_conclusion cr_
   echo "ok   $name"
 }
 row green-tags-then-publishes  0 '^git tag .*v0\.73\.0 '$SHA 'ZZZ'          0 success $SHA
+row dispatch-passes-target-sha-and-mode 0 '^gh workflow run clean-room\.yml .* -f repos=aprender -f ref='$SHA' -f target_sha='$SHA' -f mode=cpu$' 'ZZZ' 0 success $SHA
 row dry-run-never-tags         0 '^bump'                      '^(git tag|publish|nextdev)' 1 success $SHA
 row red-cleanroom-no-tag       1 ''                           '^(git tag|publish|nextdev)' 0 failure $SHA
 # T5 (APR-RELEASE-TRAIN): the release branch starts at the green nightly sha, never main HEAD

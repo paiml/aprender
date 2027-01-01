@@ -1,0 +1,174 @@
+metadata:
+  version: 1.0.0
+  kind: schema
+  created: '2026-12-30'
+  author: PAIML Engineering
+  references:
+  - 'paiml/aprender#9981 — KvPageLedger pure physical-page admission, growth, retraction, and 4-state row lifecycle'
+  - 'crates/aprender-serve/src/paged_kv/ledger.rs — pure KvPageLedger implementation'
+  - 'crates/aprender-serve/src/paged_kv/ledger_tests.rs — unit tests and seeded adversarial fault-replay'
+  description: >
+    Formal contract for KvPageLedger, the pure physical-page reference and
+    suffix-demand ledger for paged KV cache serving. Governs admission
+    (reserve), suffix growth (grow), private suffix retraction (retract),
+    and the four-state row lifecycle (close) so physical pins and reserved
+    suffix capacity are conserved without allocation on the hot path.
+
+equations:
+  capacity_conservation:
+    formula: |
+      INVARIANT: occupied(refs) = |{ p : refs[p] > 0 }| = pinned
+      INVARIANT: pinned <= committed <= capacity
+      INVARIANT: committed = pinned + sum_{r in live} (demand_r - |table_r|)
+    domain: 'all reachable states of KvPageLedger'
+    codomain: bool
+    invariants:
+    - 'Every physical page with refs[p] > 0 is counted once in pinned.'
+    - 'Draining all live rows returns pinned = 0, committed = 0, and refs[p] = 0 for all p.'
+    lean_theorem: Theorems.KvlCapacityConservation
+
+  rejection_atomicity:
+    formula: |
+      REQUIRE: op(ledger) == rejected => ledger' == ledger
+    domain: 'reserve, grow, retract, close on invalid, duplicate, over-capacity, or stale inputs'
+    codomain: bool
+    invariants:
+    - 'Duplicate page aliases are rejected atomically across the full table in reserve (O(|table|) via scratch_ranks), retract, and close with zero heap allocation.'
+    - 'OOB pages, ref_count >= MAX_REFS, demand < |table|, and committed + (demand - shared) > capacity leave ledger unchanged.'
+    lean_theorem: Theorems.KvlRejectionAtomicity
+
+  shared_pin_non_theft:
+    formula: |
+      STATE: OpenIdle | OpenIssued(t) | StoppedIssued(t) | ClosedSpent
+      REQUIRE: close(ClosedSpent, _, _) == RejectedSpent /\ ledger' == ledger
+      REQUIRE: close(StoppedIssued(t), _, Some(c)) discharges iff c == t
+    domain: 'four-state row lifecycle under stop and completion events'
+    codomain: CloseDecision
+    invariants:
+    - 'First Stop on OpenIssued(t) without matching completion transitions to StoppedIssued(t) while holding pins and suffix demand; simultaneous Stop + matching completion t discharges immediately to ClosedSpent.'
+    - 'Matching completion ticket t on StoppedIssued(t) discharges pins and suffix demand once to ClosedSpent; non-stop matching completion on OpenIssued(t) returns CompletedToIdle (OpenIdle) without discharging.'
+    - 'Stale, crossed, or duplicate post-stop completions and ClosedSpent grow/retract calls cannot decrement a peer row''s shared pin.'
+    lean_theorem: Theorems.KvlSharedPinNonTheft
+
+  growth_debt_preservation:
+    formula: |
+      PRE: state in {OpenIdle, OpenIssued(_)} /\ |table| < demand /\ page < capacity /\ refs[page] == 0
+      POST: refs'[page] = 1 /\ pinned' = pinned + 1 /\ committed' = committed
+    domain: 'grow(table, demand, state, page)'
+    codomain: bool
+    invariants:
+    - 'Claiming an unpinned page trades 1 unit of reserved suffix demand for 1 physical pin.'
+    - 'committed is strictly preserved across every accepted grow, and stopped/spent rows are rejected.'
+    lean_theorem: Theorems.KvlGrowthDebtPreservation
+
+  retraction_private_only_release:
+    formula: |
+      PRE: state == OpenIdle /\ issued == completed /\ clear_from <= |table| <= demand /\ distinct(table) /\ (forall p in table[..clear_from]: refs[p] > 0) /\ (forall p in table[clear_from..]: refs[p] == 1)
+      POST: forall p in table[clear_from..]: refs'[p] = 0 /\ pinned' = pinned - (|table| - clear_from) /\ committed' = committed
+    domain: 'retract(table, demand, state, issued, completed, clear_from)'
+    codomain: bool
+    invariants:
+    - 'Retraction is forbidden unless the row is OpenIdle with issued == completed (ClosedSpent and in-flight rows are rejected).'
+    - 'Any suffix page with refs[p] > 1 or any duplicate alias across the full table (including prefix/suffix boundary) causes atomic rejection.'
+    lean_theorem: Theorems.KvlRetractionPrivateOnlyRelease
+
+falsification_tests:
+- id: FALSIFY-KVLEDGER-001
+  rule: capacity conservation and already-pinned-only sharing credit
+  prediction: 'reserve credits only refs[p] > 0 pages, preserves occupied(refs) == pinned <= committed <= capacity, and drains to zero.'
+  test: 'cargo test -p aprender-serve --lib -- paged_kv::ledger_tests::reserve_credits_only_already_pinned_pages_and_conserves_capacity paged_kv::ledger_tests::seeded_adversarial_fault_replay_preserves_invariants_and_drains_to_zero'
+  if_fails: 'unpinned prefix pages are double-credited as shared or capacity leaks on drain'
+  mutation: 'credit table.len() instead of already-pinned count in reserve; test must turn RED'
+- id: FALSIFY-KVLEDGER-002
+  rule: rejection atomicity on duplicate aliases, OOB, overflow, and MAX_REFS
+  prediction: 'Duplicate page aliases (with dirty scratch_ranks), OOB pages, demand < |table|, short scratch, and ref_count >= MAX_REFS reject with zero ledger mutation.'
+  test: 'cargo test -p aprender-serve --lib -- paged_kv::ledger_tests::reserve_rejects_duplicate_aliases_oob_and_invalid_args_atomically paged_kv::ledger_tests::reserve_enforces_max_refs_and_drains_cleanly'
+  if_fails: 'duplicate aliases double-increment refs or partial mutations leak on failed reserve'
+  mutation: 'skip duplicate-alias check in reserve; reserve_rejects_duplicate_aliases_oob_and_invalid_args_atomically must turn RED'
+- id: FALSIFY-KVLEDGER-003
+  rule: shared-pin non-theft across four-state lifecycle
+  prediction: 'First Stop on OpenIssued(t) defers discharge; matching ticket discharges once to ClosedSpent; stale/crossed/duplicate completions are rejected without touching peers'' pins.'
+  test: 'cargo test -p aprender-serve --lib -- paged_kv::ledger_tests::close_four_state_lifecycle_prevents_shared_pin_theft'
+  if_fails: 'a late or duplicate completion decrements a peer row''s shared page reference count'
+  mutation: 'allow ClosedSpent to discharge again; close_four_state_lifecycle_prevents_shared_pin_theft must turn RED'
+- id: FALSIFY-KVLEDGER-004
+  rule: growth trades suffix demand for pin while preserving committed
+  prediction: 'grow claims refs[page] == 0, increments pinned by 1, leaves committed unchanged, and rejects when suffix demand is exhausted or page is pinned.'
+  test: 'cargo test -p aprender-serve --lib -- paged_kv::ledger_tests::grow_trades_suffix_demand_for_pin_preserving_committed'
+  if_fails: 'grow increases committed beyond budget or overwrites an already-pinned page'
+  mutation: 'increment committed inside grow; grow_trades_suffix_demand_for_pin_preserving_committed must turn RED'
+- id: FALSIFY-KVLEDGER-005
+  rule: retraction releases private-only suffix pages when idle
+  prediction: 'retract rejects while issued != completed or when any suffix page has refs[p] > 1, and otherwise unpins suffix pages while preserving committed.'
+  test: 'cargo test -p aprender-serve --lib -- paged_kv::ledger_tests::retract_releases_only_private_suffix_pages_when_idle'
+  if_fails: 'retract detaches shared pages or mutates pages during an in-flight execution step'
+  mutation: 'relax refs[p] == 1 check to refs[p] >= 1 in retract; retract_releases_only_private_suffix_pages_when_idle must turn RED'
+
+proof_obligations:
+- id: KVL-INV-001
+  type: invariant
+  property: 'Capacity conservation: occupied(refs) == pinned <= committed <= capacity across all operations (FALSIFY-KVLEDGER-001)'
+  formal: '∀ s: occupied(s.refs) = s.pinned ∧ s.pinned ≤ s.committed ∧ s.committed ≤ s.capacity'
+  lean_theorem: Theorems.KvlCapacityConservation
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.KvPageLedger.kvl_capacity_conservation
+    status: proved
+- id: KVL-INV-002
+  type: invariant
+  property: 'Rejection atomicity: rejected reserve/grow/retract/close leaves refs, pinned, and committed bit-for-bit unchanged (FALSIFY-KVLEDGER-002)'
+  formal: '∀ s, op: rejected(op(s)) ⇒ s'' = s'
+  lean_theorem: Theorems.KvlRejectionAtomicity
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.KvPageLedger.kvl_rejection_atomicity
+    status: proved
+- id: KVL-SND-003
+  type: soundness
+  property: 'Shared-pin non-theft: ClosedSpent rejects stale/duplicate completions and never decrements peers'' pins (FALSIFY-KVLEDGER-003)'
+  formal: '∀ s, r: r.state = ClosedSpent ⇒ close(s, r) = RejectedSpent ∧ s'' = s'
+  lean_theorem: Theorems.KvlSharedPinNonTheft
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.KvPageLedger.kvl_shared_pin_non_theft
+    status: proved
+- id: KVL-INV-004
+  type: invariant
+  property: 'Growth debt preservation: grow trades 1 suffix demand for 1 physical pin with committed unchanged (FALSIFY-KVLEDGER-004)'
+  formal: '∀ s, p: grow(s, p) = true ⇒ s''.pinned = s.pinned + 1 ∧ s''.committed = s.committed'
+  lean_theorem: Theorems.KvlGrowthDebtPreservation
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.KvPageLedger.kvl_growth_debt_preservation
+    status: proved
+- id: KVL-INV-005
+  type: invariant
+  property: 'Retraction private-only release: retract releases only refs[p] == 1 suffix pages when idle with committed unchanged (FALSIFY-KVLEDGER-005)'
+  formal: '∀ s, k: retract(s, k) = true ⇒ issued = completed ∧ (∀ p ∈ suffix: s.refs[p] = 1 ∧ s''.refs[p] = 0) ∧ s''.committed = s.committed'
+  lean_theorem: Theorems.KvlRetractionPrivateOnlyRelease
+  lean:
+    theorem: ProvableContracts.Theorems.Inference.KvPageLedger.kvl_retraction_private_only_release
+    status: proved
+
+qa_gate:
+  id: FALSIFY-KVLEDGER-GATE-001
+  name: 'KvPageLedger capacity conservation and shared-pin safety'
+  description: >
+    Verifies all five KvPageLedger proof obligations via deterministic unit tests
+    and an 800-step seeded adversarial fault-replay covering forks, duplicate
+    aliases, in-flight retracts, crossed tickets, and late post-stop completions.
+  checks:
+  - capacity_conservation
+  - rejection_atomicity
+  - shared_pin_non_theft
+  - growth_debt_preservation
+  - retraction_private_only_release
+  pass_criteria: >
+    `cargo test -p aprender-serve --lib paged_kv::ledger_tests` passes with zero
+    invariant violations and zero remaining pins or commitments after drain.
+
+verification_summary:
+  total_obligations: 5
+  proven: 5
+  tested: 5
+  status: proved
+  notes: >
+    All five obligations are proved in ProvableContracts.Theorems.Inference.KvPageLedger
+    and verified by unit tests and seeded adversarial fault-replay in
+    crates/aprender-serve/src/paged_kv/ledger_tests.rs.

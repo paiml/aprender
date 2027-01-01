@@ -1,0 +1,75 @@
+metadata:
+  id: C-STRANGER-PROOF
+  version: "1.0.0"
+  created: "2026-12-31"
+  author: PAIML Engineering
+  kind: pattern
+  status: enforced
+  description: |
+    Offline end-to-end stranger proof for installed `apr` binaries
+    (`STRANGER-READY-001`, paiml/aprender#10163, #10164). Proves a new user
+    with no source build, no GPU, no Python, no jq, and no network can run
+    version, capability, devices, inspect, validate, deterministic CPU
+    inference, and HTTP `/v1/completions` against a pinned toy GGUF fixture,
+    and that a forged binary returning wrong tokens is rejected.
+  references:
+    - scripts/stranger-proof.sh
+    - tests/fixtures/stranger/tiny-qwen4.gguf
+    - evidence/stranger-proof/apr-0.83.2-2026-12-31.json
+    - docs/audits/roadmap-usefulness-2026-12-31.md
+  depends_on: []
+equations:
+  fixture_pinned:
+    formula: |
+      sha256(tests/fixtures/stranger/tiny-qwen4.gguf) == 3c73bc6955b80a551975bc4654f2c1dc7939e07703b6ab6767af05bb853dc6fe
+    domain: |
+      Non-empty committed toy GGUF fixture used by scripts/stranger-proof.sh.
+    invariants:
+    - "fixture exists, is non-empty (33888 bytes), and matches pinned SHA-256"
+    preconditions: []
+  offline_pipeline_pass:
+    formula: |
+      all_8_steps(scripts/stranger-proof.sh, apr_bin) == PASS
+    domain: |
+      Steps: version, capability, devices, fixture, inspect, validate, infer, serve.
+    invariants:
+    - "deterministic CPU inference returns pinned tokens [4,11,9,7]"
+    - "POST /v1/completions returns HTTP 200 with 4 completion tokens"
+    preconditions: []
+  forged_binary_rejected:
+    formula: |
+      scripts/stranger-proof.sh --self-test exits 0 AND rejects forged wrong-token apr (rc != 0, verdict == fail)
+    domain: |
+      Anti-vacuity mutation falsifier for scripts/stranger-proof.sh.
+    invariants:
+    - "a forged binary returning wrong tokens fails the infer step with verdict fail"
+    preconditions: []
+proof_obligations:
+- id: FALSIFY-SP-001
+  type: invariant
+  property: Pinned offline stranger fixture SHA-256 matches
+  formal: "sha256_mismatch(tests/fixtures/stranger/tiny-qwen4.gguf) == ∅"
+  applies_to: metadata
+- id: FALSIFY-SP-002
+  type: invariant
+  property: All 8 offline stranger-proof steps pass on built apr
+  formal: "failed_steps(scripts/stranger-proof.sh) == ∅"
+  applies_to: metadata
+- id: FALSIFY-SP-003
+  type: invariant
+  property: Forged wrong-token apr binary is rejected by --self-test
+  formal: "accepted_forged_binaries(scripts/stranger-proof.sh) == ∅"
+  applies_to: metadata
+falsification_tests:
+- id: FALSIFY-SP-001
+  rule: Fixture SHA-256 must match pinned digest
+  prediction: Swapped or truncated fixture fails step 4 with rc 1
+  if_fails: Check tests/fixtures/stranger/tiny-qwen4.gguf integrity
+- id: FALSIFY-SP-002
+  rule: All 8 offline pipeline stages pass
+  prediction: scripts/stranger-proof.sh exits 0 with verdict pass
+  if_fails: Inspect failing stage detail in receipt JSON
+- id: FALSIFY-SP-003
+  rule: Mutation falsifier rejects forged wrong-token binary
+  prediction: scripts/stranger-proof.sh --self-test exits 0
+  if_fails: Tighten infer token check in scripts/stranger-proof.sh

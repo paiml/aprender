@@ -39,7 +39,7 @@ fi
 full_run # early
 git push -q origin "$BR" || die "push $BR failed"
 t0=$(date -u +%s)  # bashrs disable-line=DET002
-gh workflow run clean-room.yml --repo "$INFRA" -f repos=aprender -f ref="$SHA" || die "clean-room dispatch failed"
+gh workflow run clean-room.yml --repo "$INFRA" -f repos=aprender -f ref="$SHA" -f target_sha="$SHA" -f mode=cpu || die "clean-room dispatch failed"
 sleep "$POLL"; id=""
 for _ in 1 2 3 4 5 6; do
   id=$(gh run list --repo "$INFRA" --workflow clean-room.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt \
@@ -48,12 +48,12 @@ for _ in 1 2 3 4 5 6; do
 done
 [ -n "$id" ] || die "no clean-room run appeared for $SHA"
 c=""
-for _ in $(seq 1 ${ONE_CMD_TRIES:-3}); do
-  c=$(gh run view "$id" --repo "$INFRA" --json jobs --jq '.jobs[]|select(.name=="clean-room (aprender)" and .status=="completed")|.conclusion' | head -1)
+for _ in $(seq 1 "${ONE_CMD_TRIES:-3}"); do
+  c=$(gh run view "$id" --repo "$INFRA" --json jobs --jq '[.jobs[]|select(.name=="clean-room (aprender)" and .status=="completed")|.conclusion][0] // empty')
   [ -n "$c" ] && break; sleep "$POLL"
 done
 [ "$c" = success ] || die "clean-room (aprender) run $id concluded '${c:-absent}'; no tag"
-tested=$(gh run view "$id" --repo "$INFRA" --log | sed -n 's/.*tested-sha: *\([0-9a-f]\{40\}\)\r*$/\1/p' | head -1)
+tested=$(gh run view "$id" --repo "$INFRA" --log | awk -v want_len="${#SHA}" 'BEGIN{found=0} { sub(/\r+$/, ""); if (!found && /tested-sha: *[0-9a-f]+$/) { sub(/.*tested-sha: */, ""); if (length($0) == want_len && /^[0-9a-f]+$/) { sha=$0; found=1 } } } END { if (found) print sha }')
 [ "$tested" = "$SHA" ] || die "clean-room run $id tested '${tested:-nothing}', not $SHA; no tag"
 say "CLEANROOM GREEN run $id on $SHA"
 TMP=$(mktemp -d -p "${ONE_CMD_TMP:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}" onecmd.XXXXXX) || die "no scratch dir"

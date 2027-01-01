@@ -323,6 +323,18 @@ pub fn fused_q4k_parallel_matvec_into(
         return Ok(());
     }
 
+    #[cfg(any(test, target_arch = "aarch64"))]
+    if super::generic_matvec::neon_matvec4_enabled() {
+        return super::generic_matvec::generic_parallel_matvec_into::<super::format_trait::Q4K>(
+            weight_data,
+            activations,
+            in_dim,
+            out_dim,
+            output,
+            super::fused_k::fused_q4k_dot_simd,
+        );
+    }
+
     // Fallback: Q8K quantize + integer dot product (DIRECT_FP32_GEMV=0)
     let num_superblocks = padded_in_dim / QK_K;
     const MAX_STACK_DIM: usize = 8960;
