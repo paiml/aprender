@@ -475,6 +475,8 @@ pub struct ConvertReport {
     pub reduction_ratio: f64,
 }
 
+pub mod quant_compiler;
+
 include!("convert_report.rs");
 include!("f16_convert.rs");
 include!("infer_q4k_config.rs");
