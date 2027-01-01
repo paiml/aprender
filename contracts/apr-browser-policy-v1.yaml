@@ -164,8 +164,8 @@ proof_obligations:
       status: proved
 
 falsification_tests:
-  - id: FALSIFY-BR-008
-    rule: 'Exhaustive 2,240-row Lean-to-Rust differential conformance and zero-escape audit'
+  - id: FALSIFY-BR-001
+    rule: 'BR-008 exhaustive 2,240-row Lean-to-Rust differential conformance and zero-escape audit'
     prediction: 'Every row of contracts/fixtures/browser-policy-br008-vectors.jsonl matches the Rust reference kernel 2,240/2,240 and satisfies all 9 security invariants with zero escapes in BrowserPolicy.lean.'
     test: 'cargo test -p aprender-contracts --lib -- browser_policy::tests::exhaustive_2240_lean_rust_differential_conformance browser_policy::tests::browser_policy_lean_has_zero_escapes_or_custom_axioms'
     if_fails: 'Rust policy decision diverges from Lean 4 BrowserPolicy::evaluate or a security invariant is violated.'
