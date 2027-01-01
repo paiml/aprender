@@ -669,8 +669,8 @@ pvl_axioms_subset
   ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_history_report_num_steps
   ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry.cf09_spike_detection_iff
   ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_gibbs_nonneg
+  ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_soft_target_spec
   ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_zero_iff
-  ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_frame_pure
   ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_gradient_consistency
   ProvableContracts.Theorems.Training.KdLossForwardKl.kd_postcondition_forward_kl_nonneg
   ProvableContracts.Theorems.Training.KdLossForwardKl.kd_precondition_well_defined

@@ -13,14 +13,14 @@ end
 section
 namespace ProvableContracts.Theorems.Training.KdLossForwardKl
 open Real Finset
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_zero_iff {n : ℕ} (p q : RVec n) (hp : ∀ i, 0 < p i) (hq : ∀ i, 0 < q i) (hsum_p : ∑ i : Fin n, p i = 1) (hsum_q : ∑ i : Fin n, q i = 1) : forward_kl p q = 0 ↔ p = q := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_soft_target_spec {n : ℕ} (p q : RVec n) (hp : ∀ i, 0 < p i) (hq : ∀ i, 0 < q i) (hsum_p : ∑ i : Fin n, p i = 1) (hsum_q : ∑ i : Fin n, q i = 1) : 0 ≤ forward_kl p q ∧ (forward_kl p q = 0 ↔ p = q) := sorry
 end ProvableContracts.Theorems.Training.KdLossForwardKl
 end
 
 section
 namespace ProvableContracts.Theorems.Training.KdLossForwardKl
 open Real Finset
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_frame_pure {n : ℕ} (targets s t₁ t₂ : RVec (n + 1)) (T c₁ c₂ : ℝ) : kd_loss targets s t₁ T 1 = kd_loss targets s t₂ T 1 ∧ forward_kl (temp_softmax (fun i => t₁ i + c₁) T) (temp_softmax (fun i => s i + c₂) T) = forward_kl (temp_softmax t₁ T) (temp_softmax s T) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_zero_iff {n : ℕ} (p q : RVec n) (hp : ∀ i, 0 < p i) (hq : ∀ i, 0 < q i) (hsum_p : ∑ i : Fin n, p i = 1) (hsum_q : ∑ i : Fin n, q i = 1) : forward_kl p q = 0 ↔ p = q := sorry
 end ProvableContracts.Theorems.Training.KdLossForwardKl
 end
 
@@ -41,6 +41,6 @@ end
 section
 namespace ProvableContracts.Theorems.Training.KdLossForwardKl
 open Real Finset
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Training.KdLossForwardKl.kd_precondition_well_defined {n : ℕ} (s t : RVec (n + 1)) (T : ℝ) (_hT : 0 < T) : (∀ i : Fin (n + 1), 0 < temp_softmax s T i ∧ 0 < temp_softmax t T i) ∧ (∑ i : Fin (n + 1), temp_softmax s T i = 1) ∧ (∑ i : Fin (n + 1), temp_softmax t T i = 1) := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Training.KdLossForwardKl.kd_precondition_well_defined {n : ℕ} (s t : RVec (n + 1)) (T : ℝ) (hT : 0 < T) : 0 < T ^ 2 ∧ (∀ i : Fin (n + 1), 0 < temp_softmax s T i ∧ 0 < temp_softmax t T i) ∧ (∑ i : Fin (n + 1), temp_softmax s T i = 1) ∧ (∑ i : Fin (n + 1), temp_softmax t T i = 1) := sorry
 end ProvableContracts.Theorems.Training.KdLossForwardKl
 end

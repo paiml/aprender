@@ -25,7 +25,7 @@ equations:
     - temperature > 0.0
     - student_logits.len() == teacher_logits.len()
     - student_logits.len() > 0
-    lean_theorem: Theorems.KdForwardKlGibbsNonneg
+    lean_theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_soft_target_spec
   kd_loss_total:
     formula: L = alpha * CE(softmax(s), label) + (1 - alpha) * T^2 * KL_soft
     domain: alpha in [0, 1], T > 0
@@ -36,7 +36,7 @@ equations:
     preconditions:
     - temperature > 0.0
     - alpha in [0.0, 1.0]
-    lean_theorem: Theorems.KdPostconditionForwardKlNonneg
+    lean_theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_postcondition_forward_kl_nonneg
   loss_gradient_consistency:
     formula: d/ds_j [ T^2 * KL(p_t || p_s) ] = T * (p_s[j] - p_t[j])
     domain: s in R^V, t in R^V, T > 0
@@ -48,13 +48,12 @@ equations:
     preconditions:
     - temperature > 0.0
     - student_logits.len() == teacher_logits.len()
-    lean_theorem: Theorems.KdLossGradientConsistency
+    lean_theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_gradient_consistency
 proof_obligations:
 - id: KD-PRE-001
   type: precondition
   property: Temperature positive, matching finite logit vectors of equal nonzero length
   formal: 'T > 0 ∧ |s| = |t| ∧ |s| > 0 ∧ ∀i: isFinite(s_i) ∧ isFinite(t_i)'
-  lean_theorem: Theorems.KdPreconditionWellDefined
   lean:
     theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_precondition_well_defined
     status: proved
@@ -63,7 +62,6 @@ proof_obligations:
   property: Soft-target KL term is non-negative and uses the teacher distribution as the outer measure
   formal: 'KL_soft ≥ 0 ∧ KL_soft = Σ_i p_t_i·(ln p_t_i − ln p_s_i)'
   requires: KD-PRE-001
-  lean_theorem: Theorems.KdPostconditionForwardKlNonneg
   lean:
     theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_postcondition_forward_kl_nonneg
     status: proved
@@ -72,7 +70,6 @@ proof_obligations:
   property: Forward KL is a non-negative divergence (Gibbs inequality)
   formal: 'Σ_i p_t_i·(ln p_t_i − ln p_s_i) ≥ 0'
   applies_to: all
-  lean_theorem: Theorems.KdForwardKlGibbsNonneg
   lean:
     theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_gibbs_nonneg
     status: proved
@@ -81,7 +78,6 @@ proof_obligations:
   property: Zero soft-target loss exactly when student equals teacher
   formal: 'p_s = p_t ⟹ KL_soft = 0'
   applies_to: all
-  lean_theorem: Theorems.KdForwardKlZeroIff
   lean:
     theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_zero_iff
     status: proved
@@ -90,7 +86,6 @@ proof_obligations:
   property: Loss / gradient consistency — the logged loss is the antiderivative of the training gradient
   formal: '∂/∂s_j [ T²·KL(p_t ‖ p_s) ] = T·(p_s_j − p_t_j) = kd_logit_gradient KD term'
   applies_to: all
-  lean_theorem: Theorems.KdLossGradientConsistency
   lean:
     theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_gradient_consistency
     status: proved
@@ -98,10 +93,11 @@ proof_obligations:
   type: frame
   property: kd_loss reads logits/label/T/alpha and returns a scalar; it mutates no inputs
   formal: modifies(∅) ∧ preserves(s, t, label, T, alpha)
-  lean_theorem: Theorems.KdLossFramePure
   lean:
-    theorem: ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_frame_pure
-    status: proved
+    theorem: ''
+    status: not-applicable
+    reason: Rust shared-slice immutability (&[f32] borrow-checker frame modifies(empty)) is enforced at compile time by Rust and witnessed by the Rust unit test; the pure functional Lean model over R has no mutable heap state.
+    test: crates/aprender-train-distill/src/kd_step.rs::pmat_868_kd_loss_soft_term_is_forward_kl
 enforcement:
   forward_kl_direction:
     description: Soft-target term must be forward KL(teacher || student), not reverse KL(student || teacher)

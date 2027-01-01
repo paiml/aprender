@@ -15,9 +15,13 @@ Models `entrenar_distill::kd_step::{kd_loss, kd_logit_gradient}` over `ℝ`:
 - `temp_softmax z T = softmax (z / T)`
 - `kd_loss targets s t T α = α · CE(targets, s) + (1 − α) · T² · KL(p_t ‖ p_s)`
 
-Proves all 6 proof obligations (`KD-PRE-001`..`KD-FRM-006`).
+Proves 5 proof obligations (`KD-PRE-001`..`KD-INV-005`) plus `kd_forward_kl_soft_target_spec`
+and `kd_loss_alpha1_and_shift_invariance`.
 
 ## Not Proved
+- `KD-FRM-006` Rust shared-slice immutability (`modifies(∅)` / `preserves(s, t, label, T, alpha)`):
+  enforced at compile time by Rust's `&[f32]` borrow checker and `test_witnessed`
+  (`pmat_868_kd_loss_soft_term_is_forward_kl`); the pure functional Lean model has no mutable heap state.
 - IEEE-754 `f32` rounding, probability floor clamping (`1e-9`), temperature clamping (`1e-6`),
   and batch-level Rust loop orchestration (`test_witnessed`).
 -/
@@ -34,7 +38,9 @@ noncomputable def forward_kl {n : ℕ} (p q : RVec n) : ℝ :=
 noncomputable def temp_softmax {n : ℕ} (z : RVec n) (T : ℝ) : RVec n :=
   fun i => Softmax.softmax (fun j => z j / T) i
 
-/-- Combined KD loss `α · CE(targets, s) + (1 − α) · T² · KL(p_t ‖ p_s)`. -/
+/-- Combined KD loss `α · CE(targets, s) + (1 − α) · T² · KL(p_t ‖ p_s)`.
+    Note: `CrossEntropy.cross_entropy targets s` (`ProvableContracts/Defs/CrossEntropy.lean:29`)
+    takes raw student logits `s` and applies `log_softmax` internally, matching `CE(softmax(s), label)`. -/
 noncomputable def kd_loss {n : ℕ} (targets s t_logits : RVec n) (T α : ℝ) : ℝ :=
   α * CrossEntropy.cross_entropy targets s +
     (1 - α) * T ^ 2 * forward_kl (temp_softmax t_logits T) (temp_softmax s T)
@@ -52,13 +58,15 @@ private lemma temp_softmax_shift {n : ℕ} (x : RVec (n + 1)) (T c : ℝ) :
 
 /-! ## Contract-bound theorems (`KD-PRE-001` .. `KD-FRM-006`) -/
 
-/-- `KD-PRE-001`: Under `T > 0` and non-empty matching vocab (`n + 1`), both temperature-scaled
-    softmax distributions are strictly positive and sum to `1`. -/
-theorem kd_precondition_well_defined {n : ℕ} (s t : RVec (n + 1)) (T : ℝ) (_hT : 0 < T) :
-    (∀ i : Fin (n + 1), 0 < temp_softmax s T i ∧ 0 < temp_softmax t T i) ∧
+/-- `KD-PRE-001`: Under `T > 0` and non-empty matching vocab (`n + 1`), `T² > 0` and both
+    temperature-scaled softmax distributions are strictly positive and sum to `1`. -/
+theorem kd_precondition_well_defined {n : ℕ} (s t : RVec (n + 1)) (T : ℝ) (hT : 0 < T) :
+    0 < T ^ 2 ∧
+      (∀ i : Fin (n + 1), 0 < temp_softmax s T i ∧ 0 < temp_softmax t T i) ∧
       (∑ i : Fin (n + 1), temp_softmax s T i = 1) ∧
       (∑ i : Fin (n + 1), temp_softmax t T i = 1) :=
-  ⟨fun i => ⟨Softmax.softmax_pos _ i, Softmax.softmax_pos _ i⟩,
+  ⟨sq_pos_of_pos hT,
+   fun i => ⟨Softmax.softmax_pos _ i, Softmax.softmax_pos _ i⟩,
    Softmax.partition_of_unity _,
    Softmax.partition_of_unity _⟩
 
@@ -140,6 +148,15 @@ theorem kd_forward_kl_zero_iff {n : ℕ} (p q : RVec n)
   · rintro rfl
     simp [forward_kl]
 
+/-- `forward_kl_soft_target`: Combined forward-KL soft-target specification — non-negativity
+    (Gibbs' inequality) and zero-iff-equality (`KL(p ‖ q) = 0 ↔ p = q`). -/
+theorem kd_forward_kl_soft_target_spec {n : ℕ} (p q : RVec n)
+    (hp : ∀ i, 0 < p i) (hq : ∀ i, 0 < q i)
+    (hsum_p : ∑ i : Fin n, p i = 1) (hsum_q : ∑ i : Fin n, q i = 1) :
+    0 ≤ forward_kl p q ∧ (forward_kl p q = 0 ↔ p = q) :=
+  ⟨kd_forward_kl_gibbs_nonneg p q hp hq hsum_p hsum_q,
+   kd_forward_kl_zero_iff p q hp hq hsum_p hsum_q⟩
+
 /-- `KD-INV-005` & `loss_gradient_consistency`: The `T²`-scaled forward KL is the exact
     antiderivative of `kd_logit_gradient`'s KD term `T · (p_s − p_t)` with respect to every
     student logit coordinate `s_j`. -/
@@ -191,10 +208,10 @@ theorem kd_loss_gradient_consistency {n : ℕ} (t s : RVec (n + 1)) (T : ℝ)
   dsimp only [rest_exp]
   field_simp [hT.ne']
 
-/-- `KD-FRM-006`: Pure functional frame — `kd_loss` at `α = 1` is independent of teacher logits,
-    and temperature-scaled forward KL is invariant under independent constant shifts of student
-    and teacher logits. -/
-theorem kd_loss_frame_pure {n : ℕ} (targets s t₁ t₂ : RVec (n + 1)) (T c₁ c₂ : ℝ) :
+/-- Algebraic invariance (`F-KD-FORWARD-KL-005` + logit shift invariance): `kd_loss` at `α = 1`
+    is independent of teacher logits, and temperature-scaled forward KL is invariant under
+    independent constant shifts of student and teacher logits. -/
+theorem kd_loss_alpha1_and_shift_invariance {n : ℕ} (targets s t₁ t₂ : RVec (n + 1)) (T c₁ c₂ : ℝ) :
     kd_loss targets s t₁ T 1 = kd_loss targets s t₂ T 1 ∧
       forward_kl (temp_softmax (fun i => t₁ i + c₁) T) (temp_softmax (fun i => s i + c₂) T) =
         forward_kl (temp_softmax t₁ T) (temp_softmax s T) := by

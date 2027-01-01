@@ -2599,14 +2599,15 @@
     },
     {
       "path": "ProvableContracts/Theorems/Training/KdLossForwardKl.lean",
-      "blake3": "58e6e08662e7145e419cc28cd4930129844ebf9d41c3e4dd5f6e0291a3049cc9",
+      "blake3": "f65c756166d30a9563ac97aa0befc91546da4eda999165b28991c1d289f19cca",
       "theorems": [
         "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_precondition_well_defined",
         "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_gibbs_nonneg",
         "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_postcondition_forward_kl_nonneg",
         "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_zero_iff",
+        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_soft_target_spec",
         "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_gradient_consistency",
-        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_frame_pure"
+        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_alpha1_and_shift_invariance"
       ]
     },
     {
