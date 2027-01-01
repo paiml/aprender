@@ -801,7 +801,7 @@ models:
       test: crates/aprender-core/src/metrics/tests_ranking_contract.rs::falsify_rk_001_hit_at_k_binary
       evidence: RANK-BND-001..RANK-INV-004 (contracts/metrics-ranking-v1.yaml), verifies hit@k binary and k-monotonicity, reciprocal rank and MRR bounds in [0, 1] with unity/zero characterizations, and NDCG@k bounds in [0, 1], perfect-ranking unity via rearrangement inequality, and zero-relevance vanishing
   - module: ProvableContracts/Theorems/Inference/GqaKvDimFailClosed.lean
-    model_of: realizar::gguf::inference::attention_gqa::validate_gqa_kv_dims
+    model_of: realizar::gguf::inference::attention::OwnedQuantizedModel::validate_gqa_kv_dims
     relation:
       kind: test_witnessed
       test: crates/aprender-serve/src/gguf/inference/attention_gqa_tests.rs::test_pmat880_kcache_not_multiple_of_kv_dim_rejected
