@@ -109,6 +109,8 @@ pub struct CustomComponent {
 pub enum RdfShapeParseError {
     #[error("malformed SHACL shape: {0}")]
     Malformed(String),
+    #[error("unsupported SHACL construct: {0}")]
+    Unsupported(String),
     #[error("invalid SHACL property path: {0}")]
     Path(#[from] PathError),
     #[error("invalid RDF list in SHACL shape: {0}")]
@@ -178,6 +180,117 @@ fn opt_bool(idx: &TripleIndex, s: &Term, p: &str) -> Res<bool> {
         .transpose()?
         .unwrap_or(false))
 }
+/// W3C SHACL 1.0 §2.1.5: a shape is deactivated iff `sh:deactivated` has the exact RDF term
+/// `"true"^^xsd:boolean` (`"1"^^xsd:boolean` is a valid boolean but does NOT deactivate).
+fn opt_deactivated(idx: &TripleIndex, s: &Term) -> Res<bool> {
+    match one_opt(idx, s, "deactivated")? {
+        None => Ok(false),
+        Some(t) => match t.as_literal() {
+            Some(("true", XSD_BOOLEAN)) => Ok(true),
+            Some(("false" | "0" | "1", XSD_BOOLEAN)) => Ok(false),
+            _ => Err(bad(format!("sh:deactivated expects xsd:boolean, got {t}"))),
+        },
+    }
+}
+
+/// Closed allowlist of W3C SHACL 1.0 Core + SHACL-SPARQL predicates accepted by `parse_rdf_shapes`.
+const KNOWN_SHACL_PREDICATES: &[&str] = &[
+    // Targets
+    "targetNode",
+    "targetClass",
+    "targetSubjectsOf",
+    "targetObjectsOf",
+    // Shape metadata & paths
+    "path",
+    "inversePath",
+    "alternativePath",
+    "zeroOrMorePath",
+    "oneOrMorePath",
+    "zeroOrOnePath",
+    "severity",
+    "message",
+    "deactivated",
+    "name",
+    "description",
+    "order",
+    "group",
+    "defaultValue",
+    // Core constraint parameters
+    "class",
+    "datatype",
+    "nodeKind",
+    "minCount",
+    "maxCount",
+    "minExclusive",
+    "minInclusive",
+    "maxExclusive",
+    "maxInclusive",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "flags",
+    "languageIn",
+    "uniqueLang",
+    "equals",
+    "disjoint",
+    "lessThan",
+    "lessThanOrEquals",
+    "not",
+    "and",
+    "or",
+    "xone",
+    "node",
+    "property",
+    "qualifiedValueShape",
+    "qualifiedMinCount",
+    "qualifiedMaxCount",
+    "qualifiedValueShapesDisjoint",
+    "closed",
+    "ignoredProperties",
+    "hasValue",
+    "in",
+    // SHACL-SPARQL §5 & §6
+    "sparql",
+    "select",
+    "ask",
+    "prefixes",
+    "declare",
+    "prefix",
+    "namespace",
+    "parameter",
+    "optional",
+    "validator",
+    "nodeValidator",
+    "propertyValidator",
+    "labelTemplate",
+    // Validation report vocabulary (allowed when shapes & reports share a graph in tests)
+    "conforms",
+    "result",
+    "focusNode",
+    "resultPath",
+    "value",
+    "sourceShape",
+    "sourceConstraintComponent",
+    "sourceConstraint",
+    "resultSeverity",
+    "resultMessage",
+    "detail",
+    "shapesGraphWellFormed",
+];
+
+fn check_known_shacl_predicates(index: &TripleIndex) -> Res<()> {
+    for t in index.triples() {
+        if let Some(local) = t.predicate.strip_prefix(SH_NS) {
+            if !KNOWN_SHACL_PREDICATES.contains(&local) {
+                return Err(RdfShapeParseError::Unsupported(format!(
+                    "unknown or unsupported SHACL predicate `sh:{local}` on {}",
+                    t.subject
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 fn opt_u64(idx: &TripleIndex, s: &Term, p: &str) -> Res<Option<u64>> {
     one_opt(idx, s, p)?.map(|t| req_u64(t, p)).transpose()
 }
@@ -207,6 +320,7 @@ fn parse_node_kind(iri: &str) -> Option<NodeKind> {
 /// # Errors
 /// Returns [`RdfShapeParseError`] on malformed constraints, invalid paths, or bad RDF lists.
 pub fn parse_rdf_shapes(index: &TripleIndex) -> Res<RdfShapeGraph> {
+    check_known_shacl_predicates(index)?;
     let rdf_type = Term::iri(RDF_TYPE);
     let mut pending = BTreeSet::new();
     for cls in ["Shape", "NodeShape", "PropertyShape"] {
@@ -266,12 +380,18 @@ fn parse_shape(idx: &TripleIndex, id: &Term, refs: &mut Vec<Term>) -> Res<RdfSha
     let mut constraints = Vec::new();
     parse_value_constraints(idx, id, &mut constraints)?;
     parse_shape_constraints(idx, id, &mut constraints, refs)?;
+    for o in idx.objects_of(id, &Term::iri(SH_TARGET_SUBJECTS_OF)) {
+        let _ = req_iri(o, "targetSubjectsOf")?;
+    }
+    for o in idx.objects_of(id, &Term::iri(SH_TARGET_OBJECTS_OF)) {
+        let _ = req_iri(o, "targetObjectsOf")?;
+    }
     Ok(RdfShape {
         id: id.clone(),
         is_property: path.is_some() || is_prop_type,
         path,
         targets: extract_target_spec(idx, id),
-        deactivated: opt_bool(idx, id, "deactivated")?,
+        deactivated: opt_deactivated(idx, id)?,
         severity,
         messages: messages_of(idx, id)?,
         constraints,
@@ -429,7 +549,7 @@ fn parse_sparql(idx: &TripleIndex, id: &Term) -> Res<Vec<SparqlConstraintSpec>> 
                 select: req_str(sel, "select")?,
                 prefixes: terms_of(idx, s, "prefixes"),
                 messages: messages_of(idx, s)?,
-                deactivated: opt_bool(idx, s, "deactivated")?,
+                deactivated: opt_deactivated(idx, s)?,
             })
         })
         .collect()
@@ -449,12 +569,20 @@ fn parse_component(idx: &TripleIndex, id: &Term) -> Res<CustomComponent> {
             })
         })
         .collect::<Res<_>>()?;
+    let validators = terms_of(idx, id, "validator");
+    let node_validators = terms_of(idx, id, "nodeValidator");
+    let property_validators = terms_of(idx, id, "propertyValidator");
+    if validators.is_empty() && node_validators.is_empty() && property_validators.is_empty() {
+        return Err(bad(format!(
+            "sh:ConstraintComponent {id} declares no sh:validator, sh:nodeValidator, or sh:propertyValidator"
+        )));
+    }
     Ok(CustomComponent {
         id: id.clone(),
         parameters,
-        validators: terms_of(idx, id, "validator"),
-        node_validators: terms_of(idx, id, "nodeValidator"),
-        property_validators: terms_of(idx, id, "propertyValidator"),
+        validators,
+        node_validators,
+        property_validators,
     })
 }
 

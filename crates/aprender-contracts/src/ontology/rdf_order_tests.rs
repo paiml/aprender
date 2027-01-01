@@ -35,13 +35,13 @@ fn assert_total_order<T: Eq + fmt::Debug>(
 fn term_cmp_canonical_variant_and_tiebreak_order() {
     let lit = |v: &str, dt: &str| Term::typed(v, dt);
     let ordered = [
-        Term::iri(""),
-        Term::iri("urn:a"),
-        Term::iri("urn:z"),
         Term::blank(0),
         Term::blank(2),
         Term::blank(10),
         Term::blank(u32::MAX),
+        Term::iri(""),
+        Term::iri("urn:a"),
+        Term::iri("urn:z"),
         lit("", XSD_BOOLEAN),
         Term::lang_string("1", "de"),
         Term::lang_string("1", "en"),
@@ -52,6 +52,7 @@ fn term_cmp_canonical_variant_and_tiebreak_order() {
         lit("2", XSD_BOOLEAN),
     ];
     assert_pairwise_strict(&ordered, Term::cmp_canonical);
+    assert_pairwise_strict(&ordered, Ord::cmp);
     let en = Term::lang_string("hello", "en-US");
     assert_eq!(en.lang(), Some("en-US"));
     assert_eq!(en.as_literal(), Some(("hello", RDF_LANG_STRING)));
@@ -69,15 +70,16 @@ fn triple_cmp_canonical_spo_precedence_and_determinism() {
         object,
     };
     let ordered = [
-        t(Term::iri("urn:a"), "urn:p1", Term::iri("urn:o")),
+        t(Term::blank(0), "urn:p0", Term::iri("urn:a")),
         t(Term::iri("urn:a"), "urn:p1", Term::blank(0)),
+        t(Term::iri("urn:a"), "urn:p1", Term::iri("urn:o")),
         t(Term::iri("urn:a"), "urn:p1", Term::integer(1)),
         t(Term::iri("urn:a"), "urn:p1", Term::string("1")),
         t(Term::iri("urn:a"), "urn:p2", Term::iri("urn:a")),
         t(Term::iri("urn:b"), "urn:p0", Term::iri("urn:a")),
-        t(Term::blank(0), "urn:p0", Term::iri("urn:a")),
     ];
     assert_pairwise_strict(&ordered, Triple::cmp_canonical);
+    assert_pairwise_strict(&ordered, Ord::cmp);
     let mut rev: Vec<Triple> = ordered.iter().rev().cloned().collect();
     rev.sort_by(Triple::cmp_canonical);
     let mut rot = ordered.to_vec();

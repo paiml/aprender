@@ -3,7 +3,7 @@
 use crate::ontology::index::TripleIndex;
 use crate::ontology::path::PropertyPath;
 use crate::ontology::rdf::{Term, XSD_STRING};
-use crate::ontology::sparql::check::{check_sparql_source, CheckFailure};
+use crate::ontology::sparql::check::{check_sparql_source_with_values, CheckFailure};
 use crate::ontology::sparql::parse::{
     ParsedQuery, OWL_IMPORTS, SH_DECLARE, SH_NAMESPACE, SH_PREFIX, SH_PREFIXES, XSD_ANY_URI,
 };
@@ -162,7 +162,8 @@ pub fn prepare_shacl_query(
 ) -> Res<ParsedQuery> {
     let buf = path.map(|p| substitute_path(raw_src, p));
     let src = buf.as_deref().unwrap_or(raw_src);
-    check_sparql_source(src, prefixes, &env.var_names()).map_err(PrebindError::Safety)
+    check_sparql_source_with_values(src, prefixes, &env.var_names(), &env.bindings)
+        .map_err(PrebindError::Safety)
 }
 /// Interpolate `{$var}` and `{?var}` placeholders per W3C SHACL §5.3.2.
 #[must_use]

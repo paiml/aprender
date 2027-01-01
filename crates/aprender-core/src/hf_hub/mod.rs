@@ -316,6 +316,9 @@ pub struct HfHubClient {
 mod client_default;
 mod client_modules;
 
+/// Sovereign Hugging Face publishing & provenance contracts (APR-PUBLISH-001).
+pub use crate::publish_sovereign as sovereign;
+
 /// HF Xet large-file upload protocol (F-PUB-LFS-001, spec §12.8).
 ///
 /// Always compiled so the dispatch gate (`should_use_xet`) and the
