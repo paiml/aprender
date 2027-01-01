@@ -776,3 +776,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/gguf/inference/forward/forward_embedding_gemma2_tests.rs::embeds_to_a_unit_vector_of_the_output_width_eg2
       evidence: FALSIFY-EG2-001..008 (contracts/embeddinggemma2-forward-v1.yaml), verifies layer attention kinds, windowed/global attention weights, gated GELU vs SiLU separation, padding-invariant mean pooling, projection commutativity, L2 unit norm, Matryoshka prefix re-normalization, and padded-batch invariance
+  - module: ProvableContracts/Theorems/Metrics/Classification.lean
+    model_of: aprender::metrics::classification::accuracy
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_mc_001_accuracy_bounded
+      evidence: MC-BND-001..MC-INV-008 (contracts/metrics-classification-v1.yaml), verifies accuracy/precision/recall/F1 bounds across per-class, micro, macro, and weighted averages, harmonic-mean F1 <= max(p, r), confusion matrix row/total conservation, perfect-classification unity, and micro-average identity micro_precision = micro_recall = accuracy

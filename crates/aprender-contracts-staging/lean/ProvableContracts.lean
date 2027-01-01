@@ -241,3 +241,4 @@ import ProvableContracts.Theorems.Sampling.SimdArgmax
 import ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
 import ProvableContracts.Theorems.Sampling.AprSampleEquiv
 import ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward
+import ProvableContracts.Theorems.Metrics.Classification
