@@ -144,7 +144,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
     printf '    fi\n'
     printf '    ;;\n'
     printf '  list)\n'
-    printf '    if [ -f "$marker" ]; then\n'
+    printf '    if [ "${FORGE_EMPTY_LIST:-0}" != "1" ] && [ -f "$marker" ]; then\n'
     printf '      printf %s\n' "'"'{\n  "models": [\n    {"name": "stub-model", "size_bytes": 16, "format": "GGUF"}\n  ],\n  "total": 1,\n  "total_size_bytes": 16\n}\n'"'"
     printf '    else\n'
     printf '      printf %s\n' "'"'{\n  "models": [],\n  "total": 0,\n  "total_size_bytes": 0\n}\n'"'"
@@ -195,10 +195,23 @@ if [ "$SELF_TEST" -eq 1 ]; then
   fi
   if [ "$rc_bad" -ne 0 ] && grep -q '"verdict": "fail"' "$st/online-fail.json" 2>/dev/null && grep -Eq 'FAIL[[:space:]]+online_rm' "$st/online-fail.out"; then
     printf 'PASS  self-test (online forged rm): unremoved model was rejected (rc=%s)\n' "$rc_bad"
+  else
+    printf 'FAIL  self-test (online forged rm): proof accepted noop rm (rc=%s)\n' "$rc_bad" >&2
+    sed 's/^/  /' "$st/online-fail.out" >&2 || true
+    exit 1
+  fi
+
+  if FORGE_EMPTY_LIST=1 bash "${BASH_SOURCE[0]}" --online --hf-ref "hf://example/stub" --apr "$fake_on" --receipt "$st/online-empty.json" >"$st/online-empty.out" 2>&1; then
+    rc_empty=0
+  else
+    rc_empty=$?
+  fi
+  if [ "$rc_empty" -ne 0 ] && grep -q '"verdict": "fail"' "$st/online-empty.json" 2>/dev/null && grep -Eq 'FAIL[[:space:]]+online_list' "$st/online-empty.out" && grep -Eq 'FAIL[[:space:]]+online_rm' "$st/online-empty.out"; then
+    printf 'PASS  self-test (online empty list): missing cached model wrote fail receipt and skipped rm (rc=%s)\n' "$rc_empty"
     exit 0
   fi
-  printf 'FAIL  self-test (online forged rm): proof accepted noop rm (rc=%s)\n' "$rc_bad" >&2
-  sed 's/^/  /' "$st/online-fail.out" >&2 || true
+  printf 'FAIL  self-test (online empty list): empty list was not cleanly rejected with fail receipt (rc=%s)\n' "$rc_empty" >&2
+  sed 's/^/  /' "$st/online-empty.out" >&2 || true
   exit 1
 fi
 
@@ -277,7 +290,7 @@ if [ "$ONLINE" -eq 1 ]; then
   # 3. online run (downloads hf:// model into isolated cache and runs inference)
   if run_isolated "$APR_BIN" run "$HF_REF" --prompt Hi --max-tokens 4 --json >"$TMP/online-run.json" 2>"$TMP/online-run.err"; then
     FLAT=$(tr -d '[:space:]' <"$TMP/online-run.json" 2>/dev/null || true)
-    if grep -Fq '"status":"ok"' <<<"$FLAT" && grep -Eq '"completion_tokens":[1-9][0-9]*' <<<"$FLAT"; then
+    if grep -Fq '"status":"ok"' <<<"$FLAT" && grep -Eq '"completion_tokens":[1-9][0-9]*[,}]' <<<"$FLAT"; then
       pass online_run "hf:// inference succeeded for ${HF_REF} in isolated cache"
     else
       fail online_run "apr run JSON missing status=ok and positive completion_tokens for ${HF_REF}"
@@ -291,7 +304,7 @@ if [ "$ONLINE" -eq 1 ]; then
   if run_isolated "$APR_BIN" list --json >"$TMP/online-list.json" 2>"$TMP/online-list.err"; then
     FLAT=$(tr -d '[:space:]' <"$TMP/online-list.json" 2>/dev/null || true)
     TOTAL=$(printf '%s' "$FLAT" | sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p')
-    CACHED_MODEL=$(grep -oE '"name":[[:space:]]*"[^"]*"' "$TMP/online-list.json" | awk 'NR==1{print; exit}' | sed -E 's/^"name":[[:space:]]*"(.*)"$/\1/')
+    CACHED_MODEL=$(awk 'match($0, /"name":"[^"]*"/) { print substr($0, RSTART + 8, RLENGTH - 9); exit }' <<<"$FLAT")
     if [ "${TOTAL:-0}" -eq 1 ] && [ -n "$CACHED_MODEL" ]; then
       pass online_list "isolated cache listed ${CACHED_MODEL} (total=1)"
     else
