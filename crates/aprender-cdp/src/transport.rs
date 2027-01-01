@@ -76,45 +76,49 @@ where
 
     async fn read_frame_bytes(&mut self) -> Result<Vec<u8>, TransportError> {
         let mut buf = Vec::new();
+        let limit = self.max_frame_bytes;
         loop {
             let available = self.reader.fill_buf().await?;
             if available.is_empty() {
                 return Err(TransportError::Closed);
             }
-            if let Some(done) = self.consume_chunk(&mut buf, available)? {
+            let (consumed, result) = scan_chunk(&mut buf, available, limit);
+            self.reader.consume(consumed);
+            if let Some(done) = result? {
                 return Ok(done);
             }
         }
     }
+}
 
-    fn consume_chunk(
-        &mut self,
-        buf: &mut Vec<u8>,
-        available: &[u8],
-    ) -> Result<Option<Vec<u8>>, TransportError> {
-        let limit = self.max_frame_bytes;
-        if let Some(pos) = available.iter().position(|&b| b == 0u8) {
-            let too_large = buf.len().saturating_add(pos) > limit;
-            if !too_large {
-                buf.extend_from_slice(&available[..pos]);
-            }
-            self.reader.consume(pos + 1);
-            if too_large {
-                return Err(TransportError::FrameTooLarge { limit });
-            }
-            return Ok(Some(std::mem::take(buf)));
-        }
-        let len = available.len();
-        let too_large = buf.len().saturating_add(len) > limit;
+fn scan_chunk(
+    buf: &mut Vec<u8>,
+    available: &[u8],
+    limit: usize,
+) -> (usize, Result<Option<Vec<u8>>, TransportError>) {
+    if let Some(pos) = available.iter().position(|&b| b == 0u8) {
+        let too_large = buf.len().saturating_add(pos) > limit;
         if !too_large {
-            buf.extend_from_slice(available);
+            buf.extend_from_slice(&available[..pos]);
         }
-        self.reader.consume(len);
-        if too_large {
-            return Err(TransportError::FrameTooLarge { limit });
-        }
-        Ok(None)
+        let outcome = if too_large {
+            Err(TransportError::FrameTooLarge { limit })
+        } else {
+            Ok(Some(std::mem::take(buf)))
+        };
+        return (pos + 1, outcome);
     }
+    let len = available.len();
+    let too_large = buf.len().saturating_add(len) > limit;
+    if !too_large {
+        buf.extend_from_slice(available);
+    }
+    let outcome = if too_large {
+        Err(TransportError::FrameTooLarge { limit })
+    } else {
+        Ok(None)
+    };
+    (len, outcome)
 }
 
 impl<R, W> CdpTransport for PipeTransport<R, W>
