@@ -402,7 +402,7 @@ proof_obligations:
   type: invariant
   property: Logical stop silences output immediately while deferring physical KV
     retirement when a batch step is in flight (and retiring immediately when idle)
-  formal: "∀ g: (step_in_flight(g) ∨ phase(g) ≠ Active ⇒ request_stop(g) preserves retired_count(g)) ∧ (phase(g) = Active ∧ ¬step_in_flight(g) ⇒ request_stop(g) → Retired) ∧ (phase(g) = Retired ⇒ on_step_complete(g) = IgnoreStale) ∧ retired_count(g) ≤ 1 ∧ queue_in_flight(g) ≤ queue_capacity(g)"
+  formal: "∀ g: ((step_in_flight(g) ∨ phase(g) ≠ Active ⇒ request_stop(g) preserves retired_count(g)) ∧ (phase(g) = Active ∧ ¬step_in_flight(g) ⇒ request_stop(g) → Retired ∧ retired_count'(g) = retired_count(g) + 1) ∧ (phase(g) = Retired ⇒ on_step_complete(g) = IgnoreStale) ∧ (retire_kv ≡ received_ticket = active_ticket ∧ phase(g) ≠ Retired ∧ (cancelled ∨ (queue_has_room ∧ (final_chunk ∨ eos ∨ remaining = 0)))) ∧ retired_count(g) ≤ 1 ∧ queue_in_flight(g) ≤ queue_capacity(g))"
   applies_to: api/stream_gate.rs::settle, api/stream_gate.rs::StreamSettlementGate (Phase 1 verified primitive; serving-loop integration tracked in aprender#9981 follow-up)
   discharged_by: FALSIFY-SERVE-CANCEL-012, FALSIFY-SERVE-CANCEL-013
   notes: >-
