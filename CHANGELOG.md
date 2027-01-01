@@ -35,6 +35,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`aprender-train` messages (#9744)**: a build without the `hub-publish` feature no longer
   suggests `cargo install entrenar`; it names `apr publish` or `apr pull` instead.
 
+## [0.83.3] - 2027-01-01
+
+Patch hardening release of the 0.83 line: `STRANGER-READY-001` offline first-run proof and truthful `ROADMAP.md`/`README.md` gates, `POST /v1/completions` `seed` support, deterministic `HNSWIndex` seeding, `aarch64` NEON Q4_K matvec4 parallelization, `MultiWarpQ5KGemvKernel` PTX golden, solo-graph/batch split-attention parity, `QWEN4-CRITIC-001` W3C SHACL critic CLI, Release Train v2 (`topo_publish.sh`) and `models_t1`/`one_command` release gate hardening, `aprender-world` judge foundation, and Lean 4 contract proof discharges.
+Full list: https://github.com/paiml/aprender/compare/v0.83.2...v0.83.3
+
+### Added
+
+- **release / stranger proof**: `STRANGER-READY-001` offline first-run proof (`scripts/stranger-proof.sh`), truthful `ROADMAP.md`/`README.md`, and `roadmap-claims-v1` gate (`#10170`); Release Train v2 specification and auto-topological `topo_publish.sh` (`#10151`).
+- **aprender-serve**: honor `seed` parameter on `POST /v1/completions` (`#10173`).
+- **aprender-critic / apr-cli**: `QWEN4-CRITIC-001` v2.0 specification, W3C Turtle SHACL contracts, and `apr critic` CLI (`#10161`).
+- **aprender-world**: judge verification of 64 starts, 15 facts, 4 sums, gravity, tilt, and one-tick preservation (`#10175`).
+- **performance**: `aarch64` NEON matvec4 parallelization across midi-tiles and Q4_K NEON path (`#9715`); `MultiWarpQ5KGemvKernel` with default-CI PTX golden and clamped warp planner (`#9708`); Estrin polynomial `sin_small`/`cos_small` in `aprender-fft` (`#10148`).
+- **lean proofs**: discharge 5 training contract proof suites (163 theorems, `#10149`), `sampling-algorithms-v1` (13/13, `#10152`), `embeddinggemma2-forward-v1` (`#10078`), `apr-ttft-ratio-verdict-v1` (`#10178`), `metrics-classification-v1` (`#10179`), and `metrics-regression-v1` (`#10180`).
+
+### Fixed
+
+- **release / CI**: harden `models_t1.sh` PTY detachment with signal forwarding and pass `target_sha`/`mode=cpu` in `one_command.sh` (`#10150`); remove hardcoded single-vendor trailers, model locks, and uncited PR cap in scripts (`#10154`).
+- **aprender-serve**: restore bitwise solo-graph/batch parity via split attention and convert Q3_K census test (`#10162`).
+- **aprender-core**: honor `seed` in `HNSWIndex::new` for deterministic graph construction (`#10168`).
+- **aprender-contracts**: honor node-shape severity on `or`/`not` and emit per-branch `or` failure details (`#10169`); emit public `Lean.collectAxioms` in `pv discharge gen-axioms` for Lean `<=v4.35` compatibility (`#10155`).
+- **crux**: surface `apr code` `stderr_tail` and `startup_timeout` in judge failure reasons (`#10174`).
+
 ## [0.83.2] - 2026-12-31
 
 Patch release of the 0.83 line: full W3C SHACL 1.0 Core + SHACL-SPARQL validation engine, `aprender-train` alignment/merging/optimizer additions, `aprender-serve` SuffixDecoding, `aprender-physics` Wave-1 dynamics, `apr-code` scaffolding, `aprender-cgp` Rooflab analyzers, Lean 4 proof discharges, and message encoding normalization.
