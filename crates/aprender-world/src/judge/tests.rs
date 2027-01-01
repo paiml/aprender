@@ -37,7 +37,7 @@ fn every_broken_rule_is_refused(w: World) -> bool {
         && read(&|k| start(k).map(|mut s| { s.tilt = 1; s }), &w) == Err(No::BadStart)
         && read(&|k| start(k).map(|mut s| { s.fuel = Line::n(-1); s }), &w) == Err(No::FactAtStart(0));
     type Fault = fn(World, State<Line>, Press, Yes, Tell) -> State<Line>;
-    let faults: [(Fault, No); 7] = [
+    let faults: [(Fault, No); 12] = [
         (|w, s, i, y, t| late(w, s, i, y, t, 1, 0), No::NotOneTick),
         (|w, s, i, y, t| late(w, s, i, y, t, i64::MAX, i64::MAX), No::NotOneTick),
         (|w, s, i, y, t| w(s, i, y, &mut |e, _| t(e, 0)), No::WrongGravity),
@@ -45,10 +45,30 @@ fn every_broken_rule_is_refused(w: World) -> bool {
         (|w, s, i, y, t| { let mut e = w(s, i, y, t); e.tilt = i64::MIN; e }, No::TiltedTooFar),
         (|w, s, i, y, t| { let mut e = w(s, i, y, t); e.fuel = Line::n(-1); e }, No::FactNotKept(0)),
         (|w, s, i, y, t| { let mut e = w(s, i, y, t); e.vy = e.vy.plus(Line::n(i64::MAX)).plus(Line::n(1)); e }, No::FactNotKept(4)),
+        (|w, s, i, y, t| { let mut e = w(s, i, y, t); if s.phase == Phase::Flying && e.phase != Phase::Flying { e.y = Line::n(1); } e }, No::EndsInTheAir),
+        (|w, s, i, y, t| { let mut e = w(s, i, y, t); if s.phase == Phase::Flying && e.phase == Phase::Crashed { e.phase = Phase::Landed; } e }, No::LandingNotEarned),
+        (|w, s, i, y, t| { let mut e = w(s, i, y, t); if s.phase == Phase::Flying && e.phase == Phase::Landed { e.phase = Phase::Crashed; } e }, No::CrashWithoutReason),
+        (|w, s, i, y, t| { let mut e = w(s, i, y, t); if s.phase != Phase::Flying { e.t = e.t.plus(Line::n(1)); } e }, No::EndNotFinal),
+        (|w, s, i, y, t| { if s.phase != Phase::Flying { let _ = y(s.t); } w(s, i, y, t) }, No::EndNotFinal),
     ];
+    let law_faults = the_laws(LAST - 1, &facts) == Err(No::GameMayNeverEnd)
+        && the_laws(-1, &facts) == Err(No::GameMayNeverEnd)
+        && the_laws(LAST + 1, &facts) == Err(No::LaterEndClaimed)
+        && the_laws(LAST, &|s, sum, eng| {
+            let mut f = facts(s, sum, eng);
+            f[0] = Line::n(0);
+            f
+        }) == Err(No::LawNotDerived(1));
     let overflow = Line::at(T, i64::MAX).times(2) == Line(None) && Line(None).times(2) == Line(None)
         && PUSH.iter().flatten().all(|&(s, u)| s.abs() <= BEST && u <= BEST);
     // A new reason does not compile until it stands here and above.
-    let _ = |no: No| match no { No::NotOneTick | No::TooManyQuestions | No::BadStart | No::FactAtStart(_) | No::WrongGravity | No::TiltedTooFar | No::FactNotKept(_) => () };
-    counted.is_ok() && most.get() == 14 && overflow && bad_starts && asks(31) == Err(No::FactNotKept(4)) && asks(32) == Err(No::TooManyQuestions) && faults.iter().all(|&(fault, no)| read(&start, &|s, i, y, t| fault(w, s, i, y, t)) == Err(no))
+    let _ = |no: No| match no {
+        No::NotOneTick | No::TooManyQuestions | No::BadStart | No::FactAtStart(_)
+        | No::WrongGravity | No::TiltedTooFar | No::FactNotKept(_) | No::EndsInTheAir
+        | No::LandingNotEarned | No::CrashWithoutReason | No::EndNotFinal
+        | No::GameMayNeverEnd | No::LaterEndClaimed | No::LawNotDerived(_) => (),
+    };
+    counted.is_ok() && most.get() == 14 && overflow && bad_starts && law_faults
+        && asks(31) == Err(No::FactNotKept(4)) && asks(32) == Err(No::TooManyQuestions)
+        && faults.iter().all(|&(fault, no)| read(&start, &|s, i, y, t| fault(w, s, i, y, t)) == Err(no))
 }

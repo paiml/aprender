@@ -1,8 +1,11 @@
 //! A judge (`contracts/world-lander-v1.yaml`). It calls [`step`] with a number nobody has fixed, and
 //! walks every tilt, every press and every answer to every question `step` asks.
-//! So far it checks all 64 starts, the 15 facts + 4 sums, gravity, tilt, and one-tick preservation.
+//! It checks all 64 starts, the 15 facts + 4 sums, gravity, tilt, one-tick preservation,
+//! Laws 4 & 9 (`rests` + `fair`), Law 5 (`the_end_is_final`), and Laws 1/2/3/7/8 (`the_laws`).
 #![allow(clippy::large_types_passed_by_value)] // `step` takes its state by value
-use crate::{start, step, Num, Phase, Press, State, Turn, FUEL, G, M, PUSH, TILT};
+use crate::{
+    start, step, Num, Phase, Press, State, Turn, FUEL, G, M, PAD, PUSH, SAFE_VX, SAFE_VY, TILT,
+};
 
 #[cfg(test)]
 mod tests;
@@ -66,6 +69,8 @@ impl Num for Line {
 const BEST: i64 = PUSH[PUSH.len() - 1][TILT as usize].1;
 const FACTS: usize = 15;
 const CEILING: usize = 13;
+const ABOVE: usize = 14;
+const LAST: i64 = 3_175;
 type Facts = [Line; FACTS];
 type Sums = [(usize, [(bool, usize, i64); 3]); 4];
 
@@ -115,12 +120,20 @@ pub enum Refusal {
     WrongGravity,
     TiltedTooFar,
     FactNotKept(usize),
+    EndsInTheAir,
+    LandingNotEarned,
+    CrashWithoutReason,
+    EndNotFinal,
+    GameMayNeverEnd,
+    LaterEndClaimed,
+    LawNotDerived(u8),
 }
 
 type Yes<'a> = &'a mut dyn FnMut(Line) -> bool;
 type Tell<'a> = &'a mut dyn FnMut(i64, i64);
 type Rule<'a> = &'a dyn Fn(State<Line>, Press, Yes, Tell) -> State<Line>;
 type Start<'a> = &'a dyn Fn(i64) -> Option<State<Line>>;
+type MakeFacts<'a> = &'a dyn Fn(&State<Line>, Line, Line) -> Facts;
 
 fn rules(s: State<Line>, i: Press, yes: Yes, tell: Tell) -> State<Line> {
     step(s, i, &mut |v| yes(v), &mut |e, g| tell(e, g))
@@ -133,22 +146,29 @@ pub fn judge() -> Result<u32, Refusal> {
 }
 
 fn read(begin: Start, world: Rule) -> Result<u32, Refusal> {
-    starts(begin)?;
+    read_with(begin, world, LAST, &facts)
+}
+
+fn read_with(begin: Start, world: Rule, last: i64, make_facts: MakeFacts) -> Result<u32, Refusal> {
+    starts(begin, make_facts)?;
     let mut cases = 0;
     for tilt in -TILT..=TILT {
         for turn in [Turn::Left, Turn::None, Turn::Right] {
             for burn in [false, true] {
+                let press = Press { burn, turn };
                 let mut path = Path::default();
                 loop {
-                    one_tick(world, tilt, Press { burn, turn }, &mut path)?;
+                    one_tick(world, make_facts, tilt, press, &mut path)?;
                     cases += 1;
                     if !path.turn_back() {
                         break;
                     }
                 }
+                the_end_is_final(world, tilt, press)?;
             }
         }
     }
+    the_laws(last, make_facts)?;
     Ok(cases)
 }
 
@@ -156,7 +176,7 @@ fn ensure(ok: bool, no: Refusal) -> Result<(), Refusal> {
     ok.then_some(()).ok_or(no)
 }
 
-fn starts(begin: Start) -> Result<(), Refusal> {
+fn starts(begin: Start, make_facts: MakeFacts) -> Result<(), Refusal> {
     ensure(
         begin(-1).is_none() && begin(64).is_none(),
         Refusal::BadStart,
@@ -164,16 +184,16 @@ fn starts(begin: Start) -> Result<(), Refusal> {
     for k in 0..64 {
         let s = begin(k).ok_or(Refusal::BadStart)?;
         ensure(s.phase == Phase::Flying && s.tilt == 0, Refusal::BadStart)?;
-        for (f, fact) in facts(&s, Line::n(0), Line::n(0)).iter().enumerate() {
+        for (f, fact) in make_facts(&s, Line::n(0), Line::n(0)).iter().enumerate() {
             ensure(fact.settled(), Refusal::FactAtStart(f))?;
         }
     }
     Ok(())
 }
 
-fn one_tick(world: Rule, tilt: i64, i: Press, path: &mut Path) -> Result<(), Refusal> {
+fn anything(tilt: i64, phase: Phase) -> State<Line> {
     let v = |at| Line::at(at, 1);
-    let before = State {
+    State {
         t: v(T),
         x: v(2),
         y: v(3),
@@ -181,11 +201,21 @@ fn one_tick(world: Rule, tilt: i64, i: Press, path: &mut Path) -> Result<(), Ref
         vy: v(5),
         fuel: v(6),
         tilt,
-        phase: Phase::Flying,
-    };
-    let old = facts(&before, v(SUM), v(ENGINE));
+        phase,
+    }
+}
+
+fn one_tick(
+    world: Rule,
+    make_facts: MakeFacts,
+    tilt: i64,
+    i: Press,
+    path: &mut Path,
+) -> Result<(), Refusal> {
+    let before = anything(tilt, Phase::Flying);
+    let old = make_facts(&before, Line::at(SUM, 1), Line::at(ENGINE, 1));
     let mut known = Known::new(&old);
-    let (mut q, mut engine, mut pull) = (0u32, v(ENGINE), Line::n(0));
+    let (mut q, mut engine, mut pull) = (0u32, Line::at(ENGINE, 1), Line::n(0));
     let after = world(
         before,
         i,
@@ -203,19 +233,131 @@ fn one_tick(world: Rule, tilt: i64, i: Press, path: &mut Path) -> Result<(), Ref
         },
     );
     ensure(q <= 31, Refusal::TooManyQuestions)?;
-    ensure(after.t == v(T).plus(Line::n(1)), Refusal::NotOneTick)?;
+    ensure(
+        after.t == Line::at(T, 1).plus(Line::n(1)),
+        Refusal::NotOneTick,
+    )?;
     ensure(pull == Line::n(G), Refusal::WrongGravity)?;
     ensure((-TILT..=TILT).contains(&after.tilt), Refusal::TiltedTooFar)?;
-    let goal = facts(&after, v(SUM).plus(after.t), engine);
-    let end = if after.phase == Phase::Flying {
-        FACTS
-    } else {
-        CEILING
-    };
-    for f in 0..end {
+    let goal = make_facts(&after, Line::at(SUM, 1).plus(after.t), engine);
+    let flying = after.phase == Phase::Flying;
+    for f in 0..if flying { FACTS } else { CEILING } {
         ensure(kept(f, &goal, &old, &known), Refusal::FactNotKept(f))?;
     }
+    if flying {
+        return Ok(());
+    }
+    let reached = Line::n(0).minus(before.y.plus(after.vy));
+    ensure(
+        after.y == Line::n(0) && known.gives(&reached),
+        Refusal::EndsInTheAir,
+    )?;
+    let unfair = if after.phase == Phase::Landed {
+        Refusal::LandingNotEarned
+    } else {
+        Refusal::CrashWithoutReason
+    };
+    ensure(fair(&after, &known), unfair)
+}
+
+/// Law 4 (landing earned) & Law 9 (crash has a reason).
+fn fair(s: &State<Line>, known: &Known) -> bool {
+    let n = Line::n;
+    let must = [
+        s.vy.plus(n(SAFE_VY)),
+        n(SAFE_VX).minus(s.vx),
+        s.vx.plus(n(SAFE_VX)),
+        s.x.minus(n(PAD.0)),
+        n(PAD.1).minus(s.x),
+    ];
+    if s.phase == Phase::Landed {
+        s.tilt == 0 && must.iter().all(|g| known.gives(g))
+    } else {
+        s.tilt != 0 || must.iter().any(|&g| known.gives(&n(-1).minus(g)))
+    }
+}
+
+/// Law 5: the end is final. After it, rules change nothing, ask nothing, tell nothing.
+fn the_end_is_final(world: Rule, tilt: i64, press: Press) -> Result<(), Refusal> {
+    for over in [Phase::Landed, Phase::Crashed] {
+        let s = anything(tilt, over);
+        let (mut asked, mut told) = (0u32, 0u32);
+        let after = world(
+            s,
+            press,
+            &mut |_| {
+                asked += 1;
+                true
+            },
+            &mut |_, _| told += 1,
+        );
+        ensure(after == s && asked == 0 && told == 0, Refusal::EndNotFinal)?;
+    }
     Ok(())
+}
+
+/// Laws 1, 2, 3, 7, 8 derived from the 15 facts.
+fn the_laws(last: i64, make_facts: MakeFacts) -> Result<(), Refusal> {
+    let n = Line::n;
+    let s = anything(0, Phase::Flying);
+    let f = make_facts(&s, Line::at(SUM, 1), Line::at(ENGINE, 1));
+    ensure(every_game_ends(&f, last), Refusal::GameMayNeverEnd)?;
+    ensure(
+        !every_game_ends(&f, last.saturating_sub(1)),
+        Refusal::LaterEndClaimed,
+    )?;
+    let burnt = n(FUEL).minus(s.fuel);
+    let paid = n(160).plus(burnt.times(BEST));
+    let told = Line::at(ENGINE, 1).minus(s.t.times(G));
+    let left = n(last).minus(s.t);
+    let reach = 160 + BEST * FUEL;
+    let wide = n((1 << 31) - 1);
+    let full = f[0].times(BEST);
+    #[rustfmt::skip]
+    let laws = [
+        (1u8, s.fuel, f[0]),
+        (1, burnt, f[1]),
+        (2, burnt.times(BEST).minus(s.t.times(G)).minus(s.vy), f[4]),
+        (2, paid.minus(s.vx), f[6]),
+        (2, paid.plus(s.vx), f[7]),
+        (8, told.minus(s.vy), f[10]),
+        (8, s.vy.minus(told), f[11]),
+        (7, wide.minus(s.t), left),
+        (7, wide.plus(s.t), f[2]),
+        (7, wide.minus(s.fuel), f[1]),
+        (7, wide.plus(s.fuel), f[0]),
+        (7, wide.minus(s.vx), f[6].plus(full)),
+        (7, wide.plus(s.vx), f[7].plus(full)),
+        (7, wide.minus(s.vy), f[4].plus(full).plus(f[2].times(G))),
+        (7, wide.plus(s.vy), f[5].plus(left.times(G))),
+        (7, wide.minus(s.x), f[9].plus(left.times(reach))),
+        (7, wide.plus(s.x), f[8].plus(left.times(reach))),
+        (7, wide.minus(s.y), f[CEILING].plus(left.times(BEST * FUEL)).plus(f[3].times(G))),
+        (7, wide.plus(s.y), f[12]),
+    ];
+    for (law, says, why) in laws {
+        ensure(says.covers(&why), Refusal::LawNotDerived(law))?;
+    }
+    Ok(())
+}
+
+/// Law 3: while flying, `f[CEILING] + f[ABOVE] >= 0`; at tick `last` it is `< 0`.
+fn every_game_ends(f: &Facts, last: i64) -> bool {
+    let Some(room) = f[CEILING].plus(f[ABOVE]).0 else {
+        return false;
+    };
+    let Some(ticks) = (last >= 0)
+        .then(|| last.checked_mul(last.checked_add(1)?).map(|v| v / 2))
+        .flatten()
+    else {
+        return false;
+    };
+    let only_time = room[2..SUM] == [0; 5] && room[ENGINE] == 0;
+    let total = room[T]
+        .checked_mul(last)
+        .and_then(|a| room[SUM].checked_mul(ticks)?.checked_add(a))
+        .and_then(|b| room[0].checked_add(b));
+    only_time && matches!(total, Some(v) if v < 0)
 }
 
 fn kept(f: usize, goal: &Facts, old: &Facts, known: &Known) -> bool {

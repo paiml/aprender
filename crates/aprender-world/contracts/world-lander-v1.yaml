@@ -44,7 +44,7 @@ equations:
     invariants:
       - "it calls step, holds no copy of a rule, and takes no number that overflowed for another"
     postconditions:
-      - "accepted: starts 0..63 (and refusal of -1/64), 15 inductive facts via 4 sums, one tick, gravity velocity account, tilt bounds, and one-tick preservation; Laws 4/5/9 follow in PR 3/4"
+      - "accepted: starts 0..63 (and refusal of -1/64), 15 inductive facts via 4 sums, one tick, gravity velocity account, tilt bounds, one-tick preservation, Laws 4 & 9 (rests + fair), Law 5 (the_end_is_final), and Laws 1/2/3/7/8 (the_laws + every_game_ends at LAST=3175)"
     lean_theorem: none — L4 not declared
 proof_obligations:
   - type: invariant
@@ -78,6 +78,6 @@ falsification_tests:
     if_fails: "a start outside the 64 exists, or a table entry changed"
   - id: FALSIFY-WORLD-LANDER-006
     rule: "the judge"
-    prediction: "starts 0..63 (refusing -1/64) and 7410 cases preserve the 15 inductive facts via 4 sums, at most 14 questions a tick; every refusal reason is earned by an attack"
+    prediction: "starts 0..63 (refusing -1/64), 7410 cases, and Laws 1-5 & 7-9 (rests, fair, the_end_is_final, the_laws, every_game_ends at 3175) hold on the real rules; all 14 refusal reasons are earned by attacks"
     test: "cargo test -p aprender-world --lib -- judge::"
     if_fails: "a rule changed, or the judge walks or checks less than it says"
