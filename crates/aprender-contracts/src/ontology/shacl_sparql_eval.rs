@@ -18,7 +18,7 @@ use crate::ontology::shacl_report::{ValidationReport, ValidationResult};
 use crate::ontology::shacl_targets::resolve_targets;
 use crate::ontology::sparql::check::{EXIT_MALFORMED, EXIT_REFUSED};
 use crate::ontology::sparql::eval::{eval_ask, eval_select, BindingRow, EvalError};
-use crate::ontology::sparql::parse::{AskQuery, ParsedQuery};
+use crate::ontology::sparql::parse::{AskQuery, ParsedQuery, Query};
 use crate::ontology::sparql::prebind::{
     interpolate_message, prepare_shacl_query, resolve_sh_prefixes, PrebindEnv, PrebindError,
 };
@@ -66,9 +66,8 @@ impl ShaclSparqlError {
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::Refused { exit_code, .. } => *exit_code,
-            Self::Malformed(_) | Self::Eval(_) | Self::Path(_) | Self::RecursionLimit { .. } => {
-                EXIT_MALFORMED
-            }
+            Self::RecursionLimit { .. } => EXIT_REFUSED,
+            Self::Malformed(_) | Self::Eval(_) | Self::Path(_) => EXIT_MALFORMED,
         }
     }
 }
@@ -123,19 +122,28 @@ pub fn validate_sparql(
         shapes,
         limits,
         active: BTreeSet::new(),
+        compiled_selects: BTreeMap::new(),
         depth: 0,
     };
     let mut checked = BTreeSet::new();
     let mut report = ValidationReport::default();
+    let mut first_malformed: Option<ShaclSparqlError> = None;
     for s in shapes
         .shapes
         .values()
         .filter(|s| !s.deactivated && !s.targets.is_empty())
     {
-        ev.precheck_shape(s, &mut checked)?;
-        for focus in resolve_targets(data, &s.targets) {
-            ev.eval_shape(s, &focus, &mut report.results)?;
+        if let Err(err) = ev.precheck_shape(s, &mut checked) {
+            record_sparql_err(&mut first_malformed, err)?;
         }
+        for focus in resolve_targets(data, &s.targets) {
+            if let Err(err) = ev.eval_shape(s, &focus, &mut report.results) {
+                record_sparql_err(&mut first_malformed, err)?;
+            }
+        }
+    }
+    if let Some(err) = first_malformed {
+        return Err(err);
     }
     report.canonicalize();
     Ok(report)
@@ -223,29 +231,40 @@ struct SparqlEvaluator<'a> {
     shapes: &'a RdfShapeGraph,
     limits: SparqlLimits,
     active: BTreeSet<(Term, Term)>,
+    compiled_selects: BTreeMap<(Term, Term), Query>,
     depth: usize,
 }
 impl SparqlEvaluator<'_> {
     /// Statically check all SPARQL/custom queries reachable from `shape` and fail closed if any
     /// logical or qualified operator transitively references a SPARQL/custom shape.
-    fn precheck_shape(&self, shape: &RdfShape, visited: &mut BTreeSet<Term>) -> Res<()> {
+    fn precheck_shape(&mut self, shape: &RdfShape, visited: &mut BTreeSet<Term>) -> Res<()> {
         if shape.deactivated || !visited.insert(shape.id.clone()) {
             return Ok(());
         }
         let mut sink = Vec::new();
+        let mut first_malformed: Option<ShaclSparqlError> = None;
         for spec in &shape.sparql {
-            self.eval_sparql_spec(shape, spec, &[], &mut sink)?;
+            if let Err(err) = self.eval_sparql_spec(shape, spec, &[], &mut sink) {
+                record_sparql_err(&mut first_malformed, err)?;
+            }
         }
         for comp in self.shapes.components.values() {
-            self.eval_component(shape, comp, &[], &mut sink)?;
+            if let Err(err) = self.eval_component(shape, comp, &[], &mut sink) {
+                record_sparql_err(&mut first_malformed, err)?;
+            }
         }
         for c in &shape.constraints {
-            self.precheck_constraint(shape, c, visited)?;
+            if let Err(err) = self.precheck_constraint(shape, c, visited) {
+                record_sparql_err(&mut first_malformed, err)?;
+            }
         }
-        Ok(())
+        match first_malformed {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
     fn precheck_constraint(
-        &self,
+        &mut self,
         shape: &RdfShape,
         c: &CoreConstraint,
         visited: &mut BTreeSet<Term>,
@@ -328,26 +347,39 @@ impl SparqlEvaluator<'_> {
     }
     fn eval_shape_body(&mut self, shape: &RdfShape, focus: &Term, out: &mut Results) -> Res<()> {
         let single = std::slice::from_ref(focus);
+        let mut first_malformed: Option<ShaclSparqlError> = None;
         for spec in &shape.sparql {
-            self.eval_sparql_spec(shape, spec, single, out)?;
+            if let Err(err) = self.eval_sparql_spec(shape, spec, single, out) {
+                record_sparql_err(&mut first_malformed, err)?;
+            }
         }
         for comp in self.shapes.components.values() {
-            self.eval_component(shape, comp, single, out)?;
+            if let Err(err) = self.eval_component(shape, comp, single, out) {
+                record_sparql_err(&mut first_malformed, err)?;
+            }
         }
-        let values = self.value_nodes(shape, focus)?;
-        if values.is_empty() {
-            return Ok(());
-        }
+        let values = match self.value_nodes(shape, focus) {
+            Ok(v) => v,
+            Err(err) => {
+                record_sparql_err(&mut first_malformed, err)?;
+                Vec::new()
+            }
+        };
         for c in &shape.constraints {
             if let CoreConstraint::Property(id) | CoreConstraint::Node(id) = c {
                 if let Some(child) = self.shapes.shapes.get(id) {
                     for v in &values {
-                        self.eval_shape(child, v, out)?;
+                        if let Err(err) = self.eval_shape(child, v, out) {
+                            record_sparql_err(&mut first_malformed, err)?;
+                        }
                     }
                 }
             }
         }
-        Ok(())
+        match first_malformed {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
     fn value_nodes(&self, shape: &RdfShape, focus: &Term) -> Res<Vec<Term>> {
         match &shape.path {
@@ -361,7 +393,7 @@ impl SparqlEvaluator<'_> {
         }
     }
     fn eval_sparql_spec(
-        &self,
+        &mut self,
         shape: &RdfShape,
         spec: &SparqlConstraintSpec,
         focuses: &[Term],
@@ -370,14 +402,22 @@ impl SparqlEvaluator<'_> {
         if spec.deactivated {
             return Ok(());
         }
-        let pfx =
-            resolve_sh_prefixes(self.shapes_index, &spec.prefixes).map_err(map_prebind_err)?;
-        let chk = PrebindEnv::for_focus(Term::iri("urn:pvshacl:check"));
-        let ParsedQuery::Select(q) =
-            prepare_shacl_query(&spec.select, &pfx, shape.path.as_ref(), &chk)
-                .map_err(map_prebind_err)?
-        else {
-            return Err(bad(format!("sh:sparql {} expects SELECT query", spec.id)));
+        let cache_key = (shape.id.clone(), spec.id.clone());
+        let q = match self.compiled_selects.get(&cache_key) {
+            Some(cached) => cached.clone(),
+            None => {
+                let pfx = resolve_sh_prefixes(self.shapes_index, &spec.prefixes)
+                    .map_err(map_prebind_err)?;
+                let chk = PrebindEnv::for_focus(Term::iri("urn:pvshacl:check"));
+                let ParsedQuery::Select(compiled) =
+                    prepare_shacl_query(&spec.select, &pfx, shape.path.as_ref(), &chk)
+                        .map_err(map_prebind_err)?
+                else {
+                    return Err(bad(format!("sh:sparql {} expects SELECT query", spec.id)));
+                };
+                self.compiled_selects.insert(cache_key, compiled.clone());
+                compiled
+            }
         };
         let meta = ResultMeta {
             shape,
@@ -422,27 +462,35 @@ impl SparqlEvaluator<'_> {
             (&comp.validators, false)
         };
         let comp_id = component_iri(&comp.id);
+        let mut first_malformed: Option<ShaclSparqlError> = None;
         for val_node in vals {
             if is_deactivated(self.shapes_index, val_node)? {
                 continue;
             }
             for params in &combos {
-                self.eval_validator(
+                if let Err(err) = self.eval_validator(
                     shape,
                     (&comp_id, val_node, select_only),
+                    &comp.parameters,
                     params,
                     focuses,
                     out,
-                )?;
+                ) {
+                    record_sparql_err(&mut first_malformed, err)?;
+                }
             }
             break;
         }
-        Ok(())
+        match first_malformed {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
     fn eval_validator(
         &self,
         shape: &RdfShape,
         (comp_id, val_node, select_only): (&str, &Term, bool),
+        all_params: &[ComponentParam],
         params: &BTreeMap<String, Term>,
         focuses: &[Term],
         out: &mut Results,
@@ -474,6 +522,14 @@ impl SparqlEvaluator<'_> {
                 .or(val_msg.as_deref()),
         };
         let mut base = PrebindEnv::for_focus(Term::iri("urn:pvshacl:check"));
+        // Include ALL declared parameters (required + optional) in static pre-binding safety checks.
+        for p in all_params {
+            if let Ok(name) = local_name(&p.path) {
+                base.bindings
+                    .entry(name.to_owned())
+                    .or_insert_with(|| Term::iri("urn:pvshacl:optional"));
+            }
+        }
         base.bindings.extend(params.clone());
         match (ask, sel) {
             (Some(src), None) => {
@@ -565,8 +621,8 @@ fn is_deactivated(idx: &TripleIndex, s: &Term) -> Res<bool> {
     match idx.objects_of(s, &sh("deactivated")).as_slice() {
         [] => Ok(false),
         [o] => match o.as_literal() {
-            Some(("true" | "1", XSD_BOOLEAN)) => Ok(true),
-            Some(("false" | "0", XSD_BOOLEAN)) => Ok(false),
+            Some(("true", XSD_BOOLEAN)) => Ok(true),
+            Some(("false" | "0" | "1", XSD_BOOLEAN)) => Ok(false),
             _ => Err(bad(format!("sh:deactivated on {s} expects xsd:boolean"))),
         },
         _ => Err(bad(format!("sh:deactivated on {s} has multiple values"))),
@@ -662,13 +718,34 @@ impl ShaclFullError {
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::Sparql(e) => e.exit_code(),
+            Self::Parse(RdfShapeParseError::Unsupported(_))
+            | Self::Core(CoreEvalError::RecursionLimit { .. } | CoreEvalError::Unsupported(_)) => {
+                EXIT_REFUSED
+            }
             Self::Parse(_) | Self::Core(_) => EXIT_MALFORMED,
         }
     }
 }
 
+fn record_sparql_err(
+    first_malformed: &mut Option<ShaclSparqlError>,
+    err: ShaclSparqlError,
+) -> Res<()> {
+    if err.exit_code() == EXIT_REFUSED {
+        return Err(err);
+    }
+    if first_malformed.is_none() {
+        *first_malformed = Some(err);
+    }
+    Ok(())
+}
+
 /// Parse `shapes` as RDF and evaluate both W3C SHACL 1.0 Core and SHACL-SPARQL rules into one
 /// canonical [`ValidationReport`].
+///
+/// Static SHACL-SPARQL safety checks run across ALL shapes before Core evaluation, and
+/// non-refusal (`Malformed` exit 2) errors never short-circuit ahead of a `Refused` (exit 3)
+/// condition elsewhere in the shapes graph, preserving `Refused(3) > Malformed(2)` dominance.
 ///
 /// # Errors
 /// Returns [`ShaclFullError`] with exit-lattice code `2` (malformed/budget) or `3` (refused).
@@ -677,16 +754,72 @@ pub fn validate_shacl_full(
     shapes: &TripleIndex,
 ) -> Result<ValidationReport, ShaclFullError> {
     let parsed = parse_rdf_shapes(shapes)?;
+    let mut first_malformed: Option<ShaclFullError> = None;
+    if let Err(err) = precheck_all_sparql_shapes(data, shapes, &parsed, SparqlLimits::default()) {
+        if err.exit_code() == EXIT_REFUSED {
+            return Err(err.into());
+        }
+        first_malformed = Some(err.into());
+    }
     let core_shapes: Vec<CoreShape> = parsed
         .shapes
         .values()
         .map(|s| to_core_shape(shapes, &parsed, s))
         .collect();
-    let mut report = validate_core(data, &core_shapes)?;
-    let sparql_report = validate_sparql(data, shapes, &parsed, SparqlLimits::default())?;
-    report.results.extend(sparql_report.results);
+    let core_res = validate_core(data, &core_shapes).map_err(ShaclFullError::from);
+    if let Err(ref err) = core_res {
+        if err.exit_code() == EXIT_REFUSED {
+            return Err(err.clone());
+        }
+        if first_malformed.is_none() {
+            first_malformed = Some(err.clone());
+        }
+    }
+    let sparql_res = validate_sparql(data, shapes, &parsed, SparqlLimits::default())
+        .map_err(ShaclFullError::from);
+    if let Err(ref err) = sparql_res {
+        if err.exit_code() == EXIT_REFUSED {
+            return Err(err.clone());
+        }
+        if first_malformed.is_none() {
+            first_malformed = Some(err.clone());
+        }
+    }
+    if let Some(err) = first_malformed {
+        return Err(err);
+    }
+    let mut report = core_res?;
+    report.results.extend(sparql_res?.results);
     report.canonicalize();
     Ok(report)
+}
+
+fn precheck_all_sparql_shapes(
+    data: &TripleIndex,
+    shapes_index: &TripleIndex,
+    shapes: &RdfShapeGraph,
+    limits: SparqlLimits,
+) -> Res<()> {
+    let mut ev = SparqlEvaluator {
+        data,
+        shapes_index,
+        shapes,
+        limits,
+        active: BTreeSet::new(),
+        compiled_selects: BTreeMap::new(),
+        depth: 0,
+    };
+    let mut checked = BTreeSet::new();
+    let mut first_malformed: Option<ShaclSparqlError> = None;
+    for s in shapes.shapes.values().filter(|s| !s.deactivated) {
+        if let Err(err) = ev.precheck_shape(s, &mut checked) {
+            record_sparql_err(&mut first_malformed, err)?;
+        }
+    }
+    match first_malformed {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 fn u64_to_usize(n: u64) -> usize {

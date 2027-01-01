@@ -3,7 +3,7 @@
 //! Implements all five SHACL target mechanisms:
 //! 1. `sh:targetNode` (§2.1.3.1) — includes declared nodes even when absent from the data graph.
 //! 2. `sh:targetClass` (§2.1.3.2) — instances of the class and its `rdfs:subClassOf*` subclasses.
-//! 3. Implicit class target (§2.1.3.3) — shape is also `rdf:type rdfs:Class` or `owl:Class`.
+//! 3. Implicit class target (§2.1.3.3) — shape (`sh:NodeShape`/`sh:PropertyShape`) is also an `rdfs:Class` instance (`rdfs:subClassOf*`).
 //! 4. `sh:targetSubjectsOf` (§2.1.3.4) — subjects of triples with the declared predicate.
 //! 5. `sh:targetObjectsOf` (§2.1.3.5) — objects of triples with the declared predicate.
 
@@ -24,7 +24,7 @@ pub const SH_TARGET_OBJECTS_OF: &str = "http://www.w3.org/ns/shacl#targetObjects
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetSpec {
     pub shape_id: Term,
-    /// True when `shape_id` is also typed `rdfs:Class` or `owl:Class` (§2.1.3.3).
+    /// True when `shape_id` is both a SHACL shape (`sh:NodeShape`/`sh:PropertyShape`) and an `rdfs:Class` instance (§2.1.3.3).
     pub is_implicit_class: bool,
     /// Explicit node targets (`sh:targetNode`).
     pub target_nodes: Vec<Term>,
@@ -52,10 +52,17 @@ impl TargetSpec {
 #[must_use]
 pub fn extract_target_spec(shapes_index: &TripleIndex, shape_id: &Term) -> TargetSpec {
     let rdf_type = Term::iri(RDF_TYPE);
-    let is_implicit_class = shapes_index
-        .objects_of(shape_id, &rdf_type)
-        .into_iter()
-        .any(|t| matches!(t.as_iri(), Some(RDFS_CLASS | OWL_CLASS)));
+    let shape_types = shapes_index.objects_of(shape_id, &rdf_type);
+    // W3C SHACL 1.0 §2.1.3.3: implicit class target applies iff `shape_id` is a SHACL instance of
+    // `sh:NodeShape` or `sh:PropertyShape` AND a SHACL instance of `rdfs:Class` (via `rdfs:subClassOf*`).
+    let rdfs_classes = shapes_index.subclasses_of(&Term::iri(RDFS_CLASS));
+    let sh_node_shapes = shapes_index.subclasses_of(&Term::iri(format!("{SHACL_NS}NodeShape")));
+    let sh_prop_shapes = shapes_index.subclasses_of(&Term::iri(format!("{SHACL_NS}PropertyShape")));
+    let is_shacl_shape = shape_types
+        .iter()
+        .any(|t| sh_node_shapes.contains(*t) || sh_prop_shapes.contains(*t));
+    let is_rdfs_class = shape_types.iter().any(|t| rdfs_classes.contains(*t));
+    let is_implicit_class = is_shacl_shape && is_rdfs_class;
 
     let target_nodes = shapes_index
         .objects_of(shape_id, &Term::iri(SH_TARGET_NODE))

@@ -36,15 +36,25 @@ fn target_node_includes_absent_node_and_target_class_follows_subclass_chain() {
 
 #[test]
 fn implicit_class_targets_rdfs_and_owl_class() {
+    let sh_node_shape = Term::iri(format!("{SHACL_NS}NodeShape"));
     let mut shapes = Graph::new();
+    // W3C SHACL 1.0 §2.1.3.3: implicit class target requires both sh:NodeShape/sh:PropertyShape
+    // AND rdf:type rdfs:Class (or a declared rdfs:subClassOf rdfs:Class).
+    shapes.insert("urn:ex:Person", RDF_TYPE, sh_node_shape.clone());
     shapes.insert("urn:ex:Person", RDF_TYPE, Term::iri(RDFS_CLASS));
+    shapes.insert("urn:ex:Org", RDF_TYPE, sh_node_shape);
     shapes.insert("urn:ex:Org", RDF_TYPE, Term::iri(OWL_CLASS));
+    shapes.insert(OWL_CLASS, RDFS_SUBCLASS_OF, Term::iri(RDFS_CLASS));
+    // Bare owl:Class without sh:NodeShape is NOT an implicit class target.
+    shapes.insert("urn:ex:BareClass", RDF_TYPE, Term::iri(OWL_CLASS));
     let s_idx = TripleIndex::from_graph(&shapes);
 
     let p_spec = extract_target_spec(&s_idx, &ex("Person"));
     let o_spec = extract_target_spec(&s_idx, &ex("Org"));
+    let bare_spec = extract_target_spec(&s_idx, &ex("BareClass"));
     assert!(p_spec.is_implicit_class);
     assert!(o_spec.is_implicit_class);
+    assert!(!bare_spec.is_implicit_class);
 
     let mut data = Graph::new();
     data.insert("urn:ex:Student", RDFS_SUBCLASS_OF, ex("Person"));
