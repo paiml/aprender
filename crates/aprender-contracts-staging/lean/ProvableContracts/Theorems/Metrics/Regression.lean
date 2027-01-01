@@ -29,7 +29,7 @@ noncomputable def mean {ι : Type*} (s : Finset ι) (y : ι → ℝ) : ℝ :=
   (∑ i ∈ s, y i) / (s.card : ℝ)
 
 /-- Residual sum of squares `SS_res = ∑_{i ∈ s} (yᵢ - ŷᵢ)²`. -/
-def ssRes {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) : ℝ :=
+noncomputable def ssRes {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) : ℝ :=
   ∑ i ∈ s, (y i - yh i) ^ 2
 
 /-- Total sum of squares `SS_tot = ∑_{i ∈ s} (yᵢ - ȳ)²`. -/
