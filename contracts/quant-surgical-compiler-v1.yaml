@@ -26,7 +26,7 @@ metadata:
 
     Every gate is fail-closed (Jidoka): violating any invariant halts compilation
     with a structured AprenderError rather than silently degrading quality.
-    Note: `lean_theorem` paths below reference planned Wave 2 `aprender-lean` targets.
+    Wave 2 `aprender-lean` theorem proofs will be registered once landed.
   references:
   - 'nagisanzenin/nagi-quant (Apache-2.0, DOI 10.5281/zenodo.25604534)'
   - 'docs/specifications/nagi-quant-compiler-spec.md'
@@ -49,8 +49,6 @@ equations:
     preconditions:
     - 'tensor.attn_kind == LayerAttentionKind::GlobalNoPE'
     - 'tensor.role in {AttnQ, AttnK, AttnV, AttnOutput}'
-    # Wave 2 planned Lean 4 target
-    lean_theorem: AprenderLean.Quant.NoPEDminGuard.nope_dmin_dc_bias_elimination
   qkk_256_divisibility:
     formula: 'scheme.block_size() == 256 => in_dim mod 256 == 0'
     domain: 'All linear tensors assigned K-quant or IQ-quant super-block schemes'
@@ -59,8 +57,6 @@ equations:
     - 'Zero silent fallback to IQ4_NL or higher-bpw formats'
     preconditions:
     - 'in_dim > 0 && out_dim > 0'
-    # Wave 2 planned Lean 4 target
-    lean_theorem: AprenderLean.Quant.SuperBlockDivisibility.qkk_256_divisibility_soundness
   bilinear_gauge_invariance:
     formula: 'f_gauge(x; W_up*D, W_down*D^-1) == f(x; W_up, W_down) && f_gqa(x; P*D*W_v, W_o*D^-1*P^T) == f_gqa(x; W_v, W_o)'
     domain: 'Diagonal s_i in [s_min, s_max] subset (0, inf) with 0 < s_min <= 1 <= s_max, P_res = I'
@@ -73,8 +69,6 @@ equations:
     preconditions:
     - '0.0 < s_min <= 1.0 <= s_max'
     - 'n_q_heads % n_kv_heads == 0'
-    # Wave 2 planned Lean 4 target
-    lean_theorem: AprenderLean.Quant.BilinearGaugeInvariance.swiglu_gqa_wreath_gauge_exact_invariance
   ledoit_wolf_psd:
     formula: 'S_eta(H) = (1 - eta) * H + eta * diag(diag(H)), H >= 0, eta in [0, 1] => S_eta(H) >= 0'
     domain: 'Symmetric positive semidefinite Hessian H in R^{d x d}, shrinkage eta in [0, 1]'
@@ -84,8 +78,6 @@ equations:
     preconditions:
     - 'H is symmetric PSD'
     - '0.0 <= eta <= 1.0'
-    # Wave 2 planned Lean 4 target
-    lean_theorem: AprenderLean.Quant.LedoitWolfPSD.ledoit_wolf_shrinkage_preserves_psd
   hessian_ray_kkt_dominance:
     formula: 'L_H(q_kkt) <= L_H(q_naive) where L_H(q) = (q - w)^T H (q - w)'
     domain: '1D Hessian-Ray scalar scale & 2D (d, dmin) 4-corner FP16 KKT super-block refinement'
@@ -94,8 +86,6 @@ equations:
     - 'Coordinate descent objective is monotonically non-increasing across passes'
     preconditions:
     - 'H is symmetric PSD'
-    # Wave 2 planned Lean 4 target
-    lean_theorem: AprenderLean.Quant.HessianRayKKT.kkt_4corner_dominates_naive_rounding
   deployed_stream_pareto_gate:
     formula: 'accept(W_cand) <=> (forall d in {1..5}: L_d(W_cand, hv_q) <= tol_d * L_d(W_base, hv_q)) && L_max(W_cand, hv_q) <= tol_max * L_max(W_base, hv_q)'
     domain: '5 calibration holdout domains evaluated strictly on deployed quantized activations hv_q'
@@ -104,8 +94,6 @@ equations:
     - 'Aggregate KL improvement cannot override a single-domain regression (Law #7)'
     preconditions:
     - '5 holdout domains non-empty'
-    # Wave 2 planned Lean 4 target
-    lean_theorem: AprenderLean.Quant.DeployedParetoGate.deployed_stream_pareto_dominance
   predictive_bridge_risk_sandwich:
     formula: 'R_margin_lo(KL, m) <= R_reasoning <= R_margin_hi(KL, m) && gate_4tier(c) = Accept => passes(T1..T4)'
     domain: 'Pillar XVIII surrogate-identifiability envelope & 4-tier screening cascade'
@@ -114,8 +102,6 @@ equations:
     - '4-tier screening gate fails closed on censored stragglers (Law #18) or tier regressions'
     preconditions:
     - 'Finite positive margin and KL telemetry'
-    # Wave 2 planned Lean 4 target
-    lean_theorem: AprenderLean.Quant.PredictiveBridgeRisk.margin_weighted_risk_sandwich_and_cascade
   repetition_and_zero_leak:
     formula: 'loop(seq) <=> rep_16gram(seq) || motif_repeat(seq) || arith_spiral(seq); zero_leak(cal, eval) <=> overlap_masked_8_12gram(cal, eval) == 0'
     domain: 'Generated token/text sequences and boilerplate-masked calibration vs eval corpora'
@@ -124,8 +110,6 @@ equations:
     - 'Masks high-df boilerplate before checking exact 8-gram and 12-gram disjointness (Law #14)'
     preconditions:
     - 'Evaluation corpus non-empty'
-    # Wave 2 planned Lean 4 target
-    lean_theorem: AprenderLean.Quant.AttractorAndZeroLeak.kstep_attractor_amplification_and_disjointness
 
 proof_obligations:
 - id: NQ-INV-001
@@ -133,49 +117,41 @@ proof_obligations:
   property: GlobalNoPE attention tensors never receive low-bit !has_dmin() schemes (Law #17)
   formal: '∀ t: t.attn_kind == GlobalNoPE ∧ is_attn(t.role) ⟹ scheme(t) ∉ {Iq4Xs, Iq3Xxs, Iq2Xxs}'
   applies_to: allocator
-  lean_theorem: AprenderLean.Quant.NoPEDminGuard.nope_dmin_dc_bias_elimination
 - id: NQ-INV-002
   type: invariant
   property: 256-element super-block formats refuse non-divisible inner dimensions (Law #2)
   formal: '∀ t: scheme(t).block_size() == 256 ⟹ t.in_dim % 256 == 0'
   applies_to: allocator
-  lean_theorem: AprenderLean.Quant.SuperBlockDivisibility.qkk_256_divisibility_soundness
 - id: NQ-EQ-003
   type: equivalence
   property: Ecosystem-safe bilinear gauges preserve forward outputs and refuse Law #1 W2A16 fold
   formal: 'norm(f_gauge(x) - f_orig(x)) ≤ eps ∧ validate(fold_rmsnorm_into_2bit=true).is_err()'
   applies_to: gauge
-  lean_theorem: AprenderLean.Quant.BilinearGaugeInvariance.swiglu_gqa_wreath_gauge_exact_invariance
 - id: NQ-INV-004
   type: invariant
   property: Ledoit-Wolf shrinkage preserves symmetric positive semidefiniteness
   formal: '∀ x ∈ R^d, eta ∈ [0, 1]: H ≥ 0 ⟹ x^T S_eta(H) x ≥ 0'
   applies_to: schur_cdq
-  lean_theorem: AprenderLean.Quant.LedoitWolfPSD.ledoit_wolf_shrinkage_preserves_psd
 - id: NQ-DOM-005
   type: ordering
   property: 1D Hessian-Ray & 2D (d, dmin) 4-corner FP16 KKT dominates naive rounding
   formal: 'L_H(q_kkt) ≤ L_H(q_naive)'
   applies_to: schur_cdq
-  lean_theorem: AprenderLean.Quant.HessianRayKKT.kkt_4corner_dominates_naive_rounding
 - id: NQ-INV-006
   type: invariant
   property: Deployed-stream hv_q 5-domain Pareto gate rejects any single-domain regression
   formal: '∃ d ∈ {1..5}: L_d(W_cand, hv_q) > tol_d * L_d(W_base, hv_q) ⟹ ¬accept(W_cand)'
   applies_to: schur_cdq
-  lean_theorem: AprenderLean.Quant.DeployedParetoGate.deployed_stream_pareto_dominance
 - id: NQ-INV-007
   type: invariant
   property: Pillar XVIII margin-weighted risk sandwich holds and 4-tier gate enforces screening
   formal: 'R_lo ≤ R_true ≤ R_hi ∧ any_tier_fail ⟹ gate_reject'
   applies_to: predictive_bridge
-  lean_theorem: AprenderLean.Quant.PredictiveBridgeRisk.margin_weighted_risk_sandwich_and_cascade
 - id: NQ-INV-008
   type: invariant
   property: 3-channel loop detector flags all 3 attractor classes and zero-leak audit enforces disjointness
   formal: 'detects(16gram, motif, spiral) ∧ overlap_masked_8_12gram > 0 ⟹ audit_fail'
   applies_to: predictive_bridge
-  lean_theorem: AprenderLean.Quant.AttractorAndZeroLeak.kstep_attractor_amplification_and_disjointness
 
 falsification_tests:
 - id: FALSIFY-NQ-001

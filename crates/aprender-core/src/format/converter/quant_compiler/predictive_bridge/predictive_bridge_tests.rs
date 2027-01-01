@@ -103,29 +103,75 @@ fn falsify_nq_007_two_regime_phase_check_all_regimes() {
     assert!((ceil_rep.blowup_factor - 16.0).abs() < 1e-12);
 }
 
+fn clean_passing_candidate() -> ScreeningCandidate {
+    ScreeningCandidate {
+        saturated_regime: true,
+        require_tier2_on_saturated: false,
+        silent_fallback_pct: 0.0,
+        file_type_valid: true,
+        size_bytes: 1024,
+        max_size_bytes: u64::MAX,
+        zero_leak_verified: true,
+        native_template_delimiters_verified: true,
+        matrix_win_rate: Some(1.0),
+        step0_top1_match_ok: true,
+        max_lp_diff: 0.0,
+        kl_improves_all: true,
+        loops_ok: true,
+        canary_runaways_ok: true,
+        ..ScreeningCandidate::default()
+    }
+}
+
 #[test]
 fn falsify_nq_008_four_tier_screening_gate_decisions() {
-    let clean = ScreeningCandidate::default();
+    // Default must fail closed: never Promote, never ood_nonreg=true while ood_measured=false.
+    let def = ScreeningCandidate::default();
+    assert!(!def.ood_measured);
+    assert!(!def.ood_nonreg);
+    assert_eq!(
+        evaluate_four_tier_screening_gate(&def).unwrap(),
+        ScreeningVerdict::Reject
+    );
+
+    let clean = clean_passing_candidate();
     assert_eq!(
         evaluate_four_tier_screening_gate(&clean).unwrap(),
         ScreeningVerdict::Promote
     );
 
-    let mut bad_t0 = ScreeningCandidate::default();
+    // Law #2: zero silent fallbacks — any silent_fallback_pct != 0.0 is rejected,
+    // and any non-finite value returns Err.
+    for bad_pct in [1e-12, 0.01, 1.0, 5.0, -0.01] {
+        let mut fallback = clean_passing_candidate();
+        fallback.silent_fallback_pct = bad_pct;
+        assert_eq!(
+            evaluate_four_tier_screening_gate(&fallback).unwrap(),
+            ScreeningVerdict::Reject,
+            "silent_fallback_pct={bad_pct} must be rejected under Law #2"
+        );
+    }
+    for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut fallback = clean_passing_candidate();
+        fallback.silent_fallback_pct = non_finite;
+        assert!(evaluate_four_tier_screening_gate(&fallback).is_err());
+    }
+
+    let mut bad_t0 = clean_passing_candidate();
     bad_t0.ffn_donors = 1;
     assert_eq!(
         evaluate_four_tier_screening_gate(&bad_t0).unwrap(),
         ScreeningVerdict::Reject
     );
 
-    let mut bad_t1 = ScreeningCandidate::default();
+    let mut bad_t1 = clean_passing_candidate();
     bad_t1.beta_top10_delta = -0.015;
     assert_eq!(
         evaluate_four_tier_screening_gate(&bad_t1).unwrap(),
         ScreeningVerdict::Reject
     );
 
-    let mut hold_t2 = ScreeningCandidate::default();
+    let mut hold_t2 = clean_passing_candidate();
     hold_t2.opkl_steps = 50;
     hold_t2.ood_measured = false;
     assert_eq!(

@@ -38,6 +38,8 @@ pub struct ScreeningCandidate {
 }
 
 impl Default for ScreeningCandidate {
+    /// Fail-closed default: all verification gates start unverified (`false`),
+    /// so an unpopulated candidate is rejected until evidence is explicitly recorded.
     fn default() -> Self {
         Self {
             saturated_regime: true,
@@ -48,17 +50,17 @@ impl Default for ScreeningCandidate {
             strict_zero_donor: false,
             forbid_nope_donors: false,
             forbid_opkl: false,
-            require_tier2_on_saturated: false,
+            require_tier2_on_saturated: true,
             silent_fallback_pct: 0.0,
-            file_type_valid: true,
+            file_type_valid: false,
             size_bytes: 0,
-            max_size_bytes: u64::MAX,
-            zero_leak_verified: true,
-            native_template_delimiters_verified: true,
-            matrix_win_rate: Some(1.0),
-            step0_top1_match_ok: true,
+            max_size_bytes: 0,
+            zero_leak_verified: false,
+            native_template_delimiters_verified: false,
+            matrix_win_rate: None,
+            step0_top1_match_ok: false,
             max_lp_diff: 0.0,
-            kl_improves_all: true,
+            kl_improves_all: false,
             fineweb_kl_regressed: false,
             harmony_kl_regressed: false,
             margin_regressed: false,
@@ -66,9 +68,9 @@ impl Default for ScreeningCandidate {
             max_fw_max: None,
             beta_top10_delta: 0.0,
             ood_measured: false,
-            ood_nonreg: true,
-            loops_ok: true,
-            canary_runaways_ok: true,
+            ood_nonreg: false,
+            loops_ok: false,
+            canary_runaways_ok: false,
             censored: false,
         }
     }
@@ -121,8 +123,9 @@ fn validate_screening_telemetry(cand: &ScreeningCandidate) -> Result<()> {
 }
 
 fn passes_tier0_structural(cand: &ScreeningCandidate) -> bool {
+    // Law #2: zero silent fallbacks (reject any > 0.0 or negative percentage).
     let basic_ok = !(cand.forbid_opkl && cand.opkl_steps > 0)
-        && cand.silent_fallback_pct <= 5.0
+        && cand.silent_fallback_pct == 0.0
         && cand.file_type_valid
         && cand.size_bytes <= cand.max_size_bytes
         && cand.zero_leak_verified

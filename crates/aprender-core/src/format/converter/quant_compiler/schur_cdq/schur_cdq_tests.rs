@@ -69,6 +69,10 @@ fn falsify_nq_004_f16_bracketing_exact_and_1d_hessian_ray() {
     assert!(hessian_ray_scale_f16(0.0, 1.0).is_err());
     assert!(hessian_ray_scale_f16(-1.0, 1.0).is_err());
     assert!(hessian_ray_scale_f16(1.0, f64::NAN).is_err());
+    assert!(hessian_ray_scale_f16(f64::INFINITY, 1.0).is_err());
+    // Overflowing d_star = b / a or objective must fail closed rather than returning Ok((inf, 0.0)).
+    assert!(hessian_ray_scale_f16(1e-308, 1e308).is_err());
+    assert!(hessian_ray_scale_f16(1e308, 1e308).is_err());
 }
 
 #[test]
@@ -92,8 +96,15 @@ fn falsify_nq_005_bilinear_2d_kkt_beats_independent_rne() {
 
     assert!(bilinear_2d_d_dmin_kkt(1.0, 1.0, 1.0, 1.0, 1.0).is_err());
     assert!(bilinear_2d_d_dmin_kkt(-1.0, 0.0, 1.0, 1.0, 1.0).is_err());
+    assert!(bilinear_2d_d_dmin_kkt(1.0, 0.0, 0.0, 1.0, 1.0).is_err());
     assert!(bilinear_2d_d_dmin_kkt(1.0, 2.0, 1.0, 1.0, 1.0).is_err());
     assert!(bilinear_2d_d_dmin_kkt(f64::NAN, 0.0, 1.0, 1.0, 1.0).is_err());
+    assert!(bilinear_2d_d_dmin_kkt(1.0, 0.0, f64::INFINITY, 1.0, 1.0).is_err());
+    // Overflowing determinant (inf - inf = NaN or +inf), optimum, or objective must fail closed.
+    assert!(bilinear_2d_d_dmin_kkt(1e200, 1e200, 1e200, 1.0, 1.0).is_err());
+    assert!(bilinear_2d_d_dmin_kkt(1e200, 0.0, 1e200, 1.0, 1.0).is_err());
+    assert!(bilinear_2d_d_dmin_kkt(1e-200, 0.0, 1e-100, 1e200, 1e200).is_err());
+    assert!(bilinear_2d_d_dmin_kkt(1e308, 0.0, 1.0, 1e308, 1.0).is_err());
 }
 
 #[test]
