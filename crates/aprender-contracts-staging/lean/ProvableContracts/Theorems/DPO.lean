@@ -157,18 +157,46 @@ theorem dpo_loss_strictly_decreasing_in_preferred
   exact Real.log_lt_log h1 (by linarith)
 
 -- Status: proved
-/-- DL-INV-003: At the reference policy (`Δ = 0`), the DPO loss derivative with respect to the
-    log-probability margin equals `-(β / 2)`. -/
-theorem dpo_gradient_at_reference_policy (β : ℝ) :
-    HasDerivAt (fun d => dpo_loss β d 0) (-(β / 2)) 0 := by
-  have h := dpo_gradient_formula β 0
-  have hs0 : sigmoid (-β * 0) = 1 / 2 := by
-    unfold sigmoid
-    simp only [mul_zero, neg_zero, Real.exp_zero]
-    norm_num
-  rw [hs0] at h
-  convert h using 1
-  ring
+/-- DL-INV-003: At the reference policy (`log π_θ(y_w) = log π_ref(y_w)` and
+    `log π_θ(y_l) = log π_ref(y_l)` at `θ₀`), the chain-rule derivative of `L_DPO` with
+    respect to `θ` equals `-(β / 2) · (g_w - g_l)`, where `g_w, g_l` are the derivatives of
+    `log π_θ(y_w)` and `log π_θ(y_l)` at `θ₀`. -/
+theorem dpo_gradient_at_reference_policy
+    (β θ₀ log_ref_w log_ref_l g_w g_l : ℝ)
+    (log_p_w log_p_l : ℝ → ℝ)
+    (hw_eq : log_p_w θ₀ = log_ref_w)
+    (hl_eq : log_p_l θ₀ = log_ref_l)
+    (hw_deriv : HasDerivAt log_p_w g_w θ₀)
+    (hl_deriv : HasDerivAt log_p_l g_l θ₀) :
+    HasDerivAt (fun θ => dpo_loss β (log_p_w θ - log_ref_w) (log_p_l θ - log_ref_l))
+      (-(β / 2) * (g_w - g_l)) θ₀ := by
+  have hmargin : HasDerivAt (fun θ => (log_p_w θ - log_ref_w) - (log_p_l θ - log_ref_l))
+      (g_w - g_l) θ₀ :=
+    (hw_deriv.sub_const log_ref_w).sub (hl_deriv.sub_const log_ref_l)
+  have hzero : (log_p_w θ₀ - log_ref_w) - (log_p_l θ₀ - log_ref_l) = 0 := by
+    rw [hw_eq, hl_eq]
+    ring
+  have houter : HasDerivAt (fun d => dpo_loss β d 0) (-(β / 2)) 0 := by
+    have h := dpo_gradient_formula β 0
+    have hs0 : sigmoid (-β * 0) = 1 / 2 := by
+      unfold sigmoid
+      simp only [mul_zero, neg_zero, Real.exp_zero]
+      norm_num
+    rw [hs0] at h
+    convert h using 1
+    ring
+  have houter' : HasDerivAt (fun d => dpo_loss β d 0) (-(β / 2))
+      ((log_p_w θ₀ - log_ref_w) - (log_p_l θ₀ - log_ref_l)) := by
+    rw [hzero]
+    exact houter
+  have hcomp := houter'.comp θ₀ hmargin
+  have hfun : (fun θ => dpo_loss β ((log_p_w θ - log_ref_w) - (log_p_l θ - log_ref_l)) 0) =
+      (fun θ => dpo_loss β (log_p_w θ - log_ref_w) (log_p_l θ - log_ref_l)) := by
+    funext θ
+    unfold dpo_loss
+    ring_nf
+  rw [Function.comp_def, hfun] at hcomp
+  exact hcomp
 
 -- Status: proved
 /-- DL-EQ-005: At the reference policy (`lrw = lrl = 0`), DPO loss equals `log 2` for any `β`. -/

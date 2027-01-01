@@ -23,13 +23,27 @@ end
 
 section
 namespace ProvableContracts.Theorems.Serving.ServeCancellation
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Serving.ServeCancellation.completed_request_response_unchanged (maxTokens ctxBudget : Nat) : (CancelGuard.new.disarm.onDrop).cancelled = false ∧ (runDecode maxTokens ctxBudget (fun _ => (CancelGuard.new.disarm.onDrop).cancelled)).1 = (runDecode maxTokens ctxBudget neverPoll).1 := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Serving.ServeCancellation.completed_request_response_unchanged 
+                                             {α : Type} (maxTokens ctxBudget : Nat)
+    (handler : Nat × Nat → α) :
+    let out := runWithCancelMiddleware maxTokens ctxBudget none handler
+    out.1.token.cancelled = false ∧
+    out.2.1 = runDecode maxTokens ctxBudget neverPoll ∧
+    out.2.2 = some (handler (runDecode maxTokens ctxBudget neverPoll)) := sorry
 end ProvableContracts.Theorems.Serving.ServeCancellation
 end
 
 section
 namespace ProvableContracts.Theorems.Serving.ServeCancellation
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Serving.ServeCancellation.dropped_future_cancels_armed_guard (maxTokens ctxBudget b : Nat) (hdrop : b < min maxTokens ctxBudget) : (CancelGuard.new.onDrop).cancelled = true ∧ (runDecode maxTokens ctxBudget (budgetPoll b)).1 < maxTokens := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Serving.ServeCancellation.dropped_future_cancels_armed_guard 
+                                           {α : Type} (maxTokens ctxBudget b : Nat)
+    (handler : Nat × Nat → α) (hdrop : b < min maxTokens ctxBudget) :
+    let out := runWithCancelMiddleware maxTokens ctxBudget (some b) handler
+    out.1.token.cancelled = true ∧
+    out.2.1.1 = b ∧
+    out.2.1.1 < maxTokens ∧
+    out.2.1.2 ≤ out.2.1.1 + 1 ∧
+    out.2.2 = none := sorry
 end ProvableContracts.Theorems.Serving.ServeCancellation
 end
 

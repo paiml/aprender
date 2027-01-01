@@ -5,7 +5,7 @@ import ProvableContracts.Theorems.DPO
 
 section
 namespace ProvableContracts.DPO
-theorem _root_.PvlChallenge.ProvableContracts.DPO.dpo_gradient_at_reference_policy (β : ℝ) : HasDerivAt (fun d => dpo_loss β d 0) (-(β / 2)) 0 := sorry
+theorem _root_.PvlChallenge.ProvableContracts.DPO.dpo_gradient_at_reference_policy (β θ₀ log_ref_w log_ref_l g_w g_l : ℝ) (log_p_w log_p_l : ℝ → ℝ) (hw_eq : log_p_w θ₀ = log_ref_w) (hl_eq : log_p_l θ₀ = log_ref_l) (hw_deriv : HasDerivAt log_p_w g_w θ₀) (hl_deriv : HasDerivAt log_p_l g_l θ₀) : HasDerivAt (fun θ => dpo_loss β (log_p_w θ - log_ref_w) (log_p_l θ - log_ref_l)) (-(β / 2) * (g_w - g_l)) θ₀ := sorry
 end ProvableContracts.DPO
 end
 

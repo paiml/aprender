@@ -10,17 +10,22 @@ def pvlPinned : List Name := [`propext, `Classical.choice, `Quot.sound]
 
 open Lean Elab Command in
 /-- Each name exists and every axiom it depends on is in `pvlPinned`; each offender is an error on its own line.
-Uses the public `Lean.collectAxioms` API so generated files elaborate cleanly across Lean v4.15 through v4.38+. -/
+One walk of the library serves every theorem: `clean` holds what earlier theorems reached, and is skipped. A walk
+joins `clean` only when its theorem PASSED. Everything such a walk reached rests on pinned axioms only, so
+skipping it cannot hide an axiom; what a failing theorem reached is walked again for the next one. -/
 elab "pvl_axioms_subset " roots:ident* : command => do
   let env ← getEnv
+  let mut clean : NameSet := {}
   for root in roots do
     let n := root.getId
     unless env.contains n do
       logErrorAt root m!"MISSING-ROOT {n}"
       continue
-    let axioms ← Lean.collectAxioms n
-    let extra := axioms.toList.filter (fun a => !pvlPinned.contains a)
-    if !extra.isEmpty then
+    let (_, s) := ((CollectAxioms.collect n).run env).run { visited := clean }
+    let extra := s.axioms.toList.filter (fun a => !pvlPinned.contains a)
+    if extra.isEmpty then
+      clean := s.visited
+    else
       logErrorAt root m!"AXIOMS {n}: {extra} outside the pinned set"
 
 pvl_axioms_subset

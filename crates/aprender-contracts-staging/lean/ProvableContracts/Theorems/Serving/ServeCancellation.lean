@@ -84,37 +84,90 @@ theorem cancelled_decode_bounded_within_one_step (maxTokens ctxBudget b : Nat) :
 
 /-! ### 2. Middleware `CancelOnDrop` Guard & Normal-Completion Invariance (`ASC-INV-003`, `ASC-INV-005`) -/
 
-/-- State of the `CancelOnDrop` guard installed by `cancel_on_disconnect`. -/
-structure CancelGuard where
-  armed : Bool
+/-- Shared cancellation token cell observed by both `CancelOnDrop` and the decode loop. -/
+structure CancelToken where
   cancelled : Bool
   deriving DecidableEq, Repr
 
-def CancelGuard.new : CancelGuard := { armed := true, cancelled := false }
+/-- State of the `CancelOnDrop` guard installed by `cancel_on_disconnect`, holding the shared `CancelToken`. -/
+structure CancelGuard where
+  armed : Bool
+  token : CancelToken
+  deriving DecidableEq, Repr
+
+def CancelGuard.new : CancelGuard := { armed := true, token := { cancelled := false } }
 
 def CancelGuard.disarm (g : CancelGuard) : CancelGuard :=
   { g with armed := false }
 
 def CancelGuard.onDrop (g : CancelGuard) : CancelGuard :=
-  if g.armed then { g with cancelled := true } else g
+  if g.armed then { g with token := { cancelled := true } } else g
 
-/-- ASC-INV-003: Dropping an armed request future sets `cancelled = true`, causing a
-    decode loop with `b < min maxTokens ctxBudget` to terminate strictly before `maxTokens`. -/
-theorem dropped_future_cancels_armed_guard (maxTokens ctxBudget b : Nat)
-    (hdrop : b < min maxTokens ctxBudget) :
-    (CancelGuard.new.onDrop).cancelled = true ∧
-    (runDecode maxTokens ctxBudget (budgetPoll b)).1 < maxTokens := by
-  have ⟨h1, _, _, _⟩ := cancelled_decode_bounded_within_one_step maxTokens ctxBudget b
-  exact ⟨rfl, by omega⟩
+/-- Middleware state at decode step `step`: if the request future drops at `some b` and `step ≥ b`,
+    `CancelGuard.onDrop` mutates the shared `token`; otherwise the guard remains in its current state. -/
+def guardAtStep (g : CancelGuard) (dropAt : Option Nat) (step : Nat) : CancelGuard :=
+  match dropAt with
+  | none => g
+  | some b => if b ≤ step then g.onDrop else g
 
-/-- ASC-INV-005: Normal request completion disarms the guard (`cancelled = false` after drop)
-    and produces the exact same token count as invoking the handler directly with `neverPoll`. -/
-theorem completed_request_response_unchanged (maxTokens ctxBudget : Nat) :
-    (CancelGuard.new.disarm.onDrop).cancelled = false ∧
-    (runDecode maxTokens ctxBudget (fun _ => (CancelGuard.new.disarm.onDrop).cancelled)).1 =
-      (runDecode maxTokens ctxBudget neverPoll).1 := by
-  refine ⟨rfl, ?_⟩
+/-- Run a handler under `cancel_on_disconnect` middleware with a shared `CancelGuard`/`CancelToken`:
+    the decode loop polls `(guardAtStep g dropAt step).token.cancelled` at the top of every step.
+    If the request completes (`dropAt = none`), the guard is disarmed before dropping and the
+    handler's response is returned verbatim; if dropped at `some b`, the armed guard drops and
+    sets the shared token's `cancelled := true`. -/
+def runWithCancelMiddleware {α : Type} (maxTokens ctxBudget : Nat) (dropAt : Option Nat)
+    (handler : Nat × Nat → α) : CancelGuard × (Nat × Nat) × Option α :=
+  let g0 := CancelGuard.new
+  let poll : Nat → Bool := fun step => (guardAtStep g0 dropAt step).token.cancelled
+  let res := runDecode maxTokens ctxBudget poll
+  match dropAt with
+  | some _ => (g0.onDrop, res, none)
+  | none => (g0.disarm.onDrop, res, some (handler res))
+
+private theorem guardAtStep_some_eq_budgetPoll (b : Nat) :
+    (fun step => (guardAtStep CancelGuard.new (some b) step).token.cancelled) = budgetPoll b := by
+  funext step
+  unfold guardAtStep CancelGuard.new CancelGuard.onDrop budgetPoll
+  by_cases h : b ≤ step
+  · simp [h]
+  · simp [h]
+
+private theorem guardAtStep_none_eq_neverPoll :
+    (fun step => (guardAtStep CancelGuard.new none step).token.cancelled) = neverPoll := by
   rfl
+
+/-- ASC-INV-003: Dropping an armed request future at step `b < min maxTokens ctxBudget` sets
+    the shared `CancelToken.cancelled = true`, causing the decode loop polling that exact token
+    to halt at `b < maxTokens` tokens within one poll step and yield no completed response. -/
+theorem dropped_future_cancels_armed_guard {α : Type} (maxTokens ctxBudget b : Nat)
+    (handler : Nat × Nat → α) (hdrop : b < min maxTokens ctxBudget) :
+    let out := runWithCancelMiddleware maxTokens ctxBudget (some b) handler
+    out.1.token.cancelled = true ∧
+    out.2.1.1 = b ∧
+    out.2.1.1 < maxTokens ∧
+    out.2.1.2 ≤ out.2.1.1 + 1 ∧
+    out.2.2 = none := by
+  unfold runWithCancelMiddleware
+  dsimp only
+  rw [guardAtStep_some_eq_budgetPoll b]
+  have ⟨h1, _, h3, _⟩ := cancelled_decode_bounded_within_one_step maxTokens ctxBudget b
+  have hmin : min (min maxTokens ctxBudget) b = b := by omega
+  rw [hmin] at h1
+  refine ⟨rfl, h1, by omega, h3, rfl⟩
+
+/-- ASC-INV-005: Normal request completion disarms the guard (shared `token.cancelled = false`
+    after drop), produces the exact same `(tokens, polls)` as invoking the handler directly with
+    `neverPoll`, and passes through the handler's response verbatim. -/
+theorem completed_request_response_unchanged {α : Type} (maxTokens ctxBudget : Nat)
+    (handler : Nat × Nat → α) :
+    let out := runWithCancelMiddleware maxTokens ctxBudget none handler
+    out.1.token.cancelled = false ∧
+    out.2.1 = runDecode maxTokens ctxBudget neverPoll ∧
+    out.2.2 = some (handler (runDecode maxTokens ctxBudget neverPoll)) := by
+  unfold runWithCancelMiddleware
+  dsimp only
+  rw [guardAtStep_none_eq_neverPoll]
+  exact ⟨rfl, rfl, rfl⟩
 
 /-! ### 3. Streaming Sink Single-Abandonment Exit (`ASC-INV-004`) -/
 

@@ -133,7 +133,7 @@ falsification_tests:
 - id: FALSIFY-DPO-004
   rule: Numerical stability for extreme log-ratios
   prediction: Loss is finite (no NaN/Inf) for log-ratios in [-100, 100] and propagates non-finite logits without masking
-  test: 'cargo test -p aprender-train --lib -- falsify_dpo_loss_nonneg_monotonic_and_log2'
+  test: 'proptest: cargo test -p aprender-train --lib -- falsify_dpo_loss_proptest_extreme_log_ratios (extreme log-ratios in [-100, 100], non-finite propagation)'
   if_fails: Missing log-sum-exp trick in sigmoid computation; exp overflow for large arguments
 - id: FALSIFY-DPO-005
   rule: Symmetry under preference swap
