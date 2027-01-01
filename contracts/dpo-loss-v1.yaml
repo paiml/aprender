@@ -71,8 +71,8 @@ proof_obligations:
   applies_to: all
 - id: DL-INV-003
   type: invariant
-  property: Gradient is zero when pi_theta == pi_ref
-  formal: nabla_theta L_DPO = 0 when pi_theta = pi_ref (stationary at reference)
+  property: Reference-policy gradient scales log-probability margin by -beta/2
+  formal: "∀ theta, beta: (pi_theta = pi_ref ⇒ grad_theta(L_DPO) = -(beta / 2) · (grad_theta(log_pi_theta(y_w)) - grad_theta(log_pi_theta(y_l))))"
   applies_to: all
 - id: DL-BND-004
   type: bound
@@ -159,8 +159,8 @@ kani_harnesses:
   bound: 8
   strategy: exhaustive
 - id: KANI-DPO_LO-006
-  obligation: Gradient is zero when pi_theta == pi_ref
-  property: Gradient is zero when pi_theta == pi_ref
+  obligation: Reference-policy gradient scales log-probability margin by -beta/2
+  property: Reference-policy gradient scales log-probability margin by -beta/2
   bound: 8
   strategy: exhaustive
 - id: KANI-DPO_LO-007

@@ -7,6 +7,7 @@ mod adapter;
 mod config;
 mod dora;
 mod layer;
+mod loftq;
 mod lora_plus;
 mod multi_adapter;
 mod neftune;
@@ -39,6 +40,10 @@ pub use adapter::{
 pub use config::LoRAConfig;
 pub use dora::DoRALayer;
 pub use layer::{LoRALayer, LoRAScaling};
+pub use loftq::{
+    loftq_init, LoftQConfig, LoftQError, LoftQQuantScheme, LoftQResult, DEFAULT_LOFTQ_BLOCK_SIZE,
+    DEFAULT_LOFTQ_ITERATIONS,
+};
 pub use lora_plus::{
     apply_differential_sgd, classify_param, split_layer_params, LoRAPlusConfig, LoRAPlusError,
     LoRAPlusParamGroup, DEFAULT_LORA_PLUS_RATIO,
