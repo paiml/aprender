@@ -30,6 +30,8 @@ pub const DEFAULT_MIN_FAMILY_SAMPLES: usize = 50;
 pub const DEFAULT_POISONING_CONF_THRESHOLD: f32 = 0.9;
 /// Default maximum tolerated contradiction rate (`5%`) before blocking promotion.
 pub const DEFAULT_MAX_POISONING_RATE: f64 = 0.05;
+/// Default minimum high-confidence evidence rows required before poisoning check may pass.
+pub const DEFAULT_MIN_POISONING_EVIDENCE: usize = 20;
 /// Default maximum allowed style coverage loss across candidate promotions.
 pub const DEFAULT_MAX_COVERAGE_LOSS: usize = 2;
 
@@ -112,9 +114,13 @@ pub struct PoisoningReport {
     pub high_conf_checked: usize,
     /// High-confidence rows that contradicted the champion.
     pub contradictions: usize,
-    /// `contradictions / high_conf_checked` (`0.0` when `high_conf_checked == 0`).
+    /// `contradictions / high_conf_checked` (`1.0` fail-closed when `high_conf_checked == 0`).
     pub contradiction_rate: f64,
-    /// `true` when `contradiction_rate > max_contradiction_rate` (promotion blocked).
+    /// Total rows across all confidence levels that contradicted the champion.
+    pub total_contradictions: usize,
+    /// `total_contradictions / total` (`1.0` fail-closed when `total == 0`).
+    pub overall_contradiction_rate: f64,
+    /// `true` when evidence is below `min_evidence` or either contradiction rate exceeds `max_contradiction_rate`.
     pub blocked: bool,
 }
 
@@ -436,18 +442,11 @@ fn fit_temperature_golden_section(rows: &[&FamilyCalibrationRow]) -> f32 {
     clamp_temperature((lo + hi) * 0.5) as f32
 }
 
-/// Evaluate incoming retrain labels for high-confidence contradictions (`pi_chosen > 0.9`).
-///
-/// Blocks promotion when the contradiction rate exceeds `max_contradiction_rate` (default `0.05`).
-///
-/// # Errors
-///
-/// Returns [`TwoHeadError::InvalidInput`] on non-finite/out-of-range thresholds or probabilities.
-pub fn check_poisoning_rate(
-    rows: &[PoisoningRow],
+fn validate_poisoning_params(
     high_conf_threshold: f32,
     max_contradiction_rate: f64,
-) -> Result<PoisoningReport, TwoHeadError> {
+    min_evidence: usize,
+) -> Result<(), TwoHeadError> {
     if !high_conf_threshold.is_finite() || !(0.0..=1.0).contains(&high_conf_threshold) {
         return Err(TwoHeadError::InvalidInput(format!(
             "high_conf_threshold must be in [0.0, 1.0], got {high_conf_threshold}"
@@ -458,8 +457,34 @@ pub fn check_poisoning_rate(
             "max_contradiction_rate must be in [0.0, 1.0], got {max_contradiction_rate}"
         )));
     }
+    if min_evidence == 0 {
+        return Err(TwoHeadError::InvalidInput(
+            "min_evidence must be >= 1".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Evaluate incoming retrain labels for high-confidence (`pi_chosen > 0.9`) and overall contradictions.
+///
+/// Fails closed (`blocked = true`) when `rows` is empty, when `high_conf_checked < min_evidence`,
+/// when `contradiction_rate > max_contradiction_rate`, or when
+/// `overall_contradiction_rate > max_contradiction_rate`.
+///
+/// # Errors
+///
+/// Returns [`TwoHeadError::InvalidInput`] on non-finite/out-of-range thresholds,
+/// zero `min_evidence`, or non-finite/out-of-range probabilities.
+pub fn check_poisoning_rate(
+    rows: &[PoisoningRow],
+    high_conf_threshold: f32,
+    max_contradiction_rate: f64,
+    min_evidence: usize,
+) -> Result<PoisoningReport, TwoHeadError> {
+    validate_poisoning_params(high_conf_threshold, max_contradiction_rate, min_evidence)?;
     let mut high_conf_checked = 0usize;
     let mut contradictions = 0usize;
+    let mut total_contradictions = 0usize;
     for (idx, row) in rows.iter().enumerate() {
         if !row.chosen_prob.is_finite() || !(0.0..=1.0).contains(&row.chosen_prob) {
             return Err(TwoHeadError::InvalidInput(format!(
@@ -467,24 +492,34 @@ pub fn check_poisoning_rate(
                 row.chosen_prob
             )));
         }
+        total_contradictions += usize::from(row.contradicts_champion);
         if row.chosen_prob > high_conf_threshold {
             high_conf_checked += 1;
-            if row.contradicts_champion {
-                contradictions += 1;
-            }
+            contradictions += usize::from(row.contradicts_champion);
         }
     }
     let contradiction_rate = if high_conf_checked == 0 {
-        0.0
+        1.0
     } else {
         (contradictions as f64) / (high_conf_checked as f64)
     };
+    let overall_contradiction_rate = if rows.is_empty() {
+        1.0
+    } else {
+        (total_contradictions as f64) / (rows.len() as f64)
+    };
+    let blocked = rows.is_empty()
+        || high_conf_checked < min_evidence
+        || contradiction_rate > max_contradiction_rate
+        || overall_contradiction_rate > max_contradiction_rate;
     Ok(PoisoningReport {
         total: rows.len(),
         high_conf_checked,
         contradictions,
         contradiction_rate,
-        blocked: contradiction_rate > max_contradiction_rate,
+        total_contradictions,
+        overall_contradiction_rate,
+        blocked,
     })
 }
 
@@ -564,6 +599,9 @@ pub fn check_frozen_anchor_gate(
 }
 
 /// Compute the reflected IEEE 802.3 CRC32 checksum of `bytes`.
+///
+/// Note: IEEE CRC32 provides accidental bit-error / corruption detection only;
+/// it is NOT a cryptographic MAC and does not authenticate against adversarial tampering.
 #[must_use]
 pub fn ieee_crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;
@@ -630,24 +668,41 @@ pub fn validate_two_head_metadata(meta: &TwoHeadMetadata) -> Result<(), TwoHeadE
         ));
     }
     validate_criteria_and_families(meta)?;
+    let computed_sha = compute_criteria_sha256(&meta.criteria);
+    if computed_sha != meta.criteria_sha256 {
+        return Err(TwoHeadError::CriteriaHashMismatch {
+            expected: computed_sha,
+            observed: meta.criteria_sha256.clone(),
+        });
+    }
     validate_calibration_vectors(meta)?;
+    validate_style_partitions(meta)?;
+    validate_optional_weights(meta)?;
     Ok(())
 }
 
-fn validate_criteria_and_families(meta: &TwoHeadMetadata) -> Result<(), TwoHeadError> {
-    if meta.criteria.len() < 2 {
+fn validate_criteria_list(criteria: &[String]) -> Result<(), TwoHeadError> {
+    if criteria.len() < 2 {
         return Err(TwoHeadError::InvalidMetadata(
             "criteria must contain at least 2 entries".into(),
         ));
     }
     let mut seen_criteria = BTreeSet::new();
-    for c in &meta.criteria {
-        if c.trim().is_empty() || !seen_criteria.insert(c.as_str()) {
+    for c in criteria {
+        if c.trim().is_empty()
+            || c.chars().any(char::is_control)
+            || !seen_criteria.insert(c.as_str())
+        {
             return Err(TwoHeadError::InvalidMetadata(format!(
-                "criteria must be non-empty and unique; bad entry '{c}'"
+                "criteria must be non-empty, control-char-free, and unique; bad entry '{c}'"
             )));
         }
     }
+    Ok(())
+}
+
+fn validate_criteria_and_families(meta: &TwoHeadMetadata) -> Result<(), TwoHeadError> {
+    validate_criteria_list(&meta.criteria)?;
     if meta.families.is_empty() {
         return Err(TwoHeadError::InvalidMetadata(
             "families must be non-empty".into(),
@@ -747,7 +802,123 @@ fn validate_family_temps(
     Ok(())
 }
 
+fn validate_cold_styles<'a>(
+    meta: &'a TwoHeadMetadata,
+    idx_map: &BTreeMap<&str, usize>,
+    pred_set: &BTreeSet<&str>,
+) -> Result<BTreeSet<&'a str>, TwoHeadError> {
+    let mut cold_set = BTreeSet::new();
+    for s in &meta.cold_styles {
+        let Some(&idx) = idx_map.get(s.as_str()) else {
+            return Err(TwoHeadError::InvalidMetadata(format!(
+                "cold_styles contains unknown criterion '{s}'"
+            )));
+        };
+        if !cold_set.insert(s.as_str()) || pred_set.contains(s.as_str()) {
+            return Err(TwoHeadError::InvalidMetadata(format!(
+                "cold_styles duplicate or overlaps predicted_styles: '{s}'"
+            )));
+        }
+        if (meta.thresholds[idx] - 1.0_f32).abs() > f32::EPSILON {
+            return Err(TwoHeadError::InvalidMetadata(format!(
+                "cold style '{s}' must have threshold == 1.0, got {}",
+                meta.thresholds[idx]
+            )));
+        }
+    }
+    Ok(cold_set)
+}
+
+fn validate_style_partitions(meta: &TwoHeadMetadata) -> Result<(), TwoHeadError> {
+    let idx_map: BTreeMap<&str, usize> = meta
+        .criteria
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.as_str(), i))
+        .collect();
+    let mut pred_set = BTreeSet::new();
+    for s in &meta.predicted_styles {
+        if !idx_map.contains_key(s.as_str()) || !pred_set.insert(s.as_str()) {
+            return Err(TwoHeadError::InvalidMetadata(format!(
+                "predicted_styles contains unknown or duplicate criterion '{s}'"
+            )));
+        }
+    }
+    let cold_set = validate_cold_styles(meta, &idx_map, &pred_set)?;
+    if pred_set.len() + cold_set.len() != meta.criteria.len() {
+        return Err(TwoHeadError::InvalidMetadata(
+            "predicted_styles and cold_styles must partition criteria".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_weight_matrix(
+    name: &str,
+    rows: &[Vec<f32>],
+    expected_rows: usize,
+    expected_cols: usize,
+) -> Result<(), TwoHeadError> {
+    if rows.len() != expected_rows {
+        return Err(TwoHeadError::InvalidMetadata(format!(
+            "{name} rows ({}) != expected ({expected_rows})",
+            rows.len()
+        )));
+    }
+    for (r_idx, row) in rows.iter().enumerate() {
+        if row.len() != expected_cols {
+            return Err(TwoHeadError::InvalidMetadata(format!(
+                "{name}[{r_idx}] len ({}) != feature_vocab len ({expected_cols})",
+                row.len()
+            )));
+        }
+        if row.iter().any(|v| !v.is_finite()) {
+            return Err(TwoHeadError::InvalidMetadata(format!(
+                "{name}[{r_idx}] contains non-finite weight"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_optional_weights(meta: &TwoHeadMetadata) -> Result<(), TwoHeadError> {
+    let any_present = meta.feature_vocab.is_some()
+        || meta.family_weights.is_some()
+        || meta.style_weights.is_some();
+    if !any_present {
+        return Ok(());
+    }
+    let Some(vocab) = meta.feature_vocab.as_ref() else {
+        return Err(TwoHeadError::InvalidMetadata(
+            "family_weights/style_weights require feature_vocab".into(),
+        ));
+    };
+    if vocab.is_empty() {
+        return Err(TwoHeadError::InvalidMetadata(
+            "feature_vocab must be non-empty when present".into(),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for feat in vocab {
+        if feat.trim().is_empty() || !seen.insert(feat.as_str()) {
+            return Err(TwoHeadError::InvalidMetadata(format!(
+                "feature_vocab entries must be non-empty and unique; bad entry '{feat}'"
+            )));
+        }
+    }
+    let n_feat = vocab.len();
+    if let Some(fw) = meta.family_weights.as_ref() {
+        validate_weight_matrix("family_weights", fw, meta.families.len(), n_feat)?;
+    }
+    if let Some(sw) = meta.style_weights.as_ref() {
+        validate_weight_matrix("style_weights", sw, meta.criteria.len(), n_feat)?;
+    }
+    Ok(())
+}
+
 /// Pack validated [`TwoHeadMetadata`] into the 16-byte LE `APR\0` v2 + IEEE CRC32 binary format.
+///
+/// The header IEEE CRC32 detects accidental bit errors/corruption; it is NOT a cryptographic MAC.
 ///
 /// # Errors
 ///
@@ -805,7 +976,8 @@ fn parse_apr_v2_header(bytes: &[u8]) -> Result<(usize, u32), TwoHeadError> {
 }
 
 /// Verify and unpack a `decide-apr-v1` v2 binary artifact, failing closed on any header,
-/// CRC32, schema, invariant, or `criteria_sha256` mismatch.
+/// exact-length, CRC32 (bit-error detection, not a cryptographic MAC), schema, invariant,
+/// or `criteria_sha256` mismatch.
 ///
 /// # Errors
 ///
@@ -816,9 +988,9 @@ pub fn verify_decide_apr_v2(
 ) -> Result<TwoHeadMetadata, TwoHeadError> {
     let (meta_len, expected_crc) = parse_apr_v2_header(bytes)?;
     let payload = &bytes[APR_HEADER_BYTES..];
-    if payload.len() < meta_len {
+    if payload.len() != meta_len {
         return Err(TwoHeadError::InvalidContainer(format!(
-            "truncated metadata payload: have {} bytes, need {meta_len}",
+            "metadata payload length mismatch: have {} bytes, header declares {meta_len}",
             payload.len()
         )));
     }

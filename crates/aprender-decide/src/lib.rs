@@ -18,6 +18,7 @@
 //! `prepare` is separate from scoring so a server can price a request (its token
 //! budget) from the rows it is about to score, tokenizing each text exactly once.
 //!
+#![forbid(unsafe_code)]
 //! # What this crate is not
 //!
 //! Serving is transport-only and lives elsewhere (the thin decide MCP servers call

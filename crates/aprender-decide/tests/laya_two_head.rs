@@ -5,8 +5,8 @@ use aprender_decide::laya::two_head::{
     CalibrationSample, FamilyCalibrationRow, PoisoningRow, TwoHeadError, TwoHeadMetadata,
     APR_FORMAT_VERSION, APR_MAGIC, DECIDE_APR_SCHEMA, DECIDE_APR_SCHEMA_VERSION,
     DEFAULT_MAX_COVERAGE_LOSS, DEFAULT_MAX_POISONING_RATE, DEFAULT_MIN_CLASS_SAMPLES,
-    DEFAULT_MIN_FAMILY_SAMPLES, DEFAULT_POISONING_CONF_THRESHOLD, DEFAULT_TARGET_PRECISION,
-    WILSON_Z_95,
+    DEFAULT_MIN_FAMILY_SAMPLES, DEFAULT_MIN_POISONING_EVIDENCE, DEFAULT_POISONING_CONF_THRESHOLD,
+    DEFAULT_TARGET_PRECISION, WILSON_Z_95,
 };
 use std::collections::BTreeMap;
 
@@ -167,11 +167,11 @@ fn poisoning_detector_blocks_above_five_percent_high_conf_contradictions() {
             contradicts_champion: i < 6,
         });
     }
-    // Low-confidence contradictions do not count toward high-conf rate
+    // Low-confidence non-contradicting rows keep overall rate <= 5% once high-conf drops to 4
     for _ in 0..50 {
         rows.push(PoisoningRow {
             chosen_prob: 0.60,
-            contradicts_champion: true,
+            contradicts_champion: false,
         });
     }
 
@@ -179,22 +179,66 @@ fn poisoning_detector_blocks_above_five_percent_high_conf_contradictions() {
         &rows,
         DEFAULT_POISONING_CONF_THRESHOLD,
         DEFAULT_MAX_POISONING_RATE,
+        DEFAULT_MIN_POISONING_EVIDENCE,
     )
     .expect("poisoning check succeeds");
     assert_eq!(report.high_conf_checked, 100);
     assert_eq!(report.contradictions, 6);
     assert!(report.blocked);
 
-    // 4/100 = 4% <= 5% -> allowed
+    // 4/100 = 4% <= 5% high-conf AND 4/150 = 2.67% <= 5% overall -> allowed
     rows[4].contradicts_champion = false;
     rows[5].contradicts_champion = false;
     let ok_report = check_poisoning_rate(
         &rows,
         DEFAULT_POISONING_CONF_THRESHOLD,
         DEFAULT_MAX_POISONING_RATE,
+        DEFAULT_MIN_POISONING_EVIDENCE,
     )
     .expect("poisoning check succeeds");
     assert!(!ok_report.blocked);
+
+    // F4: zero high-confidence evidence MUST fail closed (blocked = true)
+    let zero_ev = check_poisoning_rate(
+        &[PoisoningRow {
+            chosen_prob: 0.50,
+            contradicts_champion: false,
+        }],
+        DEFAULT_POISONING_CONF_THRESHOLD,
+        DEFAULT_MAX_POISONING_RATE,
+        DEFAULT_MIN_POISONING_EVIDENCE,
+    )
+    .expect("zero-evidence check succeeds");
+    assert_eq!(zero_ev.high_conf_checked, 0);
+    assert!(zero_ev.blocked, "zero high-conf evidence must fail closed");
+
+    // F4: overall contradiction rate > max_contradiction_rate blocks even if high-conf is clean
+    let mut overall_bad = Vec::new();
+    for _ in 0..25 {
+        overall_bad.push(PoisoningRow {
+            chosen_prob: 0.95,
+            contradicts_champion: false,
+        });
+    }
+    for _ in 0..25 {
+        overall_bad.push(PoisoningRow {
+            chosen_prob: 0.50,
+            contradicts_champion: true,
+        });
+    }
+    let overall_report = check_poisoning_rate(
+        &overall_bad,
+        DEFAULT_POISONING_CONF_THRESHOLD,
+        DEFAULT_MAX_POISONING_RATE,
+        DEFAULT_MIN_POISONING_EVIDENCE,
+    )
+    .expect("overall check succeeds");
+    assert_eq!(overall_report.contradictions, 0);
+    assert_eq!(overall_report.total_contradictions, 25);
+    assert!(
+        overall_report.blocked,
+        "high overall contradiction rate must fail closed"
+    );
 }
 
 #[test]
@@ -274,10 +318,55 @@ fn pack_and_verify_decide_apr_v2_roundtrip_and_refusals() {
     assert!(matches!(err_magic, TwoHeadError::InvalidContainer(_)));
 
     // Refusal 4: duplicate criteria
-    let mut dup = meta;
+    let mut dup = meta.clone();
     dup.criteria[1] = dup.criteria[0].clone();
     let err_dup = pack_decide_apr_v2(&dup).unwrap_err();
     assert!(matches!(err_dup, TwoHeadError::InvalidMetadata(_)));
+
+    // Refusal 5 (F1): swapped criteria order with original criteria_sha256 rejected on pack & verify
+    let mut swapped = meta.clone();
+    swapped.criteria.swap(0, 1);
+    let err_swap = pack_decide_apr_v2(&swapped).unwrap_err();
+    assert!(matches!(
+        err_swap,
+        TwoHeadError::CriteriaHashMismatch { .. }
+    ));
+
+    // Refusal 6 (F3): control character (\n) in criterion ID rejected
+    let mut bad_ctrl = meta.clone();
+    bad_ctrl.criteria[0] = "concept\ncard".into();
+    bad_ctrl.criteria_sha256 = compute_criteria_sha256(&bad_ctrl.criteria);
+    let err_ctrl = pack_decide_apr_v2(&bad_ctrl).unwrap_err();
+    assert!(matches!(err_ctrl, TwoHeadError::InvalidMetadata(_)));
+
+    // Refusal 7 (F5): trailing bytes appended after valid payload rejected
+    let mut with_trailing = bytes.clone();
+    with_trailing.extend_from_slice(b"EXTRA");
+    let err_trail = verify_decide_apr_v2(&with_trailing, &expected_hash).unwrap_err();
+    assert!(matches!(err_trail, TwoHeadError::InvalidContainer(_)));
+
+    // Refusal 8 (F6): overlapping predicted_styles / cold_styles rejected
+    let mut overlap = meta.clone();
+    overlap.cold_styles.push("concept-card".into());
+    let err_overlap = pack_decide_apr_v2(&overlap).unwrap_err();
+    assert!(matches!(err_overlap, TwoHeadError::InvalidMetadata(_)));
+
+    // Refusal 9 (F6): cold style with threshold < 1.0 rejected
+    let mut bad_cold_thresh = meta.clone();
+    bad_cold_thresh.thresholds[2] = 0.75;
+    let err_cold_t = pack_decide_apr_v2(&bad_cold_thresh).unwrap_err();
+    assert!(matches!(err_cold_t, TwoHeadError::InvalidMetadata(_)));
+
+    // Refusal 10 (F6): non-finite or mismatched-shape weight matrix rejected
+    let mut bad_weights = meta.clone();
+    bad_weights.family_weights = Some(vec![vec![f32::NAN, 0.4], vec![0.9, -0.2]]);
+    let err_nan_w = pack_decide_apr_v2(&bad_weights).unwrap_err();
+    assert!(matches!(err_nan_w, TwoHeadError::InvalidMetadata(_)));
+
+    let mut bad_shape = meta;
+    bad_shape.style_weights = Some(vec![vec![0.1]]);
+    let err_shape = pack_decide_apr_v2(&bad_shape).unwrap_err();
+    assert!(matches!(err_shape, TwoHeadError::InvalidMetadata(_)));
 }
 
 #[test]
