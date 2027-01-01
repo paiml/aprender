@@ -6,7 +6,7 @@ metadata:
   references:
   - Draper & Smith (1998) Applied Regression Analysis
   - Hastie, Tibshirani & Friedman (2009) Elements of Statistical Learning
-lean_module: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Metrics/RegressionAnalytic.lean
+lean_module: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Metrics/Regression.lean
 verification_summary:
   total_obligations: 7
   l2_property_tested: 7
@@ -17,8 +17,8 @@ verification_summary:
   mathlib_imports: true
   mathlib_note: >-
     All 7 obligations (MR-BND-001..MR-BND-007) are unified and proved sorry-free
-    over ℝ / Finset in ProvableContracts.Metrics.RegressionAnalytic
-    (RegressionAnalytic.lean, imported by ProvableContracts.lean and checked by
+    over ℝ / Finset in ProvableContracts.Metrics.Regression
+    (Regression.lean, imported by ProvableContracts.lean and checked by
     pv discharge run / Comparator / leanchecker).
   lean_proved_obligations:
   - MR-BND-001 — R² upper bound (mr_r_squared_le_one, plus mr_r_squared_zero_at_mean)
@@ -40,7 +40,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_le_one
+    lean_theorem: Theorems.MrRSquaredLeOne
   mse:
     formula: MSE = (1/n) Σ(yᵢ - ŷᵢ)²
     domain: y, ŷ ∈ ℝⁿ, n ≥ 1
@@ -52,7 +52,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mse_nonneg
+    lean_theorem: Theorems.MrMseNonneg
   mae:
     formula: MAE = (1/n) Σ|yᵢ - ŷᵢ|
     domain: y, ŷ ∈ ℝⁿ, n ≥ 1
@@ -64,7 +64,7 @@ equations:
     preconditions:
     - predicted.len() == target.len()
     - predicted.len() > 0
-    lean_theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mae_nonneg
+    lean_theorem: Theorems.MrMaeNonneg
   rmse:
     formula: RMSE = √MSE = √((1/n) Σ(yᵢ - ŷᵢ)²)
     domain: y, ŷ ∈ ℝⁿ, n ≥ 1
@@ -76,7 +76,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_rmse_nonneg
+    lean_theorem: Theorems.MrRmseNonneg
 proof_obligations:
 - id: MR-BND-001
   type: bound
@@ -84,56 +84,63 @@ proof_obligations:
   formal: R² ≤ 1.0 for all y, ŷ with Var(y) > 0
   tolerance: 1.0e-06
   applies_to: all
+  lean_theorem: Theorems.MrRSquaredLeOne
   lean:
-    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_le_one
+    theorem: ProvableContracts.Metrics.Regression.mr_r_squared_le_one
     status: proved
 - id: MR-BND-002
   type: bound
   property: MSE non-negativity
   formal: MSE ≥ 0 for all y, ŷ
   applies_to: all
+  lean_theorem: Theorems.MrMseNonneg
   lean:
-    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mse_nonneg
+    theorem: ProvableContracts.Metrics.Regression.mr_mse_nonneg
     status: proved
 - id: MR-INV-003
   type: invariant
   property: MAE-RMSE ordering (Jensen's inequality)
   formal: MAE(y, ŷ) ≤ RMSE(y, ŷ) for all y, ŷ
   applies_to: all
+  lean_theorem: Theorems.MrMaeLeRmse
   lean:
-    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mae_le_rmse
+    theorem: ProvableContracts.Metrics.Regression.mr_mae_le_rmse
     status: proved
 - id: MR-EQ-004
   type: equivalence
   property: Perfect prediction identity
   formal: R² = 1 ∧ MSE = 0 ∧ MAE = 0 ∧ RMSE = 0 when ŷ = y
   applies_to: all
+  lean_theorem: Theorems.MrPerfectPredictionIdentity
   lean:
-    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_perfect_prediction_identity
+    theorem: ProvableContracts.Metrics.Regression.mr_perfect_prediction_identity
     status: proved
 - id: MR-INV-005
   type: invariant
   property: MSE symmetry
   formal: MSE(y, ŷ) = MSE(ŷ, y)
   applies_to: all
+  lean_theorem: Theorems.MrMseSymm
   lean:
-    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mse_symm
+    theorem: ProvableContracts.Metrics.Regression.mr_mse_symm
     status: proved
 - id: MR-BND-006
   type: bound
   property: MAE non-negativity
   formal: MAE ≥ 0 for all y, ŷ
   applies_to: all
+  lean_theorem: Theorems.MrMaeNonneg
   lean:
-    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mae_nonneg
+    theorem: ProvableContracts.Metrics.Regression.mr_mae_nonneg
     status: proved
 - id: MR-BND-007
   type: bound
   property: RMSE non-negativity
   formal: RMSE ≥ 0 for all y, ŷ
   applies_to: all
+  lean_theorem: Theorems.MrRmseNonneg
   lean:
-    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_rmse_nonneg
+    theorem: ProvableContracts.Metrics.Regression.mr_rmse_nonneg
     status: proved
 falsification_tests:
 - id: FALSIFY-RM-001

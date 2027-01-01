@@ -284,13 +284,13 @@ pvl_axioms_subset
   ProvableContracts.MessageText.plain_reply_stays
   ProvableContracts.MessageText.reads_program
   ProvableContracts.MessageText.removed_from_leaves_nothing
-  ProvableContracts.Metrics.RegressionAnalytic.mr_mae_le_rmse
-  ProvableContracts.Metrics.RegressionAnalytic.mr_mae_nonneg
-  ProvableContracts.Metrics.RegressionAnalytic.mr_mse_nonneg
-  ProvableContracts.Metrics.RegressionAnalytic.mr_mse_symm
-  ProvableContracts.Metrics.RegressionAnalytic.mr_perfect_prediction_identity
-  ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_le_one
-  ProvableContracts.Metrics.RegressionAnalytic.mr_rmse_nonneg
+  ProvableContracts.Metrics.Regression.mr_mae_le_rmse
+  ProvableContracts.Metrics.Regression.mr_mae_nonneg
+  ProvableContracts.Metrics.Regression.mr_mse_nonneg
+  ProvableContracts.Metrics.Regression.mr_mse_symm
+  ProvableContracts.Metrics.Regression.mr_perfect_prediction_identity
+  ProvableContracts.Metrics.Regression.mr_r_squared_le_one
+  ProvableContracts.Metrics.Regression.mr_rmse_nonneg
   ProvableContracts.Quantization.ClampThenRound.clamp_then_round
   ProvableContracts.Quantization.FiveBitCodes.decode_encode
   ProvableContracts.Quantization.GgmlTypeIds.old_names_and_sizes_unchanged

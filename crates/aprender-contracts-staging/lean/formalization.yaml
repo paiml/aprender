@@ -788,7 +788,7 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_mc_001_accuracy_bounded
       evidence: MC-BND-001..MC-INV-008 (contracts/metrics-classification-v1.yaml), verifies accuracy/precision/recall/F1 bounds across per-class, micro, macro, and weighted averages, harmonic-mean F1 <= max(p, r), confusion matrix row/total conservation, perfect-classification unity, and micro-average identity micro_precision = micro_recall = accuracy
-  - module: ProvableContracts/Theorems/Metrics/RegressionAnalytic.lean
+  - module: ProvableContracts/Theorems/Metrics/Regression.lean
     model_of: aprender::metrics::r_squared
     relation:
       kind: test_witnessed

@@ -1,181 +1,180 @@
+import Mathlib.Algebra.Order.Chebyshev
+import Mathlib.Data.Real.Sqrt
+import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.Positivity
+import Mathlib.Tactic.Ring
+
 /-!
-# Regression Metrics — Core Algebraic Correctness
+# Regression Metrics — Analytic Correctness (`contracts/metrics-regression-v1.yaml`)
 
-Sorry-free, **Mathlib-free** proofs for the core-feasible obligations of
-`metrics-regression-v1.yaml`.
+Real-valued, complete, zero-placeholder proofs over an arbitrary finite index set `s : Finset ι`
+for all 7 proof obligations (`MR-BND-001`..`MR-BND-007`) and 4 equations (`r_squared`,
+`mse`, `mae`, `rmse`) of `contracts/metrics-regression-v1.yaml`:
 
-We model targets `y` and predictions `ŷ` as `List Int`, the residual
-`rᵢ = yᵢ - ŷᵢ`, and the metric numerators:
-
-* `sse y ŷ = Σ (yᵢ - ŷᵢ)²`   (equals `n · MSE`; the fixed factor `1/n`, n>0,
-                              preserves sign, zero-ness and symmetry)
-* `sae y ŷ = Σ |yᵢ - ŷᵢ|`    (equals `n · MAE`)
-
-`RMSE = √MSE` is modelled by its *defining property* (`IsSqrt`): the principal
-(non-negative) root of the MSE, which is all that the non-negativity and
-perfect-prediction obligations require. No real analysis is used.
-
-The analytic obligations (R² ≤ 1 via Cauchy–Schwarz, MAE ≤ RMSE via QM–AM,
-R² = 1 at perfect prediction) genuinely need real-analysis / Mathlib and are
-intentionally **not** discharged here.
+* `MR-BND-001` (`mr_r_squared_le_one`): `R² ≤ 1` when `SS_tot > 0`
+* `MR-BND-002` (`mr_mse_nonneg`): `MSE ≥ 0`
+* `MR-INV-003` (`mr_mae_le_rmse`): `MAE ≤ RMSE` via Cauchy–Schwarz (`sq_sum_le_card_mul_sum_sq`)
+* `MR-EQ-004` (`mr_perfect_prediction_identity`): `ŷ = y ∧ SS_tot > 0 → R² = 1 ∧ MSE = 0 ∧ MAE = 0 ∧ RMSE = 0`
+* `MR-INV-005` (`mr_mse_symm`): `MSE`, `MAE`, and `RMSE` are symmetric in `(y, ŷ)`
+* `MR-BND-006` (`mr_mae_nonneg`): `MAE ≥ 0`
+* `MR-BND-007` (`mr_rmse_nonneg`): `RMSE ≥ 0`
 -/
 
 namespace ProvableContracts.Metrics.Regression
 
-/-- Single-residual absolute value, staying in `Int`. -/
-def iabs (a : Int) : Int := if 0 ≤ a then a else -a
+open Finset
 
-/-- Element-wise residuals `yᵢ - ŷᵢ`. Truncates to the shorter list. -/
-def residuals : List Int → List Int → List Int
-  | y :: ys, yh :: yhs => (y - yh) :: residuals ys yhs
-  | _, _ => []
+/-- Sample mean `ȳ = (1 / |s|) ∑_{i ∈ s} yᵢ` (evaluates to `0` if `s = ∅`). -/
+noncomputable def mean {ι : Type*} (s : Finset ι) (y : ι → ℝ) : ℝ :=
+  (∑ i ∈ s, y i) / (s.card : ℝ)
 
-/-- Sum of squared residuals over an explicit residual list. -/
-def sseR : List Int → Int
-  | []      => 0
-  | r :: rs => r * r + sseR rs
+/-- Residual sum of squares `SS_res = ∑_{i ∈ s} (yᵢ - ŷᵢ)²`. -/
+def ssRes {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) : ℝ :=
+  ∑ i ∈ s, (y i - yh i) ^ 2
 
-/-- Sum of absolute residuals over an explicit residual list. -/
-def saeR : List Int → Int
-  | []      => 0
-  | r :: rs => iabs r + saeR rs
+/-- Total sum of squares `SS_tot = ∑_{i ∈ s} (yᵢ - ȳ)²`. -/
+noncomputable def ssTot {ι : Type*} (s : Finset ι) (y : ι → ℝ) : ℝ :=
+  ∑ i ∈ s, (y i - mean s y) ^ 2
 
-/-- MSE numerator: `Σ (yᵢ - ŷᵢ)²`  (= n · MSE). -/
-def sse (y yh : List Int) : Int := sseR (residuals y yh)
+/-- Mean squared error `MSE = SS_res / |s|`. -/
+noncomputable def mse {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) : ℝ :=
+  ssRes s y yh / (s.card : ℝ)
 
-/-- MAE numerator: `Σ |yᵢ - ŷᵢ|`  (= n · MAE). -/
-def sae (y yh : List Int) : Int := saeR (residuals y yh)
+/-- Mean absolute error `MAE = (∑_{i ∈ s} |yᵢ - ŷᵢ|) / |s|`. -/
+noncomputable def mae {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) : ℝ :=
+  (∑ i ∈ s, |y i - yh i|) / (s.card : ℝ)
 
-/-- `s` is the principal (non-negative) square root of `x`.
-    Models `RMSE = √MSE` using only its defining property. -/
-structure IsSqrt (s x : Int) : Prop where
-  nonneg : 0 ≤ s
-  sq     : s * s = x
+/-- Root mean squared error `RMSE = √MSE`. -/
+noncomputable def rmse {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) : ℝ :=
+  Real.sqrt (mse s y yh)
 
-/-! ## Elementary lemmas -/
+/-- Coefficient of determination `R² = 1 - SS_res / SS_tot`. -/
+noncomputable def rSquared {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) : ℝ :=
+  1 - ssRes s y yh / ssTot s y
 
-/-- A square is non-negative in `Int` (no `Mathlib`, no `positivity`). -/
-theorem int_sq_nonneg (a : Int) : 0 ≤ a * a := by
-  rcases Int.le_total 0 a with h | h
-  · exact Int.mul_nonneg h h
-  · have h2 : 0 ≤ -a := by omega
-    have hp : 0 ≤ (-a) * (-a) := Int.mul_nonneg h2 h2
-    simpa [Int.neg_mul_neg] using hp
+/-! ## MR-BND-001 — R² upper bound (`R² ≤ 1`) -/
 
-/-- Absolute value is non-negative. -/
-theorem iabs_nonneg (a : Int) : 0 ≤ iabs a := by
-  unfold iabs; split <;> omega
+/-- For any target `y` with positive total sum of squares `SS_tot > 0`, `R² ≤ 1`. -/
+theorem mr_r_squared_le_one {ι : Type*} (s : Finset ι) (y yh : ι → ℝ)
+    (h_tot : 0 < ssTot s y) :
+    rSquared s y yh ≤ 1 := by
+  unfold rSquared ssRes
+  have hres : 0 ≤ ∑ i ∈ s, (y i - yh i) ^ 2 :=
+    Finset.sum_nonneg fun i _ => sq_nonneg _
+  have hquot : 0 ≤ (∑ i ∈ s, (y i - yh i) ^ 2) / ssTot s y :=
+    div_nonneg hres (le_of_lt h_tot)
+  exact sub_le_self 1 hquot
 
-/-- `iabs 0 = 0`. -/
-@[simp] theorem iabs_zero : iabs 0 = 0 := by decide
+/-- Predicting the sample mean everywhere yields `R² = 0` when `SS_tot > 0`. -/
+theorem mr_r_squared_zero_at_mean {ι : Type*} (s : Finset ι) (y yh : ι → ℝ)
+    (h_mean : ∀ i ∈ s, yh i = mean s y) (h_tot : 0 < ssTot s y) :
+    rSquared s y yh = 0 := by
+  unfold rSquared ssRes ssTot at *
+  have heq : (∑ i ∈ s, (y i - yh i) ^ 2) = ∑ i ∈ s, (y i - mean s y) ^ 2 := by
+    apply Finset.sum_congr rfl
+    intro i hi
+    rw [h_mean i hi]
+  rw [heq, div_self (ne_of_gt h_tot), sub_self]
 
-/-! ## Obligation #2 — MSE non-negativity -/
+/-! ## MR-BND-002 — MSE non-negativity (`MSE ≥ 0`) -/
 
-theorem sseR_nonneg (rs : List Int) : 0 ≤ sseR rs := by
-  induction rs with
-  | nil => decide
-  | cons r rs ih =>
-      have := int_sq_nonneg r
-      simp only [sseR]; omega
+/-- Mean squared error is always non-negative. -/
+theorem mr_mse_nonneg {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) :
+    0 ≤ mse s y yh := by
+  unfold mse ssRes
+  exact div_nonneg (Finset.sum_nonneg fun i _ => sq_nonneg _) (Nat.cast_nonneg _)
 
-/-- MSE ≥ 0. -/
-theorem mse_nonneg (y yh : List Int) : 0 ≤ sse y yh := sseR_nonneg _
+/-! ## MR-INV-003 — MAE ≤ RMSE (Cauchy–Schwarz / Jensen's inequality) -/
 
-/-! ## Obligation #6 — MAE non-negativity -/
+/-- For any non-empty sample `s`, `MAE(y, ŷ) ≤ RMSE(y, ŷ)`. -/
+theorem mr_mae_le_rmse {ι : Type*} (s : Finset ι) (y yh : ι → ℝ)
+    (hs : s.Nonempty) :
+    mae s y yh ≤ rmse s y yh := by
+  unfold mae rmse mse ssRes
+  have hpos : 0 < (s.card : ℝ) := Nat.cast_pos.mpr hs.card_pos
+  set n : ℝ := (s.card : ℝ) with hn
+  have hcs : (∑ i ∈ s, |y i - yh i|) ^ 2 ≤ (s.card : ℝ) * ∑ i ∈ s, |y i - yh i| ^ 2 :=
+    sq_sum_le_card_mul_sum_sq
+  have hsq : (∑ i ∈ s, |y i - yh i| ^ 2) = ∑ i ∈ s, (y i - yh i) ^ 2 := by
+    apply Finset.sum_congr rfl
+    intro i _
+    exact sq_abs (y i - yh i)
+  have hcs' : (∑ i ∈ s, |y i - yh i|) ^ 2 ≤ n * ∑ i ∈ s, (y i - yh i) ^ 2 := by
+    rw [← hn] at hcs
+    rw [hsq] at hcs
+    exact hcs
+  apply Real.le_sqrt_of_sq_le
+  rw [div_pow, div_le_div_iff₀ (by positivity) hpos]
+  nlinarith [hcs', hpos]
 
-theorem saeR_nonneg (rs : List Int) : 0 ≤ saeR rs := by
-  induction rs with
-  | nil => decide
-  | cons r rs ih =>
-      have := iabs_nonneg r
-      simp only [saeR]; omega
+/-! ## MR-EQ-004 — Perfect prediction identity -/
 
-/-- MAE ≥ 0. -/
-theorem mae_nonneg (y yh : List Int) : 0 ≤ sae y yh := saeR_nonneg _
+/-- When `ŷᵢ = yᵢ` for all `i ∈ s` and `SS_tot > 0`, `R² = 1` and `MSE = MAE = RMSE = 0`. -/
+theorem mr_perfect_prediction_identity {ι : Type*} (s : Finset ι) (y yh : ι → ℝ)
+    (h_eq : ∀ i ∈ s, yh i = y i) (_h_tot : 0 < ssTot s y) :
+    rSquared s y yh = 1 ∧ mse s y yh = 0 ∧ mae s y yh = 0 ∧ rmse s y yh = 0 := by
+  have hres : ssRes s y yh = 0 := by
+    unfold ssRes
+    apply Finset.sum_eq_zero
+    intro i hi
+    rw [h_eq i hi, sub_self, sq]
+    ring
+  have habs : (∑ i ∈ s, |y i - yh i|) = 0 := by
+    apply Finset.sum_eq_zero
+    intro i hi
+    rw [h_eq i hi, sub_self, abs_zero]
+  have hmse : mse s y yh = 0 := by
+    unfold mse
+    rw [hres, zero_div]
+  have hmae : mae s y yh = 0 := by
+    unfold mae
+    rw [habs, zero_div]
+  have hrmse : rmse s y yh = 0 := by
+    unfold rmse
+    rw [hmse, Real.sqrt_zero]
+  have hr2 : rSquared s y yh = 1 := by
+    unfold rSquared
+    rw [hres, zero_div, sub_zero]
+  exact ⟨hr2, hmse, hmae, hrmse⟩
 
-/-! ## Obligation #5 — MSE symmetry: MSE(y,ŷ) = MSE(ŷ,y) -/
+/-! ## MR-INV-005 — MSE, MAE, and RMSE symmetry -/
 
-/-- Swapping arguments negates every residual. -/
-theorem residuals_swap (y yh : List Int) :
-    residuals yh y = (residuals y yh).map (fun r => -r) := by
-  induction y generalizing yh with
-  | nil => cases yh <;> rfl
-  | cons a ys ih =>
-      cases yh with
-      | nil => rfl
-      | cons b yhs =>
-          simp only [residuals, List.map_cons, ih yhs]
-          rw [show b - a = -(a - b) from by omega]
+/-- Swapping `y` and `ŷ` leaves `MSE`, `MAE`, and `RMSE` unchanged. -/
+theorem mr_mse_symm {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) :
+    mse s y yh = mse s yh y ∧ mae s y yh = mae s yh y ∧ rmse s y yh = rmse s yh y := by
+  have hres : ssRes s y yh = ssRes s yh y := by
+    unfold ssRes
+    apply Finset.sum_congr rfl
+    intro i _
+    ring
+  have hmse : mse s y yh = mse s yh y := by
+    unfold mse
+    rw [hres]
+  have hmae : mae s y yh = mae s yh y := by
+    unfold mae
+    congr 1
+    apply Finset.sum_congr rfl
+    intro i _
+    exact abs_sub_comm (y i) (yh i)
+  have hrmse : rmse s y yh = rmse s yh y := by
+    unfold rmse
+    rw [hmse]
+  exact ⟨hmse, hmae, hrmse⟩
 
-/-- `sseR` is invariant under element-wise negation. -/
-theorem sseR_map_neg (rs : List Int) :
-    sseR (rs.map (fun r => -r)) = sseR rs := by
-  induction rs with
-  | nil => rfl
-  | cons r rs ih =>
-      simp only [List.map_cons, sseR, ih]
-      have : (-r) * (-r) = r * r := Int.neg_mul_neg r r
-      rw [this]
+/-! ## MR-BND-006 — MAE non-negativity (`MAE ≥ 0`) -/
 
-/-- MSE symmetry. -/
-theorem mse_symm (y yh : List Int) : sse y yh = sse yh y := by
-  unfold sse
-  rw [residuals_swap y yh, sseR_map_neg]
+/-- Mean absolute error is always non-negative. -/
+theorem mr_mae_nonneg {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) :
+    0 ≤ mae s y yh := by
+  unfold mae
+  exact div_nonneg (Finset.sum_nonneg fun i _ => abs_nonneg _) (Nat.cast_nonneg _)
 
-/-! ## Obligation #4 (feasible part) — perfect prediction ⇒ MSE=MAE=RMSE=0 -/
+/-! ## MR-BND-007 — RMSE non-negativity (`RMSE ≥ 0`) -/
 
-/-- When `ŷ = y`, every residual is zero. -/
-theorem residuals_self (y : List Int) :
-    residuals y y = List.replicate y.length 0 := by
-  induction y with
-  | nil => rfl
-  | cons a ys ih =>
-      simp only [residuals, List.length_cons, List.replicate, ih]
-      rw [show a - a = (0 : Int) from by omega]
-
-theorem sseR_replicate_zero (n : Nat) : sseR (List.replicate n 0) = 0 := by
-  induction n with
-  | zero => rfl
-  | succ n ih => simp only [List.replicate, sseR, ih]; decide
-
-theorem saeR_replicate_zero (n : Nat) : saeR (List.replicate n 0) = 0 := by
-  induction n with
-  | zero => rfl
-  | succ n ih => simp only [List.replicate, saeR, iabs_zero, ih]; omega
-
-/-- Perfect prediction ⇒ MSE = 0. -/
-theorem mse_self_zero (y : List Int) : sse y y = 0 := by
-  unfold sse; rw [residuals_self, sseR_replicate_zero]
-
-/-- Perfect prediction ⇒ MAE = 0. -/
-theorem mae_self_zero (y : List Int) : sae y y = 0 := by
-  unfold sae; rw [residuals_self, saeR_replicate_zero]
-
-/-- `0` is the principal square root of the perfect-prediction MSE (`= 0`),
-    hence RMSE = 0. -/
-theorem rmse_self_zero (y : List Int) : IsSqrt 0 (sse y y) :=
-  ⟨by omega, by rw [mse_self_zero]; decide⟩
-
-/-- The principal square root of `0` is unique: any `IsSqrt s 0` has `s = 0`. -/
-theorem sqrt_zero_unique {s : Int} (h : IsSqrt s 0) : s = 0 := by
-  rcases h with ⟨hs, hsq⟩
-  rcases (by omega : s = 0 ∨ 0 < s) with h0 | hpos
-  · exact h0
-  · have hprod : 0 < s * s := Int.mul_pos hpos hpos
-    omega
-
-/-! ## Obligation #7 — RMSE non-negativity (definitional) -/
-
-/-- RMSE ≥ 0: the principal root is non-negative by definition. -/
-theorem rmse_nonneg {s x : Int} (h : IsSqrt s x) : 0 ≤ s := h.nonneg
-
--- #check surface
-#check @mse_nonneg
-#check @mae_nonneg
-#check @mse_symm
-#check @mse_self_zero
-#check @mae_self_zero
-#check @rmse_self_zero
-#check @rmse_nonneg
+/-- Root mean squared error is always non-negative. -/
+theorem mr_rmse_nonneg {ι : Type*} (s : Finset ι) (y yh : ι → ℝ) :
+    0 ≤ rmse s y yh := by
+  unfold rmse
+  exact Real.sqrt_nonneg _
 
 end ProvableContracts.Metrics.Regression

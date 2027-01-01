@@ -110,7 +110,7 @@
 - module: ProvableContracts.Theorems.MatMul.TransposeMul
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.Metrics.Regression
+- module: ProvableContracts.Theorems.Metrics.RegressionAnalytic
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.Quantization.NF4Dequant
