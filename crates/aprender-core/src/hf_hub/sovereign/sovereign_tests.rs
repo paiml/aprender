@@ -65,6 +65,7 @@ fn pv_pub_001_valid_manifest_passes_all_gates() {
     assert_eq!(eval_publish_gate(&check), PublishVerdict::AllowUpload);
     assert_eq!(check.failed_pv_count, 0);
     assert_eq!(check.skipped_ground_truth_count, 0);
+    assert_eq!(check.silence_hallucination_count, 0);
     assert!(check.lean_zero_sorry);
     assert!(check.has_canonical_apr);
     assert!(check.all_metrics_hashed);
@@ -119,6 +120,13 @@ fn pv_pub_002_rejects_unhashed_metric_and_readme_byte_drift() {
     m_unhashed.receipts.metrics[0].receipt_blake3 = "not-a-valid-blake3".to_string();
     assert_eq!(
         validate_manifest(&m_unhashed),
+        Err(PublishError::UnverifiedMetric("pass@1".to_string()))
+    );
+
+    let mut m_zero_hash = valid_model_manifest();
+    m_zero_hash.receipts.metrics[0].receipt_blake3 = "0".repeat(64);
+    assert_eq!(
+        validate_manifest(&m_zero_hash),
         Err(PublishError::UnverifiedMetric("pass@1".to_string()))
     );
 

@@ -8,6 +8,7 @@ const LOWER_HEX64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef01234
 #[test]
 fn hex_digest_requires_lowercase_64_hex() {
     assert!(is_valid_hex_digest(LOWER_HEX64));
+    assert!(!is_valid_hex_digest(&"0".repeat(64)));
     assert!(!is_valid_hex_digest(&LOWER_HEX64.to_uppercase()));
     assert!(!is_valid_hex_digest("0123"));
     assert!(!is_valid_hex_digest(

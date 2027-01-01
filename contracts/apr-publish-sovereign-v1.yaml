@@ -15,15 +15,15 @@ metadata:
   - 'paiml/aprender-lean (planned): core/AprenderLeanCore/AprPublish/LineagePin.lean'
 equations:
   publish_gate_all_green:
-    formula: eval_publish_gate(c) = AllowUpload ⟺ failed_pv = 0 ∧ skipped_gt = 0 ∧ lean_zero_sorry ∧ has_canonical_apr ∧ all_metrics_hashed ∧ apache20_compliant ∧ no_double_quant
+    formula: eval_publish_gate(c) = AllowUpload ⟺ failed_pv = 0 ∧ skipped_gt = 0 ∧ silence_hallucinations = 0 ∧ lean_zero_sorry ∧ has_canonical_apr ∧ all_metrics_hashed ∧ apache20_compliant ∧ no_double_quant
     domain: c ∈ PublishCheck
     codomain: PublishVerdict ∈ {AllowUpload, HaltJidoka}
     invariants:
-    - AllowUpload implies all seven boolean/count gates are simultaneously green
+    - AllowUpload implies all eight boolean/count gates are simultaneously green
     - Any single violated gate forces HaltJidoka
     preconditions:
     - 'manifest.schema == "apr-publish/v1"'
-    lean_theorem: AprenderLean.Core.AprPublish.PV001.allow_implies_all_gates_green
+    lean_theorem: none — L4 not declared
   failed_pv_blocks_upload:
     formula: failed_pv_count > 0 ⟹ eval_publish_gate(c) = HaltJidoka
     domain: failed_pv_count ∈ ℕ, failed_pv_count > 0
@@ -32,7 +32,7 @@ equations:
     - Failed provable-contract receipts unconditionally halt publishing
     preconditions:
     - 'c.failed_pv_count > 0'
-    lean_theorem: AprenderLean.Core.AprPublish.PV001.failed_pv_blocks_upload
+    lean_theorem: none — L4 not declared
   skipped_tests_block_upload:
     formula: skipped_ground_truth_count > 0 ⟹ eval_publish_gate(c) = HaltJidoka
     domain: skipped_ground_truth_count ∈ ℕ, skipped_ground_truth_count > 0
@@ -41,36 +41,36 @@ equations:
     - Skipped ground-truth tests unconditionally halt publishing
     preconditions:
     - 'c.skipped_ground_truth_count > 0'
-    lean_theorem: AprenderLean.Core.AprPublish.PV001.skipped_tests_block_upload
+    lean_theorem: none — L4 not declared
   unhashed_metric_blocks_upload:
     formula: all_metrics_hashed = false ⟹ eval_publish_gate(c) = HaltJidoka
     domain: all_metrics_hashed = false
     codomain: PublishVerdict = HaltJidoka
     invariants:
-    - Every reported metric must carry a valid lowercase 64-hex BLAKE3 receipt digest
+    - Every reported metric must carry a valid non-zero lowercase 64-hex BLAKE3 digest backed by a local receipt JSON file
     preconditions:
     - '!c.all_metrics_hashed'
-    lean_theorem: AprenderLean.Core.AprPublish.PV001.unhashed_metric_blocks_upload
+    lean_theorem: none — L4 not declared
   lineage_consistent_pin:
     formula: lineage_consistent(p) = true ⟹ valid_hex64(p.expected_model_hash) ∧ uploaded_apr_hash = receipt_model_hash ∧ tag_immutable = true
     domain: p ∈ HubReleasePin
     codomain: Bool
     invariants:
-    - Consistent release pin guarantees valid lowercase 64-hex exact hash equality between uploaded artifact and receipt
+    - Consistent release pin guarantees valid non-zero lowercase 64-hex exact hash equality between uploaded artifact and receipt
     - Mutable main-only releases without an immutable tag are rejected
     preconditions:
     - 'p.tag_immutable'
-    lean_theorem: AprenderLean.Core.AprPublish.PV004.consistent_implies_exact_hash_match
+    lean_theorem: none — L4 not declared
 proof_obligations:
 - id: PV-PUB-001
   type: invariant
-  property: Receipt-gated publishing requires zero failed pv contracts, zero skipped ground-truth tests, non-empty primary artifacts, and verified Lean 4 zero-sorry
-  formal: eval_publish_gate(c) = AllowUpload ⟹ failed_pv = 0 ∧ skipped_gt = 0 ∧ lean_zero_sorry = true ∧ has_canonical_apr = true
+  property: Receipt-gated publishing requires zero failed pv contracts, zero skipped ground-truth tests, zero silence hallucinations, non-empty primary artifacts, and verified Lean 4 zero-sorry
+  formal: eval_publish_gate(c) = AllowUpload ⟹ failed_pv = 0 ∧ skipped_gt = 0 ∧ silence_hallucinations = 0 ∧ lean_zero_sorry = true ∧ has_canonical_apr = true
   applies_to: all
 - id: PV-PUB-002
   type: invariant
-  property: Zero unmeasured Hub metrics and byte-exact deterministic Model Card parity (YAML-escaped, required before push/dataset)
-  formal: ∀ m ∈ manifest.receipts.metrics, valid_lower_hex64(m.receipt_blake3) ∧ existing_readme = render_verified_card(manifest)
+  property: Zero unmeasured Hub metrics (BLAKE3-verified against local receipt JSON files, rejecting all-zero/unbacked digests) and mandatory byte-exact deterministic Model Card parity
+  formal: ∀ m ∈ manifest.receipts.metrics, valid_nonzero_lower_hex64(m.receipt_blake3) ∧ ∃ r ∈ local_json_receipts(dir), blake3(r) = m.receipt_blake3 ∧ existing_readme = render_verified_card(manifest)
   applies_to: all
 - id: PV-PUB-003
   type: invariant

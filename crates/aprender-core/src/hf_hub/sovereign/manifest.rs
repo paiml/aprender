@@ -164,11 +164,12 @@ impl PublishManifest {
     }
 }
 
-/// Validate that a digest string is exactly 64 lowercase hexadecimal ASCII characters.
+/// Validate that a digest string is 64 lowercase hexadecimal ASCII characters and not all-zero.
 #[must_use]
 pub fn is_valid_hex_digest(digest: &str) -> bool {
     digest.len() == 64
         && digest
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && digest.bytes().any(|b| b != b'0')
 }

@@ -104,3 +104,72 @@ fn check_no_python_loaders_rejects_symlinks_without_cycle_overflow() {
     let err = check_no_python_loaders(dir.path()).expect_err("symlink cycle must be rejected");
     assert!(matches!(err, PublishError::InvalidManifest(_)));
 }
+
+#[test]
+fn silence_hallucination_count_zero_passes_and_nonzero_halts_jidoka() {
+    let mut manifest = base_manifest(
+        HubRepoKind::Model,
+        vec![ArtifactEntry {
+            rel_path: PathBuf::from("model.apr"),
+            format: ArtifactFormat::AprCanonical,
+            size_bytes: 16,
+            sha256: HEX64.to_string(),
+            blake3: HEX64.to_string(),
+            min_vram_mib: None,
+            calibrated_from_bf16: true,
+        }],
+    );
+
+    let ok_check = validate_manifest(&manifest).expect("0 silence hallucinations must pass");
+    assert_eq!(ok_check.silence_hallucination_count, 0);
+    assert_eq!(eval_publish_gate(&ok_check), PublishVerdict::AllowUpload);
+
+    manifest.receipts.silence_hallucination_count = 2;
+    let bad_check = check_from_manifest(&manifest);
+    assert_eq!(bad_check.silence_hallucination_count, 2);
+    assert_eq!(eval_publish_gate(&bad_check), PublishVerdict::HaltJidoka);
+    assert_eq!(
+        validate_manifest(&manifest),
+        Err(PublishError::SilenceHallucinationsDetected(2))
+    );
+}
+
+#[test]
+fn verify_metric_receipts_in_dir_requires_matching_local_json_and_rejects_zeros() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manifest = base_manifest(
+        HubRepoKind::Model,
+        vec![ArtifactEntry {
+            rel_path: PathBuf::from("model.apr"),
+            format: ArtifactFormat::AprCanonical,
+            size_bytes: 16,
+            sha256: HEX64.to_string(),
+            blake3: HEX64.to_string(),
+            min_vram_mib: None,
+            calibrated_from_bf16: true,
+        }],
+    );
+
+    // No local receipt JSON file in dir -> bare 64-hex digest must be rejected
+    let unbacked = verify_metric_receipts_in_dir(dir.path(), &manifest, |_| Ok(HEX64.to_string()))
+        .expect_err("unbacked metric digest must fail");
+    assert!(matches!(unbacked, PublishError::UnverifiedMetric(_)));
+
+    // Corrupt (non-JSON) .json file must not satisfy receipt verification
+    let receipt_path = dir.path().join("eval.receipt.json");
+    fs::write(&receipt_path, b"not valid json").expect("write invalid json");
+    let non_json = verify_metric_receipts_in_dir(dir.path(), &manifest, |_| Ok(HEX64.to_string()))
+        .expect_err("invalid JSON file must not back metric");
+    assert!(matches!(non_json, PublishError::UnverifiedMetric(_)));
+
+    // Valid local receipt JSON matching the digest -> passes
+    fs::write(&receipt_path, br#"{"metric":"wer","value":0.042}"#).expect("write valid json");
+    verify_metric_receipts_in_dir(dir.path(), &manifest, |_| Ok(HEX64.to_string()))
+        .expect("matching valid local receipt JSON must pass");
+
+    // All-zero 64-hex digest must always be rejected even if a file exists
+    manifest.receipts.metrics[0].receipt_blake3 = "0".repeat(64);
+    let zeros = verify_metric_receipts_in_dir(dir.path(), &manifest, |_| Ok("0".repeat(64)))
+        .expect_err("all-zero receipt digest must fail");
+    assert!(matches!(zeros, PublishError::UnverifiedMetric(_)));
+}

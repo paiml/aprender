@@ -24,7 +24,8 @@ pub use manifest::{
 };
 pub use receipt_gate::{
     check_from_manifest, check_no_python_loaders, eval_publish_gate, validate_manifest,
-    PublishCheck, PublishVerdict,
+    validate_pv_pub_001, validate_pv_pub_003, validate_pv_pub_005_license,
+    verify_metric_receipts_in_dir, PublishCheck, PublishVerdict,
 };
 pub use validators::{
     has_no_control_chars, is_safe_rel_path, is_valid_hf_repo_id, is_valid_pipeline_tag,
@@ -40,6 +41,8 @@ pub enum PublishError {
     SkippedGroundTruthTests(u64),
     /// Lean 4 zero-`sorry` verification receipt is missing or false (`PV-PUB-001`).
     Lean4ZeroSorryUnverified,
+    /// One or more silence hallucinations were detected (`PV-PUB-001` / `PV-WAPR-005`).
+    SilenceHallucinationsDetected(u64),
     /// Metric lacks a valid lowercase 64-hex BLAKE3 digest or is non-finite (`PV-PUB-002`).
     UnverifiedMetric(String),
     /// Model repository is missing a canonical `.apr` artifact (`PV-PUB-001`).
@@ -82,6 +85,9 @@ impl fmt::Display for PublishError {
                     f,
                     "PV-PUB-001 halt: Lean 4 zero-sorry verification is false"
                 )
+            }
+            Self::SilenceHallucinationsDetected(n) => {
+                write!(f, "PV-PUB-001 halt: {n} silence hallucination(s) detected")
             }
             Self::UnverifiedMetric(name) => {
                 write!(f, "PV-PUB-002 halt: unverified or unhashed metric '{name}'")

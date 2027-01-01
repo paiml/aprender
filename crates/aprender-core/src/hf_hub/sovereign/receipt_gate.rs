@@ -7,6 +7,7 @@ use super::manifest::{
 use super::validators::{validate_artifact_and_metric_fields, validate_manifest_identifiers};
 use super::PublishError;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -18,11 +19,13 @@ pub struct PublishCheck {
     pub failed_pv_count: usize,
     /// Count of skipped ground-truth fixtures.
     pub skipped_ground_truth_count: u64,
+    /// Count of silence hallucinations (must be `0` to publish).
+    pub silence_hallucination_count: u64,
     /// True iff Lean 4 zero-`sorry` proof gate passed.
     pub lean_zero_sorry: bool,
     /// True iff the repo contains its required primary artifact (`.apr`, `.parquet`, or WASM).
     pub has_canonical_apr: bool,
-    /// True iff every metric carries a valid lowercase 64-hex BLAKE3 digest and finite value.
+    /// True iff every metric carries a valid non-zero lowercase 64-hex BLAKE3 digest and finite value.
     pub all_metrics_hashed: bool,
     /// True iff license policy is Apache-2.0.
     pub apache20_compliant: bool,
@@ -44,6 +47,7 @@ pub enum PublishVerdict {
 pub const fn eval_publish_gate(check: &PublishCheck) -> PublishVerdict {
     if check.failed_pv_count == 0
         && check.skipped_ground_truth_count == 0
+        && check.silence_hallucination_count == 0
         && check.lean_zero_sorry
         && check.has_canonical_apr
         && check.all_metrics_hashed
@@ -89,6 +93,7 @@ pub fn check_from_manifest(manifest: &PublishManifest) -> PublishCheck {
     PublishCheck {
         failed_pv_count: manifest.receipts.pv_contracts_failed.len(),
         skipped_ground_truth_count: manifest.receipts.skipped_ground_truth_tests,
+        silence_hallucination_count: manifest.receipts.silence_hallucination_count,
         lean_zero_sorry: manifest.receipts.lean4_zero_sorry_verified,
         has_canonical_apr: has_primary_artifact(manifest),
         all_metrics_hashed,
@@ -97,7 +102,9 @@ pub fn check_from_manifest(manifest: &PublishManifest) -> PublishCheck {
     }
 }
 
-fn validate_receipt_status(manifest: &PublishManifest) -> Result<(), PublishError> {
+/// Validate `PV-PUB-001` receipt-gate requirements (schema, zero failed pv, zero skipped GT,
+/// zero silence hallucinations, Lean 4 zero-sorry, and required primary artifact).
+pub fn validate_pv_pub_001(manifest: &PublishManifest) -> Result<(), PublishError> {
     if manifest.schema != PUBLISH_MANIFEST_SCHEMA {
         return Err(PublishError::InvalidSchema(manifest.schema.clone()));
     }
@@ -111,16 +118,14 @@ fn validate_receipt_status(manifest: &PublishManifest) -> Result<(), PublishErro
             manifest.receipts.skipped_ground_truth_tests,
         ));
     }
+    if manifest.receipts.silence_hallucination_count > 0 {
+        return Err(PublishError::SilenceHallucinationsDetected(
+            manifest.receipts.silence_hallucination_count,
+        ));
+    }
     if !manifest.receipts.lean4_zero_sorry_verified {
         return Err(PublishError::Lean4ZeroSorryUnverified);
     }
-    if manifest.license != LicensePolicy::Apache20 {
-        return Err(PublishError::NonApacheLicenseRejected);
-    }
-    Ok(())
-}
-
-fn validate_primary_and_calibration(manifest: &PublishManifest) -> Result<(), PublishError> {
     if !has_primary_artifact(manifest) {
         return match manifest.repo_kind {
             HubRepoKind::Model => Err(PublishError::MissingCanonicalAprArtifact),
@@ -132,12 +137,25 @@ fn validate_primary_and_calibration(manifest: &PublishManifest) -> Result<(), Pu
             )),
         };
     }
+    Ok(())
+}
+
+/// Validate `PV-PUB-003` BF16 calibration integrity (no double-quantization).
+pub fn validate_pv_pub_003(manifest: &PublishManifest) -> Result<(), PublishError> {
     for a in &manifest.artifacts {
         if requires_bf16_calibration(a.format) && !a.calibrated_from_bf16 {
             return Err(PublishError::DoubleQuantizationForbidden(
                 a.rel_path.clone(),
             ));
         }
+    }
+    Ok(())
+}
+
+/// Validate `PV-PUB-005` Apache-2.0 license policy.
+pub fn validate_pv_pub_005_license(manifest: &PublishManifest) -> Result<(), PublishError> {
+    if manifest.license != LicensePolicy::Apache20 {
+        return Err(PublishError::NonApacheLicenseRejected);
     }
     Ok(())
 }
@@ -153,9 +171,10 @@ fn validate_metric_digests(manifest: &PublishManifest) -> Result<(), PublishErro
 
 /// Enforce core manifest-level Jidoka gates (`PV-PUB-001`, `PV-PUB-002`, `PV-PUB-003`, `PV-PUB-005`).
 pub fn validate_manifest(manifest: &PublishManifest) -> Result<PublishCheck, PublishError> {
-    validate_receipt_status(manifest)?;
+    validate_pv_pub_001(manifest)?;
+    validate_pv_pub_005_license(manifest)?;
     validate_manifest_identifiers(manifest)?;
-    validate_primary_and_calibration(manifest)?;
+    validate_pv_pub_003(manifest)?;
     validate_artifact_and_metric_fields(manifest)?;
     validate_metric_digests(manifest)?;
     let check = check_from_manifest(manifest);
@@ -165,6 +184,92 @@ pub fn validate_manifest(manifest: &PublishManifest) -> Result<PublishCheck, Pub
         ));
     }
     Ok(check)
+}
+
+fn is_bundle_meta_json(root: &Path, path: &Path) -> bool {
+    path.parent() == Some(root)
+        && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            matches!(
+                n,
+                "provenance.receipt.json" | "publish-manifest.json" | "publish-ledger.json"
+            )
+        })
+}
+
+fn collect_local_receipt_digests<F>(
+    root: &Path,
+    dir: &Path,
+    hash_blake3: &F,
+    digests: &mut HashSet<String>,
+) -> Result<(), PublishError>
+where
+    F: Fn(&Path) -> Result<String, PublishError>,
+{
+    for (path, ft) in read_sorted_entries(dir)? {
+        if ft.is_symlink() {
+            return Err(PublishError::InvalidManifest(format!(
+                "symlink forbidden in release bundle: {}",
+                path.display()
+            )));
+        }
+        if ft.is_dir() {
+            collect_local_receipt_digests(root, &path, hash_blake3, digests)?;
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            && !is_bundle_meta_json(root, &path)
+        {
+            let bytes = fs::read(&path).map_err(|e| {
+                PublishError::HubTransport(format!("failed to read {}: {e}", path.display()))
+            })?;
+            if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() {
+                let digest = hash_blake3(&path)?;
+                if is_valid_hex_digest(&digest) {
+                    digests.insert(digest);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify that every metric in `manifest` is backed by a valid local receipt JSON file in `dir`
+/// whose BLAKE3 digest matches `metric.receipt_blake3` exactly (`PV-PUB-002`).
+pub fn verify_metric_receipts_in_dir<F>(
+    dir: &Path,
+    manifest: &PublishManifest,
+    hash_blake3: F,
+) -> Result<(), PublishError>
+where
+    F: Fn(&Path) -> Result<String, PublishError>,
+{
+    validate_metric_digests(manifest)?;
+    if manifest.receipts.metrics.is_empty() {
+        return Ok(());
+    }
+    let root_meta = fs::symlink_metadata(dir).map_err(|e| {
+        PublishError::HubTransport(format!("failed to inspect {}: {e}", dir.display()))
+    })?;
+    if root_meta.file_type().is_symlink() {
+        return Err(PublishError::InvalidManifest(format!(
+            "symlink forbidden in release bundle: {}",
+            dir.display()
+        )));
+    }
+    let mut digests = HashSet::new();
+    collect_local_receipt_digests(dir, dir, &hash_blake3, &mut digests)?;
+    for m in &manifest.receipts.metrics {
+        if !digests.contains(&m.receipt_blake3) {
+            return Err(PublishError::UnverifiedMetric(format!(
+                "{} (no local receipt JSON in {} matches BLAKE3 {})",
+                m.metric_name,
+                dir.display(),
+                m.receipt_blake3
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn read_sorted_entries(
