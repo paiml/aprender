@@ -25,11 +25,41 @@ extract_workspace_version() {
   local manifest="$1"
   [ -f "$manifest" ] || die "missing manifest: ${manifest}"
   local ver
-  ver=$(awk -F'"' '/^version = "/ { print $2; exit }' "$manifest")
+  ver=$(awk -F'"' '
+    /^\[workspace\.package\][[:space:]]*$/ { in_wp=1; next }
+    /^\[/ { in_wp=0 }
+    in_wp && /^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }
+  ' "$manifest")
   if ! is_valid_semver "$ver"; then
     die "invalid semver '${ver}' in ${manifest}"
   fi
   printf '%s\n' "$ver"
+}
+
+check_version_parity() {
+  local root_ver="$1"
+  local upstream_pin_ver="$2"
+  if [ "$root_ver" != "$upstream_pin_ver" ]; then
+    die "facade upstream pin mismatch: root=${root_ver} != facade_upstream=${upstream_pin_ver}"
+  fi
+}
+
+extract_facade_upstream_version() {
+  local manifest="$1"
+  [ -f "$manifest" ] || die "missing manifest: ${manifest}"
+  local ver
+  ver=$(sed -n 's/^upstream[[:space:]]*=.*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)
+  if ! is_valid_semver "$ver"; then
+    die "invalid facade upstream semver '${ver}' in ${manifest}"
+  fi
+  printf '%s\n' "$ver"
+}
+
+parse_crates_checked() {
+  local text="$1"
+  local val
+  val=$(printf '%s\n' "$text" | sed -n 's/.*crates=\([0-9][0-9]*\).*/\1/p' | tail -n 1)
+  printf '%s\n' "${val:-0}"
 }
 
 check_no_dev_cargo_config() {
@@ -69,13 +99,19 @@ run_self_test() {
   (extract_workspace_version "$tmp_dir/bad.toml") >/dev/null 2>&1 || rc=$?
   [[ "$rc" -ne 0 ]] || die 'self-test failed: invalid semver accepted'
 
-  # 2. Valid semver must pass
-  printf '[workspace.package]\nversion = "0.83.3"\n' > "$tmp_dir/good.toml"
+  # 2. Valid semver must pass and ignore [package] version before [workspace.package]
+  printf '[package]\nversion = "9.9.9"\n[workspace.package]\nversion = "0.83.3"\n' > "$tmp_dir/good.toml"
   local got
   got=$(extract_workspace_version "$tmp_dir/good.toml")
   [[ "$got" == '0.83.3' ]] || die "self-test failed: expected 0.83.3, got ${got}"
 
-  # 3. Dev .cargo/config.toml must be refused
+  # 3. Version parity check must reject mismatch and accept match
+  rc=0
+  (check_version_parity '0.83.3' '0.83.2') >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -ne 0 ]] || die 'self-test failed: root/facade version mismatch was accepted'
+  check_version_parity '0.83.3' '0.83.3'
+
+  # 4. Dev .cargo/config.toml must be refused
   mkdir -p "$tmp_dir/.cargo"
   printf '[patch.crates-io]\n' > "$tmp_dir/.cargo/config.toml"
   rc=0
@@ -84,11 +120,16 @@ run_self_test() {
   rm -f "$tmp_dir/.cargo/config.toml"
   check_no_dev_cargo_config "$tmp_dir"
 
-  # 4. Anti-vacuity: 0 crates must fail, 70+ must pass
+  # 5. POSIX crates=N parser + anti-vacuity: 0 crates must fail, 70+ must pass
+  local parsed_ok parsed_missing
+  parsed_ok=$(parse_crates_checked 'PASS: check_crate_contents crates=82')
+  [[ "$parsed_ok" == '82' ]] || die "self-test failed: expected parsed crates=82, got ${parsed_ok}"
+  parsed_missing=$(parse_crates_checked 'PASS: no count here')
+  [[ "$parsed_missing" == '0' ]] || die "self-test failed: expected parsed crates=0, got ${parsed_missing}"
   rc=0
-  (check_crate_count_non_vacuous 0 70) >/dev/null 2>&1 || rc=$?
+  (check_crate_count_non_vacuous "$parsed_missing" 70) >/dev/null 2>&1 || rc=$?
   [[ "$rc" -ne 0 ]] || die 'self-test failed: 0-crate vacuous check accepted'
-  check_crate_count_non_vacuous 82 70
+  check_crate_count_non_vacuous "$parsed_ok" 70
 
   safe_cleanup_dir "$tmp_dir"
   trap - EXIT
@@ -97,20 +138,23 @@ run_self_test() {
 
 run_release_check() {
   local repo_dir="$1"
-  local root_ver facade_ver
+  local root_ver facade_ver facade_upstream_ver
   root_ver=$(extract_workspace_version "${repo_dir}/Cargo.toml")
+  # Facade workspace version (e.g. 0.4.0) is intentionally independent of aprender's
+  # semver line (#2546), while its upstream dependency pin MUST match root_ver.
   facade_ver=$(extract_workspace_version "${repo_dir}/crates/facades/Cargo.toml")
+  facade_upstream_ver=$(extract_facade_upstream_version "${repo_dir}/crates/facades/provable-contracts/Cargo.toml")
+  check_version_parity "$root_ver" "$facade_upstream_ver"
   check_no_dev_cargo_config "$repo_dir"
 
-  printf 'release-check: root=%s facade=%s\n' "$root_ver" "$facade_ver"
+  printf 'release-check: root=%s facade=%s facade_upstream=%s\n' "$root_ver" "$facade_ver" "$facade_upstream_ver"
 
   (cd "$repo_dir" && bash scripts/bump-version.sh --check)
 
   local contents_out crates_checked
   contents_out=$(cd "$repo_dir" && bash scripts/release/check_crate_contents.sh)
   printf '%s\n' "$contents_out"
-  crates_checked=$(printf '%s\n' "$contents_out" | awk 'match($0, /crates=([0-9]+)/, m) { print m[1] }')
-  crates_checked="${crates_checked:-0}"
+  crates_checked=$(parse_crates_checked "$contents_out")
   check_crate_count_non_vacuous "$crates_checked" 70
 
   printf 'PASS: release-check (root=%s facade=%s crates=%s)\n' "$root_ver" "$facade_ver" "$crates_checked"

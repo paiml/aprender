@@ -50,6 +50,25 @@ validate_lag_metrics() {
   return 0
 }
 
+validate_ref_name() {
+  local ref_name="$1"
+  case "$ref_name" in
+    -*)
+      printf 'ERROR: ref name "%s" must not start with "-"\n' "$ref_name" >&2
+      return 1
+      ;;
+    *..*)
+      printf 'ERROR: ref name "%s" must not contain ".."\n' "$ref_name" >&2
+      return 1
+      ;;
+  esac
+  if ! grep -Eq '^refs/heads/release/[A-Za-z0-9][A-Za-z0-9._-]*$' <<<"$ref_name"; then
+    printf 'ERROR: ref name "%s" outside allowed refs/heads/release/* namespace\n' "$ref_name" >&2
+    return 1
+  fi
+  return 0
+}
+
 advance_pointer() {
   local repo_dir="$1"
   local target_sha="$2"
@@ -58,8 +77,10 @@ advance_pointer() {
   local ref_name="$5"
   local dry_run="$6"
   local do_push="$7"
+  local main_ref="${8:-refs/heads/main}"
 
   [ -n "$target_sha" ] || die "target SHA must be non-empty"
+  validate_ref_name "$ref_name" || exit 1
   validate_status_pair "$tier1" "$tier2" || exit 1
 
   git -C "$repo_dir" rev-parse --verify "${target_sha}^{commit}" >/dev/null 2>&1 \
@@ -67,9 +88,17 @@ advance_pointer() {
   local resolved_target
   resolved_target=$(git -C "$repo_dir" rev-parse "${target_sha}^{commit}")
 
+  git -C "$repo_dir" rev-parse --verify "${main_ref}^{commit}" >/dev/null 2>&1 \
+    || die "main ref '${main_ref}' is not a valid commit in ${repo_dir}"
+  if ! git -C "$repo_dir" merge-base --is-ancestor "$resolved_target" "$main_ref"; then
+    die "target ${resolved_target} is not an ancestor of ${main_ref}"
+  fi
+
+  local old_sha="0000000000000000000000000000000000000000"
   if git -C "$repo_dir" show-ref --verify --quiet "$ref_name"; then
     local current_sha
     current_sha=$(git -C "$repo_dir" rev-parse "$ref_name")
+    old_sha="$current_sha"
     if [ "$current_sha" = "$resolved_target" ]; then
       printf 'OK: %s already at %s\n' "$ref_name" "$resolved_target"
       return 0
@@ -84,11 +113,11 @@ advance_pointer() {
     return 0
   fi
 
-  git -C "$repo_dir" update-ref "$ref_name" "$resolved_target"
+  git -C "$repo_dir" update-ref "$ref_name" "$resolved_target" "$old_sha"
   printf 'ADVANCED: %s -> %s\n' "$ref_name" "$resolved_target"
 
   if [ "$do_push" = "1" ]; then
-    git -C "$repo_dir" push origin "${resolved_target}:${ref_name}"
+    git -C "$repo_dir" push origin -- "${resolved_target}:${ref_name}"
     printf 'PUSHED: %s -> origin\n' "$ref_name"
   fi
 }
@@ -103,12 +132,22 @@ check_lag() {
   [ -n "$green_sha" ] || die "green SHA must be non-empty"
   [ -n "$main_sha" ] || die "main SHA must be non-empty"
 
+  local resolved_green resolved_main
+  resolved_green=$(git -C "$repo_dir" rev-parse --verify "${green_sha}^{commit}") \
+    || die "green SHA '${green_sha}' is not a valid commit"
+  resolved_main=$(git -C "$repo_dir" rev-parse --verify "${main_sha}^{commit}") \
+    || die "main SHA '${main_sha}' is not a valid commit"
+
+  if ! git -C "$repo_dir" merge-base --is-ancestor "$resolved_green" "$resolved_main"; then
+    die "inverted or diverged pointer: ${resolved_green} is not an ancestor of ${resolved_main}"
+  fi
+
   local lag_commits
-  lag_commits=$(git -C "$repo_dir" rev-list --count "${green_sha}..${main_sha}")
+  lag_commits=$(git -C "$repo_dir" rev-list --count "${resolved_green}..${resolved_main}")
 
   local green_ts main_ts diff_s lag_hours
-  green_ts=$(git -C "$repo_dir" show -s --format=%ct "$green_sha")
-  main_ts=$(git -C "$repo_dir" show -s --format=%ct "$main_sha")
+  green_ts=$(git -C "$repo_dir" show -s --format=%ct "$resolved_green")
+  main_ts=$(git -C "$repo_dir" show -s --format=%ct "$resolved_main")
   diff_s=$((main_ts - green_ts))
   if [ "$diff_s" -lt 0 ]; then
     diff_s=0
@@ -177,7 +216,36 @@ run_self_test() {
   (advance_pointer "$tmp_repo" "$sha1" 'success' 'success' 'refs/heads/release/green-main' '0' '0') >/dev/null 2>&1 || rc=$?
   [[ "$rc" -ne 0 ]] || die 'self-test failed: non-fast-forward rewind was accepted'
 
-  # 5. Lag threshold alerts
+  # 5. Forbidden --ref (refs/heads/main, leading dash, ..) must be refused
+  rc=0
+  (advance_pointer "$tmp_repo" "$sha2" 'success' 'success' 'refs/heads/main' '0' '0') >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -ne 0 ]] || die 'self-test failed: refs/heads/main was accepted'
+  rc=0
+  (advance_pointer "$tmp_repo" "$sha2" 'success' 'success' '-bad' '0' '0') >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -ne 0 ]] || die 'self-test failed: leading-dash ref was accepted'
+
+  # 6. Feature branch commit (not ancestor of main) must be refused
+  git -C "$tmp_repo" checkout -q -b feat-side "$sha1"
+  printf 'side\n' > "$tmp_repo/side.txt"
+  git -C "$tmp_repo" add side.txt
+  git -C "$tmp_repo" commit --no-verify -q -m 'side1'
+  local side_sha
+  side_sha=$(git -C "$tmp_repo" rev-parse HEAD)
+  git -C "$tmp_repo" checkout -q main
+  rc=0
+  (advance_pointer "$tmp_repo" "$side_sha" 'success' 'success' 'refs/heads/release/green-main' '0' '0') >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -ne 0 ]] || die 'self-test failed: non-main feature commit was accepted'
+
+  # 7. check_lag must reject inverted or diverged pointers, accept valid ancestor
+  check_lag "$tmp_repo" "$sha1" "$sha2" 10 6 >/dev/null
+  rc=0
+  (check_lag "$tmp_repo" "$sha2" "$sha1" 10 6) >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -ne 0 ]] || die 'self-test failed: inverted green/main lag was accepted'
+  rc=0
+  (check_lag "$tmp_repo" "$side_sha" "$sha2" 10 6) >/dev/null 2>&1 || rc=$?
+  [[ "$rc" -ne 0 ]] || die 'self-test failed: diverged green/main lag was accepted'
+
+  # 8. Lag threshold alerts
   rc=0
   validate_lag_metrics 11 0 10 6 >/dev/null 2>&1 || rc=$?
   [[ "$rc" -ne 0 ]] || die 'self-test failed: lag_commits=11 > 10 was accepted'
@@ -198,6 +266,7 @@ main() {
   local tier1=""
   local tier2=""
   local ref_name="refs/heads/release/green-main"
+  local main_ref="refs/heads/main"
   local dry_run="0"
   local do_push="0"
   local green_sha=""
@@ -235,6 +304,10 @@ main() {
         ref_name="${2:-}"
         shift 2
         ;;
+      --main-ref)
+        main_ref="${2:-}"
+        shift 2
+        ;;
       --dry-run)
         dry_run="1"
         shift
@@ -268,7 +341,7 @@ main() {
   if [ "$mode" = "lag" ]; then
     check_lag "$repo_dir" "$green_sha" "$main_sha" "$max_commits" "$max_hours"
   else
-    advance_pointer "$repo_dir" "$target_sha" "$tier1" "$tier2" "$ref_name" "$dry_run" "$do_push"
+    advance_pointer "$repo_dir" "$target_sha" "$tier1" "$tier2" "$ref_name" "$dry_run" "$do_push" "$main_ref"
   fi
 }
 
