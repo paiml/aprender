@@ -117,16 +117,34 @@ fn lang_matches(tag: &str, rng: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case(rng))
             && tag.as_bytes().get(rng.len()) == Some(&b'-'))
 }
-fn encode_uri(s: &str) -> String {
-    s.bytes()
-        .fold(String::with_capacity(s.len()), |mut out, b| {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                out.push(b as char);
-            } else {
-                out.push_str(&format!("%{b:02X}"));
+fn is_valid_bcp47(lang: &str) -> bool {
+    let mut parts = lang.split('-');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    !first.is_empty()
+        && first.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+fn encode_uri(s: &str) -> Option<String> {
+    if s.len() > expr::MAX_STRING_RESULT_BYTES {
+        return None;
+    }
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            if out.len() + 1 > expr::MAX_STRING_RESULT_BYTES {
+                return None;
             }
-            out
-        })
+            out.push(b as char);
+        } else {
+            if out.len() + 3 > expr::MAX_STRING_RESULT_BYTES {
+                return None;
+            }
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(out)
 }
 fn eval_extra(f: B, v: &[Term]) -> Option<Term> {
     match f {
@@ -140,11 +158,11 @@ fn eval_extra(f: B, v: &[Term]) -> Option<Term> {
         }
         B::Strdt => {
             let ((s, d), dt) = (v.first()?.as_literal()?, v.get(1)?.as_iri()?);
-            (d == XSD_STRING).then(|| lit(s, dt))
+            (d == XSD_STRING && crate::ontology::rdf::is_valid_iri_syntax(dt)).then(|| lit(s, dt))
         }
         B::Strlang => {
             let ((s, ds), (l, dl)) = (v.first()?.as_literal()?, v.get(1)?.as_literal()?);
-            (ds == XSD_STRING && dl == XSD_STRING && !l.is_empty()).then(|| Term::Literal {
+            (ds == XSD_STRING && dl == XSD_STRING && is_valid_bcp47(l)).then(|| Term::Literal {
                 value: s.into(),
                 datatype: RDF_LANG_STRING.into(),
                 lang: Some(l.to_ascii_lowercase()),
@@ -152,7 +170,9 @@ fn eval_extra(f: B, v: &[Term]) -> Option<Term> {
         }
         B::EncodeForUri => {
             let (s, d) = v.first()?.as_literal()?;
-            (d == XSD_STRING).then(|| Term::string(encode_uri(s)))
+            (d == XSD_STRING)
+                .then(|| encode_uri(s).map(Term::string))
+                .flatten()
         }
         _ => None,
     }

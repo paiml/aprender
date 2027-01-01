@@ -812,6 +812,12 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/paged_kv/ledger_tests.rs::reserve_credits_only_already_pinned_pages_and_conserves_capacity
       evidence: FALSIFY-KVLEDGER-001..005 (contracts/kv-page-ledger-v1.yaml), verifies capacity conservation occupied(refs)=pinned<=committed<=capacity, atomic rejection, ClosedSpent shared-pin non-theft, growth debt preservation, and private-only suffix retraction across 800-step adversarial fault-replay
+  - module: ProvableContracts/Theorems/Security/BrowserPolicy.lean
+    model_of: provable_contracts::browser_policy::evaluate_policy
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/browser_policy_tests.rs::exhaustive_2240_lean_rust_differential_conformance
+      evidence: FALSIFY-BR-001 (contracts/apr-browser-policy-v1.yaml), all 2,240 exhaustive rows of contracts/fixtures/browser-policy-br008-vectors.jsonl generated directly from Lean #eval and verified 2,240/2,240 against provable_contracts::browser_policy::evaluate_policy
   - module: ProvableContracts/Theorems/Serving/ServeCancellation.lean
     model_of: realizar::api::stream_gate::settle
     relation:

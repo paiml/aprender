@@ -152,6 +152,9 @@ pub mod preprocessing;
 pub mod primitives;
 /// Neural network pruning: importance scoring, sparsity masks, and compression.
 pub mod pruning;
+/// Sovereign Hugging Face publishing & provenance contracts (APR-PUBLISH-001)
+#[path = "hf_hub/sovereign/mod.rs"]
+pub mod publish_sovereign;
 /// Model Quality Assurance module (spec §7.9)
 pub mod qa;
 /// Random projection helpers (CRUX-N-13).

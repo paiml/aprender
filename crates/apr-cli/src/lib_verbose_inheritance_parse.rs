@@ -377,8 +377,9 @@
     #[test]
     fn test_execute_publish_dir_not_found() {
         let cli = make_cli(Commands::Extended(ExtendedCommands::Tools(ToolCommands::Publish {
-            directory: PathBuf::from("/tmp/nonexistent_publish_dir_test").into(),
-            repo_id: "test/test".to_string().into(),
+            action: None,
+            directory: Some(PathBuf::from("/tmp/nonexistent_publish_dir_test").into()),
+            repo_id: Some("test/test".to_string().into()),
             model_name: None,
             license: "mit".to_string().into(),
             pipeline_tag: "text-generation".to_string().into(),
