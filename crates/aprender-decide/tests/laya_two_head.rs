@@ -381,3 +381,265 @@ fn compute_criteria_sha256_uses_newline_terminated_ids() {
         "911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2"
     );
 }
+
+#[test]
+fn b1_exact_f64_log_softmax_temperature_scaling_unimodal_on_large_logits() {
+    // Counterexample that previously broke unimodality under f32 softmax + 1e-12 clamp
+    // and converged to T=0.5 instead of TEMP_MAX=5.0.
+    let families = vec!["overconf".to_string()];
+    let mut rows = Vec::new();
+    for _ in 0..49 {
+        rows.push(FamilyCalibrationRow {
+            family: "overconf".into(),
+            logits: vec![100.0, 0.0],
+            target_idx: 1,
+        });
+    }
+    rows.push(FamilyCalibrationRow {
+        family: "overconf".into(),
+        logits: vec![1.0, 0.0],
+        target_idx: 0,
+    });
+
+    let temps = fit_per_family_temperatures(&families, &rows, 10).expect("fit succeeds");
+    assert!(
+        temps["overconf"] >= 4.9 && temps["overconf"] <= 5.0,
+        "must soften toward TEMP_MAX=5.0, got {}",
+        temps["overconf"]
+    );
+
+    // Large finite f32 logits must remain finite (no NaN swallowing)
+    let huge_rows = vec![
+        FamilyCalibrationRow {
+            family: "overconf".into(),
+            logits: vec![2e38, 0.0],
+            target_idx: 1,
+        };
+        10
+    ];
+    let huge_temps = fit_per_family_temperatures(&families, &huge_rows, 5).expect("huge logits ok");
+    assert!(huge_temps["overconf"].is_finite());
+    assert!(huge_temps["overconf"] >= 4.9);
+
+    // Constant logits return neutral 1.0 instead of biasing to TEMP_MAX=5.0
+    let const_rows = vec![
+        FamilyCalibrationRow {
+            family: "overconf".into(),
+            logits: vec![2.0, 2.0],
+            target_idx: 0,
+        };
+        10
+    ];
+    let const_temps =
+        fit_per_family_temperatures(&families, &const_rows, 5).expect("const logits ok");
+    assert_eq!(const_temps["overconf"], 1.0);
+
+    // min_samples==0, 1-class logits, and unknown row family are rejected
+    assert!(matches!(
+        fit_per_family_temperatures(&families, &const_rows, 0),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+    let one_class = vec![FamilyCalibrationRow {
+        family: "overconf".into(),
+        logits: vec![1.0],
+        target_idx: 0,
+    }];
+    assert!(matches!(
+        fit_per_family_temperatures(&families, &one_class, 1),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+    let unknown_fam = vec![FamilyCalibrationRow {
+        family: "typo".into(),
+        logits: vec![1.0, 0.0],
+        target_idx: 0,
+    }];
+    assert!(matches!(
+        fit_per_family_temperatures(&families, &unknown_fam, 1),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn b2_logit_adjustment_rejects_prior_above_one_and_f32_overflow() {
+    assert!(matches!(
+        apply_logit_adjustment(&[1.0, 0.0], &[1.5, 0.5], 1.0),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        apply_logit_adjustment(&[1.0, 0.0], &[1e38, 0.5], 1.0),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        apply_logit_adjustment(&[3e38, 0.0], &[0.1, 0.9], 1e38),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        apply_logit_adjustment(&[0.0, 0.0], &[1e-10, 0.9], 1e38),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn b3_metadata_rejects_extra_keys_control_chars_and_bounds() {
+    let meta = sample_metadata();
+
+    // Extra ghost:NaN and ghost:-5.0 keys in family_temperatures
+    let mut ghost_nan = meta.clone();
+    ghost_nan
+        .family_temperatures
+        .insert("ghost".into(), f32::NAN);
+    assert!(matches!(
+        pack_decide_apr_v2(&ghost_nan),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+
+    let mut ghost_neg = meta.clone();
+    ghost_neg.family_temperatures.insert("ghost".into(), -5.0);
+    assert!(matches!(
+        pack_decide_apr_v2(&ghost_neg),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+
+    // Extra orphan key in style_to_family
+    let mut extra_style = meta.clone();
+    extra_style
+        .style_to_family
+        .insert("orphan-style".into(), "nonexistent".into());
+    assert!(matches!(
+        pack_decide_apr_v2(&extra_style),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+
+    // Control-char family and feature_vocab entries rejected
+    let mut ctrl_fam = meta.clone();
+    ctrl_fam.families[0] = "expl\nainer".into();
+    ctrl_fam
+        .style_to_family
+        .insert("concept-card".into(), "expl\nainer".into());
+    ctrl_fam.family_temperatures.remove("explainer");
+    ctrl_fam
+        .family_temperatures
+        .insert("expl\nainer".into(), 1.0);
+    assert!(matches!(
+        pack_decide_apr_v2(&ctrl_fam),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+
+    let mut ctrl_vocab = meta.clone();
+    ctrl_vocab.feature_vocab = Some(vec!["has\ncode".into(), "has_chart".into()]);
+    assert!(matches!(
+        pack_decide_apr_v2(&ctrl_vocab),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+
+    // class_prior >= 1.0 rejected even if sum within 1e-2
+    let mut bad_prior = meta.clone();
+    bad_prior.criteria = vec!["a".into(), "b".into()];
+    bad_prior.criteria_sha256 = compute_criteria_sha256(&bad_prior.criteria);
+    bad_prior.style_to_family.clear();
+    bad_prior
+        .style_to_family
+        .insert("a".into(), "explainer".into());
+    bad_prior
+        .style_to_family
+        .insert("b".into(), "technical".into());
+    bad_prior.predicted_styles = vec!["a".into(), "b".into()];
+    bad_prior.cold_styles.clear();
+    bad_prior.thresholds = vec![0.9, 0.9];
+    bad_prior.class_prior = vec![1.005, 0.004];
+    bad_prior.style_weights = None;
+    assert!(matches!(
+        pack_decide_apr_v2(&bad_prior),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+
+    // Cold style threshold 1.0 - f32::EPSILON rejected (exact 1.0 required)
+    let mut near_one = meta;
+    near_one.thresholds[2] = 1.0_f32 - f32::EPSILON;
+    assert!(matches!(
+        pack_decide_apr_v2(&near_one),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+}
+
+#[test]
+fn b4_wilson_and_container_and_poisoning_edge_cases() {
+    // B4: huge finite z > sqrt(f64::MAX) returns 0.0 (never NaN)
+    let lb_huge = wilson_lower_bound(10, 10, 1e200);
+    assert!(lb_huge.is_finite() && lb_huge == 0.0, "lb_huge={lb_huge}");
+    assert_eq!(wilson_lower_bound(10, 10, -1.0), 0.0);
+    assert_eq!(wilson_lower_bound(10, 10, f64::NAN), 0.0);
+
+    // -0.0 and +0.0 tie group parity in fit_per_class_thresholds
+    let mut neg_zero_samples = Vec::new();
+    for _ in 0..50 {
+        neg_zero_samples.push(CalibrationSample {
+            predicted_class: 0,
+            prob: -0.0_f32,
+            is_correct: true,
+        });
+        neg_zero_samples.push(CalibrationSample {
+            predicted_class: 0,
+            prob: 0.0_f32,
+            is_correct: false,
+        });
+    }
+    let t = fit_per_class_thresholds(1, &neg_zero_samples, 0.95, 25).expect("fit ok");
+    assert_eq!(t[0], 1.0, "-0.0 and +0.0 must be grouped together");
+
+    // verify_decide_apr_v2 container refusals: truncated, zero-len, oversized, unknown JSON field
+    let expected = "0".repeat(64);
+    assert!(matches!(
+        verify_decide_apr_v2(&[0u8; 8], &expected),
+        Err(TwoHeadError::InvalidContainer(_))
+    ));
+    let mut zero_len = Vec::new();
+    zero_len.extend_from_slice(APR_MAGIC);
+    zero_len.extend_from_slice(&APR_FORMAT_VERSION.to_le_bytes());
+    zero_len.extend_from_slice(&0u32.to_le_bytes());
+    zero_len.extend_from_slice(&0u32.to_le_bytes());
+    assert!(matches!(
+        verify_decide_apr_v2(&zero_len, &expected),
+        Err(TwoHeadError::InvalidContainer(_))
+    ));
+    let mut huge_len = Vec::new();
+    huge_len.extend_from_slice(APR_MAGIC);
+    huge_len.extend_from_slice(&APR_FORMAT_VERSION.to_le_bytes());
+    huge_len.extend_from_slice(&2_000_000u32.to_le_bytes());
+    huge_len.extend_from_slice(&0u32.to_le_bytes());
+    assert!(matches!(
+        verify_decide_apr_v2(&huge_len, &expected),
+        Err(TwoHeadError::InvalidContainer(_))
+    ));
+    let unknown_json = br#"{"schema":"decide-apr-v1","bogus_field":1}"#;
+    let mut bad_json_container = Vec::new();
+    bad_json_container.extend_from_slice(APR_MAGIC);
+    bad_json_container.extend_from_slice(&APR_FORMAT_VERSION.to_le_bytes());
+    bad_json_container.extend_from_slice(&(unknown_json.len() as u32).to_le_bytes());
+    bad_json_container.extend_from_slice(&ieee_crc32(unknown_json).to_le_bytes());
+    bad_json_container.extend_from_slice(unknown_json);
+    assert!(matches!(
+        verify_decide_apr_v2(&bad_json_container, &expected),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+
+    // check_poisoning_rate edge cases: empty slice blocked, min_evidence==0 err, NaN prob err
+    let empty_rep = check_poisoning_rate(&[], 0.9, 0.05, 20).expect("empty ok");
+    assert!(empty_rep.blocked);
+    assert!(matches!(
+        check_poisoning_rate(&[], 0.9, 0.05, 0),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        check_poisoning_rate(
+            &[PoisoningRow {
+                chosen_prob: f32::NAN,
+                contradicts_champion: false,
+            }],
+            0.9,
+            0.05,
+            1
+        ),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+}

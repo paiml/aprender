@@ -4,7 +4,7 @@
 //!
 //! Pure Rust, zero `unsafe`, zero extra dependencies.
 
-use super::temperature::{clamp_temperature, softmax_t, TEMP_MAX, TEMP_MIN};
+use super::temperature::{clamp_temperature, TEMP_MAX, TEMP_MIN};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -210,10 +210,17 @@ pub fn wilson_lower_bound(successes: usize, total: usize, z: f64) -> f64 {
     let n = total as f64;
     let p = (successes as f64) / n;
     let z2 = z * z;
+    if !z2.is_finite() {
+        return 0.0;
+    }
     let denom = 1.0 + z2 / n;
     let center = p + z2 / (2.0 * n);
     let rad = (p * (1.0 - p) / n + z2 / (4.0 * n * n)).max(0.0).sqrt();
-    ((center - z * rad) / denom).clamp(0.0, 1.0)
+    let res = (center - z * rad) / denom;
+    if !res.is_finite() {
+        return 0.0;
+    }
+    res.clamp(0.0, 1.0)
 }
 
 /// Fit per-class selective classification thresholds `t_c` as the smallest threshold
@@ -257,7 +264,8 @@ pub fn fit_per_class_thresholds(
                 s.prob
             )));
         }
-        per_class[s.predicted_class].push((s.prob, s.is_correct));
+        let p = if s.prob == 0.0 { 0.0 } else { s.prob };
+        per_class[s.predicted_class].push((p, s.is_correct));
     }
 
     let mut thresholds = Vec::with_capacity(num_classes);
@@ -285,7 +293,7 @@ fn fit_single_class_threshold(
     let mut i = 0usize;
     while i < rows.len() {
         let p_val = rows[i].0;
-        while i < rows.len() && rows[i].0.to_bits() == p_val.to_bits() {
+        while i < rows.len() && rows[i].0 == p_val {
             if rows[i].1 {
                 tp += 1;
             }
@@ -297,6 +305,27 @@ fn fit_single_class_threshold(
         }
     }
     best.unwrap_or(1.0)
+}
+
+fn adjust_single_logit(i: usize, z: f32, pi: f32, tau: f32) -> Result<f32, TwoHeadError> {
+    if !z.is_finite() {
+        return Err(TwoHeadError::InvalidInput(format!(
+            "logit[{i}] is not finite: {z}"
+        )));
+    }
+    if !pi.is_finite() || pi <= 0.0 || pi > 1.0 {
+        return Err(TwoHeadError::InvalidInput(format!(
+            "class_prior[{i}] must be finite in (0.0, 1.0], got {pi}"
+        )));
+    }
+    let delta = f64::from(tau) * f64::from(pi).ln();
+    let adj = (f64::from(z) - delta) as f32;
+    if !adj.is_finite() {
+        return Err(TwoHeadError::InvalidInput(format!(
+            "adjusted logit[{i}] overflowed f32 (z={z}, pi={pi}, tau={tau})"
+        )));
+    }
+    Ok(adj)
 }
 
 /// Apply class-prior logit adjustment `z'_c = z_c - tau * ln(pi_c)`.
@@ -324,18 +353,7 @@ pub fn apply_logit_adjustment(
     }
     let mut adjusted = Vec::with_capacity(logits.len());
     for (i, (&z, &pi)) in logits.iter().zip(class_prior.iter()).enumerate() {
-        if !z.is_finite() {
-            return Err(TwoHeadError::InvalidInput(format!(
-                "logit[{i}] is not finite: {z}"
-            )));
-        }
-        if !pi.is_finite() || pi <= 0.0 {
-            return Err(TwoHeadError::InvalidInput(format!(
-                "class_prior[{i}] must be finite and > 0.0, got {pi}"
-            )));
-        }
-        let delta = f64::from(tau) * f64::from(pi).ln();
-        adjusted.push((f64::from(z) - delta) as f32);
+        adjusted.push(adjust_single_logit(i, z, pi, tau)?);
     }
     Ok(adjusted)
 }
@@ -349,6 +367,34 @@ pub fn apply_logit_adjustment(
 ///
 /// Returns [`TwoHeadError::InvalidInput`] if `families` is empty or any row has
 /// empty/non-finite logits or an out-of-range `target_idx`.
+fn build_family_buckets<'a>(
+    families: &'a [String],
+    rows: &'a [FamilyCalibrationRow],
+) -> Result<BTreeMap<&'a str, Vec<&'a FamilyCalibrationRow>>, TwoHeadError> {
+    let mut grouped: BTreeMap<&str, Vec<&FamilyCalibrationRow>> = BTreeMap::new();
+    for fam in families {
+        if fam.trim().is_empty()
+            || fam.chars().any(char::is_control)
+            || grouped.insert(fam.as_str(), Vec::new()).is_some()
+        {
+            return Err(TwoHeadError::InvalidInput(format!(
+                "families must be non-empty, control-char-free, and unique; bad entry '{fam}'"
+            )));
+        }
+    }
+    for (idx, row) in rows.iter().enumerate() {
+        validate_family_row(idx, row)?;
+        let Some(bucket) = grouped.get_mut(row.family.as_str()) else {
+            return Err(TwoHeadError::InvalidInput(format!(
+                "family row {idx} references unknown family '{}'",
+                row.family
+            )));
+        };
+        bucket.push(row);
+    }
+    Ok(grouped)
+}
+
 pub fn fit_per_family_temperatures(
     families: &[String],
     rows: &[FamilyCalibrationRow],
@@ -359,21 +405,16 @@ pub fn fit_per_family_temperatures(
             "families must be non-empty".into(),
         ));
     }
-    let mut grouped: BTreeMap<&str, Vec<&FamilyCalibrationRow>> = BTreeMap::new();
-    for fam in families {
-        grouped.entry(fam.as_str()).or_default();
+    if min_samples == 0 {
+        return Err(TwoHeadError::InvalidInput(
+            "min_samples must be >= 1".into(),
+        ));
     }
-    for (idx, row) in rows.iter().enumerate() {
-        validate_family_row(idx, row)?;
-        if let Some(bucket) = grouped.get_mut(row.family.as_str()) {
-            bucket.push(row);
-        }
-    }
-
+    let grouped = build_family_buckets(families, rows)?;
     let mut out = BTreeMap::new();
     for fam in families {
         let bucket = grouped.get(fam.as_str()).map_or(&[][..], Vec::as_slice);
-        let temp = if bucket.len() < min_samples {
+        let temp = if bucket.is_empty() || bucket.len() < min_samples {
             1.0_f32
         } else {
             fit_temperature_golden_section(bucket)
@@ -384,9 +425,10 @@ pub fn fit_per_family_temperatures(
 }
 
 fn validate_family_row(idx: usize, row: &FamilyCalibrationRow) -> Result<(), TwoHeadError> {
-    if row.logits.is_empty() {
+    if row.logits.len() < 2 {
         return Err(TwoHeadError::InvalidInput(format!(
-            "family row {idx} has empty logits"
+            "family row {idx} must have at least 2 logits, got {}",
+            row.logits.len()
         )));
     }
     if row.target_idx >= row.logits.len() {
@@ -405,17 +447,38 @@ fn validate_family_row(idx: usize, row: &FamilyCalibrationRow) -> Result<(), Two
 }
 
 fn mean_nll(rows: &[&FamilyCalibrationRow], t: f64) -> f64 {
-    let tf = clamp_temperature(t) as f32;
+    let tc = clamp_temperature(t);
     let mut sum = 0.0_f64;
     for row in rows {
-        let probs = softmax_t(&row.logits, tf);
-        let p = f64::from(probs[row.target_idx]).max(1e-12);
-        sum -= p.ln();
+        let z_max = row
+            .logits
+            .iter()
+            .map(|&v| f64::from(v) / tc)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let log_sum_exp = z_max
+            + row
+                .logits
+                .iter()
+                .map(|&v| ((f64::from(v) / tc) - z_max).exp())
+                .sum::<f64>()
+                .ln();
+        let z_y = f64::from(row.logits[row.target_idx]) / tc;
+        sum += log_sum_exp - z_y;
     }
     sum / (rows.len().max(1) as f64)
 }
 
+fn rows_have_constant_logits(rows: &[&FamilyCalibrationRow]) -> bool {
+    rows.iter().all(|row| {
+        let first = row.logits[0];
+        row.logits.iter().all(|&v| v == first)
+    })
+}
+
 fn fit_temperature_golden_section(rows: &[&FamilyCalibrationRow]) -> f32 {
+    if rows.is_empty() || rows_have_constant_logits(rows) {
+        return 1.0_f32;
+    }
     let inv_phi = (5.0_f64.sqrt() - 1.0) / 2.0;
     let mut lo = TEMP_MIN;
     let mut hi = TEMP_MAX;
@@ -701,18 +764,35 @@ fn validate_criteria_list(criteria: &[String]) -> Result<(), TwoHeadError> {
     Ok(())
 }
 
-fn validate_criteria_and_families(meta: &TwoHeadMetadata) -> Result<(), TwoHeadError> {
-    validate_criteria_list(&meta.criteria)?;
-    if meta.families.is_empty() {
+fn validate_families_list(families: &[String]) -> Result<BTreeSet<&str>, TwoHeadError> {
+    if families.is_empty() {
         return Err(TwoHeadError::InvalidMetadata(
             "families must be non-empty".into(),
         ));
     }
-    let fam_set: BTreeSet<&str> = meta.families.iter().map(String::as_str).collect();
-    if fam_set.len() != meta.families.len() {
-        return Err(TwoHeadError::InvalidMetadata(
-            "families must be unique".into(),
-        ));
+    let mut fam_set = BTreeSet::new();
+    for fam in families {
+        if fam.trim().is_empty()
+            || fam.chars().any(char::is_control)
+            || !fam_set.insert(fam.as_str())
+        {
+            return Err(TwoHeadError::InvalidMetadata(format!(
+                "families must be non-empty, control-char-free, and unique; bad entry '{fam}'"
+            )));
+        }
+    }
+    Ok(fam_set)
+}
+
+fn validate_criteria_and_families(meta: &TwoHeadMetadata) -> Result<(), TwoHeadError> {
+    validate_criteria_list(&meta.criteria)?;
+    let fam_set = validate_families_list(&meta.families)?;
+    if meta.style_to_family.len() != meta.criteria.len() {
+        return Err(TwoHeadError::InvalidMetadata(format!(
+            "style_to_family len ({}) != criteria len ({})",
+            meta.style_to_family.len(),
+            meta.criteria.len()
+        )));
     }
     for c in &meta.criteria {
         let Some(fam) = meta.style_to_family.get(c) else {
@@ -768,9 +848,9 @@ fn validate_class_prior(class_prior: &[f32], k: usize) -> Result<(), TwoHeadErro
     }
     let mut prior_sum = 0.0_f64;
     for &p in class_prior {
-        if !p.is_finite() || p <= 0.0 {
+        if !p.is_finite() || p <= 0.0 || p >= 1.0 {
             return Err(TwoHeadError::InvalidMetadata(
-                "all class_prior entries must be finite and > 0.0".into(),
+                "all class_prior entries must be finite in (0.0, 1.0)".into(),
             ));
         }
         prior_sum += f64::from(p);
@@ -787,6 +867,13 @@ fn validate_family_temps(
     families: &[String],
     family_temperatures: &BTreeMap<String, f32>,
 ) -> Result<(), TwoHeadError> {
+    if family_temperatures.len() != families.len() {
+        return Err(TwoHeadError::InvalidMetadata(format!(
+            "family_temperatures len ({}) != families len ({})",
+            family_temperatures.len(),
+            families.len()
+        )));
+    }
     for fam in families {
         let Some(&temp) = family_temperatures.get(fam) else {
             return Err(TwoHeadError::InvalidMetadata(format!(
@@ -819,7 +906,7 @@ fn validate_cold_styles<'a>(
                 "cold_styles duplicate or overlaps predicted_styles: '{s}'"
             )));
         }
-        if (meta.thresholds[idx] - 1.0_f32).abs() > f32::EPSILON {
+        if meta.thresholds[idx] != 1.0_f32 {
             return Err(TwoHeadError::InvalidMetadata(format!(
                 "cold style '{s}' must have threshold == 1.0, got {}",
                 meta.thresholds[idx]
@@ -900,9 +987,12 @@ fn validate_optional_weights(meta: &TwoHeadMetadata) -> Result<(), TwoHeadError>
     }
     let mut seen = BTreeSet::new();
     for feat in vocab {
-        if feat.trim().is_empty() || !seen.insert(feat.as_str()) {
+        if feat.trim().is_empty()
+            || feat.chars().any(char::is_control)
+            || !seen.insert(feat.as_str())
+        {
             return Err(TwoHeadError::InvalidMetadata(format!(
-                "feature_vocab entries must be non-empty and unique; bad entry '{feat}'"
+                "feature_vocab entries must be non-empty, control-char-free, and unique; bad entry '{feat}'"
             )));
         }
     }
