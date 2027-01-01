@@ -7,7 +7,7 @@ import Mathlib.Tactic.Ring
 /-!
 # Regression Metrics — Analytic Correctness (`contracts/metrics-regression-v1.yaml`)
 
-Real-valued proofs over an arbitrary finite index set `s : Finset ι` for all 7
+Real-valued, sorry-free proofs over an arbitrary finite index set `s : Finset ι` for all 7
 proof obligations (`MR-BND-001`..`MR-BND-007`) and 4 equations (`r_squared`,
 `mse`, `mae`, `rmse`) of `contracts/metrics-regression-v1.yaml`:
 
