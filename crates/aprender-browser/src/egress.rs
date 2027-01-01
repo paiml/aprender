@@ -90,8 +90,10 @@ impl FetchEgressGate {
     }
 
     /// Belt-and-braces `Page.frameNavigated` check: if a frame somehow landed on a
-    /// non-allowlisted URL, emit `[Page.stopLoading, Page.navigate("about:blank")]`
-    /// and bump `nav_state.nav_epoch`.
+    /// non-allowlisted URL, bump `nav_state.nav_epoch` (recording the redacted URL)
+    /// and emit `[Page.stopLoading, Page.navigate("about:blank")]` with overflow-safe
+    /// distinct command IDs. `about:blank` is only recorded in `nav_state` once the
+    /// subsequent `Page.frameNavigated("about:blank")` event is actually observed.
     pub fn belt_and_braces_on_frame_navigated(
         &self,
         first_cmd_id: u64,
@@ -106,10 +108,10 @@ impl FetchEgressGate {
         {
             PolicyDecision::Allow => Vec::new(),
             PolicyDecision::Deny(_) => {
-                nav_state.on_frame_navigated("about:blank");
+                let nav_cmd_id = first_cmd_id.checked_add(1).unwrap_or(1);
                 vec![
                     CdpCommand::page_stop_loading(first_cmd_id, session_id.clone()),
-                    CdpCommand::page_navigate(first_cmd_id + 1, "about:blank", session_id),
+                    CdpCommand::page_navigate(nav_cmd_id, "about:blank", session_id),
                 ]
             }
         }

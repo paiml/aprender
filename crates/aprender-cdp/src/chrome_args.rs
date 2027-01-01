@@ -19,7 +19,7 @@ pub enum ChromeSwitchError {
 }
 
 /// Validated Chrome launch configuration (strict switch allowlist).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChromeLaunchConfig {
     /// Dedicated per-profile `--user-data-dir` (absolute path, never shared).
     pub user_data_dir: PathBuf,
@@ -27,6 +27,16 @@ pub struct ChromeLaunchConfig {
     pub headless: bool,
     /// Optional explicit TCP loopback fallback (default `None` = `--remote-debugging-pipe`).
     pub tcp_fallback: Option<TcpFallbackConfig>,
+}
+
+impl std::fmt::Debug for ChromeLaunchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChromeLaunchConfig")
+            .field("user_data_dir", &self.user_data_dir)
+            .field("headless", &self.headless)
+            .field("tcp_fallback", &self.tcp_fallback)
+            .finish()
+    }
 }
 
 impl ChromeLaunchConfig {
@@ -59,6 +69,7 @@ impl ChromeLaunchConfig {
         if self.headless {
             args.push("--headless=new".to_string());
         }
+        Self::reject_forbidden_switches(&args)?;
         Ok(args)
     }
 
@@ -70,9 +81,11 @@ impl ChromeLaunchConfig {
             "--profile-directory",
             "--allow-file-access-from-files",
             "--remote-allow-origins=*",
-            "--user-data-dir=/tmp",
         ];
         for arg in args {
+            if arg == "--user-data-dir=/tmp" || arg.starts_with("--user-data-dir=/tmp/") {
+                return Err(ChromeSwitchError::ForbiddenSwitch(arg.clone()));
+            }
             for prefix in FORBIDDEN_PREFIXES {
                 if arg == prefix || arg.starts_with(&format!("{prefix}=")) {
                     return Err(ChromeSwitchError::ForbiddenSwitch(arg.clone()));
@@ -90,6 +103,11 @@ fn validate_user_data_dir(dir: &PathBuf) -> Result<(), ChromeSwitchError> {
         ));
     }
     let s = dir.to_string_lossy();
+    if s == "/tmp" || s.starts_with("/tmp/") {
+        return Err(ChromeSwitchError::InvalidUserDataDir(
+            "user_data_dir under /tmp is forbidden".to_string(),
+        ));
+    }
     if s.contains('\0') || s.contains('\n') || s.contains('\r') || s.contains("..") {
         return Err(ChromeSwitchError::InvalidUserDataDir(
             "user_data_dir contains forbidden control characters or '..'".to_string(),

@@ -39,6 +39,7 @@ pub async fn navigate_racing_dialog<T: CdpTransport>(
     session_id: Option<SessionId>,
     timeout: Duration,
 ) -> Result<NavigateOutcome, TransportError> {
+    let expected_session = session_id.clone();
     let cmd = CdpCommand::page_navigate(cmd_id, url, session_id);
     transport.send(&cmd).await?;
 
@@ -54,9 +55,18 @@ pub async fn navigate_racing_dialog<T: CdpTransport>(
             msg = transport.recv() => {
                 match msg? {
                     CdpMessage::Response(resp) if resp.id == cmd_id => {
+                        if let Some(err) = resp.error {
+                            return Err(TransportError::CdpError {
+                                code: err.code,
+                                message: err.message,
+                            });
+                        }
                         return Ok(NavigateOutcome::Navigated(resp));
                     }
-                    CdpMessage::Event(ev) if ev.method == "Page.javascriptDialogOpening" => {
+                    CdpMessage::Event(ev)
+                        if ev.method == "Page.javascriptDialogOpening"
+                            && ev.session_id == expected_session =>
+                    {
                         let dialog_type = ev.params.get("type")
                             .and_then(|v| v.as_str())
                             .unwrap_or("alert")

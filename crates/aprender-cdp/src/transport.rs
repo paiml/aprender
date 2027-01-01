@@ -32,6 +32,14 @@ pub enum TransportError {
     /// Rejected non-loopback, malformed, or forged fallback endpoint.
     #[error("CDP fallback validation rejected: {0}")]
     InvalidFallback(String),
+    /// CDP JSON-RPC command returned a protocol error object.
+    #[error("CDP protocol error {code}: {message}")]
+    CdpError {
+        /// JSON-RPC error code.
+        code: i64,
+        /// JSON-RPC error message.
+        message: String,
+    },
 }
 
 /// Abstract bidirectional CDP message transport.
@@ -51,6 +59,7 @@ pub struct PipeTransport<R, W> {
     reader: BufReader<R>,
     writer: W,
     max_frame_bytes: usize,
+    partial_frame: Vec<u8>,
 }
 
 impl<R, W> PipeTransport<R, W>
@@ -71,21 +80,27 @@ where
             reader: BufReader::new(reader),
             writer,
             max_frame_bytes: max_frame_bytes.max(128),
+            partial_frame: Vec::new(),
         }
     }
 
     async fn read_frame_bytes(&mut self) -> Result<Vec<u8>, TransportError> {
-        let mut buf = Vec::new();
         let limit = self.max_frame_bytes;
         loop {
             let available = self.reader.fill_buf().await?;
             if available.is_empty() {
+                self.partial_frame.clear();
                 return Err(TransportError::Closed);
             }
-            let (consumed, result) = scan_chunk(&mut buf, available, limit);
+            let (consumed, result) = scan_chunk(&mut self.partial_frame, available, limit);
             self.reader.consume(consumed);
-            if let Some(done) = result? {
-                return Ok(done);
+            match result {
+                Ok(Some(done)) => return Ok(done),
+                Ok(None) => {}
+                Err(err) => {
+                    self.partial_frame.clear();
+                    return Err(err);
+                }
             }
         }
     }
@@ -152,12 +167,21 @@ where
 /// Strictly validated opt-in TCP loopback fallback configuration.
 ///
 /// Primary mode (`--remote-debugging-pipe`) never reads `DevToolsActivePort` at all.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TcpFallbackConfig {
     /// Bound loopback socket address (must satisfy `addr.ip().is_loopback()`).
     pub bind_addr: SocketAddr,
     /// Per-launch random origin token passed via `--remote-allow-origins=<token>`.
     pub allow_origin_token: String,
+}
+
+impl std::fmt::Debug for TcpFallbackConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TcpFallbackConfig")
+            .field("bind_addr", &self.bind_addr)
+            .field("allow_origin_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl TcpFallbackConfig {

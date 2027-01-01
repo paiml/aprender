@@ -98,22 +98,62 @@ pub enum PolicyDecision {
 }
 
 /// Total input tuple to `BrowserPolicy::evaluate` (1:1 mirror of Lean `ActionCtx`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Fields are private and constructible ONLY from a parsed [`Url`] via
+/// [`action_ctx_from_url`] so callers cannot forge `is_dns_localhost = false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ActionCtx {
+    profile: ProfileKind,
+    action: ActionKind,
+    scheme: Scheme,
+    is_ip_loopback: bool,
+    is_dns_localhost: bool,
+    port: Option<u16>,
+    origin: Option<String>,
+}
+
+impl ActionCtx {
     /// Profile class (`DevEphemeral` vs `Authenticated`).
-    pub profile: ProfileKind,
+    #[must_use]
+    pub const fn profile(&self) -> ProfileKind {
+        self.profile
+    }
+
     /// Requested action kind.
-    pub action: ActionKind,
+    #[must_use]
+    pub const fn action(&self) -> ActionKind {
+        self.action
+    }
+
     /// Normalized URL scheme.
-    pub scheme: Scheme,
-    /// True iff URL host is an IP literal loopback (`127.0.0.1` or `::1`), NEVER DNS `"localhost"`.
-    pub is_ip_loopback: bool,
-    /// True iff URL host is the DNS name `"localhost"` (always rejected for loopback bypass).
-    pub is_dns_localhost: bool,
+    #[must_use]
+    pub const fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    /// True iff URL host is an IP literal loopback (`127.0.0.1` or `::1`).
+    #[must_use]
+    pub const fn is_ip_loopback(&self) -> bool {
+        self.is_ip_loopback
+    }
+
+    /// True iff URL host is the DNS name `"localhost"`.
+    #[must_use]
+    pub const fn is_dns_localhost(&self) -> bool {
+        self.is_dns_localhost
+    }
+
     /// Effective port (explicit or scheme default).
-    pub port: Option<u16>,
+    #[must_use]
+    pub const fn port(&self) -> Option<u16> {
+        self.port
+    }
+
     /// Canonical lowercase origin (`scheme://host[:port]`) when applicable.
-    pub origin: Option<String>,
+    #[must_use]
+    pub fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
+    }
 }
 
 /// Returns `true` iff `url` has an IP-literal loopback host (`127.0.0.1` or `::1`).

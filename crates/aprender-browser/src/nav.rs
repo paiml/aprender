@@ -4,6 +4,7 @@
 //! `Page.navigatedWithinDocument` (`history.pushState` on SPAs like Coursera/LinkedIn)
 //! so stale element refs from a previous SPA route are rejected deterministically.
 
+use crate::redactor::CanonicalRedactor;
 use crate::BrowserError;
 use aprender_cdp::BackendNodeId;
 use serde::{Deserialize, Serialize};
@@ -61,18 +62,18 @@ impl NavState {
         }
     }
 
-    /// Handle `Page.frameNavigated`: bump epoch and record new URL.
+    /// Handle `Page.frameNavigated`: bump epoch and record redacted URL.
     pub fn on_frame_navigated(&mut self, url: &str) -> u64 {
         self.nav_epoch = self.nav_epoch.saturating_add(1);
-        self.current_url = url.to_string();
+        self.current_url = CanonicalRedactor::new().redact_url(url);
         self.nav_epoch
     }
 
     /// Handle `Page.navigatedWithinDocument` (`history.pushState` / hash SPA route):
-    /// bump epoch and record new URL so prior SPA view refs cannot act on the new route.
+    /// bump epoch and record redacted URL so prior SPA view refs cannot act on the new route.
     pub fn on_navigated_within_document(&mut self, url: &str) -> u64 {
         self.nav_epoch = self.nav_epoch.saturating_add(1);
-        self.current_url = url.to_string();
+        self.current_url = CanonicalRedactor::new().redact_url(url);
         self.nav_epoch
     }
 

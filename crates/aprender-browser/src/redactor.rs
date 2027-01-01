@@ -7,10 +7,13 @@
 use crate::BrowserError;
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::fmt;
 use url::Url;
 
 const REDACTED: &str = "[REDACTED]";
+const MAX_ISSUED_NONCES: usize = 1024;
+const UNTRUSTED_TAG_ESCAPE_PATTERN: &str = r"(?i)</?untrusted_browser_data\b[^>]*>";
 
 const SENSITIVE_HEADER_SUBSTRINGS: &[&str] =
     &["auth", "cookie", "key", "token", "secret", "session"];
@@ -41,12 +44,50 @@ pub struct RedactedHeader {
     pub value: String,
 }
 
-/// Canonical secret redactor with per-tab dynamic secret scrubbing and nonce tracking.
-#[derive(Debug, Clone)]
+/// Canonical secret redactor with per-tab dynamic secret scrubbing and bounded CSPRNG nonce tracking.
+#[derive(Clone)]
 pub struct CanonicalRedactor {
     patterns: Vec<Regex>,
+    untrusted_tag_re: Regex,
     dynamic_secrets: BTreeSet<String>,
-    issued_nonces: BTreeSet<String>,
+    issued_nonces: VecDeque<String>,
+    session_secret: [u8; 32],
+}
+
+impl fmt::Debug for CanonicalRedactor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CanonicalRedactor")
+            .field("patterns_len", &self.patterns.len())
+            .field("dynamic_secrets_len", &self.dynamic_secrets.len())
+            .field("issued_nonces_len", &self.issued_nonces.len())
+            .field("session_secret", &REDACTED)
+            .finish()
+    }
+}
+
+fn generate_session_secret() -> [u8; 32] {
+    let mut secret = [0u8; 32];
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut secret).is_ok() {
+                return secret;
+            }
+        }
+    }
+    let mut hasher = Sha256::new();
+    for i in 0u64..4 {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher as _, Hasher as _};
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(i);
+        hasher.update(h.finish().to_le_bytes());
+    }
+    hasher.update(std::process::id().to_le_bytes());
+    let digest = hasher.finalize();
+    secret.copy_from_slice(&digest[..32]);
+    secret
 }
 
 impl Default for CanonicalRedactor {
@@ -59,7 +100,7 @@ impl CanonicalRedactor {
     /// Build the canonical redactor with compiled secret patterns.
     ///
     /// # Panics
-    /// Never panics: all static regex literals are compile-time validated by unit tests.
+    /// Panics fail-closed if any static redactor regex fails to compile (compile-time validated).
     #[must_use]
     pub fn new() -> Self {
         let raw_patterns = [
@@ -74,20 +115,30 @@ impl CanonicalRedactor {
         ];
         let patterns = raw_patterns
             .iter()
-            .filter_map(|p| Regex::new(p).ok())
+            .map(|p| Regex::new(p).expect("static canonical redactor regex must compile"))
             .collect();
+        let untrusted_tag_re = Regex::new(UNTRUSTED_TAG_ESCAPE_PATTERN)
+            .expect("static untrusted_browser_data tag regex must compile");
         Self {
             patterns,
+            untrusted_tag_re,
             dynamic_secrets: BTreeSet::new(),
-            issued_nonces: BTreeSet::new(),
+            issued_nonces: VecDeque::with_capacity(64),
+            session_secret: generate_session_secret(),
         }
     }
 
     /// Register a credential secret injected into a tab so any subsequent echo is scrubbed.
-    pub fn register_tab_secret(&mut self, secret: &str) {
-        if secret.len() >= 4 {
-            self.dynamic_secrets.insert(secret.to_string());
+    ///
+    /// Fails closed if `secret` is shorter than 4 characters.
+    pub fn register_tab_secret(&mut self, secret: &str) -> Result<(), BrowserError> {
+        if secret.len() < 4 {
+            return Err(BrowserError::InvalidSecret(
+                "tab secret must be at least 4 characters".to_string(),
+            ));
         }
+        self.dynamic_secrets.insert(secret.to_string());
+        Ok(())
     }
 
     /// Scrub arbitrary text (console line, `postData`, WebSocket frame, `Log.entryAdded`,
@@ -155,10 +206,12 @@ impl CanonicalRedactor {
         }
     }
 
-    /// Wrap untrusted page text in a per-response cryptographic nonce delimiter.
+    /// Wrap untrusted page text in a per-response CSPRNG-mixed nonce delimiter,
+    /// escaping any literal `<untrusted_browser_data` / `</untrusted_browser_data>` tags.
     pub fn wrap_untrusted(&mut self, payload: &str, seed_counter: u64) -> (String, String) {
         let mut hasher = Sha256::new();
-        hasher.update(b"apr-browser-untrusted-nonce-v1:");
+        hasher.update(b"apr-browser-untrusted-nonce-v2:");
+        hasher.update(self.session_secret);
         hasher.update(seed_counter.to_le_bytes());
         hasher.update(payload.as_bytes());
         let digest = hasher.finalize();
@@ -167,19 +220,26 @@ impl CanonicalRedactor {
             use std::fmt::Write as _;
             let _ = write!(nonce, "{byte:02x}");
         }
-        self.issued_nonces.insert(nonce.clone());
-        let safe_payload = self.redact_text(payload);
+        if self.issued_nonces.len() >= MAX_ISSUED_NONCES {
+            self.issued_nonces.pop_front();
+        }
+        self.issued_nonces.push_back(nonce.clone());
+        let redacted = self.redact_text(payload);
+        let safe_payload = self
+            .untrusted_tag_re
+            .replace_all(&redacted, "[ESCAPED_UNTRUSTED_TAG]")
+            .into_owned();
         let wrapped = format!(
             "<untrusted_browser_data nonce=\"{nonce}\">\n{safe_payload}\n</untrusted_browser_data>"
         );
         (nonce, wrapped)
     }
 
-    /// Refuse any outbound `browser_type`/`browser_goto` argument echoing an issued untrusted nonce.
+    /// Refuse any outbound `browser_type`/`browser_goto` argument echoing an issued untrusted nonce
+    /// or literal untrusted-data delimiter tag (case-insensitive).
     pub fn reject_untrusted_echo(&self, outbound_text: &str) -> Result<(), BrowserError> {
-        if outbound_text.contains("<untrusted_browser_data")
-            || outbound_text.contains("</untrusted_browser_data>")
-        {
+        let lower = outbound_text.to_ascii_lowercase();
+        if lower.contains("<untrusted_browser_data") || lower.contains("</untrusted_browser_data") {
             return Err(BrowserError::UntrustedEcho);
         }
         for nonce in &self.issued_nonces {

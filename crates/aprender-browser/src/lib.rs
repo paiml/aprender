@@ -33,6 +33,9 @@ pub enum BrowserError {
     /// Input URL could not be parsed.
     #[error("E_INVALID_URL: {0}")]
     InvalidUrl(String),
+    /// Dynamic secret rejected (too short or invalid).
+    #[error("E_INVALID_SECRET: {0}")]
+    InvalidSecret(String),
 }
 
 pub use a11y::{prune_a11y_tree, A11yBudget, A11yNode, PrunedA11yTree};
