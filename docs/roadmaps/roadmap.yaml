@@ -13103,7 +13103,7 @@ roadmap:
   github_issue: 2706
   item_type: epic
   title: The receipt rule — a performance number is evidence only if something can prove how it was measured
-  status: in_progress
+  status: inprogress
   priority: critical
   assigned_to: null
   created: &id001 2026-08-27 00:00:00+00:00
@@ -13814,132 +13814,6 @@ roadmap:
     origin/main: scripts/check_hardcoded_paths.sh (+158 lines) and
     scripts/hardcoded_path_shipped_baseline.txt, with the --full mode now invoked from
     .github/workflows/ci.yml; landed 50d2bc2bb / PR #2733. proof:scripts/check_hardcoded_paths.sh'
-- id: PERF-033
-  github_issue: 2706
-  item_type: task
-  title: The comparator pin was global while its builds are per-host, and it accepted a bare prefix
-  status: in_progress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m1-pin). gx10 was pointed at one of four llama.cpp trees, and a pin of 23b8cc4 accepted two different trees at rc=0. Not on origin/main. PP cross-ref (master Appendix A): PP-20, and master section 5.3, which makes the pin a per-band template with pinned_on and pin_expiry. Master section 12 row 3.'
-- id: PERF-034
-  github_issue: 2706
-  item_type: task
-  title: The decode sampler full-sorted 152,064 logits per token to keep 40
-  status: in_progress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m2-alloc). Reported 4.00 allocs/token and 5,474,948 B -> 0.00 and 0, about 10.4x; its allocation harness is only correct under --test-threads=1, fixed in the same branch. Not on origin/main. PP cross-ref (master Appendix A): master section 9 defect 4 (decode at c=1 is a gated metric under P-3) and PP-28, since the sampler is pinned on the wire for both lanes.'
-- id: PERF-035
-  github_issue: 2706
-  item_type: task
-  title: CUDA was built by no required check, and a 4,545-line CUDA path had never compiled once
-  status: in_progress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m3-cuda-ci). A type error in aprender-serve/src/cuda/mod.rs left the required scope green. Not on origin/main. PP cross-ref (master Appendix A): master section 9 defect 8, whose lever is now server_config.build_features_cli from GET /v1/effective-config (PP-2) rather than a harness flag (PP-13); PP-18 for the ancestor check on the measuring binaries.'
-- id: PERF-036
-  github_issue: 2706
-  item_type: task
-  title: 215 hardcoded machine paths in aprender-serve, across 185 files
-  status: in_progress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m5-serve-paths). The population PERF-032 ratchet now refuses to grow. Not on origin/main. PP cross-ref (master Appendix A): no invariant maps directly. It is a precondition of master section 12 row 15, the gx10 shakedown cell: a receipt is reproducible only if the paths it names exist on a host other than the author machine (PP-18 is the provenance half of the same requirement).'
-- id: PERF-037
-  github_issue: 2706
-  item_type: task
-  title: The chain only two harness invocations were swallowed, and the harness wrote its receipt before validating
-  status: in_progress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2741 (branch feat/r3-batch3, pushed). A fabricated PASS, not a late diagnosis: test_llm.rs:118 writes --output before :139 validates, so a swallowed refusal left a well-formed report the producer read as a sample - measured rc=0 and lane PASS on a run where 3 of 10 requests died. Not on origin/main. PP cross-ref (master Appendix A): PP-10 (nothing issued at or after window close; drained requests recorded with drain_ms) and PP-21 (the receipt is signed after it is complete, never before). Master section 12 rows 0b and 0c.'
-- id: PERF-039
-  github_issue: 2706
-  item_type: task
-  title: W1 corpus had three formats and no file, and seed/ignore_eos had no wire representation
-  status: in_progress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2746 (branch feat/t2-batch4, pushed). The spec said prompts-w1.jsonl, the only loader parsed YAML, the CLI help promised a JSON array, and ignore_eos appeared nowhere in the tree. prompts-w2.jsonl was already committed and unreadable by that loader, which is why PERF-020 is not complete. Not on origin/main. PP cross-ref (master Appendix A): PP-28. Master section 5.1 records that adding ignore_eos to prompts-w1.jsonl rotates the corpus sha256, which is a component of the PP-22 join key and the PP-9 cell key. Master section 12 row 0b.'
-- id: PERF-040
-  github_issue: 2706
-  item_type: task
-  title: Reconcile docs/roadmaps/roadmap.yaml with origin/main - the record said planned for shipped work
-  status: in_progress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'This ticket. Added 2026-08-29. Every one of the 26 pre-existing github_issue 2706 entries was re-decided against origin/main at 50d2bc2bb by naming a merge commit or a file that does exist there, never by trusting a report. Three planned entries were in fact shipped (PERF-008, PERF-010, PERF-016, all in PR #2710); three more were under way rather than untouched (PERF-012, PERF-013, PERF-019); one entry marked completed was not (PERF-004); and 16 tickets filed after the file was last written were absent from it entirely. PERF-038 was searched for and does not exist anywhere. Branch feat/u1-roadmap. PP cross-ref (master Appendix A): master section 13. All 42 spec fields in this file now name docs/specifications/PP-LLAMA-001-MASTER.md; the superseded documents and their local paths are in evidence/parity/LEDGER.md section 13.'
 - id: PMAT-753
   github_issue: null
   item_type: task
@@ -18593,6 +18467,132 @@ roadmap:
   estimated_effort: null
   labels: []
   notes: null
+- id: PERF-033
+  github_issue: 2706
+  item_type: task
+  title: The comparator pin was global while its builds are per-host, and it accepted a bare prefix
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m1-pin). gx10 was pointed at one of four llama.cpp trees, and a pin of 23b8cc4 accepted two different trees at rc=0. Not on origin/main. PP cross-ref (master Appendix A): PP-20, and master section 5.3, which makes the pin a per-band template with pinned_on and pin_expiry. Master section 12 row 3.'
+- id: PERF-034
+  github_issue: 2706
+  item_type: task
+  title: The decode sampler full-sorted 152,064 logits per token to keep 40
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m2-alloc). Reported 4.00 allocs/token and 5,474,948 B -> 0.00 and 0, about 10.4x; its allocation harness is only correct under --test-threads=1, fixed in the same branch. Not on origin/main. PP cross-ref (master Appendix A): master section 9 defect 4 (decode at c=1 is a gated metric under P-3) and PP-28, since the sampler is pinned on the wire for both lanes.'
+- id: PERF-035
+  github_issue: 2706
+  item_type: task
+  title: CUDA was built by no required check, and a 4,545-line CUDA path had never compiled once
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m3-cuda-ci). A type error in aprender-serve/src/cuda/mod.rs left the required scope green. Not on origin/main. PP cross-ref (master Appendix A): master section 9 defect 8, whose lever is now server_config.build_features_cli from GET /v1/effective-config (PP-2) rather than a harness flag (PP-13); PP-18 for the ancestor check on the measuring binaries.'
+- id: PERF-036
+  github_issue: 2706
+  item_type: task
+  title: 215 hardcoded machine paths in aprender-serve, across 185 files
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m5-serve-paths). The population PERF-032 ratchet now refuses to grow. Not on origin/main. PP cross-ref (master Appendix A): no invariant maps directly. It is a precondition of master section 12 row 15, the gx10 shakedown cell: a receipt is reproducible only if the paths it names exist on a host other than the author machine (PP-18 is the provenance half of the same requirement).'
+- id: PERF-037
+  github_issue: 2706
+  item_type: task
+  title: The chain only two harness invocations were swallowed, and the harness wrote its receipt before validating
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2741 (branch feat/r3-batch3, pushed). A fabricated PASS, not a late diagnosis: test_llm.rs:118 writes --output before :139 validates, so a swallowed refusal left a well-formed report the producer read as a sample - measured rc=0 and lane PASS on a run where 3 of 10 requests died. Not on origin/main. PP cross-ref (master Appendix A): PP-10 (nothing issued at or after window close; drained requests recorded with drain_ms) and PP-21 (the receipt is signed after it is complete, never before). Master section 12 rows 0b and 0c.'
+- id: PERF-039
+  github_issue: 2706
+  item_type: task
+  title: W1 corpus had three formats and no file, and seed/ignore_eos had no wire representation
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2746 (branch feat/t2-batch4, pushed). The spec said prompts-w1.jsonl, the only loader parsed YAML, the CLI help promised a JSON array, and ignore_eos appeared nowhere in the tree. prompts-w2.jsonl was already committed and unreadable by that loader, which is why PERF-020 is not complete. Not on origin/main. PP cross-ref (master Appendix A): PP-28. Master section 5.1 records that adding ignore_eos to prompts-w1.jsonl rotates the corpus sha256, which is a component of the PP-22 join key and the PP-9 cell key. Master section 12 row 0b.'
+- id: PERF-040
+  github_issue: 2706
+  item_type: task
+  title: Reconcile docs/roadmaps/roadmap.yaml with origin/main - the record said planned for shipped work
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'This ticket. Added 2026-08-29. Every one of the 26 pre-existing github_issue 2706 entries was re-decided against origin/main at 50d2bc2bb by naming a merge commit or a file that does exist there, never by trusting a report. Three planned entries were in fact shipped (PERF-008, PERF-010, PERF-016, all in PR #2710); three more were under way rather than untouched (PERF-012, PERF-013, PERF-019); one entry marked completed was not (PERF-004); and 16 tickets filed after the file was last written were absent from it entirely. PERF-038 was searched for and does not exist anywhere. Branch feat/u1-roadmap. PP cross-ref (master Appendix A): master section 13. All 42 spec fields in this file now name docs/specifications/PP-LLAMA-001-MASTER.md; the superseded documents and their local paths are in evidence/parity/LEDGER.md section 13.'
 - id: PMAT-3351
   github_issue: 3347
   item_type: task

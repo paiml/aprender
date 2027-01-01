@@ -1,0 +1,18 @@
+- id: PERF-040
+  github_issue: 2706
+  item_type: task
+  title: Reconcile docs/roadmaps/roadmap.yaml with origin/main - the record said planned for shipped work
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'This ticket. Added 2026-08-29. Every one of the 26 pre-existing github_issue 2706 entries was re-decided against origin/main at 50d2bc2bb by naming a merge commit or a file that does exist there, never by trusting a report. Three planned entries were in fact shipped (PERF-008, PERF-010, PERF-016, all in PR #2710); three more were under way rather than untouched (PERF-012, PERF-013, PERF-019); one entry marked completed was not (PERF-004); and 16 tickets filed after the file was last written were absent from it entirely. PERF-038 was searched for and does not exist anywhere. Branch feat/u1-roadmap. PP cross-ref (master Appendix A): master section 13. All 42 spec fields in this file now name docs/specifications/PP-LLAMA-001-MASTER.md; the superseded documents and their local paths are in evidence/parity/LEDGER.md section 13.'

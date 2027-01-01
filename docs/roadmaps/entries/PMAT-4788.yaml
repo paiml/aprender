@@ -2,7 +2,7 @@
   github_issue: 4788
   item_type: task
   title: 'PY-PORT-2b: port tarball_shrink_report.py to aprender-ci-tools'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-a7f
   created: 2026-10-05T12:25:13Z

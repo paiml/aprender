@@ -3,7 +3,7 @@
   item_type: task
   kind: code
   title: '#4129 on the 0.69.1 lineage: apr-cli and aprender-orchestrate tests include #3990 fixtures / thinking-budgets source from outside their crate'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T04:53:51.420416768+00:00

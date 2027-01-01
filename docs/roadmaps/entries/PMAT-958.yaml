@@ -1,0 +1,16 @@
+- id: PMAT-958
+  github_issue: null
+  item_type: bug
+  title: 'aprender-test-lib unpublishable: protocol.rs include_str!s ../../../../scripts/perf-matrix.yaml (outside the crate), so the cargo publish verification build fails; 0.65.1 cascade stuck at 67/74 with the root crate behind it'
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-09-04 20:20:00+00:00
+  updated: 2026-09-04 20:20:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria:
+  - 'build.rs copies scripts/perf-matrix.yaml into OUT_DIR in the workspace, embeds perf-matrix.vendored.yaml in a published crate, and fails the build when the two differ (measured: drift mutation -> failed to run custom build command)'
+  - 'cargo publish -p aprender-test-lib --dry-run --locked verifies (measured at 0.65.1 deps: Packaged 242 files, Verifying, Finished)'
+  - 'check_package_includes.sh reports any include_str!/include_bytes! in non-test code whose target escapes the crate (rows 5-7; mutation with the predicate disabled -> row 5 BROKE)'
+  - '0.65.2 cut from the fixed tree publishes all 74 crates'
+  notes: 'CB-510 guard covered include!() only; the pre-publish dogfood DEFERs member dry-runs, so no pre-publish gate could see a verification failure.'

@@ -2,7 +2,7 @@
   github_issue: 4806
   item_type: task
   title: '0702-P3a: nightly assets rehearsal for RR-P03/P04 — build every release asset at main''s head on a schedule, never upload, no secrets (child of #4678)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-wprodmodels
   created: 2026-10-05T15:10:00Z

@@ -2,7 +2,7 @@
   github_issue: 4691
   item_type: task
   title: 'tag_coverage_gate.sh waits for a CI job that no longer exists: resolve it before the tag or refuse'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-10-04T00:00:00+00:00

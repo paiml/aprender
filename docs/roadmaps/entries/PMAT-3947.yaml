@@ -2,7 +2,7 @@
   github_issue: 3947
   item_type: task
   title: 'aprender-core has no IQ dequantizer, so tensor_contract cannot inspect three release-blocking models — port from the validated aprender-serve decoders'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-9b
   created: 2026-09-23T00:00:00Z

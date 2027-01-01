@@ -2,7 +2,7 @@
   github_issue: 6729
   item_type: task
   title: 'KZ-001 b: one-command release workflow'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-11-04T14:16:18Z

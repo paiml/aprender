@@ -2,7 +2,7 @@
   github_issue: 4941
   item_type: task
   title: '#4941 feat(decide): the Laya ModernBERT encoder and decision library (carry)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-10T08:24:58Z
