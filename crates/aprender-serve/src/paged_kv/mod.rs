@@ -229,6 +229,12 @@ pub struct FragmentationStats {
     pub avg_tokens_per_page: f32,
 }
 
+pub mod ledger;
+pub use ledger::{CloseDecision, KvPageLedger, RowState, Ticket, MAX_REFS};
+
+#[cfg(test)]
+mod ledger_tests;
+
 include!("contiguous.rs");
 include!("mod_compute_prefix.rs");
 include!("mod_quantized.rs");
