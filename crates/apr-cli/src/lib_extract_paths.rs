@@ -31,8 +31,9 @@
     #[test]
     fn test_extract_paths_publish_exempt() {
         let cmd = Commands::Extended(ExtendedCommands::Tools(ToolCommands::Publish {
-            directory: PathBuf::from("/tmp/models").into(),
-            repo_id: "org/repo".to_string().into(),
+            action: None,
+            directory: Some(PathBuf::from("/tmp/models").into()),
+            repo_id: Some("org/repo".to_string().into()),
             model_name: None,
             license: "mit".to_string().into(),
             pipeline_tag: "text-generation".to_string().into(),

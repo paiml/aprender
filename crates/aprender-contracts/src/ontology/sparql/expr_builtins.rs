@@ -19,8 +19,15 @@ fn valid_numeric(term: &Term) -> Option<(&str, &str, &str)> {
     let local = d.strip_prefix(XSD_NS)?;
     (is_numeric_local(local) && rdf_datatypes::literal(v, d).is_ok()).then_some((v, d, local))
 }
+/// Maximum byte length for string-producing SPARQL built-ins (`CONCAT`, `REPLACE`, `GROUP_CONCAT`, `ENCODE_FOR_URI`).
+pub const MAX_STRING_RESULT_BYTES: usize = 64 * 1024;
+/// Tight NFA/DFA size cap (256 KiB) for compiled SPARQL/SHACL regular expressions.
+pub const MAX_REGEX_BYTES: usize = 256 * 1024;
+
 fn build_regex(pattern: &str, flags: Option<&Term>) -> Option<regex::Regex> {
     let mut b = RegexBuilder::new(pattern);
+    b.size_limit(MAX_REGEX_BYTES)
+        .dfa_size_limit(MAX_REGEX_BYTES);
     if let Some(f) = flags {
         for ch in as_str(f)?.chars() {
             match ch {
@@ -133,7 +140,13 @@ def_builtins!(
             Term::Blank(_) => None,
         };
         datatype_fn(t) => t.as_literal().map(|(_, d)| Term::iri(d));
-        iri_fn(t) => match t { Term::Iri(_) => Some(t.clone()), _ => as_str(t).map(Term::iri) };
+        iri_fn(t) => match t {
+            Term::Iri(s) if crate::ontology::rdf::is_valid_iri_syntax(s) => Some(t.clone()),
+            Term::Iri(_) => None,
+            _ => as_str(t)
+                .filter(|s| crate::ontology::rdf::is_valid_iri_syntax(s))
+                .map(Term::iri),
+        };
         strlen(t) => Some(Term::integer(u64::try_from(as_str(t)?.chars().count()).ok()?));
         sha256_hex(t) => Some(Term::string(format!("{:x}", Sha256::digest(as_str(t)?.as_bytes()))));
     }
@@ -199,18 +212,84 @@ pub fn substr(s: &Term, start: &Term, len: Option<&Term>) -> Option<Term> {
 pub fn concat(args: &[&Term]) -> Option<Term> {
     let mut out = String::new();
     for arg in args {
-        out.push_str(as_str(arg)?);
+        let s = as_str(arg)?;
+        if out.len().saturating_add(s.len()) > MAX_STRING_RESULT_BYTES {
+            return None;
+        }
+        out.push_str(s);
     }
     Some(Term::string(out))
 }
+fn push_bounded(out: &mut String, piece: &str) -> Option<()> {
+    if out.len().saturating_add(piece.len()) > MAX_STRING_RESULT_BYTES {
+        return None;
+    }
+    out.push_str(piece);
+    Some(())
+}
+
+fn expand_dollar_escape(
+    caps: &regex::Captures<'_>,
+    repl: &str,
+    i: usize,
+    out: &mut String,
+) -> Option<Option<usize>> {
+    let bytes = repl.as_bytes();
+    if bytes[i] != b'$' || i + 1 >= bytes.len() {
+        return Some(None);
+    }
+    if bytes[i + 1] == b'$' {
+        push_bounded(out, "$")?;
+        return Some(Some(i + 2));
+    }
+    if !bytes[i + 1].is_ascii_digit() {
+        return Some(None);
+    }
+    let mut end = i + 2;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if let Ok(idx) = repl[i + 1..end].parse::<usize>() {
+        if let Some(m) = caps.get(idx) {
+            push_bounded(out, m.as_str())?;
+        }
+    }
+    Some(Some(end))
+}
+
+fn expand_bounded(caps: &regex::Captures<'_>, repl: &str, out: &mut String) -> Option<()> {
+    let mut i = 0usize;
+    while i < repl.len() {
+        if let Some(next) = expand_dollar_escape(caps, repl, i, out)? {
+            i = next;
+            continue;
+        }
+        let ch = repl[i..].chars().next()?;
+        let next = i + ch.len_utf8();
+        push_bounded(out, &repl[i..next])?;
+        i = next;
+    }
+    Some(())
+}
+
 #[must_use]
 pub fn replace(s: &Term, pattern: &Term, replacement: &Term, flags: Option<&Term>) -> Option<Term> {
     let re = build_regex(as_str(pattern)?, flags)?;
     if re.is_match("") {
         return None;
     }
-    let out = re.replace_all(as_str(s)?, as_str(replacement)?);
-    Some(Term::string(out.into_owned()))
+    let haystack = as_str(s)?;
+    let repl = as_str(replacement)?;
+    let mut out = String::new();
+    let mut last = 0usize;
+    for caps in re.captures_iter(haystack) {
+        let m = caps.get(0)?;
+        push_bounded(&mut out, &haystack[last..m.start()])?;
+        expand_bounded(&caps, repl, &mut out)?;
+        last = m.end();
+    }
+    push_bounded(&mut out, &haystack[last..])?;
+    Some(Term::string(out))
 }
 #[must_use]
 pub fn regex_match(s: &Term, pattern: &Term, flags: Option<&Term>) -> Option<Term> {

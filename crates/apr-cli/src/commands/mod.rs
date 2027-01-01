@@ -210,6 +210,7 @@ pub(crate) mod model_header;
 pub(crate) mod ptx_explain;
 pub(crate) mod ptx_map;
 pub(crate) mod publish;
+pub(crate) mod publish_sovereign;
 pub(crate) mod pull;
 pub(crate) mod pull_scheme;
 pub(crate) mod pull_verify;
