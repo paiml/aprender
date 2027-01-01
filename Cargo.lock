@@ -246,6 +246,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "apr-browser-daemon"
+version = "0.83.3"
+dependencies = [
+ "aprender-browser",
+ "aprender-cdp",
+ "blake3",
+ "ed25519-dalek",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "apr-cli"
 version = "0.83.3"
 dependencies = [
