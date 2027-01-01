@@ -1,5 +1,6 @@
 //! Sovereign publish manifest schema (`apr-publish/v1`) for APR-PUBLISH-001.
 
+use super::hardening::{DualFormatParityReceipt, SpdxProvenance};
 use super::PublishError;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -148,6 +149,12 @@ pub struct PublishManifest {
     pub artifacts: Vec<ArtifactEntry>,
     /// Cryptographic verification receipts.
     pub receipts: ReceiptBundle,
+    /// Optional dual-format parity receipt (required when shipping both `.apr` and `.gguf`).
+    #[serde(default)]
+    pub dual_format_parity: Option<DualFormatParityReceipt>,
+    /// Optional machine-readable SPDX provenance for base model and training shards.
+    #[serde(default)]
+    pub spdx_provenance: Option<SpdxProvenance>,
 }
 
 impl PublishManifest {

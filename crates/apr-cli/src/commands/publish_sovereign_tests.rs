@@ -71,6 +71,8 @@ fn write_bundle_fixture(dir: &Path, kind: HubRepoKind, repo_id: &str) -> Publish
                 receipt_blake3,
             }],
         },
+        dual_format_parity: None,
+        spdx_provenance: None,
     };
     fs::write(
         dir.join("provenance.receipt.json"),
@@ -371,4 +373,85 @@ fn publish_sovereign_cli_parse_subcommands_and_rejects_legacy_flag_mix() {
         conflict.is_err(),
         "mixing legacy --dry-run with sovereign subcommand must be rejected"
     );
+}
+
+#[test]
+fn publish_sovereign_gate0_hardening_rejects_hygiene_spdx_and_bad_download_back() {
+    use aprender::publish_sovereign::{
+        DownloadBackArtifact, DownloadBackReceipt, PublishTargetBranch, SpdxProvenance,
+        TrainingShardLicense,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manifest = write_bundle_fixture(dir.path(), HubRepoKind::Model, "paiml/hardened");
+    manifest.base_model = Some("Qwen/Qwen2.5-Coder-7B".to_string());
+    manifest.spdx_provenance = Some(SpdxProvenance {
+        base_model_spdx: Some("Apache-2.0".to_string()),
+        training_shards: vec![TrainingShardLicense {
+            shard_id: "paiml/shard-1".to_string(),
+            spdx_id: "MIT".to_string(),
+            attribution_required: true,
+        }],
+    });
+    fs::write(
+        dir.path().join("provenance.receipt.json"),
+        manifest.to_json_pretty().expect("json"),
+    )
+    .expect("rewrite manifest");
+    run_card(dir.path(), &dir.path().join("README.md"), false).expect("card");
+
+    // Missing LICENSE/NOTICE fails PV-PUB-005
+    let spdx_err = run_check(dir.path(), Some("PV-PUB-005"), false)
+        .expect_err("missing LICENSE/NOTICE must fail");
+    assert!(spdx_err.to_string().contains("PV-PUB-005"));
+
+    fs::write(dir.path().join("LICENSE"), "Apache-2.0\n").expect("license");
+    fs::write(dir.path().join("NOTICE"), "Attribution\n").expect("notice");
+    run_check(dir.path(), None, false).expect("full check passes with LICENSE + NOTICE");
+
+    // Plant secret token in tokenizer.json -> PV-PUB-005 hygiene halt
+    let fake_tok = format!("{}AbCdEfGhIjKlMnOpQrStUvWx", "hf_");
+    fs::write(
+        dir.path().join("tokenizer.json"),
+        format!(r#"{{"secret":"{fake_tok}"}}"#),
+    )
+    .expect("plant secret");
+    let hyg_err =
+        run_check(dir.path(), Some("PV-PUB-005"), false).expect_err("secret leak must fail");
+    assert!(hyg_err.to_string().contains("SECRET_HF_TOKEN"));
+    fs::remove_file(dir.path().join("tokenizer.json")).expect("clean secret");
+
+    // Plant bad download-back receipt (rc mutating main) -> PV-PUB-004 halt
+    let bad_dl = DownloadBackReceipt {
+        hf_commit_sha: "2222222222222222222222222222222222222222".to_string(),
+        target_branch: PublishTargetBranch::Rc,
+        main_sha_before: "1111111111111111111111111111111111111111".to_string(),
+        main_sha_after: "2222222222222222222222222222222222222222".to_string(),
+        tags_unchanged: true,
+        eval_receipt_sha256: manifest.artifacts[0].sha256.clone(),
+        artifacts: vec![DownloadBackArtifact {
+            rel_path: PathBuf::from("model.apr"),
+            size_bytes: manifest.artifacts[0].size_bytes,
+            sha256: manifest.artifacts[0].sha256.clone(),
+            lfs_oid: manifest.artifacts[0].sha256.clone(),
+        }],
+    };
+    fs::write(
+        dir.path().join("download-back.receipt.json"),
+        serde_json::to_string_pretty(&bad_dl).expect("dl json"),
+    )
+    .expect("write bad download-back");
+    let dl_err = run_check(dir.path(), Some("PV-PUB-004"), false)
+        .expect_err("rc mutating main must fail PV-PUB-004");
+    assert!(dl_err.to_string().contains("PV-PUB-004"));
+
+    // Fix download-back receipt -> full check PASS
+    let mut good_dl = bad_dl;
+    good_dl.main_sha_after = good_dl.main_sha_before.clone();
+    fs::write(
+        dir.path().join("download-back.receipt.json"),
+        serde_json::to_string_pretty(&good_dl).expect("dl json"),
+    )
+    .expect("write good download-back");
+    run_check(dir.path(), None, false).expect("full check with valid download-back passes");
 }

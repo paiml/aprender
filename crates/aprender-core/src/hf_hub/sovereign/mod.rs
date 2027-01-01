@@ -4,6 +4,7 @@
 //! without requiring the optional `hf-hub-integration` network feature.
 
 pub mod card;
+pub mod hardening;
 pub mod lineage;
 pub mod manifest;
 pub mod receipt_gate;
@@ -14,6 +15,12 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use card::{verify_card_matches, ModelCardRenderer};
+pub use hardening::{
+    is_allowed_spdx_id, is_valid_git_commit_sha, scan_bundle_hygiene, validate_dual_format_parity,
+    validate_spdx_provenance, verify_download_back, DownloadBackArtifact, DownloadBackReceipt,
+    DualFormatParityReceipt, PublishTargetBranch, SpdxProvenance, TrainingShardLicense,
+    ALLOWED_SPDX_IDS, MAX_DUAL_FORMAT_LOGIT_DIFF_CAP, MIN_DUAL_FORMAT_TOP1_FLOOR,
+};
 pub use lineage::{
     enforce_network_policy, lineage_consistent, verify_lineage_pin, HubReleasePin,
     LeaderboardSubmissionPacker, PublishLedgerRecord,
@@ -63,6 +70,12 @@ pub enum PublishError {
     LineageMismatch(String),
     /// Network publishing was attempted without explicit `--allow-network` (`PV-PUB-006`).
     NetworkDisallowed,
+    /// Dual-format (`.apr` + `.gguf`) parity receipt missing or out of bounds (`PV-PUB-003`).
+    DualFormatParityFailed(String),
+    /// Base-model or training-shard SPDX license policy rejected (`PV-PUB-005`).
+    SpdxPolicyRejected(String),
+    /// Secret token, private key, or local path leak detected in release bundle (`PV-PUB-005`).
+    HygieneViolation(Vec<String>),
     /// Transport, serialization, or filesystem error during publishing (`PV-PUB-006`).
     HubTransport(String),
 }
@@ -126,6 +139,19 @@ impl fmt::Display for PublishError {
                 write!(
                     f,
                     "PV-PUB-006 halt: network upload requires --allow-network"
+                )
+            }
+            Self::DualFormatParityFailed(msg) => {
+                write!(f, "PV-PUB-003 halt: dual-format parity failed: {msg}")
+            }
+            Self::SpdxPolicyRejected(msg) => {
+                write!(f, "PV-PUB-005 halt: SPDX license policy rejected: {msg}")
+            }
+            Self::HygieneViolation(findings) => {
+                write!(
+                    f,
+                    "PV-PUB-005 halt: bundle hygiene violation(s): {}",
+                    findings.join(", ")
                 )
             }
             Self::HubTransport(msg) => write!(f, "hub transport error: {msg}"),
