@@ -972,6 +972,14 @@ commands:
     side_effects: [filesystem]
     subcommands: [digest, materialize, dematerialize]
 
+  - name: critic
+    category: tools
+    description: "Neurosymbolic PR critic tooling (QWEN4-CRITIC-001): emit-nt, mutate, verify, review, orchestrate"
+    requires_model: false
+    kinds: {generative: no-model, embedding: no-model}
+    side_effects: [filesystem, network]
+    subcommands: [emit-nt, mutate, verify, review, orchestrate]
+
   # Hidden (#[command(hide = true)]): a gate input, not a user command, so it is
   # absent from `apr --help` and from cli_commands.rs registered_commands().
   - name: surface

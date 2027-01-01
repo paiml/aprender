@@ -164,6 +164,7 @@ fn registered_commands() -> Vec<&'static str> {
         // APR-BIO-001 BIO-CLI-001 (#7806): `apr bio` (aprender_bio::cli_ops)
         "bio",
         "project",
+        "critic",
     ]
 }
 
