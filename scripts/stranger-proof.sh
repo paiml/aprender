@@ -80,12 +80,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-APR_BIN="${APR_ARG:-${APR_BIN:-}}"
-if [ -z "$APR_BIN" ]; then
-  APR_BIN=$(command -v apr 2>/dev/null || true)
+APR_BIN="${APR_ARG:-${APR_BIN:-${APR:-}}}"
+if [ -z "$APR_BIN" ] && [ -f "$ROOT/scripts/apr_bin.sh" ]; then
+  # shellcheck source=scripts/apr_bin.sh
+  if . "$ROOT/scripts/apr_bin.sh"; then
+    APR_BIN="$APR"
+  fi
 fi
 if [ -z "$APR_BIN" ] || [ ! -x "$APR_BIN" ]; then
-  die_setup "no apr binary found. Install with 'cargo install aprender' or the installer, or pass --apr PATH"
+  die_setup "no apr binary found. Build with 'cargo build --release --bin apr', install with 'cargo install aprender', or pass --apr PATH"
 fi
 APR_BIN=$(cd "$(dirname "$APR_BIN")" 2>/dev/null && pwd)/$(basename "$APR_BIN") \
   || die_setup "apr path is not executable: ${APR_ARG:-$APR_BIN}"
