@@ -1,0 +1,436 @@
+#!/usr/bin/env ruchy
+// Idempotent topological crates.io publisher for the aprender monorepo.
+//
+// Usage:
+//   ruchy run scripts/publish-workspace.ruchy -- --self-test
+//   ruchy run scripts/publish-workspace.ruchy -- --dry-run [--tier N]
+//   ruchy run scripts/publish-workspace.ruchy -- --check [--tier N]
+//   ruchy run scripts/publish-workspace.ruchy -- [--tier N] [--allow-env-token]
+
+fn min_crates() -> i64 {
+    70
+}
+
+fn max_tier() -> i64 {
+    15
+}
+
+fn fail(msg: &str) {
+    println("ERROR: " + msg);
+    assert(false, msg);
+}
+
+fn sparse_index_path(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let n = lower.len();
+    if n == 1 {
+        "1/" + lower
+    } else if n == 2 {
+        "2/" + lower
+    } else if n == 3 {
+        "3/" + lower.slice(0, 1) + "/" + lower
+    } else {
+        lower.slice(0, 2) + "/" + lower.slice(2, 4) + "/" + lower
+    }
+}
+
+fn sparse_index_url(name: &str) -> String {
+    "https://index.crates.io/" + sparse_index_path(name)
+}
+
+fn validate_universe_count(count: i64) -> String {
+    if count < min_crates() {
+        "ERR: vacuous universe (" + count.to_string() + " < " + min_crates().to_string() + ")"
+    } else {
+        "OK"
+    }
+}
+
+fn parse_tier_str(s: &str) -> i64 {
+    if s == "1" { 1 }
+    else if s == "2" { 2 }
+    else if s == "3" { 3 }
+    else if s == "4" { 4 }
+    else if s == "5" { 5 }
+    else if s == "6" { 6 }
+    else if s == "7" { 7 }
+    else if s == "8" { 8 }
+    else if s == "9" { 9 }
+    else if s == "10" { 10 }
+    else if s == "11" { 11 }
+    else if s == "12" { 12 }
+    else if s == "13" { 13 }
+    else if s == "14" { 14 }
+    else if s == "15" { 15 }
+    else { -1 }
+}
+
+fn validate_tier(tier: i64) -> String {
+    if tier < 1 || tier > max_tier() {
+        "ERR: tier " + tier.to_string() + " outside 1.." + max_tier().to_string()
+    } else {
+        "OK"
+    }
+}
+
+fn validate_version(ver: &str) -> String {
+    let parts = ver.split(".");
+    if ver.len() == 0 || parts.len() != 3 {
+        "ERR: invalid semver '" + ver + "'"
+    } else {
+        "OK"
+    }
+}
+
+fn check_clean_publish_env(has_cargo_config: bool, has_env_token: bool, allow_env_token: bool) -> String {
+    if has_cargo_config {
+        "ERR: .cargo/config.toml present (remove dev patch config before publishing)"
+    } else if has_env_token && !allow_env_token {
+        "ERR: CARGO_REGISTRY_TOKEN is set (unset stale env token or pass --allow-env-token)"
+    } else {
+        "OK"
+    }
+}
+
+fn check_facade_upstreams_ready(all_upstreams_live: bool) -> String {
+    if !all_upstreams_live {
+        "ERR: facade upstream crates are not yet live on sparse index"
+    } else {
+        "OK"
+    }
+}
+
+fn tier_crates(tier: i64) -> [String] {
+    if tier == 1 {
+        [
+            "aprender-legacy-codec", "aprender-update", "apr-format",
+            "aprender-scene-ir", "aprender-build-sha", "aprender-contracts-macros",
+            "aprender-quant", "aprender-gemm-codegen", "aprender-sparse",
+            "aprender-solve", "aprender-rand", "aprender-fft",
+            "aprender-image", "aprender-tensor", "aprender-cupti",
+            "aprender-bio", "aprender-simbake"
+        ]
+    } else if tier == 2 {
+        [
+            "aprender-contracts", "aprender-core", "aprender-profile-core",
+            "aprender-graph", "aprender-contrastive-data"
+        ]
+    } else if tier == 3 {
+        ["aprender-profile", "aprender-pv-grade", "aprender-train-protocol"]
+    } else if tier == 4 {
+        ["aprender-gpu"]
+    } else if tier == 5 {
+        ["aprender-cuda-edge", "aprender-cgp"]
+    } else if tier == 6 {
+        ["aprender-compute"]
+    } else if tier == 7 {
+        ["aprender-cbtop", "aprender-ptx-debug", "aprender-explain"]
+    } else if tier == 8 {
+        [
+            "aprender-common", "aprender-train-common", "aprender-train",
+            "aprender-train-lora", "aprender-train-distill", "aprender-serve",
+            "aprender-mcp", "aprender-data", "aprender-orchestrate"
+        ]
+    } else if tier == 9 {
+        [
+            "aprender-present-core", "aprender-present-layout",
+            "aprender-present-yaml", "aprender-present-widgets",
+            "aprender-present-terminal"
+        ]
+    } else if tier == 10 {
+        ["apr-cli"]
+    } else if tier == 11 {
+        ["aprender"]
+    } else if tier == 12 {
+        ["aprender-tsp", "aprender-monte-carlo", "aprender-shell"]
+    } else if tier == 13 {
+        [
+            "aprender-test-derive", "aprender-test-lib", "aprender-test-js-gen",
+            "aprender-test-cli", "aprender-test-showcase", "aprender-zram-core",
+            "aprender-zram-adaptive", "aprender-zram-generator", "aprender-zram-cli",
+            "aprender-zram", "aprender-present-test-macros", "aprender-present-test",
+            "aprender-present-lib", "aprender-present-cli", "aprender-db",
+            "aprender-rag", "aprender-viz", "aprender-registry",
+            "aprender-distribute", "aprender-simulate", "aprender-verify",
+            "aprender-verify-ml", "aprender-train-shell", "aprender-train-inspect",
+            "aprender-train-bench", "aprender-train-wasm", "aprender-contracts-cli",
+            "aprender-rag-cli"
+        ]
+    } else if tier == 14 {
+        ["aprender-simulate-webgl"]
+    } else if tier == 15 {
+        ["provable-contracts", "provable-contracts-macros", "provable-contracts-cli"]
+    } else {
+        []
+    }
+}
+
+fn total_tiered_crates() -> i64 {
+    let mut total = 0;
+    let mut t = 1;
+    while t <= max_tier() {
+        total = total + tier_crates(t).len();
+        t = t + 1;
+    }
+    total
+}
+
+fn read_version_from(manifest_path: &str) -> String {
+    let cmd = "grep -E '^version = \"' '" + manifest_path + "' | head -1 | sed 's/.*\"\\(.*\\)\".*/\\1/'";
+    let res = Command::new("bash").arg("-lc").arg(cmd).output();
+    match res {
+        Ok(o) => {
+            if o.status.code != 0 {
+                fail("failed to read workspace version from " + manifest_path);
+            }
+            match String::from_utf8(o.stdout) {
+                Ok(s) => s.trim().to_string(),
+                Err(_) => {
+                    fail("non-UTF8 output reading " + manifest_path);
+                    "".to_string()
+                }
+            }
+        }
+        Err(_) => {
+            fail("could not execute version check for " + manifest_path);
+            "".to_string()
+        }
+    }
+}
+
+fn sparse_index_has_version(name: &str, version: &str) -> bool {
+    let url = sparse_index_url(name);
+    let needle = "\"vers\":\"" + version + "\"";
+    let cmd = "curl -fsSL -A 'aprender-publish-workspace/1.0' '" + url + "' 2>/dev/null | grep -Fq '" + needle + "'";
+    let res = Command::new("bash").arg("-lc").arg(cmd).output();
+    match res {
+        Ok(o) => o.status.code == 0,
+        Err(_) => false,
+    }
+}
+
+fn wait_for_sparse_index(name: &str, version: &str) -> bool {
+    let mut attempt = 0;
+    let mut delay = 3;
+    while attempt < 8 {
+        if sparse_index_has_version(name, version) {
+            return true;
+        }
+        let sleep_cmd = "sleep " + delay.to_string();
+        let _ = Command::new("bash").arg("-lc").arg(sleep_cmd).output();
+        delay = delay * 2;
+        if delay > 30 {
+            delay = 30;
+        }
+        attempt = attempt + 1;
+    }
+    false
+}
+
+fn run_self_test() {
+    println("Running publish-workspace.ruchy --self-test (offline)...");
+
+    // 1. Sparse index path formatting
+    assert_eq(sparse_index_path("a"), "1/a");
+    assert_eq(sparse_index_path("ab"), "2/ab");
+    assert_eq(sparse_index_path("abc"), "3/a/abc");
+    assert_eq(sparse_index_path("apr-cli"), "ap/r-/apr-cli");
+    assert_eq(sparse_index_path("Aprender-Core"), "ap/re/aprender-core");
+
+    // 2. Anti-vacuity checks (must reject 0 and small universes, accept >= 70)
+    assert(validate_universe_count(0).starts_with("ERR:"));
+    assert(validate_universe_count(12).starts_with("ERR:"));
+    assert_eq(validate_universe_count(73), "OK");
+
+    // 3. Tier bounds (must reject 0 and 16, accept 1..=15)
+    assert(validate_tier(0).starts_with("ERR:"));
+    assert(validate_tier(16).starts_with("ERR:"));
+    assert(validate_tier(parse_tier_str("bogus")).starts_with("ERR:"));
+    assert_eq(parse_tier_str("10"), 10);
+    assert_eq(validate_tier(1), "OK");
+    assert_eq(validate_tier(15), "OK");
+
+    // 4. Semver guard
+    assert(validate_version("").starts_with("ERR:"));
+    assert(validate_version("not-semver").starts_with("ERR:"));
+    assert_eq(validate_version("0.83.3"), "OK");
+
+    // 5. Publish environment safety guards
+    assert(check_clean_publish_env(true, false, false).starts_with("ERR:"));
+    assert(check_clean_publish_env(false, true, false).starts_with("ERR:"));
+    assert_eq(check_clean_publish_env(false, true, true), "OK");
+    assert_eq(check_clean_publish_env(false, false, false), "OK");
+
+    // 6. Facade upstream readiness guard
+    assert(check_facade_upstreams_ready(false).starts_with("ERR:"));
+    assert_eq(check_facade_upstreams_ready(true), "OK");
+
+    // 7. Own tier table anti-vacuity
+    let total = total_tiered_crates();
+    assert_eq(validate_universe_count(total), "OK");
+    let mut t = 1;
+    while t <= max_tier() {
+        assert(tier_crates(t).len() > 0);
+        t = t + 1;
+    }
+
+    println("PASS: publish-workspace.ruchy --self-test (" + total.to_string() + " crates across " + max_tier().to_string() + " tiers)");
+}
+
+fn run_tier(tier: i64, root_version: &str, facade_version: &str, mode: &str) {
+    let crates = tier_crates(tier);
+    let mut target_ver = root_version;
+    if tier == 15 {
+        target_ver = facade_version;
+    }
+    println("=== Tier " + tier.to_string() + " (" + crates.len().to_string() + " crates, target=" + target_ver + ") ===");
+
+    if tier == 15 && mode == "publish" {
+        let ready = sparse_index_has_version("aprender-contracts", root_version)
+            && sparse_index_has_version("aprender-contracts-macros", root_version)
+            && sparse_index_has_version("aprender-contracts-cli", root_version);
+        let guard = check_facade_upstreams_ready(ready);
+        if guard != "OK" {
+            fail(guard);
+        }
+    }
+
+    for c in crates {
+        if mode == "dry-run" {
+            println("  [dry-run] " + c + " @" + target_ver + " -> " + sparse_index_url(c));
+        } else if mode == "check" {
+            if sparse_index_has_version(c, target_ver) {
+                println("  [live]    " + c + " @" + target_ver);
+            } else {
+                println("  [pending] " + c + " @" + target_ver);
+            }
+        } else {
+            if sparse_index_has_version(c, target_ver) {
+                println("  [skip]    " + c + " @" + target_ver + " already live");
+            } else {
+                let mut cmd = "SCCACHE_DISABLE=1 cargo publish --no-verify -p " + c;
+                if tier == 15 {
+                    cmd = "SCCACHE_DISABLE=1 cargo publish --no-verify --manifest-path crates/facades/" + c + "/Cargo.toml";
+                }
+                println("  [publish] " + cmd);
+                let res = Command::new("bash").arg("-lc").arg(cmd).output();
+                match res {
+                    Ok(o) => {
+                        if o.status.code != 0 {
+                            fail("cargo publish failed for " + c);
+                        }
+                    }
+                    Err(_) => fail("failed to launch cargo publish for " + c),
+                }
+                if !wait_for_sparse_index(c, target_ver) {
+                    fail("timed out waiting for sparse index: " + c + " @" + target_ver);
+                }
+                println("  [indexed] " + c + " @" + target_ver);
+            }
+        }
+    }
+}
+
+fn main() {
+    let args = env_args();
+    let mut mode = "publish";
+    let mut only_tier = 0;
+    let mut allow_env_token = false;
+
+    match env_var("PUBLISH_MODE") {
+        Ok(m) => {
+            if m == "self-test" {
+                run_self_test();
+                return;
+            } else if m == "check" || m == "dry-run" || m == "publish" {
+                mode = m;
+            }
+        }
+        Err(_) => {}
+    }
+    match env_var("PUBLISH_TIER") {
+        Ok(t) => {
+            if t.len() > 0 {
+                only_tier = parse_tier_str(t);
+            }
+        }
+        Err(_) => {}
+    }
+    match env_var("PUBLISH_ALLOW_ENV_TOKEN") {
+        Ok(v) => {
+            if v == "1" || v == "true" {
+                allow_env_token = true;
+            }
+        }
+        Err(_) => {}
+    }
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        if a == "--self-test" {
+            run_self_test();
+            return;
+        } else if a == "--check" {
+            mode = "check";
+        } else if a == "--dry-run" {
+            mode = "dry-run";
+        } else if a == "--allow-env-token" {
+            allow_env_token = true;
+        } else if a == "--tier" {
+            if i + 1 >= args.len() {
+                fail("--tier requires a numeric argument 1..15");
+            }
+            i = i + 1;
+            only_tier = parse_tier_str(args[i]);
+        }
+        i = i + 1;
+    }
+
+    let total = total_tiered_crates();
+    let univ = validate_universe_count(total);
+    if univ != "OK" {
+        fail(univ);
+    }
+
+    let root_version = read_version_from("Cargo.toml");
+    let ver_check = validate_version(root_version);
+    if ver_check != "OK" {
+        fail(ver_check);
+    }
+    let facade_version = read_version_from("crates/facades/Cargo.toml");
+    let fver_check = validate_version(facade_version);
+    if fver_check != "OK" {
+        fail(fver_check);
+    }
+
+    if mode == "publish" {
+        let has_cfg = fs_exists(".cargo/config.toml");
+        let has_tok = match env_var("CARGO_REGISTRY_TOKEN") {
+            Ok(v) => v.len() > 0,
+            Err(_) => false,
+        };
+        let env_check = check_clean_publish_env(has_cfg, has_tok, allow_env_token);
+        if env_check != "OK" {
+            fail(env_check);
+        }
+    }
+
+    println("publish-workspace.ruchy mode=" + mode + " root_version=" + root_version + " facade_version=" + facade_version + " crates=" + total.to_string());
+
+    if only_tier != 0 {
+        let tc = validate_tier(only_tier);
+        if tc != "OK" {
+            fail(tc);
+        }
+        run_tier(only_tier, root_version, facade_version, mode);
+    } else {
+        let mut t = 1;
+        while t <= max_tier() {
+            run_tier(t, root_version, facade_version, mode);
+            t = t + 1;
+        }
+    }
+}
+
+main();
