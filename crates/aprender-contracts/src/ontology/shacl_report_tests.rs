@@ -100,3 +100,109 @@ fn serializers_are_byte_identical_regardless_of_insertion_order() {
     assert_eq!(mult_a, mult_b);
     assert_eq!(mult_a.results, vec![r2, r1.clone(), r1]);
 }
+
+#[test]
+fn shape_provenance_maps_blank_nodes_nested_lists_and_cycles_deterministically() {
+    use crate::ontology::rdf::BlankAllocator;
+    use crate::ontology::turtle_parse::{read as parse_turtle, Source, Texts};
+
+    let ttl = "\
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+ex:Root a sh:NodeShape ;
+  sh:property [ sh:path ex:p1 ; sh:node _:nested ] ;
+  sh:or ( _:branchA _:branchB ) .
+_:nested sh:property [ sh:path ex:p2 ; sh:minCount 1 ] .
+_:branchA sh:not _:branchB .
+_:branchB sh:node ex:Root .
+";
+    let mut blanks = BlankAllocator::new();
+    let g = parse_turtle(
+        ttl,
+        "test.ttl",
+        Source::Turtle(None),
+        Texts::Any,
+        &mut blanks,
+    )
+    .unwrap();
+    let idx = TripleIndex::from_graph(&g);
+    let prov = build_shape_provenance(&idx);
+    let root = Term::iri("http://example.org/Root");
+    assert_eq!(prov.get(&root), Some(&root));
+    // Every blank-node property/nested/list-member shape reachable from ex:Root maps to ex:Root.
+    let prop_pred = Term::iri(format!("{SHACL_NS}property"));
+    let p1_shapes = idx.objects_of(&root, &prop_pred);
+    assert_eq!(p1_shapes.len(), 1);
+    assert_eq!(prov.get(p1_shapes[0]), Some(&root));
+    assert!(
+        prov.len() >= 5,
+        "expected root + property + nested + inner prop + branches: {prov:?}"
+    );
+}
+
+#[test]
+fn default_violation_message_uses_explicit_or_synthesizes_fallback() {
+    let explicit = ValidationResult {
+        focus_node: Term::iri("http://example.org/x"),
+        result_path: Some(Term::iri("http://example.org/p")),
+        value: None,
+        source_shape: Term::iri("http://example.org/S"),
+        source_constraint_component: format!("{SHACL_NS}MinCountConstraintComponent"),
+        severity: Severity::Violation,
+        message: Some("custom error".into()),
+    };
+    assert_eq!(default_violation_message(&explicit), "custom error");
+
+    let fallback = ValidationResult {
+        message: None,
+        value: Some(Term::string("bad")),
+        ..explicit
+    };
+    let msg = default_violation_message(&fallback);
+    assert!(msg.contains("MinCountConstraintComponent"), "{msg}");
+    assert!(msg.contains("http://example.org/p"), "{msg}");
+    assert!(msg.contains("bad"), "{msg}");
+}
+
+#[test]
+fn shape_provenance_does_not_cross_named_roots_and_finds_target_only_shapes() {
+    use crate::ontology::rdf::BlankAllocator;
+    use crate::ontology::turtle_parse::{read as parse_turtle, Source, Texts};
+
+    let ttl = "\
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ex: <http://example.org/> .
+ex:CustomShapeClass rdfs:subClassOf sh:NodeShape .
+ex:AShape a sh:NodeShape ; sh:node ex:BShape .
+ex:BShape a sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .
+ex:ImplicitShape sh:targetClass ex:Thing ; sh:property [ sh:path ex:q ; sh:minCount 1 ] .
+ex:SubClassShape a ex:CustomShapeClass ; sh:property [ sh:path ex:r ; sh:minCount 1 ] .
+";
+    let mut blanks = BlankAllocator::new();
+    let g = parse_turtle(
+        ttl,
+        "test.ttl",
+        Source::Turtle(None),
+        Texts::Any,
+        &mut blanks,
+    )
+    .expect("parse turtle");
+    let idx = TripleIndex::from_graph(&g);
+    let prov = build_shape_provenance(&idx);
+    let a = Term::iri("http://example.org/AShape");
+    let b = Term::iri("http://example.org/BShape");
+    let imp = Term::iri("http://example.org/ImplicitShape");
+    let sub = Term::iri("http://example.org/SubClassShape");
+    assert_eq!(prov.get(&a), Some(&a));
+    assert_eq!(prov.get(&b), Some(&b));
+    assert_eq!(prov.get(&imp), Some(&imp));
+    assert_eq!(prov.get(&sub), Some(&sub));
+    let prop_pred = Term::iri(format!("{SHACL_NS}property"));
+    let b_prop = idx.objects_of(&b, &prop_pred)[0];
+    let imp_prop = idx.objects_of(&imp, &prop_pred)[0];
+    let sub_prop = idx.objects_of(&sub, &prop_pred)[0];
+    assert_eq!(prov.get(b_prop), Some(&b));
+    assert_eq!(prov.get(imp_prop), Some(&imp));
+    assert_eq!(prov.get(sub_prop), Some(&sub));
+}
