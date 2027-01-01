@@ -1,8 +1,7 @@
 /-!
 The real craft's rules, and eight laws that hold for every play. It gets lighter as it burns, so its push grows.
-The same proof as `Lander.lean`, with a push table of eight rows. Core Lean 4 only, no Mathlib.
-A script made this copy from `Lander.lean` and the push table in `src/lander.rs`.
-`Replay.lean` checks the copy against the Rust.
+Eight-row push table matching `crates/aprender-world/src/lib.rs`, proved in Core Lean 4 (no Mathlib).
+Cross-implementation Lean-vs-Rust replay verification is tracked separately in #9787.
 -/
 namespace ProvableContracts.Theorems.WorldLander
 
