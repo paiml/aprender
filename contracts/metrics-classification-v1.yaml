@@ -18,7 +18,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Accuracy
+    lean_theorem: ProvableContracts.Theorems.Metrics.Classification.mc_accuracy_bounded
   precision:
     formula: precision_c = TP_c / (TP_c + FP_c)
     domain: y, ŷ ∈ {0, ..., C-1}ⁿ, TP_c + FP_c > 0
@@ -30,7 +30,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Precision
+    lean_theorem: ProvableContracts.Theorems.Metrics.Classification.mc_precision_bounded
   recall:
     formula: recall_c = TP_c / (TP_c + FN_c)
     domain: y, ŷ ∈ {0, ..., C-1}ⁿ, TP_c + FN_c > 0
@@ -42,7 +42,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Recall
+    lean_theorem: ProvableContracts.Theorems.Metrics.Classification.mc_recall_bounded
   f1_score:
     formula: F1 = 2 · precision · recall / (precision + recall)
     domain: precision, recall ∈ [0, 1], precision + recall > 0
@@ -55,7 +55,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.F1_Score
+    lean_theorem: ProvableContracts.Theorems.Metrics.Classification.mc_f1_bounded
   confusion_matrix:
     formula: 'CM[i,j] = |{k : yₖ = i ∧ ŷₖ = j}|'
     domain: y, ŷ ∈ {0, ..., C-1}ⁿ
@@ -67,53 +67,78 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Confusion_Matrix
+    lean_theorem: ProvableContracts.Theorems.Metrics.Classification.mc_confusion_matrix_conservation
 proof_obligations:
 - id: MC-BND-001
   type: bound
   property: Accuracy bounded
   formal: accuracy ∈ [0, 1] for all y, ŷ
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Classification.mc_accuracy_bounded
+    status: proved
 - id: MC-BND-002
   type: bound
   property: Precision bounded
   formal: precision ∈ [0, 1] for all y, ŷ
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Classification.mc_precision_bounded
+    status: proved
 - id: MC-BND-003
   type: bound
   property: Recall bounded
   formal: recall ∈ [0, 1] for all y, ŷ
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Classification.mc_recall_bounded
+    status: proved
 - id: MC-BND-004
   type: bound
   property: F1 bounded
   formal: F1 ∈ [0, 1]
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Classification.mc_f1_bounded
+    status: proved
 - id: MC-INV-005
   type: invariant
   property: F1 harmonic mean property
   formal: F1 ≤ max(precision, recall)
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Classification.mc_f1_harmonic_le_max
+    status: proved
 - id: MC-INV-006
   type: invariant
   property: Confusion matrix row sums
   formal: Σᵢⱼ CM[i,j] = n
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Classification.mc_confusion_matrix_conservation
+    status: proved
 - id: MC-EQ-007
   type: equivalence
   property: Perfect classification identity
   formal: accuracy = 1, precision = 1, recall = 1, F1 = 1 when ŷ = y
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Classification.mc_perfect_classification
+    status: proved
 - id: MC-INV-008
   type: invariant
   property: Micro-average identity
   formal: micro_precision = micro_recall = accuracy
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Classification.mc_micro_average_identity
+    status: proved
 falsification_tests:
 - id: FALSIFY-CM-001
   rule: Accuracy bounded
   prediction: accuracy ∈ [0, 1] for random predictions
   test: proptest with random class vectors, C=2..10, n=4..128
+  test_harness: cargo test -p aprender-core --lib falsify_mc_001_accuracy_bounded
   if_fails: Division by zero or count error
 - id: FALSIFY-CM-002
   rule: Precision bounded

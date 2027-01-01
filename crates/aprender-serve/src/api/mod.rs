@@ -60,6 +60,8 @@ pub mod fine_tuning_types;
 mod cancel_scope;
 pub(crate) use cancel_scope::cancel_on_disconnect;
 pub use cancel_scope::request_cancel_token;
+// aprender#9981: two-phase stream settlement gate (logical stop vs. KV retirement).
+pub mod stream_gate;
 
 // PMAT-802: Extracted handlers
 //

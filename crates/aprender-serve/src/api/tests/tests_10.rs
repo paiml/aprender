@@ -386,6 +386,7 @@ fn test_completion_request_with_stop_tokens() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let json = serde_json::to_string(&req).expect("serialize");
@@ -412,6 +413,7 @@ fn test_completion_request_temperature_extremes() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
     let json = serde_json::to_string(&req_zero).expect("serialize");
     let parsed: CompletionRequest = serde_json::from_str(&json).expect("deserialize");
@@ -431,6 +433,7 @@ fn test_completion_request_temperature_extremes() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
     let json = serde_json::to_string(&req_high).expect("serialize");
     let parsed: CompletionRequest = serde_json::from_str(&json).expect("deserialize");
@@ -452,6 +455,7 @@ fn test_completion_request_top_p_values() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let json = serde_json::to_string(&req).expect("serialize");

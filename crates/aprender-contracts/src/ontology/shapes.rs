@@ -239,6 +239,8 @@ pub struct ValidationResult {
     pub path: Option<String>,
     pub component: &'static str,
     pub message: String,
+    /// Per-branch failure reasons for `or` results (`sh:detail`, aprender#10046).
+    pub details: Vec<String>,
 }
 
 /// The `sh:ValidationReport`: `conforms` iff no result has `Violation` severity.
@@ -910,27 +912,48 @@ fn parse_or(
 /// SHACL §4.6: `sh:not` fails when its shape conforms; `sh:or` fails when no branch does. A branch conforms
 /// only with no result at all, warnings included.
 fn check_logic(graph: &Graph, shape: &NodeShape, focus: &Term, out: &mut Vec<ValidationResult>) {
-    let conforms = |branch: &NodeShape| {
+    let eval_branch = |branch: &NodeShape| {
         let mut results = Vec::new();
         validate_focus(graph, branch, focus, &mut results);
-        results.is_empty()
+        results
     };
     let focus_str = focus_label(focus);
-    let mut push = |component: &'static str, message: &str| {
+    let severity = shape.logic.severity.unwrap_or(Severity::Violation);
+    let mut push = |component: &'static str, message: &str, details: Vec<String>| {
         out.push(ValidationResult {
-            severity: Severity::Violation,
+            severity,
             focus: focus_str.clone(),
             shape: shape.id.clone(),
             path: None,
             component,
             message: message.to_string(),
+            details,
         });
     };
-    if !shape.or.is_empty() && !shape.or.iter().any(conforms) {
-        push("or", "no `or` branch conforms");
+    if !shape.or.is_empty() {
+        let mut details = Vec::new();
+        let mut any_conforms = false;
+        for (idx, branch) in shape.or.iter().enumerate() {
+            let branch_results = eval_branch(branch);
+            if branch_results.is_empty() {
+                any_conforms = true;
+                break;
+            }
+            let branch_no = idx + 1;
+            for r in branch_results {
+                details.push(format!("branch {branch_no}: {}", r.message));
+            }
+        }
+        if !any_conforms {
+            push("or", "no `or` branch conforms", details);
+        }
     }
-    if shape.not.as_deref().is_some_and(conforms) {
-        push("not", "the `not` shape conforms");
+    if shape
+        .not
+        .as_deref()
+        .is_some_and(|b| eval_branch(b).is_empty())
+    {
+        push("not", "the `not` shape conforms", Vec::new());
     }
 }
 
@@ -1509,6 +1532,7 @@ fn sink<'a>(
             path: path.map(String::from),
             component,
             message,
+            details: Vec::new(),
         });
     }
 }
@@ -1535,8 +1559,8 @@ pub(crate) fn validate_focus(
         push(severity, None, component, what.to_string());
     }
     drop(push);
-    relabel(&mut out[start..], shape.logic.message.as_deref());
     check_logic(graph, shape, focus, out);
+    relabel(&mut out[start..], shape.logic.message.as_deref());
 }
 
 /// Every check of one property shape on one focus node.
@@ -2771,6 +2795,39 @@ mod tests {
         ] {
             assert!(ttl.contains(needle), "{needle}\n{ttl}");
         }
+    }
+
+    #[test]
+    fn or_and_not_honor_node_shape_severity_and_report_branch_details() {
+        // #10044: node-shape `severity: warning` applies to `or` and `not` results.
+        let warn_yaml = "shapes:\n  - id: a-or-b\n    targetClass: ont:Contract\n    severity: warning\n    or:\n      - properties: [{path: ont:a, minCount: 1}]\n      - properties: [{path: ont:b, minCount: 1}]\n    not:\n      properties: [{path: ont:id, minCount: 1}]\n";
+        let shapes = parse_shapes_str("warn", warn_yaml).expect("parse node severity");
+        let report = validate(&graph_with("a", None), &shapes);
+        assert!(report.conforms(), "warnings must not fail conformance");
+        assert_eq!(report.violations(), 0);
+        assert_eq!(report.warnings(), 2);
+        assert!(report
+            .results
+            .iter()
+            .all(|r| r.severity == Severity::Warning));
+
+        // #10046: failed `or` carries per-branch failure details.
+        let or_res = report
+            .results
+            .iter()
+            .find(|r| r.component == "or")
+            .expect("or result present");
+        assert_eq!(or_res.details.len(), 2, "details: {:?}", or_res.details);
+        assert!(
+            or_res.details[0].starts_with("branch 1: ") && or_res.details[0].contains("minCount"),
+            "unexpected branch 1 detail: {}",
+            or_res.details[0]
+        );
+        assert!(
+            or_res.details[1].starts_with("branch 2: ") && or_res.details[1].contains("minCount"),
+            "unexpected branch 2 detail: {}",
+            or_res.details[1]
+        );
     }
 
     #[test]

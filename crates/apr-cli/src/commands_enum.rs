@@ -1053,6 +1053,113 @@ pub enum Commands {
     /// Project base-layer tools: digest, materialize, and dematerialize FCPXML projects.
     #[command(subcommand)]
     Project(ProjectCommands),
+    /// Neurosymbolic PR critic tooling (QWEN4-CRITIC-001): emit-nt, mutate, verify, review, orchestrate.
+    #[command(subcommand)]
+    Critic(CriticCommands),
+}
+
+/// Subcommands for `apr critic` (QWEN4-CRITIC-001).
+#[derive(clap::Subcommand, Debug, Clone)]
+pub enum CriticCommands {
+    /// Parse a `<think>/JSON` review report or graduation receipt and emit sorted W3C N-Triples.
+    EmitNt {
+        /// Path to a raw `<think>/JSON` or JSON review report file.
+        #[arg(long, value_name = "FILE")]
+        report: Option<InputFile>,
+        /// Path to a graduation receipt JSON file.
+        #[arg(long, value_name = "FILE")]
+        receipt: Option<InputFile>,
+        /// Optional unified diff file for post-image line intersection validation.
+        #[arg(long, value_name = "PATCH")]
+        diff: Option<InputFile>,
+        /// Output `.nt` file path.
+        #[arg(long, value_name = "OUT")]
+        out: OutputPath,
+        /// Commit SHA embedded in emitted report URIs.
+        #[arg(
+            long,
+            default_value = "0000000000000000000000000000000000000000",
+            value_name = "SHA"
+        )]
+        commit_sha: FreeText,
+        /// Model digest embedded in emitted report URIs.
+        #[arg(
+            long,
+            default_value = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            value_name = "DIGEST"
+        )]
+        model_digest: FreeText,
+        /// Allow empty `<think>` traces (low reasoning effort).
+        #[arg(long)]
+        low_effort: bool,
+    },
+    /// Generate seeded surgical Rust AST or Turtle SHACL mutant corpus rows.
+    Mutate {
+        /// Input `.rs` or `.ttl` file.
+        #[arg(long, value_name = "FILE")]
+        input: InputFile,
+        /// Output JSONL path.
+        #[arg(long, value_name = "OUT")]
+        out: OutputPath,
+        /// Deterministic PRNG seed.
+        #[arg(long, default_value_t = 20_261_231)]
+        seed: u64,
+    },
+    /// Score rollout JSONL via bounded Bubblewrap dual-worktree verification and optional ReST-SFT export.
+    Verify {
+        /// Input rollout JSONL file.
+        #[arg(long, value_name = "FILE")]
+        rollouts: InputFile,
+        /// Output scored JSONL file.
+        #[arg(long, value_name = "OUT")]
+        out: OutputPath,
+        /// Maximum concurrent sandbox workers (default: 1).
+        #[arg(long, default_value_t = 1)]
+        max_workers: usize,
+        /// Read-only offline Cargo vendor directory mounted inside bwrap.
+        #[arg(long, default_value = "/srv/cargo-vendor", value_name = "DIR")]
+        vendor_dir: DirPath,
+        /// Per-command sandbox wall-clock timeout in seconds.
+        #[arg(long, default_value_t = 45)]
+        timeout_secs: u64,
+        /// Optional path to export verified Stage-A ReST-SFT JSONL rows.
+        #[arg(long, value_name = "FILE")]
+        export_sft: Option<OutputPath>,
+        /// Minimum rollout reward required for ReST-SFT export.
+        #[arg(long, default_value_t = 0.99)]
+        min_reward: f64,
+    },
+    /// Run 3-pass (`contracts`, `concurrency`, `security`) shadow review against an `apr serve` endpoint.
+    Review {
+        /// Diff slice file to review.
+        #[arg(long, value_name = "PATCH")]
+        diff: InputFile,
+        /// OpenAI-compatible chat completions endpoint.
+        #[arg(
+            long,
+            default_value = "http://127.0.0.1:8080/v1/chat/completions",
+            value_name = "URL"
+        )]
+        endpoint: FreeText,
+        /// Served model identifier.
+        #[arg(long, default_value = "qwen3.5-9b", value_name = "MODEL")]
+        model: ModelRef,
+        /// Optional JSONL shadow ledger path to append structured audit rows.
+        #[arg(long, value_name = "FILE")]
+        ledger: Option<OutputPath>,
+        /// Exit non-zero on a validated BLOCK verdict (default: zero-weight shadow exit 0).
+        #[arg(long)]
+        enforce: bool,
+    },
+    /// Run or dry-run the Stage-A ReST-SFT overnight loop with co-tenant GPU lock verification.
+    Orchestrate {
+        /// Path to `OrchestrateConfig` JSON file.
+        #[arg(long, value_name = "FILE")]
+        config: ConfigPath,
+        /// Print planned stages without executing host commands.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// Subcommands for `apr project`.

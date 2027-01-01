@@ -1,0 +1,4 @@
+<think>
+Testing path traversal rejection on parent directory segments.
+</think>
+{"pass":"security","verdict":"BLOCK","findings":[{"id":"F-001","file":"../../etc/passwd","line_start":1,"line_end":2,"severity":"high","claim":"Attempted parent-directory path traversal outside repository root","invariant_violated":"PV-SEC-002","falsification_artifact":{"kind":"pmat_rule","code":"pmat quality-gate"}}]}

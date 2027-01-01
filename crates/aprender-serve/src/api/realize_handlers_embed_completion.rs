@@ -1006,20 +1006,23 @@ async fn try_cached_completions(
     }
     let prompt_tokens = prompt_ids.len();
 
-    // PARITY-054: Try batch path first
-    if let Some(r) = try_batch_completion(
-        state,
-        &tokenizer,
-        &prompt_ids,
-        prompt_tokens,
-        max_tokens,
-        temperature,
-        start,
-        request.stop.as_deref(),
-    )
-    .await?
-    {
-        return Ok(Some(r));
+    // PARITY-054: Try batch path first (skip when caller supplied an explicit seed,
+    // because ContinuousBatchRequest does not carry per-request seeds, #9983).
+    if request.seed.is_none() {
+        if let Some(r) = try_batch_completion(
+            state,
+            &tokenizer,
+            &prompt_ids,
+            prompt_tokens,
+            max_tokens,
+            temperature,
+            start,
+            request.stop.as_deref(),
+        )
+        .await?
+        {
+            return Ok(Some(r));
+        }
     }
 
     // Single-request cached path
@@ -1027,6 +1030,7 @@ async fn try_cached_completions(
         max_tokens,
         temperature,
         top_k: crate::infer::sampling_top_k(temperature, None),
+        seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
         stop_tokens: completion_stop_tokens(&tokenizer, state.model_eos_token_id()),
         trace: state.is_trace_enabled(),
         cancel: cancel.clone(),
@@ -1146,6 +1150,7 @@ fn try_quantized_completions(
         max_tokens,
         temperature,
         top_k: crate::infer::sampling_top_k(temperature, None),
+        seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
         stop_tokens: completion_stop_tokens(&tokenizer, state.model_eos_token_id()),
         trace: state.is_trace_enabled(),
         cancel: cancel.clone(),

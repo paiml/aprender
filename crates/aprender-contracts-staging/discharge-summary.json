@@ -1,5 +1,5 @@
 {
-  "tree_sha": "eff6e75b21deee9e244a223d58fbaadf85031517",
+  "tree_sha": "2f157609f389ff299133370658f1793b7db4c457",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "693/693",
+  "challenges_closed": "736/736",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "9c12ebf4d72a0ec9ba125b3333473cc8c73721861586bccde6714ebe4d11ed6e",
+      "blake3": "ee6daf6f6d97120587a55171e9660b1d3ed5c6d98e8448daa8152eb2d1cd9e08",
       "theorems": []
     },
     {
@@ -920,6 +920,20 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Inference/AprTtftRatioVerdict.lean",
+      "blake3": "f4b82437b057ad61698fda8062d634cc3f8d88659c0a98232ad2ffc5b0e37dd7",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_floor_from_matrix",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_host_figure_is_min",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_missing_evidence_not_measured",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_countable_band_rules",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_cli_exit_code_bijection",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_planted_delay_moves_only_own_phase",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_prefill_marks_bracket_prompt_forwards",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_gap_reader_planted_delay_and_outcome_invariance"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Inference/ChatHistory.lean",
       "blake3": "b42647d2037629cabec2e3aa8fcd8225cb1fe0d653966fc413369e59319975eb",
       "theorems": [
@@ -969,6 +983,29 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Inference/EmbeddingGemma2Forward.lean",
+      "blake3": "3bd4d3928e5b6a75caeb4f5debc1c15eff5a1f41514708250b11a9431ec86b9d",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_layer_kind_from_file",
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_local_attention_window",
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_global_attention_bidirectional",
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_gated_gelu_distinct_from_silu",
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_mean_pool_ignores_padding",
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_projected_output_shape",
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_l2_normalize_unit_norm",
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_truncation_renormalizes_prefix",
+        "ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward.eg2f_batch_order_invariance"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/GqaKvDimFailClosed.lean",
+      "blake3": "de25725645dedf93f7be91666fddbd1e72caab18752705d317633cf4c2275f23",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.GqaKvDimFailClosed.gqa_kv_dim_reject_on_violation",
+        "ProvableContracts.Theorems.Inference.GqaKvDimFailClosed.gqa_kv_dim_no_false_positive"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Inference/HybridLayerDispatch.lean",
       "blake3": "7b6eac5684ae7eabd23c4dcfb3b2cac4372230e0ae17927856a9285307b21d96",
       "theorems": [
@@ -983,6 +1020,17 @@
         "ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_length",
         "ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_support",
         "ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_layer_simd_linear_attn_equiv"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/KvPageLedger.lean",
+      "blake3": "f74df222fb51a5adc6496901ab43019e54dd289475b69a09e45e9d2851f25e18",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_capacity_conservation",
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_rejection_atomicity",
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_shared_pin_non_theft",
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_growth_debt_preservation",
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_retraction_private_only_release"
       ]
     },
     {
@@ -1327,6 +1375,44 @@
         "ProvableContracts.MatMulTiledFlip.fault_drop_last_col_falsifies",
         "ProvableContracts.MatMulTiledFlip.fault_drop_last_row_falsifies",
         "ProvableContracts.MatMulTiledFlip.fault_drop_remainder_falsifies"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Metrics/Classification.lean",
+      "blake3": "0297f74c5cc3a226673ed831c2e9016d5ab16674a611525ac3448b121a6a7029",
+      "theorems": [
+        "ProvableContracts.Theorems.Metrics.Classification.mc_accuracy_bounded",
+        "ProvableContracts.Theorems.Metrics.Classification.mc_precision_bounded",
+        "ProvableContracts.Theorems.Metrics.Classification.mc_recall_bounded",
+        "ProvableContracts.Theorems.Metrics.Classification.mc_f1_bounded",
+        "ProvableContracts.Theorems.Metrics.Classification.mc_f1_harmonic_le_max",
+        "ProvableContracts.Theorems.Metrics.Classification.mc_confusion_matrix_conservation",
+        "ProvableContracts.Theorems.Metrics.Classification.mc_micro_average_identity",
+        "ProvableContracts.Theorems.Metrics.Classification.mc_perfect_classification"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Metrics/Ranking.lean",
+      "blake3": "b77242ff0e954b8233075506bd44af17c61596e85ddb1510699fa68cd5b6b7ea",
+      "theorems": [
+        "ProvableContracts.Theorems.Metrics.Ranking.rank_hit_at_k_binary",
+        "ProvableContracts.Theorems.Metrics.Ranking.rank_mrr_bounded",
+        "ProvableContracts.Theorems.Metrics.Ranking.rank_ndcg_perfect_ranking",
+        "ProvableContracts.Theorems.Metrics.Ranking.rank_all_metrics_bounded"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Metrics/Regression.lean",
+      "blake3": "c27cced8d0138437a768d678fcae14f82b4bf57331068cff0c732997f13110b3",
+      "theorems": [
+        "ProvableContracts.Metrics.Regression.mr_r_squared_le_one",
+        "ProvableContracts.Metrics.Regression.mr_r_squared_zero_at_mean",
+        "ProvableContracts.Metrics.Regression.mr_mse_nonneg",
+        "ProvableContracts.Metrics.Regression.mr_mae_le_rmse",
+        "ProvableContracts.Metrics.Regression.mr_perfect_prediction_identity",
+        "ProvableContracts.Metrics.Regression.mr_mse_symm",
+        "ProvableContracts.Metrics.Regression.mr_mae_nonneg",
+        "ProvableContracts.Metrics.Regression.mr_rmse_nonneg"
       ]
     },
     {

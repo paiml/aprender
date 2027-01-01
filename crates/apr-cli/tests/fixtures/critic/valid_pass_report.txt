@@ -1,0 +1,5 @@
+<think>
+Inspecting hunk +20..+34 in contracts/qwen4-critic.yaml:
+All tolerance bounds remain <= 1.0e-6, closed shapes remain intact, and no unsafe or unquoted shell expansions exist.
+</think>
+{"pass":"contracts","verdict":"PASS","findings":[]}

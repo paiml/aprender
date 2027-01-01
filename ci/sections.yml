@@ -1851,6 +1851,11 @@ jobs:
         run: |
           setsid --wait bash scripts/check_readme_claims.sh --claim contract_count
           setsid --wait bash scripts/check_readme_claims.sh --claim no_counts
+      - name: "Roadmap claims and stranger-proof script syntax (STRANGER-READY-001, #10163)"
+        run: |
+          setsid --wait bash scripts/check_roadmap_claims.sh --self-test
+          setsid --wait bash scripts/check_roadmap_claims.sh
+          setsid --wait bash -n scripts/stranger-proof.sh
       - name: "Guard jobs run all: no fail-fast step over baseline, every guard script reachable (#4415)"
         run: |
           setsid --wait bash scripts/check_guard_steps_run_all.sh --self-test

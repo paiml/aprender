@@ -57,8 +57,8 @@
   },
   "open": {
     "compute": 493,
-    "inference": 881,
-    "training": 423
+    "inference": 862,
+    "training": 404
   },
   "contracts": {
     "compute": [
@@ -370,6 +370,7 @@
       "kernel-registry-v1.yaml",
       "kv-cache-equivalence-v1.yaml",
       "kv-cache-sizing-v1.yaml",
+      "kv-page-ledger-v1.yaml",
       "layer-parity-v1.yaml",
       "learned-position-embedding-v1.yaml",
       "message-text-as-text-v1.yaml",

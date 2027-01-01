@@ -7,7 +7,9 @@ mod adapter;
 mod config;
 mod dora;
 mod layer;
+mod lora_plus;
 mod multi_adapter;
+mod neftune;
 mod paged_optim;
 mod pissa;
 mod qlora;
@@ -37,7 +39,12 @@ pub use adapter::{
 pub use config::LoRAConfig;
 pub use dora::DoRALayer;
 pub use layer::{LoRALayer, LoRAScaling};
+pub use lora_plus::{
+    apply_differential_sgd, classify_param, split_layer_params, LoRAPlusConfig, LoRAPlusError,
+    LoRAPlusParamGroup, DEFAULT_LORA_PLUS_RATIO,
+};
 pub use multi_adapter::{MultiAdapterManager, NamedAdapter};
+pub use neftune::{NEFTune, NEFTuneConfig, NEFTuneError, DEFAULT_NEFTUNE_ALPHA};
 pub use paged_optim::{PagedOptimStates, PagedState, PagingStats, PagingStrategy, VramBudget};
 pub use pissa::pissa_init;
 pub use qlora::{MemoryStats, QLoRALayer};

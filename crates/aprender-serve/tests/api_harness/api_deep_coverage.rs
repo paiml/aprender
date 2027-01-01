@@ -588,6 +588,7 @@ fn test_completion_request_with_stop_sequences() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
     let json = serde_json::to_string(&request).expect("serialize");
     assert!(json.contains("stop"));

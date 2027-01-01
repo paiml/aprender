@@ -46,9 +46,9 @@ fn try_gpu_completions(
         temperature,
         // #3760: this was `top_k: 1`, which every loop reads as greedy, so a request
         // `temperature` did nothing on the GpuModel completions path. The same rule
-        // the CPU completions handlers use; the request carries no top_k or seed.
+        // the CPU completions handlers use; the request carries no top_k.
         top_k: if temperature == 0.0 { 1 } else { 40 },
-        seed: crate::sampling::DEFAULT_SEED,
+        seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
         // aprender#4345: EOS + every EOG marker, as #4339 does on CPU; this
         // path ran to `max_tokens` on every request.
         stop_tokens: crate::api::realize_handlers::completion_stop_tokens(&tokenizer, state.model_eos_token_id())
@@ -164,13 +164,14 @@ fn try_apr_transformer_completions(
     if let Some(msg) = completion_context_refusal(prompt_tokens, max_tokens, ctx) { return Err(rerr(state, StatusCode::BAD_REQUEST, msg)); }
     if let Some(top_n) = request.validated_logprobs().map_err(|e| rerr(state, StatusCode::BAD_REQUEST, e))? {
         let (d, mut session) = (GenerateConfig::default(), crate::session::Session::new(crate::apr_transformer::AprCpuForward::from_arc_for_positions(std::sync::Arc::clone(apr_transformer), prompt_tokens.saturating_add(max_tokens))));
-        let q_config = crate::gguf::QuantizedGenerateConfig { max_tokens, temperature, top_k: d.top_k, top_p: d.top_p, seed: d.seed, repeat_penalty: d.repetition_penalty, stop_tokens: d.stop_tokens, trace: d.trace, cancel: cancel.clone(), ..Default::default() };
+        let q_config = crate::gguf::QuantizedGenerateConfig { max_tokens, temperature, top_k: d.top_k, top_p: d.top_p, seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED), repeat_penalty: d.repetition_penalty, stop_tokens: d.stop_tokens, trace: d.trace, cancel: cancel.clone(), ..Default::default() };
         return session_completion_resp(state, &mut session, &tokenizer, "cmpl", request, &prompt_ids, &q_config, max_tokens, top_n, start).map(Some);
     }
 
     let gen_config = GenerateConfig {
         max_tokens,
         temperature,
+        seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
         cancel: cancel.clone(),
         ..Default::default()
     };
@@ -251,12 +252,15 @@ fn registry_completions(
 
     // #2375: `temperature: 0` used to reach `apply_temperature` unchanged and
     // answer HTTP 500 for the OpenAI-canonical deterministic request.
-    let config = resolve_dense_generation_config(
+    let mut config = resolve_dense_generation_config(
         temperature,
         request.top_p.map(|p| p as f32),
         max_tokens,
     )
     .with_cancel(cancel.clone());
+    if let Some(seed) = request.seed {
+        config = config.with_seed(seed);
+    }
 
     let generated = model
         .generate(&prompt, &config)
@@ -333,8 +337,8 @@ async fn try_apr_q4k_completions(
             prompt_ids,
             max_tokens,
             temperature,
-            // #3786: the request seed reaches the APR Q4K sampler.
-            seed: crate::sampling::DEFAULT_SEED,
+            // #3786 / #9983: the request seed reaches the APR Q4K sampler.
+            seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
             eos_ids,
             cancel: cancel.clone(),
             logprobs,
@@ -415,6 +419,7 @@ async fn try_cuda_gguf_completions(
     let q_config = QuantizedGenerateConfig {
         max_tokens,
         temperature,
+        seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
         // aprender#4345: a Qwen instruct GGUF declares <|im_end|> as EOS, and a
         // raw completion ends with <|endoftext|>; stop on both, as #4339 does.
         stop_tokens: crate::api::realize_handlers::completion_stop_tokens(&tokenizer, Some(eos)),
@@ -692,6 +697,7 @@ async fn try_cuda_direct_completions(
             max_tokens,
             temperature,
             top_k: crate::infer::sampling_top_k(temperature, None),
+            seed: request.seed.unwrap_or(crate::sampling::DEFAULT_SEED),
             stop_tokens: crate::api::realize_handlers::completion_stop_tokens(&tokenizer, Some(eos)), // aprender#4345
             cancel: cancel.clone(),
             ..Default::default()

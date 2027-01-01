@@ -160,6 +160,33 @@ mt_host_id() {
     esac
 }
 
+# mt_run_detached CMD [ARGS...] -> run an external CMD in a new session (detached from
+# /dev/tty) with stdin from /dev/null, forwarding INT/TERM/HUP to the detached process
+# group so Ctrl-C, CI timeout, or supervisor kill never orphans the workload.
+# Preserves SIG_IGN dispositions on return (custom caller traps are reset to default).
+mt_run_detached() {
+    if command -v setsid > /dev/null 2>&1; then
+        local cpid="" rc=0 had_m=0 prev_term prev_int prev_hup
+        case "$-" in *m*) had_m=1; set +m ;; esac
+        prev_term=$(trap -p TERM)
+        prev_int=$(trap -p INT)
+        prev_hup=$(trap -p HUP)
+        trap 'if [ -n "$cpid" ]; then kill -TERM -- "-$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; fi; exit 143' TERM
+        trap 'if [ -n "$cpid" ]; then kill -TERM -- "-$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; fi; exit 130' INT
+        trap 'if [ -n "$cpid" ]; then kill -HUP -- "-$cpid" 2>/dev/null || kill -HUP "$cpid" 2>/dev/null || true; wait "$cpid" 2>/dev/null || true; fi; exit 129' HUP
+        setsid -- "$@" < /dev/null &
+        cpid=$!
+        wait "$cpid" || rc=$?
+        if [ "$prev_term" = "trap -- '' SIGTERM" ]; then trap '' TERM; else trap - TERM; fi
+        if [ "$prev_int" = "trap -- '' SIGINT" ]; then trap '' INT; else trap - INT; fi
+        if [ "$prev_hup" = "trap -- '' SIGHUP" ]; then trap '' HUP; else trap - HUP; fi
+        [ "$had_m" -eq 1 ] && set -m || true
+        return "$rc"
+    else
+        "$@" < /dev/null
+    fi
+}
+
 mt_self_test() {
     local d fail=0 want got
     d=$(mktemp -d -p "${RUNNER_TEMP:-${TMPDIR:-/tmp}}") || return 2
@@ -269,11 +296,102 @@ FETCH
     else
         echo "  FAIL fetch: could not build the local origin"; fail=1
     fi
+    # mt_run_detached: captures stdout, propagates non-zero rc, detaches /dev/tty + stdin,
+    # and forwards SIGTERM to the detached process group without leaving orphans.
+    got=$(mt_run_detached /usr/bin/env printf 'detached-ok')
+    if [ "$got" = "detached-ok" ]; then echo "  ok   detached: stdout captured"; else echo "  FAIL detached: got '$got'"; fail=1; fi
+    if mt_run_detached /usr/bin/env false; then echo "  FAIL detached: non-zero rc swallowed"; fail=1; else echo "  ok   detached: non-zero rc propagated"; fi
+    if command -v setsid > /dev/null 2>&1; then
+        if mt_run_detached sh -c 'exec < /dev/tty' 2>/dev/null; then
+            echo "  FAIL detached: /dev/tty still reachable"; fail=1
+        else
+            echo "  ok   detached: /dev/tty detached"
+        fi
+        got=$(printf 'leaked' | mt_run_detached cat)
+        if [ -z "$got" ]; then echo "  ok   detached: stdin is EOF"; else echo "  FAIL detached: stdin not EOF ('$got')"; fail=1; fi
+        # SIGTERM tears down detached grandchild (proves process-group delivery, not single-PID)
+        mt_run_detached sh -c 'sleep 30 & echo $! > "$1"; wait' _ "$d/gpid" &
+        local p=$! spid="" i
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            [ -s "$d/gpid" ] && break
+            sleep 0.1
+        done
+        if [ -s "$d/gpid" ]; then
+            spid=$(cat "$d/gpid")
+            kill -TERM "$p" 2>/dev/null || true
+            for i in $(seq 1 30); do
+                kill -0 "$p" 2>/dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$p" 2>/dev/null; then
+                echo "  FAIL detached: SIGTERM supervisor hung past 3s"; fail=1
+                kill -9 "$p" 2>/dev/null || true
+                kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                wait "$p" 2>/dev/null || true
+            else
+                wait "$p" 2>/dev/null || true
+                sleep 0.2
+                if kill -0 "$spid" 2>/dev/null; then
+                    echo "  FAIL detached: SIGTERM left orphan grandchild pid $spid"; fail=1
+                    kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                else
+                    echo "  ok   detached: SIGTERM tore down detached grandchild"
+                fi
+            fi
+        else
+            echo "  FAIL detached: grandchild pid file never appeared"; fail=1
+            kill -TERM "$p" 2>/dev/null || true
+            wait "$p" 2>/dev/null || true
+        fi
+        # SIGINT tears down detached grandchild (forwards TERM since async child inherits SIG_IGN for INT)
+        if env --default-signal=INT true 2>/dev/null; then
+            env --default-signal=INT "${BASH:-bash}" -c "$(declare -f mt_run_detached); mt_run_detached sh -c 'sleep 30 & echo \$! > \"\$1\"; wait' _ \"\$1\"" _ "$d/ipid" &
+            p=$!; spid=""
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                [ -s "$d/ipid" ] && break
+                sleep 0.1
+            done
+            if [ -s "$d/ipid" ]; then
+                spid=$(cat "$d/ipid")
+                kill -INT "$p" 2>/dev/null || true
+                for i in $(seq 1 30); do
+                    kill -0 "$p" 2>/dev/null || break
+                    sleep 0.1
+                done
+                if kill -0 "$p" 2>/dev/null; then
+                    echo "  FAIL detached: SIGINT supervisor hung past 3s"; fail=1
+                    kill -9 "$p" 2>/dev/null || true
+                    kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                    wait "$p" 2>/dev/null || true
+                else
+                    wait "$p" 2>/dev/null || true
+                    sleep 0.2
+                    if kill -0 "$spid" 2>/dev/null; then
+                        echo "  FAIL detached: SIGINT left orphan grandchild pid $spid"; fail=1
+                        kill -9 -- "-$spid" 2>/dev/null || kill -9 "$spid" 2>/dev/null || true
+                    else
+                        echo "  ok   detached: SIGINT tore down detached grandchild"
+                    fi
+                fi
+            else
+                echo "  FAIL detached: SIGINT grandchild pid file never appeared"; fail=1
+                kill -TERM "$p" 2>/dev/null || true
+                wait "$p" 2>/dev/null || true
+            fi
+        fi
+    fi
     rm -rf -- "${d:?}"
     if [ "$fail" -eq 0 ]; then echo "models_t1 self-test: PASS"; else echo "models_t1 self-test: FAIL"; fi
     return "$fail"
 }
 if [ "${1:-}" = --self-test ]; then mt_self_test; exit $?; fi
+# Detach from any controlling PTY once before running local/remote legs so child tools
+# (e.g. llama-cli / CRUX smoke) write to stdout rather than /dev/tty, while keeping a
+# signal-forwarding supervisor in the caller's process group.
+if [ "${MT_PTY_DETACHED:-0}" != 1 ] && command -v setsid > /dev/null 2>&1 && (exec < /dev/tty) 2>/dev/null; then
+    MT_PTY_DETACHED=1 mt_run_detached "${BASH:-bash}" "$0" "$@"
+    exit $?
+fi
 # This box must BE LOCAL_HOST: its leg runs in-process and its receipt is named after LOCAL_HOST, so a conf run on
 # another machine would measure that machine under LOCAL_HOST's name (PMAT-7497 F3). Refused before the lock.
 mt_me=$(mt_host_id "$(hostname 2> /dev/null)")

@@ -1,0 +1,14 @@
+{
+  "checkpoint_id": "grpo-20261231T010000Z",
+  "ple_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "delta_survival_bps": 9420,
+  "verified_recall_bps": 7900,
+  "falsification_precision_bps": 8640,
+  "clean_false_positive_bps": 400,
+  "p95_latency_ms": 28400,
+  "peak_ram_mib": 65740,
+  "gpu_cpu_cosine_milli": 999,
+  "embedded_vocab_size": 248320,
+  "kld_vs_base_micro": 4100,
+  "verdict_axioms_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
