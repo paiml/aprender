@@ -782,3 +782,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-test-lib/src/perf_gate/ttft_verdict.rs::floor_from_matrix
       evidence: APR-TTFT-INV-001..APR-TTFT-INV-008 (contracts/apr-ttft-ratio-verdict-v1.yaml), verifies matrix floor verdict, minimum-over-replicates host reading, missing-evidence fail-closed exit 2, countable band rules, CLI exit code bijection, planted-delay phase isolation, two-call prefill bracketing, and gap-reader shift/outcome invariance
+  - module: ProvableContracts/Theorems/Metrics/Classification.lean
+    model_of: aprender::metrics::classification::accuracy
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_mc_001_accuracy_bounded
+      evidence: MC-BND-001..MC-INV-008 (contracts/metrics-classification-v1.yaml), verifies accuracy/precision/recall/F1 bounds across per-class, micro, macro, and weighted averages, harmonic-mean F1 <= max(p, r), confusion matrix row/total conservation, perfect-classification unity, and micro-average identity micro_precision = micro_recall = accuracy

@@ -1235,6 +1235,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-test-lib/src/perf_gate/ttft_verdict.rs::floor_from_matrix` (plus `min_over_replicates` and `missing_host`).
 - Not proved: YAML/JSON parsing, live cryptographic SHA-256 hashing, live `Session` callback instrumentation, OS process exit propagation, and IEEE-754 `f64` percentile interpolation rounding (`test_witnessed`).
 
+**`ProvableContracts.Theorems.Metrics.Classification`** (`contracts/metrics-classification-v1.yaml`)
+- Proved: all 8 classification metric obligations (`MC-BND-001`..`MC-INV-008`) over finite multi-class predictions `y, ŷ : Fin n → Fin C` and real-valued ratios: accuracy in `[0, 1]` with `= 1` / `= 0` iff characterizations (`mc_accuracy_bounded`), per-class/micro/macro/weighted precision and recall in `[0, 1]` (`mc_precision_bounded`, `mc_recall_bounded`), F1 in `[0, 1]` with zero/diagonal identities (`mc_f1_bounded`), harmonic-mean inequality `min(p, r) ≤ F1 ≤ (p + r) / 2 ≤ max(p, r)` (`mc_f1_harmonic_le_max`), confusion matrix non-negativity, row-sum support conservation, and total conservation `∑ CM = n` (`mc_confusion_matrix_conservation`), perfect-classification unity (`mc_perfect_classification`), and multi-class single-label micro-average identity `micro_precision = micro_recall = F1_micro = accuracy` (`mc_micro_average_identity`).
+- Code: `accuracy`, `precision`, `recall`, `f1_score`, and `confusion_matrix` in `crates/aprender-core/src/metrics/classification.rs`.
+- Test: `crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_mc_001_accuracy_bounded` (plus `falsify_mc_002_perfect_accuracy`, `falsify_mc_003_precision_bounded`, `falsify_mc_004_perfect_f1`).
+- Not proved: IEEE-754 `f32` rounding, empty-slice panic guards, `present_classes` deduplication, and `Matrix` storage layout (`test_witnessed`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
