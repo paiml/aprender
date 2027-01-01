@@ -1,5 +1,5 @@
 {
-  "tree_sha": "5ac8de5d34d49bb906e6cb63e424f6df47d1a657",
+  "tree_sha": "5cd4d545056d0fb7b6b529b47b17ad9d65e1e1af",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -11,7 +11,7 @@
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "9f4821c6621646fdfa58455da20c68ce84342a32d7fac04a52d57370e4f3b4f2",
+      "blake3": "6741c13990da73016e9561fabca471e35c940699f41bdfc4e0e7b69d3a9f1644",
       "theorems": []
     },
     {
@@ -1373,17 +1373,17 @@
       ]
     },
     {
-      "path": "ProvableContracts/Theorems/Metrics/RegressionAnalytic.lean",
-      "blake3": "a9493cac628eec5c09c1c0185e52e35bfdf0fada0751357c63894bf1ddab39b8",
+      "path": "ProvableContracts/Theorems/Metrics/Regression.lean",
+      "blake3": "ba94e279e4a6022c67aaa0300911b3eea989e8abf7051a515c44b9fe093d1be3",
       "theorems": [
-        "ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_le_one",
-        "ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_zero_at_mean",
-        "ProvableContracts.Metrics.RegressionAnalytic.mr_mse_nonneg",
-        "ProvableContracts.Metrics.RegressionAnalytic.mr_mae_le_rmse",
-        "ProvableContracts.Metrics.RegressionAnalytic.mr_perfect_prediction_identity",
-        "ProvableContracts.Metrics.RegressionAnalytic.mr_mse_symm",
-        "ProvableContracts.Metrics.RegressionAnalytic.mr_mae_nonneg",
-        "ProvableContracts.Metrics.RegressionAnalytic.mr_rmse_nonneg"
+        "ProvableContracts.Metrics.Regression.mr_r_squared_le_one",
+        "ProvableContracts.Metrics.Regression.mr_r_squared_zero_at_mean",
+        "ProvableContracts.Metrics.Regression.mr_mse_nonneg",
+        "ProvableContracts.Metrics.Regression.mr_mae_le_rmse",
+        "ProvableContracts.Metrics.Regression.mr_perfect_prediction_identity",
+        "ProvableContracts.Metrics.Regression.mr_mse_symm",
+        "ProvableContracts.Metrics.Regression.mr_mae_nonneg",
+        "ProvableContracts.Metrics.Regression.mr_rmse_nonneg"
       ]
     },
     {
