@@ -9,6 +9,7 @@
 //! This module is the schema and its validator only. The recipe is lowered
 //! onto the existing `apr finetune` arguments by `finetune::run_from_recipe`.
 
+use super::finetune_preset;
 use super::train_recipe_lora::{RawLoraFields, RecipeLora};
 use crate::error::{CliError, Result};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,8 @@ impl RecipeMethod {
 struct RawRecipe {
     recipe: Option<String>,
     name: Option<String>,
+    #[serde(default)]
+    preset: Option<String>,
     base: Option<String>,
     model_size: Option<String>,
     method: Option<String>,
@@ -500,6 +503,35 @@ impl TrainRecipe {
         .map_err(|e| refuse(origin, &[e.to_string()]))?;
 
         let mut bad = Vec::new();
+        let mut raw = raw;
+        if let Some(preset_name) = raw.preset.as_deref() {
+            match finetune_preset::lookup_preset(preset_name) {
+                Ok(spec) => {
+                    if raw.model_size.is_none() {
+                        raw.model_size = Some(spec.model_size.to_string());
+                    }
+                    if raw.method.is_none() {
+                        raw.method = Some(spec.default_method.to_string());
+                    }
+                    if raw.training.rank.is_none() {
+                        raw.training.rank = Some(spec.default_rank);
+                    }
+                    if raw.training.epochs.is_none() {
+                        raw.training.epochs = Some(spec.default_epochs);
+                    }
+                    if raw.training.learning_rate.is_none() {
+                        raw.training.learning_rate = Some(spec.default_lr);
+                    }
+                    if raw.training.max_seq_len.is_none() {
+                        raw.training.max_seq_len = Some(spec.default_max_seq_len);
+                    }
+                }
+                Err(_) => bad.push(format!(
+                    "field `preset` is unknown ('{preset_name}'); valid presets: {}",
+                    finetune_preset::valid_preset_names()
+                )),
+            }
+        }
         check_schema_id(&raw, &mut bad);
         let name = required(raw.name.as_ref(), "name", "a label for receipts", &mut bad);
         let base = required(raw.base.as_ref(), "base", "the base model file", &mut bad);

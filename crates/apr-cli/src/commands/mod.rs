@@ -88,6 +88,8 @@ pub(crate) mod finetune_base;
 #[cfg(feature = "training")]
 pub(crate) mod finetune_ckpt_format;
 #[cfg(feature = "training")]
+pub(crate) mod finetune_preset;
+#[cfg(feature = "training")]
 pub(crate) mod finetune_qwen4;
 #[cfg(feature = "training")]
 pub(crate) mod finetune_recipe_run;

@@ -3,9 +3,10 @@
 /// Two values the recipe may carry are NOT here: `--model-size` and `--output` are accepted
 /// and win over `model_size` and `output.dir` (finetune.rs `recipe_overrides` records it).
 #[cfg(feature = "training")]
-pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 22] = [
+pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 23] = [
     "file",
     "method",
+    "preset",
     "rank",
     "lora_alpha",
     "lora_dropout",
@@ -36,6 +37,9 @@ pub enum ModelOpsCommands {
         /// Input model file
         #[arg(value_name = "FILE")]
         file: Option<ModelPath>,
+        /// Named verified dense preset (e.g. qwen2.5-coder-7b, qwen3-1.5b, llama3.1-8b)
+        #[arg(long, value_name = "NAME")]
+        preset: Option<FreeText>,
         /// Fine-tuning method: auto, full, lora, qlora
         #[arg(long, short = 'm', default_value = "auto")]
         method: FreeText,
