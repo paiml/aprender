@@ -18,7 +18,7 @@ die() {
 
 is_valid_semver() {
   local ver="$1"
-  printf '%s\n' "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+  grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$ver"
 }
 
 extract_workspace_version() {
