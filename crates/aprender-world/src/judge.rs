@@ -13,7 +13,7 @@ mod tests;
 /// c0 + c1*t + c2*x + c3*y + c4*vx + c5*vy + c6*fuel + c7*sum + c8*engine.
 /// One that no longer fits is `None`, which equals or covers no line the judge asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Line(Option<[i64; 9]>);
+pub struct Line(Option<[i64; 9]>);
 const T: usize = 1;
 const SUM: usize = 7;
 const ENGINE: usize = 8;
@@ -67,16 +67,16 @@ impl Num for Line {
 
 /// Strongest push read directly from `PUSH` (last row, upright).
 const BEST: i64 = PUSH[PUSH.len() - 1][TILT as usize].1;
-const FACTS: usize = 15;
+pub const FACTS: usize = 15;
 const CEILING: usize = 13;
 const ABOVE: usize = 14;
-const LAST: i64 = 3_175;
-type Facts = [Line; FACTS];
-type Sums = [(usize, [(bool, usize, i64); 3]); 4];
+pub const LAST: i64 = 3_175;
+pub type Facts = [Line; FACTS];
+pub type Sums = [(usize, [(bool, usize, i64); 3]); 4];
 
 /// Fifteen facts: each is zero or more in every play at every tick (13..15 while flying).
 #[rustfmt::skip]
-fn facts(s: &State<Line>, sum: Line, engine: Line) -> Facts {
+pub fn facts(s: &State<Line>, sum: Line, engine: Line) -> Facts {
     let n = Line::n;
     let burnt = n(FUEL).minus(s.fuel);
     let climb = BEST * FUEL;
@@ -103,7 +103,7 @@ fn facts(s: &State<Line>, sum: Line, engine: Line) -> Facts {
 
 /// Four facts need a positive sum of prior/earlier facts; the rest follow from one known line.
 #[rustfmt::skip]
-const SUMS: Sums = [
+pub const SUMS: Sums = [
     (3, [(false, 3, 1), (true, 2, 1), (true, 0, 0)]),
     (8, [(false, 8, 1), (false, 7, 1), (true, 0, BEST)]),
     (9, [(false, 9, 1), (false, 6, 1), (true, 0, BEST)]),
@@ -129,11 +129,11 @@ pub enum Refusal {
     LawNotDerived(u8),
 }
 
-type Yes<'a> = &'a mut dyn FnMut(Line) -> bool;
-type Tell<'a> = &'a mut dyn FnMut(i64, i64);
-type Rule<'a> = &'a dyn Fn(State<Line>, Press, Yes, Tell) -> State<Line>;
-type Start<'a> = &'a dyn Fn(i64) -> Option<State<Line>>;
-type MakeFacts<'a> = &'a dyn Fn(&State<Line>, Line, Line) -> Facts;
+pub type Yes<'a> = &'a mut dyn FnMut(Line) -> bool;
+pub type Tell<'a> = &'a mut dyn FnMut(i64, i64);
+pub type Rule<'a> = &'a dyn Fn(State<Line>, Press, Yes, Tell) -> State<Line>;
+pub type Start<'a> = &'a dyn Fn(i64) -> Option<State<Line>>;
+pub type MakeFacts<'a> = &'a dyn Fn(&State<Line>, Line, Line) -> Facts;
 
 fn rules(s: State<Line>, i: Press, yes: Yes, tell: Tell) -> State<Line> {
     step(s, i, &mut |v| yes(v), &mut |e, g| tell(e, g))
@@ -145,11 +145,22 @@ pub fn judge() -> Result<u32, Refusal> {
     read(&start, &rules)
 }
 
-fn read(begin: Start, world: Rule) -> Result<u32, Refusal> {
+pub fn read(begin: Start, world: Rule) -> Result<u32, Refusal> {
     read_with(begin, world, LAST, &facts)
 }
 
 fn read_with(begin: Start, world: Rule, last: i64, make_facts: MakeFacts) -> Result<u32, Refusal> {
+    read_case(begin, world, last, make_facts, &SUMS)
+}
+
+/// Reads a custom `(start, step, last, facts, sums)` proof case for adversarial testing.
+pub fn read_case(
+    begin: Start,
+    world: Rule,
+    last: i64,
+    make_facts: MakeFacts,
+    sums: &Sums,
+) -> Result<u32, Refusal> {
     starts(begin, make_facts)?;
     let mut cases = 0;
     for tilt in -TILT..=TILT {
@@ -158,7 +169,7 @@ fn read_with(begin: Start, world: Rule, last: i64, make_facts: MakeFacts) -> Res
                 let press = Press { burn, turn };
                 let mut path = Path::default();
                 loop {
-                    one_tick(world, make_facts, tilt, press, &mut path)?;
+                    one_tick(world, make_facts, sums, tilt, press, &mut path)?;
                     cases += 1;
                     if !path.turn_back() {
                         break;
@@ -211,6 +222,7 @@ fn anything(tilt: i64, phase: Phase) -> State<Line> {
 fn one_tick(
     world: Rule,
     make_facts: MakeFacts,
+    sums: &Sums,
     tilt: i64,
     i: Press,
     path: &mut Path,
@@ -245,7 +257,7 @@ fn one_tick(
     let goal = make_facts(&after, Line::at(SUM, 1).plus(after.t), engine);
     let flying = after.phase == Phase::Flying;
     for f in 0..if flying { FACTS } else { CEILING } {
-        ensure(kept(f, &goal, &old, &known), Refusal::FactNotKept(f))?;
+        ensure(kept(f, &goal, &old, &known, sums), Refusal::FactNotKept(f))?;
     }
     if flying {
         return Ok(());
@@ -365,8 +377,8 @@ fn every_game_ends(f: &Facts, last: i64) -> bool {
     only_time && matches!(total, Some(v) if v < 0)
 }
 
-fn kept(f: usize, goal: &Facts, old: &Facts, known: &Known) -> bool {
-    let Some((_, why)) = SUMS.iter().find(|s| s.0 == f) else {
+fn kept(f: usize, goal: &Facts, old: &Facts, known: &Known, sums: &Sums) -> bool {
+    let Some((_, why)) = sums.iter().find(|s| s.0 == f) else {
         return known.gives(&goal[f]);
     };
     let fair = why
