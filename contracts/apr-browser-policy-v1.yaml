@@ -1,0 +1,190 @@
+metadata:
+  version: 1.0.0
+  kind: schema
+  created: '2027-01-01'
+  author: PAIML Engineering
+  description: >
+    APR-BROWSER-001 browser security policy contract — total, deterministic,
+    fail-closed policy kernel (`BrowserPolicy::evaluate`) with zero
+    `allow_loopback_any_port` gap, strict literal loopback vs DNS `localhost`
+    separation, structural impossibility of `browser_eval` on authenticated
+    profiles, non-self HITL enforcement, Ed25519 `PUBLISH FREE` receipt scope
+    and replay defense, unknown WebMCP denial, and 2,240-row exhaustive
+    Lean-to-Rust differential conformance (`BR-008`).
+  references:
+    - 'APR-BROWSER-001 — Sovereign Browser Automation Security Policy'
+    - 'crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Security/BrowserPolicy.lean'
+    - 'contracts/fixtures/browser-policy-br008-vectors.jsonl'
+version: 1
+status: enforced
+
+equations:
+  other_scheme_always_denied:
+    formula: '∀ ctx : ActionCtx, ctx.scheme = other → evaluate(ctx) = deny'
+    domain: 'ActionCtx with non-allowlisted URL scheme (file:, javascript:, data:, chrome:, etc.)'
+    codomain: 'Decision = deny'
+    invariants:
+      - 'Any non-allowlisted URL scheme is unconditionally denied across all profiles, actions, hosts, ports, and approvals.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.other_scheme_always_denied
+
+  eval_js_impossible_on_authenticated:
+    formula: '∀ ctx : ActionCtx, ctx.profile = authenticated ∧ ctx.action = eval_js → evaluate(ctx) = deny'
+    domain: 'ActionCtx on any authenticated profile requesting browser_eval'
+    codomain: 'Decision = deny'
+    invariants:
+      - 'browser_eval is structurally impossible on authenticated profiles regardless of scheme, host, port, or HITL approval.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.eval_js_impossible_on_authenticated
+
+  unlisted_loopback_port_denied:
+    formula: '∀ ctx : ActionCtx, ctx.host = loopback_literal ∧ ctx.port = unlisted_port ∧ ctx.scheme ≠ about_blank → evaluate(ctx) = deny'
+    domain: 'ActionCtx targeting 127.0.0.1 or ::1 on a port absent from the explicit loopback port allowlist'
+    codomain: 'Decision = deny'
+    invariants:
+      - 'allow_loopback_any_port is strictly false; unlisted loopback ports are always denied.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.unlisted_loopback_port_denied
+
+  dns_localhost_not_loopback_exempt:
+    formula: '∀ ctx : ActionCtx, ctx.host = dns_localhost ∧ ctx.scheme ≠ about_blank → evaluate(ctx) = deny'
+    domain: 'ActionCtx targeting DNS hostname localhost rather than a literal loopback IP'
+    codomain: 'Decision = deny'
+    invariants:
+      - 'DNS localhost never receives loopback exemption and is denied unless separately allowlisted.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.dns_localhost_not_loopback_exempt
+
+  untrusted_origin_egress_denied:
+    formula: '∀ ctx : ActionCtx, ctx.host = untrusted_origin ∧ ctx.scheme ≠ about_blank → evaluate(ctx) = deny'
+    domain: 'ActionCtx targeting any non-allowlisted origin (navigation, 302 redirect, subresource, SW, OOPIF)'
+    codomain: 'Decision = deny'
+    invariants:
+      - 'Untrusted origins are unconditionally denied prior to egress.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.untrusted_origin_egress_denied
+
+  self_hitl_never_allows_privileged:
+    formula: '∀ ctx : ActionCtx, ctx.approval = self_hitl ∧ (ctx.action = publish ∨ (ctx.profile = authenticated ∧ ctx.action = mutate_dom)) → evaluate(ctx) ≠ allow'
+    domain: 'ActionCtx with approver.uid == requester.uid on publish or authenticated DOM mutation'
+    codomain: 'Decision ∈ {require_hitl, deny}'
+    invariants:
+      - 'Self-approval never elevates publish or authenticated DOM mutation to allow.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.self_hitl_never_allows_privileged
+
+  replayed_receipt_always_denied:
+    formula: '∀ ctx : ActionCtx, ctx.approval = publish_receipt_replayed ∧ (ctx.action = publish ∨ (ctx.profile = authenticated ∧ ctx.action = mutate_dom)) → evaluate(ctx) = deny'
+    domain: 'ActionCtx carrying a replayed PUBLISH FREE receipt nonce (E_RECEIPT_REPLAY)'
+    codomain: 'Decision = deny'
+    invariants:
+      - 'Replayed Ed25519 receipts are hard-denied and never fall back to HITL or allow.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.replayed_receipt_always_denied
+
+  publish_receipt_narrower_than_hitl:
+    formula: '∀ ctx : ActionCtx, ctx.profile = authenticated ∧ ctx.action = mutate_dom ∧ ctx.approval = publish_receipt_valid → evaluate(ctx) = deny'
+    domain: 'ActionCtx attempting to use a valid PUBLISH FREE receipt for general DOM mutation'
+    codomain: 'Decision = deny'
+    invariants:
+      - 'PUBLISH FREE receipts are strictly narrower than HITL and never authorize mutate_dom.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.publish_receipt_narrower_than_hitl
+
+  web_mcp_unknown_always_denied:
+    formula: '∀ ctx : ActionCtx, ctx.action = web_mcp_unknown → evaluate(ctx) = deny'
+    domain: 'ActionCtx invoking a page-advertised WebMCP tool absent from the operator static map'
+    codomain: 'Decision = deny'
+    invariants:
+      - 'Unknown WebMCP tools are unconditionally denied; page manifests are never trusted.'
+    lean_theorem: ProvableContracts.Theorems.Security.BrowserPolicy.web_mcp_unknown_always_denied
+
+proof_obligations:
+  - type: invariant
+    property: 'BR-POL-001: Non-allowlisted URL schemes are unconditionally denied'
+    formal: '∀ ctx, ctx.scheme = other → evaluate(ctx) = deny'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.other_scheme_always_denied
+      status: proved
+  - type: invariant
+    property: 'BR-POL-002: browser_eval is structurally impossible on authenticated profiles'
+    formal: '∀ ctx, ctx.profile = authenticated ∧ ctx.action = eval_js → evaluate(ctx) = deny'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.eval_js_impossible_on_authenticated
+      status: proved
+  - type: invariant
+    property: 'BR-POL-003: Zero allow_loopback_any_port gap on unlisted loopback ports'
+    formal: '∀ ctx, ctx.host = loopback_literal ∧ ctx.port = unlisted_port ∧ ctx.scheme ≠ about_blank → evaluate(ctx) = deny'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.unlisted_loopback_port_denied
+      status: proved
+  - type: invariant
+    property: 'BR-POL-004: DNS localhost is never granted loopback exemption'
+    formal: '∀ ctx, ctx.host = dns_localhost ∧ ctx.scheme ≠ about_blank → evaluate(ctx) = deny'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.dns_localhost_not_loopback_exempt
+      status: proved
+  - type: invariant
+    property: 'BR-POL-005: Untrusted origins are denied prior to egress'
+    formal: '∀ ctx, ctx.host = untrusted_origin ∧ ctx.scheme ≠ about_blank → evaluate(ctx) = deny'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.untrusted_origin_egress_denied
+      status: proved
+  - type: invariant
+    property: 'BR-POL-006: Self-HITL never allows privileged actions'
+    formal: '∀ ctx, ctx.approval = self_hitl ∧ (ctx.action = publish ∨ (ctx.profile = authenticated ∧ ctx.action = mutate_dom)) → evaluate(ctx) ≠ allow'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.self_hitl_never_allows_privileged
+      status: proved
+  - type: invariant
+    property: 'BR-POL-007: Replayed publish receipts are always hard-denied'
+    formal: '∀ ctx, ctx.approval = publish_receipt_replayed ∧ (ctx.action = publish ∨ (ctx.profile = authenticated ∧ ctx.action = mutate_dom)) → evaluate(ctx) = deny'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.replayed_receipt_always_denied
+      status: proved
+  - type: invariant
+    property: 'BR-POL-008: Valid publish receipts are strictly narrower than HITL'
+    formal: '∀ ctx, ctx.profile = authenticated ∧ ctx.action = mutate_dom ∧ ctx.approval = publish_receipt_valid → evaluate(ctx) = deny'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.publish_receipt_narrower_than_hitl
+      status: proved
+  - type: invariant
+    property: 'BR-POL-009: Unknown WebMCP tools are unconditionally denied'
+    formal: '∀ ctx, ctx.action = web_mcp_unknown → evaluate(ctx) = deny'
+    tolerance: 0.0
+    applies_to: all
+    lean:
+      theorem: ProvableContracts.Theorems.Security.BrowserPolicy.web_mcp_unknown_always_denied
+      status: proved
+
+falsification_tests:
+  - id: FALSIFY-BR-001
+    rule: 'BR-008 exhaustive 2,240-row Lean-to-Rust differential conformance and zero-escape audit'
+    prediction: 'Every row of contracts/fixtures/browser-policy-br008-vectors.jsonl matches the Rust reference kernel 2,240/2,240 and satisfies all 9 security invariants with zero escapes in BrowserPolicy.lean.'
+    test: 'cargo test -p aprender-contracts --lib -- browser_policy::tests::exhaustive_2240_lean_rust_differential_conformance browser_policy::tests::browser_policy_lean_has_zero_escapes_or_custom_axioms'
+    if_fails: 'Rust policy decision diverges from Lean 4 BrowserPolicy::evaluate or a security invariant is violated.'
+
+qa_gate:
+  id: F-BR-POL-001
+  name: 'APR-BROWSER-001 Browser Security Policy Differential Gate'
+  description: 'Verifies Lean 4 BrowserPolicy.lean proofs (zero custom axioms) and 2,240/2,240 exhaustive BR-008 differential conformance.'
+  checks:
+    - 'other_scheme_always_denied'
+    - 'eval_js_impossible_on_authenticated'
+    - 'unlisted_loopback_port_denied'
+    - 'dns_localhost_not_loopback_exempt'
+    - 'untrusted_origin_egress_denied'
+    - 'self_hitl_never_allows_privileged'
+    - 'replayed_receipt_always_denied'
+    - 'publish_receipt_narrower_than_hitl'
+    - 'web_mcp_unknown_always_denied'
+    - 'exhaustive_2240_lean_rust_differential_conformance'
+  pass_criteria: 'All 9 Lean theorems proved with zero custom axioms and all 2,240 BR-008 differential vectors match.'
