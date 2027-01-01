@@ -163,7 +163,7 @@ falsification_tests:
   - id: FALSIFY-WORLD-LANDER-005
     rule: "the starts and the push table"
     prediction: "other numbers are refused, and all 104 table entries follow the rule"
-    test: "cargo test -p aprender-world --lib -- only_the_64_starts the_push_table"
+    test: "cargo test -p aprender-world --lib"
     if_fails: "a start outside the 64 exists, or a table entry changed"
   - id: FALSIFY-WORLD-LANDER-006
     rule: "the judge"
