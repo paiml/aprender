@@ -33,6 +33,7 @@ equations:
       - "The boundary is inclusive: lcb95 equal to the floor is GREEN"
       - "A host's figure is the minimum lcb95 over its replicate receipts, never the mean and never the point estimate"
       - "NOT MEASURED outranks RED: one unreadable receipt on any host makes the verdict NOT MEASURED, because a RED computed from part of the evidence is a guess"
+    lean_theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_floor_from_matrix
 
   a_band_counts_only_when_both_sides_were_measured:
     formula: "countable(band) iff band.comparator_status == MEASURED and band.status in {MEASURED, NONCONFORMANT-VALID} and band.errors == 0 and band.baseline.errors == 0"
@@ -43,6 +44,7 @@ equations:
       - "A NONCONFORMANT-VALID band counts, and the verdict prints its status and its stated reasons beside its number, so the condition the row does not state is visible in the output"
       - "A missing ratios.ttft, or a ratios.ttft with no lcb95, gives NOT MEASURED, never RED"
       - "A band where either lane lost a request gives NOT MEASURED and names the count: its ratio is formed on the survivors, while ratios.ttft.n counts every request sent"
+    lean_theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_countable_band_rules
 
   the_receipt_names_what_was_measured:
     formula: "readable(run) requires the provenance to name the host, the GGUF sha256, the comparator pin, the subject commit and sha256 and n, and requires ratios.ttft to name its interval method and n"
@@ -53,6 +55,7 @@ equations:
       - "A provenance host that differs from the host the receipts are filed under is NOT MEASURED"
       - "The provenance n is band.replicates, the number of replicate receipts the run states; more readable receipts than it states is NOT MEASURED"
       - "A receipt counts once: a duplicate replicate, a host claimed by two runs, a receipt whose run_id does not re-derive from its own provenance, a receipt measured against a comparator build other than the provenance pin (commit or sha256), and a receipt from a subject build other than the provenance subject (commit or sha256) are each NOT MEASURED"
+    lean_theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_missing_evidence_not_measured
 
   the_ttft_splits_by_phase:
     formula: "server TTFT = load_ms + prompt_ms + first_token_ms, with load_ms = prefill_started - handler start, prompt_ms = prefill_ended - prefill_started, first_token_ms = first content chunk - prefill_ended; predicted_ms = decode end - prefill_ended"
@@ -62,6 +65,7 @@ equations:
       - "A delay planted in one phase moves that phase's field by the delay and leaves the other three unchanged"
       - "prefill_started follows the reserve and precedes the first prompt forward; prefill_ended follows the last prompt forward, the checkpoint suffix included, and precedes the first on_token call and the first decode forward"
       - "An edge with a missing or out-of-order mark is absent, never 0; prompt_ms and predicted_ms appear only when both phases were measured"
+    lean_theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_planted_delay_moves_only_own_phase
 
   the_gap_is_read_by_phase:
     formula: "per side, the p50 over completed samples of ttft, prefill and outside prefill = ttft - prefill; for apr also of load, first token and transfer = ttft - load - prefill - first token"
@@ -71,6 +75,7 @@ equations:
       - "A delay planted in one part of apr's TTFT moves that part's p50 and the ttft p50 by the delay, and no other part"
       - "A part no completed sample reports is printed as absent, never 0, and a timed-out sample adds to no part"
       - "The line never changes the outcome; receipts written before the phase keys parse and print absent parts"
+    lean_theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_gap_reader_planted_delay_and_outcome_invariance
 
 proof_obligations:
   - id: APR-TTFT-INV-001
@@ -78,41 +83,65 @@ proof_obligations:
     property: "The floor decides, from the matrix"
     formal: "ttft_floor = 0.5 ⇒ (min lcb95 = 0.49 ⇒ RED) ∧ (min lcb95 = 0.50 ⇒ GREEN); ttft_floor = 0.3 ⇒ (min lcb95 = 0.49 ⇒ GREEN)"
     applies_to: ttft_ratio_meets_the_floor
+    lean:
+      theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_floor_from_matrix
+      status: proved
   - id: APR-TTFT-INV-002
     type: invariant
     property: "The host figure is the minimum over replicates"
     formal: "lcb95 = (1.2, 1.2, 1.2, 1.2, 0.4) ⇒ host reading = min lcb95 = 0.4 < ttft_floor ⇒ RED"
     applies_to: ttft_ratio_meets_the_floor
+    lean:
+      theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_host_figure_is_min
+      status: proved
   - id: APR-TTFT-INV-003
     type: invariant
     property: "Missing evidence is NOT MEASURED, never RED and never GREEN"
     formal: "host ∉ run ∨ |receipts| < replicates_min ∨ ratios.ttft = ⊥ ∨ lcb95 = ⊥ ∨ (∃ f ∈ provenance: f = ⊥) ⇒ exit 2"
     applies_to: the_receipt_names_what_was_measured
+    lean:
+      theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_missing_evidence_not_measured
+      status: proved
   - id: APR-TTFT-INV-004
     type: invariant
     property: "Only a band measured on both sides, with no failed request, counts"
     formal: "status ∈ {INVALID-CORRECTNESS, COMPARATOR_STALE, UNMEASURED, NA} ∨ comparator_status ≠ MEASURED ∨ errors > 0 ∨ baseline.errors > 0 ⇒ exit 2; status = NONCONFORMANT-VALID ⇒ counted ∧ reasons printed"
     applies_to: a_band_counts_only_when_both_sides_were_measured
+    lean:
+      theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_countable_band_rules
+      status: proved
   - id: APR-TTFT-INV-005
     type: invariant
     property: "The CLI exit code is the verdict's"
     formal: "∀ run: exit(apr test llm ttft-verdict) = exit(library verdict) ∈ {0, 1, 2}; NOT MEASURED ⇒ exit = 2 ∧ exit ∉ apr error codes"
     applies_to: ttft_ratio_meets_the_floor
+    lean:
+      theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_cli_exit_code_bijection
+      status: proved
   - id: APR-TTFT-INV-006
     type: invariant
     property: "A planted delay moves only its own phase"
     formal: "edges = (10, 50, 55, 250) ms after the handler start; ∀ phase ∈ {load, prefill, first token, decode}: phase + 100 ms ⇒ its field ∈ {load_ms, prompt_ms, first_token_ms, predicted_ms} + 100 ms ∧ ∀ other field: unchanged"
     applies_to: the_ttft_splits_by_phase
+    lean:
+      theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_planted_delay_moves_only_own_phase
+      status: proved
   - id: APR-TTFT-INV-007
     type: invariant
     property: "The prefill marks bracket every prompt forward and nothing else"
     formal: "prompt prefilled in two calls (to its checkpoint, then the rest) ⇒ ∀ call: [start, end] ⊆ [prefill_started, prefill_ended] ∧ reserve.end ≤ prefill_started ∧ first on_token.start ≥ prefill_ended ∧ ∀ decode forward: start ≥ prefill_ended"
     applies_to: the_ttft_splits_by_phase
+    lean:
+      theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_prefill_marks_bracket_prompt_forwards
+      status: proved
   - id: APR-TTFT-INV-008
     type: invariant
     property: "The reader charges a planted delay to its own part of the gap"
     formal: "apr p50 (load, prefill, first token, transfer) = (6, 41, 6, 11) ms; ∀ part: part + 100 ms in every sample ⇒ p50(part) + 100 ∧ p50(ttft) + 100 ∧ (p50(outside prefill) + 100 ⟺ part ≠ prefill) ∧ ∀ other part: p50 unchanged; outcome(with phase keys) = outcome(without)"
     applies_to: the_gap_is_read_by_phase
+    lean:
+      theorem: ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_gap_reader_planted_delay_and_outcome_invariance
+      status: proved
 
 falsification_tests:
   - id: FALSIFY-APR-TTFT-001
@@ -125,12 +154,14 @@ falsification_tests:
     rule: "The floor comes from the matrix, not the reader"
     prediction: "The same 0.49 fixture is GREEN against a matrix whose arms.L3.v1.ttft_floor is 0.3, and RED against the shipped matrix"
     test: "cargo test -p aprender-test-lib --lib perf_gate::ttft_verdict::tests::floor_from_matrix"
+    test_harness: "cargo test -p aprender-test-lib --lib floor_from_matrix"
     if_fails: "A matrix edit cannot move the verdict: the floor is a literal in the reader"
 
   - id: FALSIFY-APR-TTFT-003
     rule: "The host figure is the minimum over replicates"
     prediction: "Four receipts at lcb95 1.2 and one at 0.4 on one host give RED and name the 0.4 receipt"
     test: "cargo test -p aprender-test-lib --lib perf_gate::ttft_verdict::tests::min_over_replicates"
+    test_harness: "cargo test -p aprender-test-lib --lib min_over_replicates"
     if_fails: "A mean or a point estimate hides one replicate below the floor"
 
   - id: FALSIFY-APR-TTFT-004
@@ -167,6 +198,7 @@ falsification_tests:
     rule: "NOT MEASURED outranks RED"
     prediction: "One host RED and the other host's receipt unreadable exits 2 and prints both reasons"
     test: "cargo test -p aprender-test-lib --lib perf_gate::ttft_verdict::tests::not_measured_outranks_red"
+    test_harness: "cargo test -p aprender-test-lib --lib not_measured_outranks_red"
     if_fails: "A RED is reported from half the evidence"
 
   - id: FALSIFY-APR-TTFT-010
@@ -203,6 +235,7 @@ falsification_tests:
     rule: "The receipt reader charges a planted delay to the part that holds it"
     prediction: "Each of four plants of 100 ms (load, prefill, first token, transfer) in apr's samples moves its own p50 and the ttft p50 by 100 ms and no other part; a part no sample reports is absent, a timed-out sample is left out, and the printed line never changes GREEN or RED"
     test: "cargo test -p aprender-test-lib --lib perf_gate::ttft_verdict::tests::phases_"
+    test_harness: "cargo test -p aprender-test-lib --lib phases_are_printed_beside_the_reading_and_never_move_the_outcome"
     if_fails: "The Pareto of the gap names a phase that does not hold the time, or a missing part reads as 0 ms and hides where the gap is"
 
   - id: FALSIFY-APR-TTFT-016

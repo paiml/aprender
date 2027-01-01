@@ -1,0 +1,4 @@
+<think>
+   
+</think>
+{"pass":"contracts","verdict":"PASS","findings":[]}

@@ -14,6 +14,7 @@ fn test_completion_request_clone() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let cloned = req.clone();
@@ -40,6 +41,7 @@ fn test_completion_request_debug() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let debug_str = format!("{:?}", req);

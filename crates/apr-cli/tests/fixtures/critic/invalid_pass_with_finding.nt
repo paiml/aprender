@@ -1,0 +1,17 @@
+<https://aprender.dev/critic#report/0000000/security> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://aprender.dev/critic#ReviewReport> .
+<https://aprender.dev/critic#report/0000000/security> <https://aprender.dev/critic#commitSha> "0000000"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security> <https://aprender.dev/critic#hasFinding> <https://aprender.dev/critic#report/0000000/security/finding/0> .
+<https://aprender.dev/critic#report/0000000/security> <https://aprender.dev/critic#modelDigest> "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security> <https://aprender.dev/critic#pass> "security"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security> <https://aprender.dev/critic#thinkTokenCount> "5"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<https://aprender.dev/critic#report/0000000/security> <https://aprender.dev/critic#verdict> "PASS"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://aprender.dev/critic#Finding> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#artifactCode> "pmat quality-gate"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#artifactKind> "pmat_rule"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#claim> "Contradictory finding attached to PASS report"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#filePath> "crates/core/src/lib.rs"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#findingId> "F-001"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#invariantId> "PV-SEC-001"^^<http://www.w3.org/2001/XMLSchema#string> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#lineEnd> "12"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#lineStart> "10"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<https://aprender.dev/critic#report/0000000/security/finding/0> <https://aprender.dev/critic#severity> "medium"^^<http://www.w3.org/2001/XMLSchema#string> .

@@ -275,6 +275,7 @@ fn test_completion_request_serialization() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let json = serde_json::to_string(&req).expect("serialize");

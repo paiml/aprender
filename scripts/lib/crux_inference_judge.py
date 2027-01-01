@@ -389,6 +389,8 @@ def parse_engine_json(stdout):
     the engine driver writes `{"text": <the answer only>, "reported": {...}}`."""
     out = {"answer": None, "why": None, "reported": {}}
     doc, why = _engine_json_doc(stdout)
+    if isinstance(doc, dict) and isinstance(doc.get("reported"), dict):
+        out["reported"] = doc["reported"]
     if why is not None:
         out["why"] = why
         return out
@@ -400,14 +402,14 @@ def parse_engine_json(stdout):
 
 
 def _engine_json_doc(stdout):
-    """parse_engine_json's decode step -> (doc, None), or (None, why) when the row is unreadable."""
+    """parse_engine_json's decode step -> (doc, None), or (doc_or_None, why) when unreadable/faulted."""
     try:
         doc = json.loads(stdout)
     except ValueError as exc:
         return None, "stdout is not the contract's JSON: %s" % exc
     if isinstance(doc, dict) and doc.get("protocol_fault"):
-        # #3962 R2 (aprender-19): the wire broke. Named, never read as a missing text field.
-        return None, "protocol fault: %s" % doc["protocol_fault"]
+        # #3962 R2 (aprender-19) / #9999: keep doc so reported.stderr_tail survives protocol faults.
+        return doc, "protocol fault: %s" % doc["protocol_fault"]
     return _engine_json_reasoning(doc), None
 
 
@@ -597,6 +599,11 @@ def _entry_parse_chat(engine, e, stdout):
 
 def _entry_parse_run(row, engine, e, stdout, stderr, content):
     if engine == "apr":
+        if row.get("verb") == "code":
+            # #9999: apr code cells are written by crux_apr_code.py using the same JSON
+            # contract (including protocol_fault and reported.stderr_tail).
+            e["backend_verified"] = False
+            return parse_engine_json(stdout)
         return _entry_parse_apr_run(e, stdout, stderr)
     if engine == "llama.cpp":
         return parse_llamacpp_cli(stdout, content)
@@ -652,12 +659,28 @@ def _entry_think_unknown(row, engine, p, e, prompt_opened):
     return False
 
 
+def _stderr_tail_suffix(p):
+    """Compact single-line stderr tail from reported.stderr_tail for failure summaries (#9999)."""
+    rep = p.get("reported") if isinstance(p, dict) else None
+    tail = rep.get("stderr_tail") if isinstance(rep, dict) else None
+    if not isinstance(tail, str) or not tail.strip():
+        return ""
+    compact = " ".join(tail.strip().split())
+    if len(compact) > 200:
+        compact = compact[-200:]
+    return "; stderr: %s" % compact
+
+
 def _entry_answer_why(row, p):
     """-> (stop, why): a non-zero exit, no answer, a degenerate answer."""
     if row.get("rc") != 0:
-        return True, "exit %s" % row.get("rc")
+        tail = _stderr_tail_suffix(p)
+        fault = p.get("why") if isinstance(p, dict) else None
+        if isinstance(fault, str) and fault.startswith("protocol fault:"):
+            return True, "exit %s (%s)%s" % (row.get("rc"), fault, tail)
+        return True, "exit %s%s" % (row.get("rc"), tail)
     if p["answer"] is None:
-        return True, p["why"]
+        return True, "%s%s" % (p["why"], _stderr_tail_suffix(p))
     if degenerate(p["answer"]):
         return True, "degenerate output (one character is >=90%% of it): %r" % p["answer"][:24]
     return False, None

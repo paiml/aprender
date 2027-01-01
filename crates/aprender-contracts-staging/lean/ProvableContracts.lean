@@ -102,6 +102,7 @@ import ProvableContracts.Theorems.MatMul.EdgeSum
 import ProvableContracts.Theorems.MatMul.Identity
 import ProvableContracts.Theorems.MatMul.RowPartition
 import ProvableContracts.Theorems.MatMul.TileOrder
+import ProvableContracts.Theorems.Metrics.Regression
 import ProvableContracts.Theorems.QR.Orthogonality
 import ProvableContracts.Theorems.Quantization.ClampThenRound
 import ProvableContracts.Theorems.Quantization.FiveBitCodes
@@ -240,3 +241,6 @@ import ProvableContracts.Theorems.DecisionTree.StackBuild
 import ProvableContracts.Theorems.Sampling.SimdArgmax
 import ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
 import ProvableContracts.Theorems.Sampling.AprSampleEquiv
+import ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward
+import ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
+import ProvableContracts.Theorems.Metrics.Classification

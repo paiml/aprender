@@ -2470,26 +2470,6 @@
       "label": "Theorems.Sa_Acceptance"
     },
     {
-      "contract": "metrics-classification-v1",
-      "label": "Theorems.Accuracy"
-    },
-    {
-      "contract": "metrics-classification-v1",
-      "label": "Theorems.Confusion_Matrix"
-    },
-    {
-      "contract": "metrics-classification-v1",
-      "label": "Theorems.F1_Score"
-    },
-    {
-      "contract": "metrics-classification-v1",
-      "label": "Theorems.Precision"
-    },
-    {
-      "contract": "metrics-classification-v1",
-      "label": "Theorems.Recall"
-    },
-    {
       "contract": "metrics-clustering-v1",
       "label": "Theorems.Inertia"
     },
@@ -2516,10 +2496,6 @@
     {
       "contract": "metrics-ranking-v1",
       "label": "Theorems.Reciprocal_Rank"
-    },
-    {
-      "contract": "metrics-regression-v1",
-      "label": "Theorems.R_Squared"
     },
     {
       "contract": "mirostat-bits-v1",

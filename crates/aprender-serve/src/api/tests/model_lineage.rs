@@ -138,6 +138,7 @@ fn test_completion_request_full_cov2() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
     let json = serde_json::to_string(&req).expect("serialize");
     assert!(json.contains("gpt-3.5-turbo"));
@@ -160,6 +161,7 @@ fn test_completion_request_minimal_cov() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
     let json = serde_json::to_string(&req).expect("serialize");
     assert!(json.contains("test"));
