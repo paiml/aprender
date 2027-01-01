@@ -1,0 +1,18 @@
+- id: PERF-020
+  github_issue: 2706
+  item_type: task
+  title: Workload W2 corpus + injector; Arms D and E, REPORTING
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-27 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'CORRECTED from planned 2026-08-29. Arms D and E exist in scripts/perf_gate.sh on origin/main in REPORTING mode, and crates/aprender-serve/benchmarks/qwen-coder/prompts-w2.jsonl is committed - but crates/aprender-test-lib/src/perf_gate/mod.rs:134 declares the Arm E out-of-band injector unproduced, and PR #2746 (PERF-039) shows the corpus was unreadable by the only loader in the tree, so nothing had ever parsed that file. PP cross-ref (master Appendix A): master section 5.1 workload W2, REPORTING, and PP-4 (agg, dec and prefill on every band).'

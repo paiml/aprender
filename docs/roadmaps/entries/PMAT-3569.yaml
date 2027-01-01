@@ -2,7 +2,7 @@
   github_issue: 3569
   item_type: task
   title: 'Decision 8: census.json becomes derived (CI computes, guard refuses PR'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-tarball
   created: 2026-09-20T10:27:58Z

@@ -3,7 +3,7 @@
   item_type: task
   kind: code
   title: cargo fmt --check never sees include!d .rs files — CI's fmt gate is blind to them (two 140-col lines passed)
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T06:10:40.669338522+00:00

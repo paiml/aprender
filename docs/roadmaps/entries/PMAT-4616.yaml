@@ -2,7 +2,7 @@
   github_issue: 4616
   item_type: task
   title: 'D5: serve over device KV (4096) returns 500 — refuse with 400 context exceeds N'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-2e-serve
   created: 2026-09-28T20:47:39Z

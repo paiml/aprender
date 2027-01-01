@@ -4,7 +4,7 @@
 
 # Binary schema: TrainSpec from src/config/schema.rs
 model:
-  path: ./models/mock.gguf
+  path: ./models/invalid_empty_mock.gguf
   layers: []
 
 data:

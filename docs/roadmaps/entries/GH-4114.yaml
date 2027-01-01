@@ -3,7 +3,7 @@
   item_type: task
   kind: code
   title: check_package_includes.sh skips cfg(test) modules — it passed a crate whose published-tarball cargo test cannot compile (3 includes); the gate must build the real .crate
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T01:04:44.436321582+00:00

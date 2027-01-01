@@ -2,7 +2,7 @@
   github_issue: 4688
   item_type: task
   title: '0.70.2 T13: BLD-002 R9 one list in code of what merge, tag and publish require'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-04T11:03:30.893042328+00:00

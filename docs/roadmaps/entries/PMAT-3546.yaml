@@ -2,7 +2,7 @@
   github_issue: 3546
   item_type: task
   title: 'install.sh: clean-container curl|bash e2e for stable+rc (sha256, version==tag+sha) as release gate + nightly'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-59
   created: 2026-09-24T18:08:23Z

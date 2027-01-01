@@ -3,7 +3,7 @@
 # Validation: 25-point checklist required
 
 model:
-  path: ./models/mock.gguf
+  path: ./models/invalid_empty_mock.gguf
   layers: [q_proj, k_proj, v_proj, o_proj]
 
 data:
