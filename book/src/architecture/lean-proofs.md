@@ -1229,6 +1229,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-serve/src/gguf/inference/forward/forward_embedding_gemma2_tests.rs::embeds_to_a_unit_vector_of_the_output_width_eg2` (plus `a_position_outside_the_window_has_no_effect_eg2`, `truncation_keeps_the_prefix_direction_at_unit_length_eg2`, and `falsify_eg2l_003_swapped_shapes_swap_kinds`).
 - Not proved: empirical external `llama.cpp` golden-vector cosine parity (`EG2-EQ-010` exempt via `crates/apr-cli/src/commands/qa_golden_embedding.rs::falsify_eg5_golden_embedding_passes_an_ordered_triple`), IEEE-754 `f32`/`f64` rounding/overflow/NaN guards, and full multi-layer trunk dynamics.
 
+**`ProvableContracts.Theorems.Inference.AprTtftRatioVerdict`** (`contracts/apr-ttft-ratio-verdict-v1.yaml`)
+- Proved: all 8 TTFT ratio verdict and phase-split obligations (`APR-TTFT-INV-001`..`APR-TTFT-INV-008`): inclusive matrix floor verdict (`floorVerdict`), true minimum over replicates (`hostMin`), fail-closed `NOT MEASURED` (exit 2) absorption on missing evidence (`evidenceGate`, `combineOutcome`), exact countable-band characterization (`bandCountable`), CLI exit-code bijection (`0`/`1`/`2`), planted-delay single-phase isolation (`phasesFromMarks`), two-call checkpoint prefill bracketing, and gap-reader shift equivariance plus outcome invariance wrt phase keys.
+- Code: `crates/aprender-test-lib/src/perf_gate/ttft_verdict.rs`, `crates/aprender-serve/src/api/mod_create_demo.rs`, and `crates/aprender-serve/src/session.rs`.
+- Test: `crates/aprender-test-lib/src/perf_gate/ttft_verdict.rs::floor_from_matrix` (plus `min_over_replicates` and `missing_host`).
+- Not proved: YAML/JSON parsing, SHA-256 run-ID re-derivation, live `Session` callback instrumentation, OS process exit propagation, and IEEE-754 `f64` percentile interpolation rounding (`test_witnessed`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
