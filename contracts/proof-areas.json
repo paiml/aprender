@@ -58,7 +58,7 @@
   "open": {
     "compute": 493,
     "inference": 862,
-    "training": 404
+    "training": 398
   },
   "contracts": {
     "compute": [

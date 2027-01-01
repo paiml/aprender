@@ -1265,6 +1265,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-serve/src/paged_kv/ledger_tests.rs::reserve_credits_only_already_pinned_pages_and_conserves_capacity` (plus `FALSIFY-KVLEDGER-002..005`).
 - Not proved: Rust `Vec<u16>` heap layout, `SEEN_BIT` MSB scratch-mask encoding, `u16`/`usize` machine overflow beyond `MAX_REFS = 32767`, and multi-row scheduler orchestration (`test_witnessed`).
 
+**`ProvableContracts.Theorems.Training.KdLossForwardKl`** (`contracts/kd-loss-forward-kl-v1.yaml`)
+- Proved: all 6 knowledge-distillation forward-KL obligations (`KD-PRE-001`..`KD-FRM-006`) over `ℝ`: positive normalized temperature-scaled softmaxes (`kd_precondition_well_defined`), Gibbs' inequality `KL(p ‖ q) ≥ 0` (`kd_forward_kl_gibbs_nonneg`), non-negativity of soft-target KL, `T² · KL`, and combined `kd_loss` with `α = 1` pure-CE and `α = 0` soft-target boundary identities (`kd_postcondition_forward_kl_nonneg`), exact zero characterization `KL(p ‖ q) = 0 ↔ p = q` (`kd_forward_kl_zero_iff`), exact `HasDerivAt` antiderivative consistency `∂/∂s_j [T² · KL(p_t ‖ p_s)] = T · (p_s_j − p_t_j)` (`kd_loss_gradient_consistency`), and pure functional frame / `α = 1` teacher independence / logit shift invariance (`kd_loss_frame_pure`).
+- Code: `kd_loss`, `kd_logit_gradient`, and `kd_loss_and_grad` in `crates/aprender-train-distill/src/kd_step.rs`.
+- Test: `crates/aprender-train-distill/src/kd_step.rs::pmat_868_kd_loss_soft_term_is_forward_kl` (plus `kd_loss_alpha_1_is_pure_ce`).
+- Not proved: IEEE-754 `f32` rounding, probability floor clamping (`1e-9`), temperature clamping (`1e-6`), and batch-level Rust loop orchestration (`test_witnessed`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**

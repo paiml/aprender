@@ -1,5 +1,5 @@
 {
-  "tree_sha": "2f0f8053b4c5f740f2c73b653e34127b0b683a5f",
+  "tree_sha": "1a8ff746e28271458de82ea09270c0cb1775c1f3",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "736/736",
+  "challenges_closed": "742/742",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "ee6daf6f6d97120587a55171e9660b1d3ed5c6d98e8448daa8152eb2d1cd9e08",
+      "blake3": "090835c9ca1d2913b365f31996e45175e4a2c1ce937c4ced270e3b1e6623e524",
       "theorems": []
     },
     {
@@ -2595,6 +2595,18 @@
         "ProvableContracts.Training.DropoutLayer.mask_mean",
         "ProvableContracts.Training.DropoutLayer.train_forward_unbiased",
         "ProvableContracts.Training.DropoutLayer.layer_probability_in_range"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Training/KdLossForwardKl.lean",
+      "blake3": "58e6e08662e7145e419cc28cd4930129844ebf9d41c3e4dd5f6e0291a3049cc9",
+      "theorems": [
+        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_precondition_well_defined",
+        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_gibbs_nonneg",
+        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_postcondition_forward_kl_nonneg",
+        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_forward_kl_zero_iff",
+        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_gradient_consistency",
+        "ProvableContracts.Theorems.Training.KdLossForwardKl.kd_loss_frame_pure"
       ]
     },
     {
