@@ -28,6 +28,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FIXTURE="$ROOT/tests/fixtures/stranger/tiny-qwen4.gguf"
 FIXTURE_SHA="3c73bc6955b80a551975bc4654f2c1dc7939e07703b6ab6767af05bb853dc6fe"
 EXPECTED_TOKENS='"tokens":[4,11,9,7]'
+# Matches README.md quickstart; resolved by apr-cli (pull_gh213_resolve.rs).
 DEFAULT_HF_REF="hf://Qwen/Qwen2.5-Coder-0.5B-Instruct"
 
 usage() {
@@ -124,7 +125,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
     exit 1
   fi
 
-  # Prove --online works against a stubbed isolated cache and rejects a broken `apr rm`.
+  # Prove --online works against a stubbed isolated cache and rejects broken `run` / `rm`.
   fake_on="$st/apr-online"
   {
     printf '#!/usr/bin/env bash\n'
@@ -133,9 +134,14 @@ if [ "$SELF_TEST" -eq 1 ]; then
     printf 'case "${1:-}" in\n'
     printf '  --version) printf "apr 0.0.0-selftest\\n" ;;\n'
     printf '  run)\n'
+    printf '    [ "${2:-}" = "hf://example/stub" ] || exit 3\n'
     printf '    mkdir -p "${XDG_CACHE_HOME:?}"\n'
     printf '    printf "stub-model\\n" > "$marker"\n'
-    printf '    printf %s\n' "'"'{"tokens":[1,2,3,4],"completion_tokens":4,"status":"ok","backend":{"ran":"cpu"},"tok_per_sec":1}\n'"'"
+    printf '    if [ "${FORGE_ZERO_TOKENS:-0}" = "1" ]; then\n'
+    printf '      printf %s\n' "'"'{"tokens":[],"completion_tokens":0,"status":"ok","backend":{"ran":"cpu"},"tok_per_sec":0}\n'"'"
+    printf '    else\n'
+    printf '      printf %s\n' "'"'{"tokens":[1,2,3,4],"completion_tokens":4,"status":"ok","backend":{"ran":"cpu"},"tok_per_sec":1}\n'"'"
+    printf '    fi\n'
     printf '    ;;\n'
     printf '  list)\n'
     printf '    if [ -f "$marker" ]; then\n'
@@ -145,6 +151,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
     printf '    fi\n'
     printf '    ;;\n'
     printf '  rm)\n'
+    printf '    [ "${2:-}" = "stub-model" ] || exit 4\n'
     printf '    if [ "${FORGE_RM_NOOP:-0}" != "1" ]; then\n'
     printf '      rm -f "$marker"\n'
     printf '    fi\n'
@@ -165,6 +172,19 @@ if [ "$SELF_TEST" -eq 1 ]; then
   else
     printf 'FAIL  self-test (online good): stubbed online proof failed (rc=%s)\n' "$rc_on" >&2
     sed 's/^/  /' "$st/online-pass.out" >&2 || true
+    exit 1
+  fi
+
+  if FORGE_ZERO_TOKENS=1 bash "${BASH_SOURCE[0]}" --online --hf-ref "hf://example/stub" --apr "$fake_on" --receipt "$st/online-zero.json" >"$st/online-zero.out" 2>&1; then
+    rc_zero=0
+  else
+    rc_zero=$?
+  fi
+  if [ "$rc_zero" -ne 0 ] && grep -q '"verdict": "fail"' "$st/online-zero.json" 2>/dev/null && grep -Eq 'FAIL[[:space:]]+online_run' "$st/online-zero.out"; then
+    printf 'PASS  self-test (online forged zero tokens): zero-token run was rejected (rc=%s)\n' "$rc_zero"
+  else
+    printf 'FAIL  self-test (online forged zero tokens): proof accepted zero-token run (rc=%s)\n' "$rc_zero" >&2
+    sed 's/^/  /' "$st/online-zero.out" >&2 || true
     exit 1
   fi
 
@@ -234,47 +254,64 @@ if [ "$ONLINE" -eq 1 ]; then
   ISO_HF="$TMP/hf"
   mkdir -p "$ISO_CACHE" "$ISO_HOME" "$ISO_HF"
 
-  # 2. online run (downloads hf:// model into isolated cache and runs inference)
-  if XDG_CACHE_HOME="$ISO_CACHE" HOME="$ISO_HOME" HF_HOME="$ISO_HF" \
-    "$APR_BIN" run "$HF_REF" --prompt Hi --max-tokens 4 --json >"$TMP/online-run.json" 2>"$TMP/online-run.err"; then
+  run_isolated() {
+    env -u HF_HUB_CACHE -u HUGGINGFACE_HUB_CACHE -u HF_HUB_OFFLINE -u HF_HUB_ENABLE_HF_TRANSFER \
+      XDG_CACHE_HOME="$ISO_CACHE" HOME="$ISO_HOME" HF_HOME="$ISO_HF" "$@"
+  }
+
+  # 2. verify isolated cache starts empty (prevents deleting any leaked/preexisting model)
+  CACHE_CLEAN=0
+  if run_isolated "$APR_BIN" list --json >"$TMP/online-list-before.json" 2>"$TMP/online-list-before.err"; then
+    FLAT_BEFORE=$(tr -d '[:space:]' <"$TMP/online-list-before.json" 2>/dev/null || true)
+    TOTAL_BEFORE=$(printf '%s' "$FLAT_BEFORE" | sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p')
+    if [ "${TOTAL_BEFORE:-1}" -eq 0 ]; then
+      CACHE_CLEAN=1
+      pass online_clean "isolated cache starts empty (total=0)"
+    else
+      fail online_clean "isolated cache not empty before run (total=${TOTAL_BEFORE:-<missing>})"
+    fi
+  else
+    fail online_clean "$(tail -n 1 "$TMP/online-list-before.err" 2>/dev/null)"
+  fi
+
+  # 3. online run (downloads hf:// model into isolated cache and runs inference)
+  if run_isolated "$APR_BIN" run "$HF_REF" --prompt Hi --max-tokens 4 --json >"$TMP/online-run.json" 2>"$TMP/online-run.err"; then
     FLAT=$(tr -d '[:space:]' <"$TMP/online-run.json" 2>/dev/null || true)
-    if grep -Fq '"status":"ok"' <<<"$FLAT" || grep -Fq '"completion_tokens":' <<<"$FLAT"; then
+    if grep -Fq '"status":"ok"' <<<"$FLAT" && grep -Eq '"completion_tokens":[1-9][0-9]*' <<<"$FLAT"; then
       pass online_run "hf:// inference succeeded for ${HF_REF} in isolated cache"
     else
-      fail online_run "apr run JSON missing ok/completion_tokens for ${HF_REF}"
+      fail online_run "apr run JSON missing status=ok and positive completion_tokens for ${HF_REF}"
     fi
   else
     fail online_run "$(tail -n 1 "$TMP/online-run.err" 2>/dev/null)"
   fi
 
-  # 3. online list (isolated cache must now contain at least one model)
+  # 4. online list (isolated cache must contain exactly one cached model)
   CACHED_MODEL=""
-  if XDG_CACHE_HOME="$ISO_CACHE" HOME="$ISO_HOME" HF_HOME="$ISO_HF" \
-    "$APR_BIN" list --json >"$TMP/online-list.json" 2>"$TMP/online-list.err"; then
+  if run_isolated "$APR_BIN" list --json >"$TMP/online-list.json" 2>"$TMP/online-list.err"; then
     FLAT=$(tr -d '[:space:]' <"$TMP/online-list.json" 2>/dev/null || true)
     TOTAL=$(printf '%s' "$FLAT" | sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p')
-    CACHED_MODEL=$(printf '%s' "$FLAT" | sed -n 's/.*"models":\[[^]]*"name":"\([^"]*\)".*/\1/p')
-    if [ "${TOTAL:-0}" -ge 1 ] && [ -n "$CACHED_MODEL" ]; then
-      pass online_list "isolated cache listed ${CACHED_MODEL} (total=${TOTAL})"
+    CACHED_MODEL=$(grep -oE '"name":[[:space:]]*"[^"]*"' "$TMP/online-list.json" | awk 'NR==1{print; exit}' | sed -E 's/^"name":[[:space:]]*"(.*)"$/\1/')
+    if [ "${TOTAL:-0}" -eq 1 ] && [ -n "$CACHED_MODEL" ]; then
+      pass online_list "isolated cache listed ${CACHED_MODEL} (total=1)"
     else
-      fail online_list "apr list --json reported total=${TOTAL:-<missing>} name=${CACHED_MODEL:-<missing>}"
+      fail online_list "apr list --json expected total=1, got total=${TOTAL:-<missing>} name=${CACHED_MODEL:-<missing>}"
     fi
   else
     fail online_list "$(tail -n 1 "$TMP/online-list.err" 2>/dev/null)"
   fi
 
-  # 4. online rm (remove cached model and confirm isolated cache is empty)
-  RM_TARGET="${CACHED_MODEL:-$HF_REF}"
-  if XDG_CACHE_HOME="$ISO_CACHE" HOME="$ISO_HOME" HF_HOME="$ISO_HF" \
-    "$APR_BIN" rm "$RM_TARGET" >"$TMP/online-rm.out" 2>"$TMP/online-rm.err"; then
-    if XDG_CACHE_HOME="$ISO_CACHE" HOME="$ISO_HOME" HF_HOME="$ISO_HF" \
-      "$APR_BIN" list --json >"$TMP/online-list-after.json" 2>"$TMP/online-list-after.err"; then
+  # 5. online rm (remove exact cached model and confirm isolated cache is empty)
+  if [ "$CACHE_CLEAN" -ne 1 ] || [ -z "$CACHED_MODEL" ]; then
+    fail online_rm "refusing apr rm: cache_clean=${CACHE_CLEAN} cached_model=${CACHED_MODEL:-<empty>}"
+  elif run_isolated "$APR_BIN" rm "$CACHED_MODEL" >"$TMP/online-rm.out" 2>"$TMP/online-rm.err"; then
+    if run_isolated "$APR_BIN" list --json >"$TMP/online-list-after.json" 2>"$TMP/online-list-after.err"; then
       FLAT_AFTER=$(tr -d '[:space:]' <"$TMP/online-list-after.json" 2>/dev/null || true)
       TOTAL_AFTER=$(printf '%s' "$FLAT_AFTER" | sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p')
       if [ "${TOTAL_AFTER:-1}" -eq 0 ]; then
-        pass online_rm "removed ${RM_TARGET}; isolated cache empty (total=0)"
+        pass online_rm "removed ${CACHED_MODEL}; isolated cache empty (total=0)"
       else
-        fail online_rm "model remained after apr rm ${RM_TARGET} (total=${TOTAL_AFTER:-<missing>})"
+        fail online_rm "model remained after apr rm ${CACHED_MODEL} (total=${TOTAL_AFTER:-<missing>})"
       fi
     else
       fail online_rm "$(tail -n 1 "$TMP/online-list-after.err" 2>/dev/null)"
