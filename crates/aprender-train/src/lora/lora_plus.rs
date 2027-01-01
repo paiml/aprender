@@ -19,6 +19,8 @@ pub enum LoRAPlusError {
     InvalidLrRatio(f32),
     /// `base_lr * lr_ratio` overflowed to a non-finite `f32`.
     OverflowedLrB { base_lr: f32, lr_ratio: f32 },
+    /// `base_lr * lr_ratio` underflowed to zero in `f32`.
+    UnderflowedLrB { base_lr: f32, lr_ratio: f32 },
 }
 
 impl fmt::Display for LoRAPlusError {
@@ -28,6 +30,9 @@ impl fmt::Display for LoRAPlusError {
             Self::InvalidLrRatio(v) => write!(f, "LoRA+ lr_ratio must be finite and > 0, got {v}"),
             Self::OverflowedLrB { base_lr, lr_ratio } => {
                 write!(f, "LoRA+ lr_b overflowed f32: {base_lr} * {lr_ratio}")
+            }
+            Self::UnderflowedLrB { base_lr, lr_ratio } => {
+                write!(f, "LoRA+ lr_b underflowed f32 to 0: {base_lr} * {lr_ratio}")
             }
         }
     }
@@ -71,6 +76,9 @@ impl LoRAPlusConfig {
         let lr_b = base_lr * lr_ratio;
         if !lr_b.is_finite() {
             return Err(LoRAPlusError::OverflowedLrB { base_lr, lr_ratio });
+        }
+        if lr_b <= 0.0 {
+            return Err(LoRAPlusError::UnderflowedLrB { base_lr, lr_ratio });
         }
         Ok(Self { base_lr, lr_ratio })
     }
@@ -138,6 +146,7 @@ pub fn split_layer_params(layers: &[LoRALayer]) -> (Vec<&Tensor>, Vec<&Tensor>) 
 fn sgd_update(param: &mut Tensor, lr: f32) {
     if let Some(grad) = param.grad() {
         let data = param.data_mut();
+        assert_eq!(data.len(), grad.len(), "LoRA+ gradient length mismatch");
         for (w, g) in data.iter_mut().zip(grad.iter()) {
             *w -= lr * g;
         }
@@ -179,6 +188,10 @@ mod tests {
         assert!(matches!(
             LoRAPlusConfig::new(f32::MAX, 2.0),
             Err(LoRAPlusError::OverflowedLrB { .. })
+        ));
+        assert!(matches!(
+            LoRAPlusConfig::new(1e-30, 1e-30),
+            Err(LoRAPlusError::UnderflowedLrB { .. })
         ));
     }
 

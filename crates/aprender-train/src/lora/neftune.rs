@@ -20,6 +20,8 @@ pub enum NEFTuneError {
     ShapeOverflow { seq_len: usize, hidden_dim: usize },
     /// Input embedding slice length did not equal `seq_len * hidden_dim`.
     ShapeMismatch { expected: usize, actual: usize },
+    /// Positive `alpha` underflowed `alpha / sqrt(seq_len * hidden_dim)` to `0.0` in `f32`.
+    UnderflowedBound { alpha: f32, seq_len: usize, hidden_dim: usize },
 }
 
 impl fmt::Display for NEFTuneError {
@@ -34,6 +36,9 @@ impl fmt::Display for NEFTuneError {
             }
             Self::ShapeMismatch { expected, actual } => {
                 write!(f, "NEFTune embedding length mismatch: expected {expected}, got {actual}")
+            }
+            Self::UnderflowedBound { alpha, seq_len, hidden_dim } => {
+                write!(f, "NEFTune bound underflowed f32 to 0 for alpha={alpha} on {seq_len}x{hidden_dim}")
             }
         }
     }
@@ -60,6 +65,7 @@ impl NEFTuneConfig {
         if !alpha.is_finite() || alpha < 0.0 {
             return Err(NEFTuneError::InvalidAlpha(alpha));
         }
+        let alpha = if alpha == 0.0 { 0.0 } else { alpha };
         Ok(Self { alpha, seed })
     }
 
@@ -78,7 +84,11 @@ impl NEFTuneConfig {
     /// Compute the uniform half-width `alpha / sqrt(seq_len * hidden_dim)`.
     pub fn noise_bound(&self, seq_len: usize, hidden_dim: usize) -> Result<f32, NEFTuneError> {
         let total = checked_elements(seq_len, hidden_dim)?;
-        Ok((f64::from(self.alpha) / (total as f64).sqrt()) as f32)
+        let bound = (f64::from(self.alpha) / (total as f64).sqrt()) as f32;
+        if self.alpha > 0.0 && bound == 0.0 {
+            return Err(NEFTuneError::UnderflowedBound { alpha: self.alpha, seq_len, hidden_dim });
+        }
+        Ok(bound)
     }
 }
 
@@ -174,6 +184,15 @@ mod tests {
         assert!(matches!(
             nef.apply(&[1.0, 2.0], 2, 2),
             Err(NEFTuneError::ShapeMismatch { expected: 4, actual: 2 })
+        ));
+        let neg_zero = NEFTuneConfig::new(-0.0, 7).expect("normalizes -0.0");
+        assert!(neg_zero.alpha().is_sign_positive());
+        let tiny = NEFTuneConfig::new(f32::from_bits(1), 7).expect("subnormal alpha");
+        assert!(matches!(tiny.noise_bound(2, 2), Err(NEFTuneError::UnderflowedBound { .. })));
+        let mut tiny_nef = NEFTune::new(tiny);
+        assert!(matches!(
+            tiny_nef.apply(&[0.0; 4], 2, 2),
+            Err(NEFTuneError::UnderflowedBound { .. })
         ));
     }
 
