@@ -1,0 +1,8 @@
+commit=437c418d33ed1f8005f955b8a4a3c5c09d59531e
+sha9=437c418d3
+version=0.83.3
+entry=scripts/release/models_t1.sh@1771768fc15ead15f5dbbbe4752e0e21f3bad3b6 scripts/release/models_t1_hosts.conf@a0f0bedee6bbed0d73e475876dcf8a3db8c07ffe
+measure=crux
+t1_rc=1
+state=red
+reason=lambda NO-GO: no receipt -- BUILD-FAILED (rc 3)

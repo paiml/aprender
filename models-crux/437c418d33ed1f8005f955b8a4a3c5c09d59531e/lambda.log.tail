@@ -1,0 +1,2 @@
+scripts/release/models_t1.sh: line 445: cargo: command not found
+MODELS-LEG lambda BUILD-FAILED

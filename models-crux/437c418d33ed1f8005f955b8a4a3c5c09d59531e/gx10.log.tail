@@ -1,0 +1,8 @@
+crux_sweep_shards: plan for gx10 (gpu lane, scope controls) -> /home/noah/.cache/aprender-release/rel-0.83.3-3575908/out/gx10-gpu.plan.tsv
+  RUN	00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4	off	/home/noah/models/Qwen3.5-4B-Q4_K_M.gguf	ctl-2plus2,ctl-recall-7,ctl-code-add
+  RUN	00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4	on	/home/noah/models/Qwen3.5-4B-Q4_K_M.gguf	ctl-2plus2,ctl-code-add
+  RUN	aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223	off	/home/noah/models/Qwen3.5-2B-Q4_K_M.gguf	ctl-2plus2,ctl-recall-7,ctl-code-add
+  SKIP	aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223	on	/home/noah/models/Qwen3.5-2B-Q4_K_M.gguf	nothing admitted
+  RUN	b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7	off	/home/noah/models/Qwen3.5-4B-UD-Q4_K_XL.gguf	ctl-2plus2,ctl-recall-7,ctl-code-add
+  RUN	b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7	on	/home/noah/models/Qwen3.5-4B-UD-Q4_K_XL.gguf	ctl-2plus2,ctl-code-add
+Timeout, server gx10 not responding.
