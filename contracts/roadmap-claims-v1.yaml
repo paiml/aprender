@@ -1,0 +1,76 @@
+metadata:
+  id: C-ROADMAP-CLAIMS
+  version: "1.0.0"
+  created: "2026-12-31"
+  author: PAIML Engineering
+  kind: pattern
+  status: enforced
+  description: |
+    Verifiable truthfulness invariants for `ROADMAP.md` and `README.md`
+    (`STRANGER-READY-001`, paiml/aprender#10163, #10165). Prevents `ROADMAP.md`
+    from drifting back to hardcoded crate/command/test counts or withdrawn
+    competitor beats from `docs/BEATS.md`, and forbids citing closed `#7477`
+    as an active quickstart gap in `README.md`.
+  references:
+    - ROADMAP.md
+    - README.md
+    - docs/BEATS.md
+    - scripts/check_roadmap_claims.sh
+    - contracts/readme-claims-v1.yaml
+  depends_on:
+    - readme-claims-v1
+equations:
+  no_hardcoded_counts:
+    formula: |
+      count_lines(ROADMAP.md) == 0
+    domain: |
+      Lines claiming hardcoded workspace crate, CLI subcommand, test, or
+      provable-contract counts in ROADMAP.md.
+    invariants:
+    - "ROADMAP.md states no hardcoded crate, subcommand, test, or contract count"
+    preconditions: []
+  no_withdrawn_beats:
+    formula: |
+      withdrawn_beat_mentions(ROADMAP.md) == 0
+    domain: |
+      Withdrawn beat figures recorded in docs/BEATS.md (e.g. 1.2-1.37x, 1.371x).
+    invariants:
+    - "ROADMAP.md never cites withdrawn competitor speed claims"
+    preconditions: []
+  no_closed_first_run_caveat:
+    formula: |
+      closed_7477_caveat(README.md) == 0
+    domain: |
+      Active quickstart caveats in README.md pointing to closed issue #7477.
+    invariants:
+    - "README.md does not cite closed #7477 as an active first-run caveat"
+    preconditions: []
+proof_obligations:
+- id: FALSIFY-RC-001
+  type: invariant
+  property: ROADMAP.md carries no hardcoded crate/command/test/contract counts
+  formal: "count_lines(ROADMAP.md) == ∅"
+  applies_to: metadata
+- id: FALSIFY-RC-002
+  type: invariant
+  property: ROADMAP.md carries no withdrawn beat claims
+  formal: "withdrawn_beat_mentions(ROADMAP.md) == ∅"
+  applies_to: metadata
+- id: FALSIFY-RC-003
+  type: invariant
+  property: README.md does not cite closed #7477 as an active quickstart caveat
+  formal: "closed_7477_caveat(README.md) == ∅"
+  applies_to: metadata
+falsification_tests:
+- id: FALSIFY-RC-001
+  rule: Hardcoded count planted in ROADMAP.md fails gate
+  prediction: scripts/check_roadmap_claims.sh --self-test rejects planted count
+  if_fails: Check count regex in scripts/check_roadmap_claims.sh
+- id: FALSIFY-RC-002
+  rule: Withdrawn beat planted in ROADMAP.md fails gate
+  prediction: scripts/check_roadmap_claims.sh --self-test rejects 1.2-1.37x / 1.371x
+  if_fails: Check withdrawn-beat regex in scripts/check_roadmap_claims.sh
+- id: FALSIFY-RC-003
+  rule: Closed #7477 caveat planted in README.md fails gate
+  prediction: scripts/check_roadmap_claims.sh --self-test rejects #7477 caveat
+  if_fails: Check README caveat check in scripts/check_roadmap_claims.sh

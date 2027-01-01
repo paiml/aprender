@@ -217,6 +217,7 @@ async fn test_imp_085_completions_uses_gpu_model() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let response = app
@@ -389,6 +390,7 @@ async fn test_imp_116c_completions_uses_cached_model() {
         logprobs: None,
         user: None,
         stream_options: None,
+        seed: None,
     };
 
     let response = app
