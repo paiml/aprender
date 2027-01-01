@@ -1,5 +1,5 @@
 {
-  "tree_sha": "da4bf69d9b548e8cfdc58bd9cb65bda1def2c5f0",
+  "tree_sha": "2f157609f389ff299133370658f1793b7db4c457",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "729/729",
+  "challenges_closed": "736/736",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "15e7862da9cf853d6b393f0fc62677ff6fb14f854dcd4877d1ee9e5c8ec0e64a",
+      "blake3": "ee6daf6f6d97120587a55171e9660b1d3ed5c6d98e8448daa8152eb2d1cd9e08",
       "theorems": []
     },
     {
@@ -998,6 +998,14 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Inference/GqaKvDimFailClosed.lean",
+      "blake3": "de25725645dedf93f7be91666fddbd1e72caab18752705d317633cf4c2275f23",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.GqaKvDimFailClosed.gqa_kv_dim_reject_on_violation",
+        "ProvableContracts.Theorems.Inference.GqaKvDimFailClosed.gqa_kv_dim_no_false_positive"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Inference/HybridLayerDispatch.lean",
       "blake3": "7b6eac5684ae7eabd23c4dcfb3b2cac4372230e0ae17927856a9285307b21d96",
       "theorems": [
@@ -1012,6 +1020,17 @@
         "ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_length",
         "ProvableContracts.Theorems.Inference.HybridLayerDispatch.conv1d_causal_support",
         "ProvableContracts.Theorems.Inference.HybridLayerDispatch.hybrid_layer_simd_linear_attn_equiv"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/KvPageLedger.lean",
+      "blake3": "f74df222fb51a5adc6496901ab43019e54dd289475b69a09e45e9d2851f25e18",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_capacity_conservation",
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_rejection_atomicity",
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_shared_pin_non_theft",
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_growth_debt_preservation",
+        "ProvableContracts.Theorems.Inference.KvPageLedger.kvl_retraction_private_only_release"
       ]
     },
     {

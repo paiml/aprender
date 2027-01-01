@@ -244,4 +244,6 @@ import ProvableContracts.Theorems.Sampling.RepeatPenaltyVec
 import ProvableContracts.Theorems.Sampling.AprSampleEquiv
 import ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward
 import ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
+import ProvableContracts.Theorems.Inference.GqaKvDimFailClosed
+import ProvableContracts.Theorems.Inference.KvPageLedger
 import ProvableContracts.Theorems.Metrics.Classification
