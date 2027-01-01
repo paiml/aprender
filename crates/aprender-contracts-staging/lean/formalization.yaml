@@ -788,3 +788,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_mc_001_accuracy_bounded
       evidence: MC-BND-001..MC-INV-008 (contracts/metrics-classification-v1.yaml), verifies accuracy/precision/recall/F1 bounds across per-class, micro, macro, and weighted averages, harmonic-mean F1 <= max(p, r), confusion matrix row/total conservation, perfect-classification unity, and micro-average identity micro_precision = micro_recall = accuracy
+  - module: ProvableContracts/Theorems/Metrics/RegressionAnalytic.lean
+    model_of: aprender::metrics::r_squared
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-core/src/metrics/tests_regression_contract.rs::falsify_mr_002_r2_upper_bound
+      evidence: tests_regression_contract.rs::falsify_mr_002_r2_upper_bound (with falsify_mr_002_prop_r2_upper_bound and falsify_mr_001_r2_perfect) witnesses r_squared upper bound and perfect fit; metrics_tests.rs covers mse/mae/rmse; Lean proves all 7 obligations (MR-BND-001..MR-BND-007) over ℝ

@@ -6,8 +6,7 @@ metadata:
   references:
   - Draper & Smith (1998) Applied Regression Analysis
   - Hastie, Tibshirani & Friedman (2009) Elements of Statistical Learning
-lean_module: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Metrics/Regression.lean
-lean_module_analytic: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Metrics/RegressionAnalytic.lean
+lean_module: crates/aprender-contracts-staging/lean/ProvableContracts/Theorems/Metrics/RegressionAnalytic.lean
 verification_summary:
   total_obligations: 7
   l2_property_tested: 7
@@ -17,23 +16,18 @@ verification_summary:
   l4_not_applicable: 0
   mathlib_imports: true
   mathlib_note: >-
-    4 algebraic obligations proved sorry-free & Mathlib-free in Regression.lean
-    (Int / List model; verify: `lean ProvableContracts/Theorems/Metrics/Regression.lean`).
-    The remaining 3 are genuinely analytic (real inequalities over ℝ/Finset + real
-    √) and are proved sorry-free WITH Mathlib in RegressionAnalytic.lean (`import
-    Mathlib`; verify from crates/aprender-contracts-staging/lean:
-    `lake env lean ProvableContracts/Theorems/Metrics/RegressionAnalytic.lean`).
+    All 7 obligations (MR-BND-001..MR-BND-007) are unified and proved sorry-free
+    over ℝ / Finset in ProvableContracts.Metrics.RegressionAnalytic
+    (RegressionAnalytic.lean, imported by ProvableContracts.lean and checked by
+    pv discharge run / Comparator / leanchecker).
   lean_proved_obligations:
-  - MSE non-negativity (mse_nonneg — 0 ≤ Σ(yᵢ-ŷᵢ)² over Int) [core]
-  - MAE non-negativity (mae_nonneg — 0 ≤ Σ|yᵢ-ŷᵢ| over Int) [core]
-  - MSE symmetry (mse_symm — MSE(y,ŷ)=MSE(ŷ,y) via residual negation invariance) [core]
-  - RMSE non-negativity (rmse_nonneg — principal √MSE ≥ 0 by IsSqrt definition) [core]
-  - R² upper bound (r_squared_le_one — R²=1-SSres/SStot ≤ 1 via SSres = Σ(yᵢ-ŷᵢ)² ≥ 0
-    over ℝ, SStot > 0; Finset.sum_nonneg + sq_nonneg + div_nonneg + sub_le_self) [mathlib]
-  - MAE ≤ RMSE ordering (mae_le_rmse — Cauchy–Schwarz sq_sum_le_card_mul_sum_sq ⇒
-    MAE² ≤ MSE, then Real.le_sqrt_of_sq_le) [mathlib]
-  - Perfect-fit R²=1 conjunct (r_squared_perfect — ŷ=y ⇒ SSres=0 ⇒ R²=1-0/SStot=1
-    over ℝ; completes the bundled perfect-prediction identity) [mathlib]
+  - MR-BND-001 — R² upper bound (mr_r_squared_le_one, plus mr_r_squared_zero_at_mean)
+  - MR-BND-002 — MSE non-negativity (mr_mse_nonneg)
+  - MR-INV-003 — MAE ≤ RMSE ordering via Cauchy–Schwarz (mr_mae_le_rmse)
+  - MR-EQ-004 — Perfect prediction identity (mr_perfect_prediction_identity)
+  - MR-INV-005 — MSE, MAE, and RMSE symmetry (mr_mse_symm)
+  - MR-BND-006 — MAE non-negativity (mr_mae_nonneg)
+  - MR-BND-007 — RMSE non-negativity (mr_rmse_nonneg)
 equations:
   r_squared:
     formula: R² = 1 - Σ(yᵢ - ŷᵢ)² / Σ(yᵢ - ȳ)²
@@ -46,7 +40,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.R_Squared
+    lean_theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_le_one
   mse:
     formula: MSE = (1/n) Σ(yᵢ - ŷᵢ)²
     domain: y, ŷ ∈ ℝⁿ, n ≥ 1
@@ -58,7 +52,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Mse
+    lean_theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mse_nonneg
   mae:
     formula: MAE = (1/n) Σ|yᵢ - ŷᵢ|
     domain: y, ŷ ∈ ℝⁿ, n ≥ 1
@@ -70,7 +64,7 @@ equations:
     preconditions:
     - predicted.len() == target.len()
     - predicted.len() > 0
-    lean_theorem: Theorems.Mae
+    lean_theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mae_nonneg
   rmse:
     formula: RMSE = √MSE = √((1/n) Σ(yᵢ - ŷᵢ)²)
     domain: y, ŷ ∈ ℝⁿ, n ≥ 1
@@ -82,7 +76,7 @@ equations:
     preconditions:
     - input.len() > 0
     - input.iter().all(|v| v.is_finite())
-    lean_theorem: Theorems.Rmse
+    lean_theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_rmse_nonneg
 proof_obligations:
 - id: MR-BND-001
   type: bound
@@ -90,41 +84,63 @@ proof_obligations:
   formal: R² ≤ 1.0 for all y, ŷ with Var(y) > 0
   tolerance: 1.0e-06
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_le_one
+    status: proved
 - id: MR-BND-002
   type: bound
   property: MSE non-negativity
   formal: MSE ≥ 0 for all y, ŷ
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mse_nonneg
+    status: proved
 - id: MR-INV-003
   type: invariant
   property: MAE-RMSE ordering (Jensen's inequality)
   formal: MAE(y, ŷ) ≤ RMSE(y, ŷ) for all y, ŷ
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mae_le_rmse
+    status: proved
 - id: MR-EQ-004
   type: equivalence
   property: Perfect prediction identity
   formal: R² = 1 ∧ MSE = 0 ∧ MAE = 0 ∧ RMSE = 0 when ŷ = y
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_perfect_prediction_identity
+    status: proved
 - id: MR-INV-005
   type: invariant
   property: MSE symmetry
   formal: MSE(y, ŷ) = MSE(ŷ, y)
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mse_symm
+    status: proved
 - id: MR-BND-006
   type: bound
   property: MAE non-negativity
   formal: MAE ≥ 0 for all y, ŷ
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_mae_nonneg
+    status: proved
 - id: MR-BND-007
   type: bound
   property: RMSE non-negativity
   formal: RMSE ≥ 0 for all y, ŷ
   applies_to: all
+  lean:
+    theorem: ProvableContracts.Metrics.RegressionAnalytic.mr_rmse_nonneg
+    status: proved
 falsification_tests:
 - id: FALSIFY-RM-001
   rule: R² upper bound
   prediction: R² ≤ 1.0 for random y, ŷ ∈ [-1000, 1000]ⁿ
   test: proptest with 10000 random vector pairs, n=2..128
+  test_harness: cargo test -p aprender-core --lib falsify_mr_002_r2_upper_bound
   if_fails: Division by zero or sign error in SS computation
 - id: FALSIFY-RM-002
   rule: MSE non-negativity
@@ -140,6 +156,7 @@ falsification_tests:
   rule: Perfect prediction identity
   prediction: 'When ŷ = y: R²=1, MSE=0, MAE=0, RMSE=0'
   test: proptest with y = ŷ for random vectors
+  test_harness: cargo test -p aprender-core --lib falsify_mr_001_r2_perfect
   if_fails: Floating-point error accumulation
 - id: FALSIFY-RM-005
   rule: MSE symmetry
