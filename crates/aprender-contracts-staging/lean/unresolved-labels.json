@@ -2498,10 +2498,6 @@
       "label": "Theorems.Reciprocal_Rank"
     },
     {
-      "contract": "metrics-regression-v1",
-      "label": "Theorems.R_Squared"
-    },
-    {
       "contract": "mirostat-bits-v1",
       "label": "Theorems.Mirostat_Mu_Update_Bits"
     },

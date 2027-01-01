@@ -1,5 +1,5 @@
 {
-  "tree_sha": "5b6e834af0752ad5a77eefc919a72adbd4720b96",
+  "tree_sha": "7517a965a9b635d795ec04b2eae16b353e618ef4",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "718/718",
+  "challenges_closed": "725/725",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "30a0106a18163a195883ffa53fd77adc175f04909532951f9a42028849591a38",
+      "blake3": "6741c13990da73016e9561fabca471e35c940699f41bdfc4e0e7b69d3a9f1644",
       "theorems": []
     },
     {
@@ -1370,6 +1370,20 @@
         "ProvableContracts.Theorems.Metrics.Classification.mc_confusion_matrix_conservation",
         "ProvableContracts.Theorems.Metrics.Classification.mc_micro_average_identity",
         "ProvableContracts.Theorems.Metrics.Classification.mc_perfect_classification"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Metrics/Regression.lean",
+      "blake3": "c27cced8d0138437a768d678fcae14f82b4bf57331068cff0c732997f13110b3",
+      "theorems": [
+        "ProvableContracts.Metrics.Regression.mr_r_squared_le_one",
+        "ProvableContracts.Metrics.Regression.mr_r_squared_zero_at_mean",
+        "ProvableContracts.Metrics.Regression.mr_mse_nonneg",
+        "ProvableContracts.Metrics.Regression.mr_mae_le_rmse",
+        "ProvableContracts.Metrics.Regression.mr_perfect_prediction_identity",
+        "ProvableContracts.Metrics.Regression.mr_mse_symm",
+        "ProvableContracts.Metrics.Regression.mr_mae_nonneg",
+        "ProvableContracts.Metrics.Regression.mr_rmse_nonneg"
       ]
     },
     {

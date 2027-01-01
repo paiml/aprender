@@ -1241,6 +1241,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-core/src/metrics/tests_classification_contract.rs::falsify_mc_001_accuracy_bounded` (plus `falsify_mc_002_perfect_accuracy`, `falsify_mc_003_precision_bounded`, `falsify_mc_004_perfect_f1`).
 - Not proved: IEEE-754 `f32` rounding, empty-slice panic guards, `present_classes` deduplication, and `Matrix` storage layout (`test_witnessed`).
 
+**`ProvableContracts.Theorems.Metrics.Regression`** (`contracts/metrics-regression-v1.yaml`)
+- Proved: all 7 regression metric obligations (`MR-BND-001`..`MR-BND-007`) over arbitrary finite index sets `s : Finset ι` and real-valued targets/predictions `y, ŷ : ι → ℝ`: `R² ≤ 1` when `SS_tot > 0` (`mr_r_squared_le_one`, plus `R² = 0` when predicting the sample mean in `mr_r_squared_zero_at_mean`), MSE/MAE/RMSE non-negativity (`mr_mse_nonneg`, `mr_mae_nonneg`, `mr_rmse_nonneg`), Cauchy–Schwarz/Jensen ordering `MAE ≤ RMSE` for non-empty `s` (`mr_mae_le_rmse`), perfect-prediction identity `R² = 1 ∧ MSE = MAE = RMSE = 0` (`mr_perfect_prediction_identity`), and `(y, ŷ)` symmetry of MSE, MAE, and RMSE (`mr_mse_symm`).
+- Code: `r_squared`, `mse`, `mae`, and `rmse` in `crates/aprender-core/src/metrics/mod.rs` (and slice-based counterparts in `crates/aprender-core/src/metrics/regression.rs`).
+- Test: `crates/aprender-core/src/metrics/tests_regression_contract.rs::falsify_mr_001_r2_perfect` (plus `falsify_mr_002_r2_upper_bound`, `falsify_mr_003_r2_negative_for_bad_predictions`, `falsify_mr_004_r2_deterministic`, and `metrics_tests.rs`).
+- Not proved: IEEE-754 `f32`/`f64` rounding/overflow, zero-variance/empty-slice guard branches, and length-mismatch panics (`test_witnessed`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
