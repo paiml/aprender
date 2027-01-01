@@ -5,13 +5,13 @@ import ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
 
 section
 namespace ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_cli_exit_code_bijection (a b : TtftOutcome) : (exitCode a = exitCode b → a = b) ∧ exitCode .green = 0 ∧ exitCode .red = 1 ∧ exitCode .notMeasured = 2 := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_cli_exit_code_bijection (a b : TtftOutcome) (aprErrCode : Nat) (hErr : 3 ≤ aprErrCode) : (cliExitCode a = exitCode a) ∧ (cliExitCode a = 0 ∨ cliExitCode a = 1 ∨ cliExitCode a = 2) ∧ (exitCode a = exitCode b → a = b) ∧ exitCode .green = 0 ∧ exitCode .red = 1 ∧ exitCode .notMeasured = 2 ∧ cliExitCode .notMeasured ≠ aprErrCode := sorry
 end ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
 end
 
 section
 namespace ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_countable_band_rules (st comp : BandStatus) (e be : Nat) : bandCountable st comp e be = true ↔ comp = .measured ∧ (st = .measured ∨ st = .nonconformantValid) ∧ e = 0 ∧ be = 0 := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_countable_band_rules (st comp : BandStatus) (e be : Nat) (hHost hReps hRatio hLcb : Bool) (prov : Provenance) (raw : TtftOutcome) : (bandCountable st comp e be = true ↔ comp = .measured ∧ (st = .measured ∨ st = .nonconformantValid) ∧ e = 0 ∧ be = 0) ∧ (bandCountable st comp e be = false → exitCode (evidenceGate hHost hReps hRatio hLcb prov (bandCountable st comp e be) raw) = 2) := sorry
 end ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
 end
 
@@ -23,7 +23,30 @@ end
 
 section
 namespace ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_gap_reader_planted_delay_and_outcome_invariance (g : GapParts) (r : ReceiptSummary) (Δ floor a b t : ℝ) : (gapTtft { g with load := g.load + Δ } = gapTtft g + Δ ∧ gapOutsidePrefill { g with load := g.load + Δ } = gapOutsidePrefill g + Δ) ∧ (gapTtft { g with prefill := g.prefill + Δ } = gapTtft g + Δ ∧ gapOutsidePrefill { g with prefill := g.prefill + Δ } = gapOutsidePrefill g) ∧ (gapTtft { g with firstToken := g.firstToken + Δ } = gapTtft g + Δ ∧ gapOutsidePrefill { g with firstToken := g.firstToken + Δ } = gapOutsidePrefill g + Δ) ∧ (gapTtft { g with transfer := g.transfer + Δ } = gapTtft g + Δ ∧ gapOutsidePrefill { g with transfer := g.transfer + Δ } = gapOutsidePrefill g + Δ) ∧ p50Lerp (a + Δ) (b + Δ) t = p50Lerp a b t + Δ ∧ verdictOfReceipt floor { r with phases := some g } = verdictOfReceipt floor { r with phases := none } := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_gap_reader_planted_delay_and_outcome_invariance 
+    (g : GapParts) (r : ReceiptSummary) (s : GapSample) (xs : List GapSample)
+    (Δ floor a b t summary : ℝ) :
+    let gLoad := { g with load := g.load + Δ }
+    let gPrefill := { g with prefill := g.prefill + Δ }
+    let gFirst := { g with firstToken := g.firstToken + Δ }
+    let gTransfer := { g with transfer := g.transfer + Δ }
+    (gLoad.load = g.load + Δ ∧ gLoad.prefill = g.prefill ∧ gLoad.firstToken = g.firstToken ∧
+     gLoad.transfer = g.transfer ∧ gapTtft gLoad = gapTtft g + Δ ∧
+     gapOutsidePrefill gLoad = gapOutsidePrefill g + Δ) ∧
+    (gPrefill.load = g.load ∧ gPrefill.prefill = g.prefill + Δ ∧ gPrefill.firstToken = g.firstToken ∧
+     gPrefill.transfer = g.transfer ∧ gapTtft gPrefill = gapTtft g + Δ ∧
+     gapOutsidePrefill gPrefill = gapOutsidePrefill g) ∧
+    (gFirst.load = g.load ∧ gFirst.prefill = g.prefill ∧ gFirst.firstToken = g.firstToken + Δ ∧
+     gFirst.transfer = g.transfer ∧ gapTtft gFirst = gapTtft g + Δ ∧
+     gapOutsidePrefill gFirst = gapOutsidePrefill g + Δ) ∧
+    (gTransfer.load = g.load ∧ gTransfer.prefill = g.prefill ∧ gTransfer.firstToken = g.firstToken ∧
+     gTransfer.transfer = g.transfer + Δ ∧ gapTtft gTransfer = gapTtft g + Δ ∧
+     gapOutsidePrefill gTransfer = gapOutsidePrefill g + Δ) ∧
+    p50Lerp (a + Δ) (b + Δ) t = p50Lerp a b t + Δ ∧
+    (s.timedOut = true → completedPartValues (s :: xs) = completedPartValues xs) ∧
+    reportPartOrAbsent [] summary = none ∧
+    verdictOfReceipt floor { r with phases := some g } =
+      verdictOfReceipt floor { r with phases := none } := sorry
 end ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
 end
 
@@ -35,15 +58,18 @@ end
 
 section
 namespace ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_missing_evidence_not_measured (hHost hReps hRatio hLcb hProv hCnt : Bool) (raw other : TtftOutcome) : ((hHost = false ∨ hReps = false ∨ hRatio = false ∨ hLcb = false ∨ hProv = false) → exitCode (evidenceGate hHost hReps hRatio hLcb hProv hCnt raw) = 2) ∧ combineOutcome .notMeasured other = .notMeasured ∧ combineOutcome other .notMeasured = .notMeasured := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_missing_evidence_not_measured (hHost hReps hRatio hLcb hCnt : Bool) (prov : Provenance) (raw other : TtftOutcome) : ((hHost = false ∨ hReps = false ∨ hRatio = false ∨ hLcb = false ∨ prov.hasGgufSha256 = false ∨ prov.hasComparatorPin = false ∨ prov.hasSubjectCommit = false ∨ prov.hasSubjectSha256 = false ∨ prov.hasIntervalMethod = false ∨ prov.nReplicates ≠ prov.bandReplicates ∨ prov.noDuplicateHost = false ∨ prov.runIdMatches = false ∨ prov.buildMatches = false ∨ hCnt = false) → exitCode (evidenceGate hHost hReps hRatio hLcb prov hCnt raw) = 2) ∧ combineOutcome .notMeasured other = .notMeasured ∧ combineOutcome other .notMeasured = .notMeasured := sorry
 end ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
 end
 
 section
 namespace ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
 theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_planted_delay_moves_only_own_phase 
-                                                 (t0 t1 t2 t3 t4 Δ : ℝ) :
+    (t0 t1 t2 t3 t4 Δ a b : ℝ) :
     let base := phasesFromMarks t0 t1 t2 t3 t4
+    (serverTtft base = t3 - t0 ∧ base.predictedMs = t4 - t2) ∧
+    (checkedMarkDelta none (some b) = none ∧ checkedMarkDelta (some a) none = none ∧
+      (b < a → checkedMarkDelta (some a) (some b) = none)) ∧
     (phasesFromMarks t0 (t1 + Δ) (t2 + Δ) (t3 + Δ) (t4 + Δ) =
       { base with loadMs := base.loadMs + Δ }) ∧
     (phasesFromMarks t0 t1 (t2 + Δ) (t3 + Δ) (t4 + Δ) =
@@ -57,6 +83,6 @@ end
 
 section
 namespace ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_prefill_marks_bracket_prompt_forwards (reserveEnd pStart s1 e1 s2 e2 pEnd onTokenStart decStart : ℝ) (hRes : reserveEnd ≤ pStart) (h1 : pStart ≤ s1 ∧ s1 ≤ e1 ∧ e1 ≤ s2) (h2 : s2 ≤ e2 ∧ e2 ≤ pEnd) (hTok : pEnd ≤ onTokenStart) (hDec : pEnd ≤ decStart) : (pStart ≤ s1 ∧ e1 ≤ pEnd) ∧ (pStart ≤ s2 ∧ e2 ≤ pEnd) ∧ reserveEnd ≤ s1 ∧ e2 ≤ onTokenStart ∧ e2 ≤ decStart := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_prefill_marks_bracket_prompt_forwards (tl : PrefillTimeline) : (tl.prefillStarted ≤ tl.fwd1Start ∧ tl.fwd1Start ≤ tl.fwd1End ∧ tl.fwd1End ≤ tl.prefillEnded) ∧ (tl.prefillStarted ≤ tl.fwd2Start ∧ tl.fwd2Start ≤ tl.fwd2End ∧ tl.fwd2End ≤ tl.prefillEnded) ∧ tl.reserveEnd ≤ tl.prefillStarted ∧ tl.prefillEnded ≤ tl.onTokenStart ∧ tl.prefillEnded ≤ tl.decodeStart ∧ (tl.fwd1End - tl.fwd1Start) + (tl.fwd2End - tl.fwd2Start) ≤ (phasesFromMarks tl.t0 tl.prefillStarted tl.prefillEnded tl.onTokenStart tl.decodeStart).promptMs := sorry
 end ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
 end
