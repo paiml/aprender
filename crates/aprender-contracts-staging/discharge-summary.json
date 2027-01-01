@@ -1,5 +1,5 @@
 {
-  "tree_sha": "6914ba3ea152abf6987e06e582dfd6b4fa287106",
+  "tree_sha": "5ac8de5d34d49bb906e6cb63e424f6df47d1a657",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -1374,7 +1374,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Metrics/RegressionAnalytic.lean",
-      "blake3": "6e11ced1cf6e4a80fd35b1a95fc7471c8ab6085a713f5ec878218fa6b8c935d0",
+      "blake3": "a9493cac628eec5c09c1c0185e52e35bfdf0fada0751357c63894bf1ddab39b8",
       "theorems": [
         "ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_le_one",
         "ProvableContracts.Metrics.RegressionAnalytic.mr_r_squared_zero_at_mean",
