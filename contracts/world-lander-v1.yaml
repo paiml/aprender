@@ -62,7 +62,7 @@ proof_obligations:
   - id: WL-LAW-001
     type: invariant
     property: "Law 1: fuel never goes below zero or above full (420)"
-    formal: "0 <= (play k is).fuel <= 420"
+    formal: "∀ k, is: 0 ≤ (play k is).fuel ∧ (play k is).fuel ≤ 420"
     lean_theorem: Theorems.FuelLaw
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.fuel_law
@@ -70,7 +70,7 @@ proof_obligations:
   - id: WL-LAW-002
     type: invariant
     property: "Law 2: no free push — speed never beats what start, burned fuel and gravity paid for"
-    formal: "s.vy <= 26*(420 - s.fuel) - 7*s.t /\\ |s.vx| <= 160 + 26*(420 - s.fuel)"
+    formal: "∀ k, is: (play k is).vy ≤ 26 * (420 - (play k is).fuel) - 7 * (play k is).t ∧ |(play k is).vx| ≤ 160 + 26 * (420 - (play k is).fuel)"
     lean_theorem: Theorems.NoFreePush
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.no_free_push
@@ -78,7 +78,7 @@ proof_obligations:
   - id: WL-LAW-003
     type: termination
     property: "Law 3: every game ends by tick 3175"
-    formal: "3175 <= is.length -> (play k is).phase != flying"
+    formal: "∀ k, is: 3175 ≤ is.length ⇒ (play k is).phase ≠ flying"
     lean_theorem: Theorems.EveryGameEnds
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.every_game_ends
@@ -86,7 +86,7 @@ proof_obligations:
   - id: WL-LAW-004A
     type: postcondition
     property: "Law 4a: a landing is earned — y = 0, slow, upright and on the pad"
-    formal: "(play k is).phase = landed -> s.y = 0 /\\ Safe s.x s.vx s.vy s.tilt"
+    formal: "∀ k, is: (play k is).phase = landed ⇒ (play k is).y = 0 ∧ Safe (play k is)"
     lean_theorem: Theorems.LandingIsEarned
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.landing_is_earned
@@ -94,7 +94,7 @@ proof_obligations:
   - id: WL-LAW-004B
     type: postcondition
     property: "Law 4b: no play ends in the air — the final tick reached y <= 0 and rests at y = 0"
-    formal: "flying(is) /\\ !flying(is ++ [i]) -> y(is) + vy(is ++ [i]) <= 0 /\\ y(is ++ [i]) = 0"
+    formal: "∀ k, is, i: (play k is).phase = flying ∧ (play k (is ++ [i])).phase ≠ flying ⇒ (play k is).y + (play k (is ++ [i])).vy ≤ 0 ∧ (play k (is ++ [i])).y = 0"
     lean_theorem: Theorems.NoPlayEndsInTheAir
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.no_play_ends_in_the_air
@@ -102,7 +102,7 @@ proof_obligations:
   - id: WL-LAW-005
     type: idempotency
     property: "Law 5: the end is final — no input after landing or crash changes state"
-    formal: "(play k is).phase != flying -> play k (is ++ js) = play k is"
+    formal: "∀ k, is, js: (play k is).phase ≠ flying ⇒ play k (is ++ js) = play k is"
     lean_theorem: Theorems.TheEndIsFinal
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.the_end_is_final
@@ -110,7 +110,7 @@ proof_obligations:
   - id: WL-LAW-006
     type: soundness
     property: "Law 6: every one of the 64 starts can be landed"
-    formal: "forall k : Fin 64, exists is, (play k is).phase = landed"
+    formal: "∀ k ∈ Fin 64: ∃ is: (play k is).phase = landed"
     lean_theorem: Theorems.EveryStartCanBeWon
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.every_start_can_be_won
@@ -118,7 +118,7 @@ proof_obligations:
   - id: WL-LAW-007
     type: bound
     property: "Law 7: no state value outgrows signed 32 bits"
-    formal: "forall v in [t, x, y, vx, vy, tilt, fuel], -2^31 < v < 2^31"
+    formal: "∀ k, is, v ∈ {t, x, y, vx, vy, tilt, fuel}: -2^31 < v ∧ v < 2^31"
     lean_theorem: Theorems.NoOverflow
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.no_overflow
@@ -126,7 +126,7 @@ proof_obligations:
   - id: WL-LAW-008
     type: conservation
     property: "Law 8: the explanation of vertical speed adds up exactly"
-    formal: "(play k is).vy = sum (account is (start k))"
+    formal: "∀ k, is: (play k is).vy = sum (account is (start k))"
     lean_theorem: Theorems.TheExplanationAddsUp
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.the_explanation_adds_up
@@ -134,7 +134,7 @@ proof_obligations:
   - id: WL-LAW-009
     type: invariant
     property: "Law 9: every crash has a reason — no safe touch-down is ever called a crash"
-    formal: "(play k is).phase = crashed -> !Safe s.x s.vx s.vy s.tilt"
+    formal: "∀ k, is: (play k is).phase = crashed ⇒ ¬Safe (play k is)"
     lean_theorem: Theorems.EveryCrashHasAReason
     lean:
       theorem: ProvableContracts.Theorems.WorldLander.every_crash_has_a_reason
