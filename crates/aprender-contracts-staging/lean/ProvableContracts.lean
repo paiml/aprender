@@ -198,6 +198,7 @@ import ProvableContracts.Theorems.BLAS.BlisGemm
 import ProvableContracts.Theorems.Document.DocumentIntegrityA
 import ProvableContracts.Theorems.Document.DocumentIntegrityB
 import ProvableContracts.Theorems.Security.AprModelSecurity
+import ProvableContracts.Theorems.Security.BrowserPolicy
 import ProvableContracts.Theorems.Attention.ScaledScoreGuarantees
 import ProvableContracts.Theorems.RMSNorm.QkHeadNorm
 import ProvableContracts.Theorems.Training.DropoutLayer

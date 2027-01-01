@@ -1839,6 +1839,7 @@ fn dispatch_extended_command(cli: &Cli) -> Result<(), CliError> {
         }
 
         ExtendedCommands::Tools(ToolCommands::Publish {
+            action: Some(sovereign_action),
             directory,
             repo_id,
             model_name,
@@ -1849,24 +1850,60 @@ fn dispatch_extended_command(cli: &Cli) -> Result<(), CliError> {
             message,
             dry_run,
             plan,
-        }) => publish::execute(
+        }) => {
+            let any_legacy = [
+                directory.is_some(),
+                repo_id.is_some(),
+                model_name.is_some(),
+                library_name.is_some(),
+                tags.is_some(),
+                message.is_some(),
+                *dry_run,
+                *plan,
+                &**license != "mit",
+                &**pipeline_tag != "text-generation",
+            ];
+            commands::publish_sovereign::dispatch_checked(sovereign_action, &any_legacy, cli.json)
+        }
+
+        ExtendedCommands::Tools(ToolCommands::Publish {
+            action: None,
             directory,
             repo_id,
-            model_name.as_deref(),
+            model_name,
             license,
             pipeline_tag,
-            library_name.as_deref(),
-            &tags
-                .as_deref()
-                .map(batuta_common::cli_roles::strings)
-                .unwrap_or_default(),
-            message.as_deref(),
-            *dry_run || *plan,
-            cli.verbose,
-            None,
-            &[],
-            cli.json,
-        ),
+            library_name,
+            tags,
+            message,
+            dry_run,
+            plan,
+        }) => {
+            let directory = directory.as_deref().ok_or_else(|| {
+                CliError::ValidationFailed("missing required DIRECTORY argument".to_string())
+            })?;
+            let repo_id = repo_id.as_deref().ok_or_else(|| {
+                CliError::ValidationFailed("missing required REPO_ID argument".to_string())
+            })?;
+            publish::execute(
+                directory,
+                repo_id,
+                model_name.as_deref(),
+                license,
+                pipeline_tag,
+                library_name.as_deref(),
+                &tags
+                    .as_deref()
+                    .map(batuta_common::cli_roles::strings)
+                    .unwrap_or_default(),
+                message.as_deref(),
+                *dry_run || *plan,
+                cli.verbose,
+                None,
+                &[],
+                cli.json,
+            )
+        }
 
         ExtendedCommands::Tools(ToolCommands::Encrypt {
             file,

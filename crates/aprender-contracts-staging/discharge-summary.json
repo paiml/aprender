@@ -1,5 +1,5 @@
 {
-  "tree_sha": "1a8ff746e28271458de82ea09270c0cb1775c1f3",
+  "tree_sha": "8000e563474c9e93c0a4fece035753da992b29a9",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "742/742",
+  "challenges_closed": "751/751",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "090835c9ca1d2913b365f31996e45175e4a2c1ce937c4ced270e3b1e6623e524",
+      "blake3": "45eb48e4b938656ceda2f2e69ddfb7ed4568e43d09e3a349ab11f5873d38306e",
       "theorems": []
     },
     {
@@ -2165,6 +2165,22 @@
         "ProvableContracts.Theorems.Security.AprModelSecurity.authentication_integrity",
         "ProvableContracts.Theorems.Security.AprModelSecurity.publish_manifest_integrity",
         "ProvableContracts.Theorems.Security.AprModelSecurity.kdf_framing_and_params"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Security/BrowserPolicy.lean",
+      "blake3": "a993cbbd6797ba9258ebd05d6d3304f41ca264e53c3e3023e0c9a10eca1f7e0a",
+      "theorems": [
+        "ProvableContracts.Theorems.Security.BrowserPolicy.other_scheme_always_denied",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.eval_js_impossible_on_authenticated",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.unlisted_loopback_port_denied",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.dns_localhost_not_loopback_exempt",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.untrusted_origin_egress_denied",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.self_hitl_never_allows_privileged",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.replayed_receipt_always_denied",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.publish_receipt_narrower_than_hitl",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.web_mcp_unknown_always_denied",
+        "ProvableContracts.Theorems.Security.BrowserPolicy.allContexts_length"
       ]
     },
     {

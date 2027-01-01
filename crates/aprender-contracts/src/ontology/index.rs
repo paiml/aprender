@@ -39,6 +39,7 @@ pub struct TripleIndex {
     spo: Vec<Triple>,
     pos: Vec<usize>,
     osp: Vec<usize>,
+    max_blank_id: Option<u32>,
 }
 fn range_of<T>(slice: &[T], mut cmp: impl FnMut(&T) -> Ordering) -> &[T] {
     let lo = slice.partition_point(|x| cmp(x) == Ordering::Less);
@@ -71,11 +72,29 @@ impl TripleIndex {
         let mut spo: Vec<Triple> = graph.iter().cloned().collect();
         spo.sort();
         spo.dedup();
+        let mut max_blank_id: Option<u32> = None;
+        for t in &spo {
+            for term in [&t.subject, &t.object] {
+                if let Some(id) = term.as_blank() {
+                    max_blank_id = Some(max_blank_id.map_or(id, |cur| cur.max(id)));
+                }
+            }
+        }
         let mut pos: Vec<usize> = (0..spo.len()).collect();
         let mut osp = pos.clone();
         pos.sort_unstable_by(|&a, &b| pos_key(&spo[a]).cmp(&pos_key(&spo[b])));
         osp.sort_unstable_by(|&a, &b| osp_key(&spo[a]).cmp(&osp_key(&spo[b])));
-        Self { spo, pos, osp }
+        Self {
+            spo,
+            pos,
+            osp,
+            max_blank_id,
+        }
+    }
+    /// Maximum blank-node ID appearing in any subject or object of this index (`O(1)`).
+    #[must_use]
+    pub const fn max_blank_id(&self) -> Option<u32> {
+        self.max_blank_id
     }
     #[must_use]
     pub fn len(&self) -> usize {

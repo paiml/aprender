@@ -40,6 +40,60 @@ pub enum Term {
     },
 }
 
+fn has_valid_iri_scheme(scheme: &str) -> bool {
+    let mut sb = scheme.bytes();
+    let Some(first) = sb.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && sb.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn has_valid_percent_escapes(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    bytes.iter().enumerate().all(|(i, &b)| {
+        b != b'%'
+            || (i + 2 < bytes.len()
+                && bytes[i + 1].is_ascii_hexdigit()
+                && bytes[i + 2].is_ascii_hexdigit())
+    })
+}
+
+fn is_forbidden_iri_char(c: char) -> bool {
+    let cp = c as u32;
+    c.is_whitespace()
+        || cp <= 0x20
+        || (0x7F..=0x9F).contains(&cp)
+        || matches!(c, '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\')
+}
+
+/// RFC 3987 absolute IRI syntax check for dynamic SPARQL `IRI()`/`STRDT()` and triple insertion.
+///
+/// Requires a valid ASCII scheme (`[A-Za-z][A-Za-z0-9+.-]*:`) with non-empty scheme-specific part,
+/// valid `%HH` escapes, at most one `#` fragment, and forbids whitespace, ASCII/C1 control
+/// characters (`<= 0x20`, `0x7F..=0x9F`), and raw N-Triples/Turtle delimiter characters (`<>"{}|^`\`).
+#[must_use]
+pub fn is_valid_iri_syntax(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once(':') else {
+        return false;
+    };
+    !rest.is_empty()
+        && has_valid_iri_scheme(scheme)
+        && rest.bytes().filter(|&b| b == b'#').count() <= 1
+        && has_valid_percent_escapes(rest)
+        && !s.chars().any(is_forbidden_iri_char)
+}
+
+fn is_valid_lang_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    !first.is_empty()
+        && first.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 impl Term {
     #[must_use]
     pub fn blank(id: u32) -> Self {
@@ -127,23 +181,23 @@ impl Term {
             Self::Blank(_) | Self::Iri(_) => None,
         }
     }
-    /// Canonical variant rank: `Iri < Blank < Literal`.
+    /// Canonical variant rank: `Blank < Iri < Literal` (matches derived [`Ord`]).
     const fn canonical_rank(&self) -> u8 {
         match self {
-            Self::Iri(_) => 0,
-            Self::Blank(_) => 1,
+            Self::Blank(_) => 0,
+            Self::Iri(_) => 1,
             Self::Literal { .. } => 2,
         }
     }
     /// Deterministic strict weak total order across all [`Term`] variants.
     ///
-    /// Variant order is `Iri < Blank < Literal`: IRIs compare lexicographically, blank nodes
-    /// compare numerically by id, and literals compare by `(value, datatype, lang)`.
+    /// Matches derived [`Ord`] (`Blank < Iri < Literal`): blank nodes compare numerically by id,
+    /// IRIs compare lexicographically, and literals compare by `(value, datatype, lang)`.
     #[must_use]
     pub fn cmp_canonical(&self, other: &Self) -> Ordering {
         match (self, other) {
-            (Self::Iri(a), Self::Iri(b)) => a.cmp(b),
             (Self::Blank(a), Self::Blank(b)) => a.cmp(b),
+            (Self::Iri(a), Self::Iri(b)) => a.cmp(b),
             (
                 Self::Literal {
                     value: va,
@@ -282,6 +336,31 @@ pub struct Graph {
     triples: BTreeSet<Triple>,
 }
 
+fn validate_literal_term(datatype: &str, lang: Option<&str>) -> Result<(), String> {
+    if !is_valid_iri_syntax(datatype) {
+        return Err(format!("invalid literal datatype IRI `{datatype}`"));
+    }
+    if let Some(tag) = lang {
+        if datatype != RDF_LANG_STRING {
+            return Err(format!(
+                "language-tagged literal must have rdf:langString datatype, got `{datatype}`"
+            ));
+        }
+        if !is_valid_lang_tag(tag) {
+            return Err(format!("invalid BCP-47 language tag `{tag}`"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_object_term(object: &Term) -> Result<(), String> {
+    match object {
+        Term::Iri(o) if !is_valid_iri_syntax(o) => Err(format!("invalid object IRI `{o}`")),
+        Term::Literal { datatype, lang, .. } => validate_literal_term(datatype, lang.as_deref()),
+        Term::Iri(_) | Term::Blank(_) => Ok(()),
+    }
+}
+
 impl Graph {
     #[must_use]
     pub fn new() -> Self {
@@ -313,6 +392,42 @@ impl Graph {
             predicate: predicate.into(),
             object,
         });
+    }
+    /// Fallible RDF 1.1 triple insertion for dynamic rule / `CONSTRUCT` outputs.
+    ///
+    /// Rejects literal subjects, non-IRI predicates, and syntactically invalid IRIs without panicking.
+    /// Returns `Ok(true)` if the triple was newly inserted, `Ok(false)` if already present.
+    ///
+    /// # Errors
+    /// Returns an error description if the subject, predicate, or object violates RDF 1.1 IRI rules.
+    pub fn try_insert_triple(
+        &mut self,
+        subject: Term,
+        predicate: Term,
+        object: Term,
+    ) -> Result<bool, String> {
+        match &subject {
+            Term::Literal { .. } => {
+                return Err("RDF triple subject must be an IRI or blank node, not a literal".into())
+            }
+            Term::Iri(s) if !is_valid_iri_syntax(s) => {
+                return Err(format!("invalid subject IRI `{s}`"));
+            }
+            Term::Iri(_) | Term::Blank(_) => {}
+        }
+        let pred_iri = match predicate {
+            Term::Iri(p) if is_valid_iri_syntax(&p) => p,
+            Term::Iri(p) => return Err(format!("invalid predicate IRI `{p}`")),
+            Term::Blank(_) | Term::Literal { .. } => {
+                return Err("RDF triple predicate must be an IRI".into());
+            }
+        };
+        validate_object_term(&object)?;
+        Ok(self.triples.insert(Triple {
+            subject,
+            predicate: pred_iri,
+            object,
+        }))
     }
     pub fn extend(&mut self, other: &Self) {
         self.triples.extend(other.triples.iter().cloned());

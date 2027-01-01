@@ -410,6 +410,7 @@
         let cli = parse_cli(args).expect("Failed to parse");
         match *cli.command {
             Commands::Extended(ExtendedCommands::Tools(ToolCommands::Publish {
+                action: None,
                 directory,
                 repo_id,
                 model_name,
@@ -421,8 +422,8 @@
                 dry_run,
                 plan: _,
             })) => {
-                assert_eq!(directory, PathBuf::from("/tmp/models"));
-                assert_eq!(repo_id, "paiml/whisper-apr-tiny");
+                assert_eq!(directory, Some(PathBuf::from("/tmp/models").into()));
+                assert_eq!(repo_id, Some("paiml/whisper-apr-tiny".to_string().into()));
                 assert_eq!(model_name, Some("Whisper Tiny".to_string()).map(Into::into));
                 assert_eq!(license, "apache-2.0");
                 assert_eq!(pipeline_tag, "automatic-speech-recognition");
