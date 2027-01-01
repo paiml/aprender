@@ -1998,6 +1998,10 @@
       "label": "Theorems.Throughput_Target"
     },
     {
+      "contract": "gqa-kv-dim-fail-closed-v1",
+      "label": "Theorems.Gqa_Kv_Dim_Consistency"
+    },
+    {
       "contract": "graph-centrality-v1",
       "label": "Theorems.Betweenness"
     },

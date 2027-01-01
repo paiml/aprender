@@ -917,7 +917,7 @@ date and no theorem counts.
 **`ProvableContracts.Theorems.Security.BrowserPolicy`**
 - Proved: total, deterministic, fail-closed `BrowserPolicy::evaluate` decision kernel over `ActionCtx` (`2×7×4×4×2×5 = 2,240` contexts, zero axioms across all 9 security theorems): non-allowlisted URL schemes denied (`BR-POL-001`), `browser_eval` structurally impossible on authenticated profiles (`BR-POL-002`), zero `allow_loopback_any_port` gap (`BR-POL-003`), DNS `"localhost"` never granted loopback exemption (`BR-POL-004`), untrusted origin egress denied (`BR-POL-005`), self-HITL never elevates privileged actions (`BR-POL-006`), replayed `PUBLISH FREE` receipts hard-denied (`BR-POL-007`), valid `PUBLISH FREE` receipts strictly narrower than HITL (`BR-POL-008`), and unknown WebMCP tools unconditionally denied (`BR-POL-009`).
 - Code: `evaluate_policy` in `crates/aprender-contracts/src/browser_policy.rs`, `contracts/apr-browser-policy-v1.yaml`, and exhaustive 2,240-row differential vector fixture `contracts/fixtures/browser-policy-br008-vectors.jsonl` (consumed by Track A `crates/aprender-browser`).
-- Test: `crates/aprender-contracts/src/browser_policy_tests.rs::exhaustive_2240_lean_rust_differential_conformance` (`FALSIFY-BR-008`, 2,240/2,240 Lean↔Rust parity + zero-escape audit).
+- Test: `crates/aprender-contracts/src/browser_policy_tests.rs::exhaustive_2240_lean_rust_differential_conformance` (`FALSIFY-BR-001`, 2,240/2,240 Lean↔Rust parity + zero-escape audit).
 - Not proved: URL string parsing (`url::Url`), OS-keyring credential lookup, Ed25519 signature verification, Unix socket `peer_cred` extraction, and CDP wire framing (verified by runtime/falsification tests `BR-001..BR-007`).
 
 ## Contracts With No Open Proof
