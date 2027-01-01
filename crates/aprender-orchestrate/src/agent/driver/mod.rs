@@ -15,6 +15,7 @@ pub mod remote;
 #[cfg(feature = "native")]
 pub mod router;
 pub mod served_backend;
+pub mod tool_call_repair;
 pub mod validate;
 
 use async_trait::async_trait;
