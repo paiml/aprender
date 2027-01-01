@@ -1,5 +1,5 @@
 {
-  "tree_sha": "2a2ee9e541e0b40e6a084c146d7c6795efd75b14",
+  "tree_sha": "a7fbd569f5b75983ebda0e967e7671598a2f932b",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "702/702",
+  "challenges_closed": "710/710",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "7574fb1d8a6e2a81afae04ddbe4fcc40ef641c132c0ae1cfc7ca609755f38274",
+      "blake3": "25ccb0eb9e9f3de0481d8f96bb7f04477e78346c6d3f3c3cca4fe60d5cb8bfd2",
       "theorems": []
     },
     {
@@ -917,6 +917,20 @@
         "ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.tied_skips_f32_lmhead_upload",
         "ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.forward_uses_embedding_iff_no_lmhead",
         "ProvableContracts.Theorems.Inference.AprQ4kLmHeadPolicy.apr_q4k_lmhead_policy_sound"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Inference/AprTtftRatioVerdict.lean",
+      "blake3": "f4b82437b057ad61698fda8062d634cc3f8d88659c0a98232ad2ffc5b0e37dd7",
+      "theorems": [
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_floor_from_matrix",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_host_figure_is_min",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_missing_evidence_not_measured",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_countable_band_rules",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_cli_exit_code_bijection",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_planted_delay_moves_only_own_phase",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_prefill_marks_bracket_prompt_forwards",
+        "ProvableContracts.Theorems.Inference.AprTtftRatioVerdict.ttftv_gap_reader_planted_delay_and_outcome_invariance"
       ]
     },
     {
