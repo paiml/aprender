@@ -55,6 +55,13 @@ pub(crate) mod test_support;
 use std::fmt;
 
 pub use artifact::{ArtifactError, BaseDecl, Manifest};
+pub use laya::two_head::{
+    apply_logit_adjustment, check_frozen_anchor_gate, check_poisoning_rate,
+    compute_criteria_sha256, fit_per_class_thresholds, fit_per_family_temperatures, ieee_crc32,
+    pack_decide_apr_v2, validate_two_head_metadata, verify_decide_apr_v2, wilson_lower_bound,
+    AnchorGateDecision, AnchorGateInput, CalibrationSample, FamilyCalibrationRow, PoisoningReport,
+    PoisoningRow, TwoHeadError, TwoHeadMetadata,
+};
 pub use laya::LayaError;
 pub use pack::{pack_run_dir, PackError, PackInputs};
 pub use task::{Criterion, Task, TaskError};
