@@ -183,7 +183,10 @@ fn starts(begin: Start, make_facts: MakeFacts) -> Result<(), Refusal> {
     )?;
     for k in 0..64 {
         let s = begin(k).ok_or(Refusal::BadStart)?;
-        ensure(s.phase == Phase::Flying && s.tilt == 0, Refusal::BadStart)?;
+        ensure(
+            s.phase == Phase::Flying && s.tilt == 0 && s.t == Line::n(0),
+            Refusal::BadStart,
+        )?;
         for (f, fact) in make_facts(&s, Line::n(0), Line::n(0)).iter().enumerate() {
             ensure(fact.settled(), Refusal::FactAtStart(f))?;
         }
@@ -247,17 +250,19 @@ fn one_tick(
     if flying {
         return Ok(());
     }
-    let reached = Line::n(0).minus(before.y.plus(after.vy));
-    ensure(
-        after.y == Line::n(0) && known.gives(&reached),
-        Refusal::EndsInTheAir,
-    )?;
+    ensure(rests(&before, &after, &known), Refusal::EndsInTheAir)?;
     let unfair = if after.phase == Phase::Landed {
         Refusal::LandingNotEarned
     } else {
         Refusal::CrashWithoutReason
     };
     ensure(fair(&after, &known), unfair)
+}
+
+/// Ground-contact check on ending ticks: craft rests at y == 0 and crossed/reached ground.
+fn rests(before: &State<Line>, after: &State<Line>, known: &Known) -> bool {
+    let reached = Line::n(0).minus(before.y.plus(after.vy));
+    after.y == Line::n(0) && known.gives(&reached)
 }
 
 /// Law 4 (landing earned) & Law 9 (crash has a reason).
