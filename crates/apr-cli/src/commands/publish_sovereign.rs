@@ -3,10 +3,11 @@
 use crate::error::CliError;
 use crate::PublishSovereignCommands;
 use aprender::publish_sovereign::{
-    check_no_python_loaders, enforce_network_policy, eval_publish_gate, is_safe_rel_path,
-    is_valid_hf_repo_id, is_valid_release_tag, validate_manifest, verify_card_matches,
-    verify_lineage_pin, HubReleasePin, HubRepoKind, ModelCardRenderer, PublishError,
-    PublishLedgerRecord, PublishManifest,
+    check_from_manifest, check_no_python_loaders, enforce_network_policy, eval_publish_gate,
+    is_safe_rel_path, is_valid_hf_repo_id, is_valid_release_tag, validate_manifest,
+    validate_pv_pub_001, validate_pv_pub_003, validate_pv_pub_005_license, verify_card_matches,
+    verify_lineage_pin, verify_metric_receipts_in_dir, HubReleasePin, HubRepoKind,
+    ModelCardRenderer, PublishError, PublishLedgerRecord, PublishManifest, PUBLISH_MANIFEST_SCHEMA,
 };
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -157,17 +158,82 @@ pub(crate) fn dispatch_checked(
     }
 }
 
+fn hash_file_blake3(path: &Path) -> Result<String, PublishError> {
+    let mut file = fs::File::open(path).map_err(|e| {
+        PublishError::HubTransport(format!("failed to open {}: {e}", path.display()))
+    })?;
+    let mut b3 = blake3::Hasher::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| {
+            PublishError::HubTransport(format!("failed to read {}: {e}", path.display()))
+        })?;
+        if n == 0 {
+            break;
+        }
+        b3.update(&buf[..n]);
+    }
+    Ok(b3.finalize().to_hex().to_string())
+}
+
+fn verify_local_metric_receipts(dir: &Path, manifest: &PublishManifest) -> Result<(), CliError> {
+    verify_metric_receipts_in_dir(dir, manifest, hash_file_blake3).map_err(map_err)
+}
+
+fn run_contract_checks(
+    dir: &Path,
+    manifest: &PublishManifest,
+    contract_label: &str,
+) -> Result<(), CliError> {
+    match contract_label {
+        "PV-PUB-001" => validate_pv_pub_001(manifest).map_err(map_err),
+        "PV-PUB-002" => {
+            verify_local_metric_receipts(dir, manifest)?;
+            require_verified_readme(dir, manifest)
+        }
+        "PV-PUB-003" => validate_pv_pub_003(manifest).map_err(map_err),
+        "PV-PUB-004" => {
+            if !is_valid_release_tag(&manifest.crate_version_tag) {
+                return Err(CliError::ValidationFailed(format!(
+                    "PV-PUB-004 halt: invalid release tag '{}'",
+                    manifest.crate_version_tag
+                )));
+            }
+            verify_bundle_artifacts(dir, manifest)
+        }
+        "PV-PUB-005" => {
+            validate_pv_pub_005_license(manifest).map_err(map_err)?;
+            check_no_python_loaders(dir).map_err(map_err)
+        }
+        "PV-PUB-006" => {
+            if manifest.schema != PUBLISH_MANIFEST_SCHEMA {
+                return Err(map_err(PublishError::InvalidSchema(
+                    manifest.schema.clone(),
+                )));
+            }
+            if enforce_network_policy(false, true) != Err(PublishError::NetworkDisallowed) {
+                return Err(CliError::ValidationFailed(
+                    "PV-PUB-006 halt: offline-by-default network guard failed".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        _ => {
+            validate_manifest(manifest).map_err(map_err)?;
+            verify_local_metric_receipts(dir, manifest)?;
+            check_no_python_loaders(dir).map_err(map_err)?;
+            verify_bundle_artifacts(dir, manifest)?;
+            require_verified_readme(dir, manifest)
+        }
+    }
+}
+
 /// Execute `apr publish check --dir <DIR> [--contract PV-PUB-001]`.
 pub(crate) fn run_check(dir: &Path, contract: Option<&str>, json: bool) -> Result<(), CliError> {
     let contract_label = validate_contract_filter(contract)?;
     let manifest = load_manifest(dir)?;
-    let check = validate_manifest(&manifest).map_err(map_err)?;
-    check_no_python_loaders(dir).map_err(map_err)?;
-    verify_bundle_artifacts(dir, &manifest)?;
-    let readme = dir.join("README.md");
-    if readme.exists() {
-        verify_card_matches(&manifest, &read_text(&readme)?).map_err(map_err)?;
-    }
+    run_contract_checks(dir, &manifest, contract_label)?;
+    let check = check_from_manifest(&manifest);
     let verdict = eval_publish_gate(&check);
     if json {
         let out = serde_json::json!({
@@ -187,6 +253,7 @@ pub(crate) fn run_check(dir: &Path, contract: Option<&str>, json: bool) -> Resul
 /// Execute `apr publish card --dir <DIR> --out <README.md>`.
 pub(crate) fn run_card(dir: &Path, out: &Path, json: bool) -> Result<(), CliError> {
     let manifest = load_manifest(dir)?;
+    verify_local_metric_receipts(dir, &manifest)?;
     let rendered = ModelCardRenderer::render_verified_card(&manifest).map_err(map_err)?;
     fs::write(out, &rendered).map_err(|e| {
         CliError::ValidationFailed(format!("failed to write {}: {e}", out.display()))
@@ -303,6 +370,7 @@ pub(crate) fn run_push(
     }
     verify_repo_and_tag(&manifest, repo, tag)?;
     validate_manifest(&manifest).map_err(map_err)?;
+    verify_local_metric_receipts(dir, &manifest)?;
     verify_bundle_artifacts(dir, &manifest)?;
     require_verified_readme(dir, &manifest)?;
     finalize_publish(dir, &manifest, "push", allow_network, json)
@@ -325,6 +393,7 @@ pub(crate) fn run_dataset(
     }
     verify_repo_and_tag(&manifest, repo, tag)?;
     validate_manifest(&manifest).map_err(map_err)?;
+    verify_local_metric_receipts(dir, &manifest)?;
     verify_bundle_artifacts(dir, &manifest)?;
     require_verified_readme(dir, &manifest)?;
     finalize_publish(dir, &manifest, "dataset", allow_network, json)

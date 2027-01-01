@@ -8,8 +8,6 @@ use aprender::publish_sovereign::{
 use clap::Parser;
 use std::path::PathBuf;
 
-const RECEIPT_HEX64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
 fn write_bundle_fixture(dir: &Path, kind: HubRepoKind, repo_id: &str) -> PublishManifest {
     let (filename, format, bytes): (&str, ArtifactFormat, &[u8]) = match kind {
         HubRepoKind::Model => (
@@ -31,6 +29,14 @@ fn write_bundle_fixture(dir: &Path, kind: HubRepoKind, repo_id: &str) -> Publish
     let artifact_path = dir.join(filename);
     fs::write(&artifact_path, bytes).expect("write artifact");
     let (size_bytes, sha256, blake3) = hash_file_streaming(&artifact_path).expect("hash artifact");
+
+    let receipt_path = dir.join("eval.receipt.json");
+    fs::write(
+        &receipt_path,
+        br#"{"benchmark":"APR-CODE-EVAL-001","dataset":"paiml/apr-code-eval","metric":"pass@1","value":0.75}"#,
+    )
+    .expect("write local receipt json");
+    let (_, _, receipt_blake3) = hash_file_streaming(&receipt_path).expect("hash local receipt");
 
     let manifest = PublishManifest {
         schema: PUBLISH_MANIFEST_SCHEMA.to_string(),
@@ -62,7 +68,7 @@ fn write_bundle_fixture(dir: &Path, kind: HubRepoKind, repo_id: &str) -> Publish
                 dataset_repo_id: "paiml/apr-code-eval".to_string(),
                 metric_name: "pass@1".to_string(),
                 value: 0.75,
-                receipt_blake3: RECEIPT_HEX64.to_string(),
+                receipt_blake3,
             }],
         },
     };
@@ -101,6 +107,96 @@ fn publish_sovereign_check_card_and_tampered_artifact_detection() {
     fs::write(dir.path().join("model.apr"), b"TAMPERED_BYTES!").expect("tamper");
     let err = run_check(dir.path(), None, false).expect_err("tampered artifact must fail");
     assert!(err.to_string().contains("PV-PUB-004"));
+}
+
+#[test]
+fn publish_sovereign_check_honors_contract_filter_and_requires_readme_for_pv_pub_002() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_bundle_fixture(dir.path(), HubRepoKind::Model, "paiml/test-model");
+
+    // Without README.md: full check and PV-PUB-002 MUST fail closed
+    let full_err = run_check(dir.path(), None, false)
+        .expect_err("full check must fail closed when README.md is missing");
+    assert!(full_err.to_string().contains("PV-PUB-002"));
+
+    let pv2_err = run_check(dir.path(), Some("PV-PUB-002"), false)
+        .expect_err("PV-PUB-002 must fail closed when README.md is missing");
+    assert!(pv2_err.to_string().contains("PV-PUB-002"));
+
+    // Contract filter honored: PV-PUB-001, PV-PUB-003, PV-PUB-004, PV-PUB-005, PV-PUB-006 pass
+    for c in [
+        "PV-PUB-001",
+        "PV-PUB-003",
+        "PV-PUB-004",
+        "PV-PUB-005",
+        "PV-PUB-006",
+    ] {
+        run_check(dir.path(), Some(c), false)
+            .unwrap_or_else(|e| panic!("contract {c} should pass without README.md: {e}"));
+    }
+
+    // Generate verified README.md -> full check and PV-PUB-002 now pass
+    run_card(dir.path(), &dir.path().join("README.md"), false).expect("render card");
+    run_check(dir.path(), Some("PV-PUB-002"), false).expect("PV-PUB-002 passes with README");
+    run_check(dir.path(), None, false).expect("full check passes with README");
+
+    // Add Python loader -> PV-PUB-005 fails, while PV-PUB-003 still passes (filter honored)
+    fs::write(dir.path().join("hack.py"), b"print(1)\n").expect("write py");
+    let pv5_err =
+        run_check(dir.path(), Some("PV-PUB-005"), false).expect_err("PV-PUB-005 must reject .py");
+    assert!(pv5_err.to_string().contains("PV-PUB-005"));
+    run_check(dir.path(), Some("PV-PUB-003"), false)
+        .expect("PV-PUB-003 filter must ignore unrelated .py file");
+}
+
+#[test]
+fn publish_sovereign_pv_pub_002_rejects_unbacked_and_zero_receipt_digests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manifest = write_bundle_fixture(dir.path(), HubRepoKind::Model, "paiml/test-model");
+    run_card(dir.path(), &dir.path().join("README.md"), false).expect("render card");
+
+    // Remove the local receipt JSON file -> PV-PUB-002 must reject the unbacked 64-hex digest
+    fs::remove_file(dir.path().join("eval.receipt.json")).expect("remove local receipt");
+    let unbacked_err = run_check(dir.path(), Some("PV-PUB-002"), false)
+        .expect_err("unbacked 64-hex digest must fail PV-PUB-002");
+    assert!(unbacked_err.to_string().contains("PV-PUB-002"));
+
+    // Restore receipt JSON with tampered bytes -> BLAKE3 mismatch halts PV-PUB-002
+    fs::write(
+        dir.path().join("eval.receipt.json"),
+        br#"{"benchmark":"APR-CODE-EVAL-001","metric":"pass@1","value":0.99}"#,
+    )
+    .expect("write tampered receipt");
+    let mismatch_err = run_check(dir.path(), Some("PV-PUB-002"), false)
+        .expect_err("tampered local receipt JSON must fail PV-PUB-002");
+    assert!(mismatch_err.to_string().contains("PV-PUB-002"));
+
+    // All-zero 64-hex digest (0x64) must fail PV-PUB-002 on card & check
+    manifest.receipts.metrics[0].receipt_blake3 = "0".repeat(64);
+    fs::write(
+        dir.path().join("provenance.receipt.json"),
+        manifest.to_json_pretty().expect("json"),
+    )
+    .expect("write zero-digest manifest");
+    let zero_err = run_card(dir.path(), &dir.path().join("README.md"), false)
+        .expect_err("all-zero 64-hex digest must be rejected");
+    assert!(zero_err.to_string().contains("PV-PUB-002"));
+}
+
+#[test]
+fn publish_sovereign_silence_hallucination_count_halts_pv_pub_001() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manifest = write_bundle_fixture(dir.path(), HubRepoKind::Model, "paiml/test-model");
+    manifest.receipts.silence_hallucination_count = 1;
+    fs::write(
+        dir.path().join("provenance.receipt.json"),
+        manifest.to_json_pretty().expect("json"),
+    )
+    .expect("write manifest");
+
+    let err = run_check(dir.path(), Some("PV-PUB-001"), false)
+        .expect_err("non-zero silence_hallucination_count must halt PV-PUB-001");
+    assert!(err.to_string().contains("silence hallucination"));
 }
 
 #[test]
