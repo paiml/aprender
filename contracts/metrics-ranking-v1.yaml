@@ -16,7 +16,7 @@ equations:
     - hit@k is monotone non-decreasing in k (hit@k <= hit@(k+1))
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.Hit_At_K
+    lean_theorem: Theorems.RankHitAtKBinary
   reciprocal_rank:
     formula: RR = 1 / rank_of_first_relevant_item, or 0 if none relevant
     domain: ranked list, relevant item set
@@ -27,7 +27,7 @@ equations:
     - RR = 0 iff no relevant item in list
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.Reciprocal_Rank
+    lean_theorem: Theorems.RankAllMetricsBounded
   mrr:
     formula: MRR = (1/|Q|) * sum_{q=1}^{|Q|} RR_q
     domain: Q queries, each with ranked list and relevant items
@@ -37,7 +37,7 @@ equations:
     - MRR = 1 iff all queries have first item relevant
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.Mrr
+    lean_theorem: Theorems.RankMrrBounded
   ndcg_at_k:
     formula: NDCG@k = DCG@k / IDCG@k, where DCG@k = sum_{i=1}^{k} rel_i / log2(i+1)
     domain: ranked list with relevance scores, k >= 1
@@ -48,48 +48,68 @@ equations:
     - NDCG@k = 0 when all items have zero relevance
     preconditions:
     - input.len() > 0
-    lean_theorem: Theorems.Ndcg_At_K
+    lean_theorem: Theorems.RankNdcgPerfectRanking
 proof_obligations:
 - id: RANK-BND-001
   type: bound
   property: All metrics in [0, 1]
   formal: hit@k in {0,1}, RR in [0,1], MRR in [0,1], NDCG@k in [0,1]
   applies_to: all
+  lean_theorem: Theorems.RankAllMetricsBounded
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Ranking.rank_all_metrics_bounded
+    status: proved
 - id: RANK-INV-002
   type: invariant
   property: NDCG perfect ranking
   formal: NDCG@k = 1.0 when items are sorted by decreasing relevance
   applies_to: all
+  lean_theorem: Theorems.RankNdcgPerfectRanking
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Ranking.rank_ndcg_perfect_ranking
+    status: proved
 - id: RANK-INV-003
   type: invariant
   property: hit@k binary
   formal: hit@k in {0, 1} for all k and all ranked lists
   applies_to: all
+  lean_theorem: Theorems.RankHitAtKBinary
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Ranking.rank_hit_at_k_binary
+    status: proved
 - id: RANK-INV-004
   type: invariant
   property: MRR bounded
   formal: 0 <= MRR <= 1 for any set of queries
   applies_to: all
+  lean_theorem: Theorems.RankMrrBounded
+  lean:
+    theorem: ProvableContracts.Theorems.Metrics.Ranking.rank_mrr_bounded
+    status: proved
 falsification_tests:
 - id: FALSIFY-RANK-001
   rule: hit@k binary
   prediction: hit@k returns exactly 0 or 1
   test: 'proptest: random ranked lists and relevance sets, compute hit@k, check in {0, 1}'
+  test_harness: cargo test -p aprender-core --lib falsify_rk_001_hit_at_k_binary
   if_fails: hit@k returning fractional or unbounded value
 - id: FALSIFY-RANK-002
   rule: MRR in [0, 1]
   prediction: MRR in [0, 1] for any query set
   test: 'proptest: random query-result pairs, compute MRR, check 0 <= MRR <= 1'
+  test_harness: cargo test -p aprender-core --lib test_mrr
   if_fails: Division error or reciprocal rank exceeding 1
 - id: FALSIFY-RANK-003
   rule: NDCG perfect ranking
   prediction: NDCG@k = 1.0 for perfectly sorted ranking
   test: 'proptest: generate relevance scores, sort descending, compute NDCG@k, check = 1.0'
+  test_harness: cargo test -p aprender-core --lib test_ndcg_at_k_perfect
   if_fails: DCG/IDCG computation mismatch or log base error
 - id: FALSIFY-RANK-004
   rule: NDCG in [0, 1]
   prediction: NDCG@k in [0, 1] for any ranking and relevance scores
   test: 'proptest: random rankings and non-negative relevance scores, compute NDCG, check bounds'
+  test_harness: cargo test -p aprender-core --lib falsify_rk_003_ndcg_bounded
   if_fails: IDCG computed incorrectly or division by zero when all relevance = 0
 enforcement:
   hit_binary:

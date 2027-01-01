@@ -1,5 +1,5 @@
 {
-  "tree_sha": "7517a965a9b635d795ec04b2eae16b353e618ef4",
+  "tree_sha": "da4bf69d9b548e8cfdc58bd9cb65bda1def2c5f0",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "725/725",
+  "challenges_closed": "729/729",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "6741c13990da73016e9561fabca471e35c940699f41bdfc4e0e7b69d3a9f1644",
+      "blake3": "15e7862da9cf853d6b393f0fc62677ff6fb14f854dcd4877d1ee9e5c8ec0e64a",
       "theorems": []
     },
     {
@@ -1370,6 +1370,16 @@
         "ProvableContracts.Theorems.Metrics.Classification.mc_confusion_matrix_conservation",
         "ProvableContracts.Theorems.Metrics.Classification.mc_micro_average_identity",
         "ProvableContracts.Theorems.Metrics.Classification.mc_perfect_classification"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Metrics/Ranking.lean",
+      "blake3": "b77242ff0e954b8233075506bd44af17c61596e85ddb1510699fa68cd5b6b7ea",
+      "theorems": [
+        "ProvableContracts.Theorems.Metrics.Ranking.rank_hit_at_k_binary",
+        "ProvableContracts.Theorems.Metrics.Ranking.rank_mrr_bounded",
+        "ProvableContracts.Theorems.Metrics.Ranking.rank_ndcg_perfect_ranking",
+        "ProvableContracts.Theorems.Metrics.Ranking.rank_all_metrics_bounded"
       ]
     },
     {
