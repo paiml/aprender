@@ -45,11 +45,11 @@ list_model_files() {
   local dir="$1"
   local use_git="$2"
   if [ "$use_git" -eq 1 ] && git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git -C "$dir" ls-files -- '*.gguf' '*.apr' '*.safetensors'
+    git -C "$dir" ls-files -z -- '*.gguf' '*.apr' '*.safetensors'
   else
     (
       cd "$dir" || exit 1
-      find . -path './.git' -prune -o -type f \( -name '*.gguf' -o -name '*.apr' -o -name '*.safetensors' \) -print | sed 's|^\./||'
+      find . -path './.git' -prune -o -type f \( -name '*.gguf' -o -name '*.apr' -o -name '*.safetensors' \) -print0
     )
   fi
 }
@@ -59,17 +59,29 @@ check_tree() {
   local use_git="$2"
   local total=0
   local bad=0
-  local rel full base
+  local rel full base list_file
 
   if [ ! -d "$dir" ]; then
     printf 'FAIL  missing directory: %s\n' "$dir" >&2
     return 1
   fi
 
-  while IFS= read -r rel; do
+  list_file=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/apr-zero-byte-list.XXXXXX")
+  if ! list_model_files "$dir" "$use_git" > "$list_file"; then
+    rm -f -- "$list_file"
+    printf 'FAIL  failed to list model files under %s\n' "$dir" >&2
+    return 1
+  fi
+
+  while IFS= read -r -d '' rel; do
+    rel="${rel#./}"
     [ -n "$rel" ] || continue
     full="$dir/$rel"
-    [ -f "$full" ] || continue
+    if [ ! -f "$full" ]; then
+      printf 'FAIL  listed model file is missing or not a regular file: %s\n' "$rel" >&2
+      bad=$((bad + 1))
+      continue
+    fi
     total=$((total + 1))
     if [ ! -s "$full" ]; then
       base="${full##*/}"
@@ -81,7 +93,9 @@ check_tree() {
           ;;
       esac
     fi
-  done < <(list_model_files "$dir" "$use_git")
+  done < "$list_file"
+
+  rm -f -- "$list_file"
 
   if [ "$total" -eq 0 ]; then
     printf 'FAIL  anti-vacuity: zero *.gguf/*.apr/*.safetensors files found under %s\n' "$dir" >&2
@@ -145,7 +159,37 @@ if [ "$SELF_TEST" -eq 1 ]; then
     exit 1
   fi
 
-  printf 'PASS  check_no_zero_byte_models.sh --self-test (5/5 cases)\n'
+  # Case 6: filename with spaces (0-byte) -> FAIL
+  mkdir -p "$st/bad_space"
+  printf 'GGUF' > "$st/bad_space/real.gguf"
+  : > "$st/bad_space/stub with spaces.gguf"
+  if check_tree "$st/bad_space" 0 >/dev/null 2>&1; then
+    printf 'FAIL  self-test case 6: 0-byte model with spaces was not rejected\n' >&2
+    exit 1
+  fi
+
+  # Case 7: filename with embedded newline (0-byte) -> FAIL (NUL-delimited safety)
+  mkdir -p "$st/bad_nl"
+  printf 'GGUF' > "$st/bad_nl/real.gguf"
+  : > "$st/bad_nl/"$'stub\nnewline.gguf'
+  if check_tree "$st/bad_nl" 0 >/dev/null 2>&1; then
+    printf 'FAIL  self-test case 7: 0-byte model with newline was not rejected\n' >&2
+    exit 1
+  fi
+
+  # Case 8: failing lister -> FAIL (fail-closed, never discards producer exit status)
+  if (
+    list_model_files() {
+      printf 'real.gguf\0'
+      return 1
+    }
+    check_tree "$st/good" 0
+  ) >/dev/null 2>&1; then
+    printf 'FAIL  self-test case 8: lister error was not rejected fail-closed\n' >&2
+    exit 1
+  fi
+
+  printf 'PASS  check_no_zero_byte_models.sh --self-test (8/8 cases)\n'
   exit 0
 fi
 
