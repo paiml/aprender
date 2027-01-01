@@ -4,7 +4,7 @@
 # Note: CITL features require separate integration
 
 model:
-  path: ./models/mock.gguf
+  path: ./models/invalid_empty_mock.gguf
   layers: []
 
 data:

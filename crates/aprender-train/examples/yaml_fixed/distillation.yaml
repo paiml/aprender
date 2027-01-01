@@ -1,6 +1,6 @@
 # 'entrenar distill' command doesn't exist, but creating yaml anyway
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
