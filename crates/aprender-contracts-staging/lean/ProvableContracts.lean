@@ -102,6 +102,7 @@ import ProvableContracts.Theorems.MatMul.EdgeSum
 import ProvableContracts.Theorems.MatMul.Identity
 import ProvableContracts.Theorems.MatMul.RowPartition
 import ProvableContracts.Theorems.MatMul.TileOrder
+import ProvableContracts.Theorems.Metrics.Ranking
 import ProvableContracts.Theorems.Metrics.Regression
 import ProvableContracts.Theorems.QR.Orthogonality
 import ProvableContracts.Theorems.Quantization.ClampThenRound

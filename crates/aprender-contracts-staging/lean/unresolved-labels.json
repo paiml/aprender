@@ -2482,22 +2482,6 @@
       "label": "Theorems.Silhouette_Score"
     },
     {
-      "contract": "metrics-ranking-v1",
-      "label": "Theorems.Hit_At_K"
-    },
-    {
-      "contract": "metrics-ranking-v1",
-      "label": "Theorems.Mrr"
-    },
-    {
-      "contract": "metrics-ranking-v1",
-      "label": "Theorems.Ndcg_At_K"
-    },
-    {
-      "contract": "metrics-ranking-v1",
-      "label": "Theorems.Reciprocal_Rank"
-    },
-    {
       "contract": "mirostat-bits-v1",
       "label": "Theorems.Mirostat_Mu_Update_Bits"
     },

@@ -1247,6 +1247,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-core/src/metrics/tests_regression_contract.rs::falsify_mr_001_r2_perfect` (plus `falsify_mr_002_r2_upper_bound`, `falsify_mr_003_r2_negative_for_bad_predictions`, `falsify_mr_004_r2_deterministic`, and `metrics_tests.rs`).
 - Not proved: IEEE-754 `f32`/`f64` rounding/overflow, zero-variance/empty-slice guard branches, and length-mismatch panics (`test_witnessed`).
 
+**`ProvableContracts.Theorems.Metrics.Ranking`** (`contracts/metrics-ranking-v1.yaml`)
+- Proved: all 4 ranking metric obligations (`RANK-BND-001`..`RANK-INV-004`) over lists and finite real relevance vectors: `hit@k ∈ {0, 1}` and monotone non-decreasing in `k` (`rank_hit_at_k_binary`), reciprocal rank in `[0, 1]` with `RR = 1` iff rank-1 hit and `RR = 0` iff absent (`rank_all_metrics_bounded`), MRR in `[0, 1]` with `MRR = 1` iff all queries hit at rank 1 (`rank_mrr_bounded`), and `NDCG@k ∈ [0, 1]` with `NDCG@k = 1` for antitone rankings via the rearrangement inequality and `NDCG@k = 0` when all relevances are zero (`rank_ndcg_perfect_ranking`).
+- Code: `hit_at_k`, `reciprocal_rank`, `mrr`, `dcg_at_k`, and `ndcg_at_k` in `crates/aprender-core/src/metrics/ranking.rs`.
+- Test: `crates/aprender-core/src/metrics/tests_ranking_contract.rs::falsify_rk_001_hit_at_k_binary` (plus `falsify_rk_002_hit_monotone_in_k`, `falsify_rk_003_ndcg_bounded`, `falsify_rk_004_reciprocal_rank_bounded`).
+- Not proved: IEEE-754 `f32` rounding, NaN/Inf behavior in `partial_cmp`, slice-length mismatch guards, and Rust `Vec::sort_by` internals (`test_witnessed`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
