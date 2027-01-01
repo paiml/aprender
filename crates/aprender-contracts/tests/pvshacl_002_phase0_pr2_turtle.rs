@@ -304,3 +304,261 @@ shape:
     assert!(ttl2.contains("\"bad_b\""), "{ttl2}");
     let _ = parse_ttl_index(&ttl2);
 }
+
+/// R2 Blocker 1: hostile IRI characters (spaces, `>`, newlines, broken `%`, dot-segments) and
+/// invalid `@lang` tags in `shape_iri`, `targetClass`, `targetSubjectsOf`, `sh:disjoint`, datatype
+/// IRIs, `sh:in` IRIs, and sequence paths must be escaped/sanitized so they can never inject
+/// Turtle triples.
+#[test]
+fn hostile_iris_and_lang_tags_cannot_inject_turtle_triples() {
+    let evil_iri = "http://example.org/x> <http://evil.example/p> <http://evil.example/o> .\n<http://evil.example/s";
+    let xsd_int = "http://www.w3.org/2001/XMLSchema#integer";
+
+    // (a) Verify hostile literal datatype IRIs are percent-escaped with zero raw `>` or bare `%`.
+    let hostile_dt_prop = PropertyShape {
+        path: "http://example.org/p".into(),
+        min_count: None,
+        max_count: None,
+        datatype: None,
+        class: None,
+        node_kind: None,
+        r#in: Some(vec![InEntry {
+            lexical: "42".into(),
+            datatype: "http://example.org/bad%zz>dt".into(),
+            lang: None,
+        }]),
+        pattern: None,
+        min_length: None,
+        max_length: None,
+        node: None,
+        less_than: None,
+        less_than_or_equals: None,
+        equals: None,
+        flags: None,
+        has_value: None,
+        qualified: None,
+        min_inclusive: Some(Term::typed("1", "http://example.org/num>evil")),
+        max_inclusive: None,
+        min_exclusive: None,
+        max_exclusive: None,
+        resolves: None,
+        severity: Severity::Violation,
+        logic: Logic::default(),
+    };
+    let hostile_dt_ttl = to_turtle(&[NodeShape {
+        id: "hostile_dt".into(),
+        target_class: "http://example.org/C".into(),
+        target_subjects_of: None,
+        closed: false,
+        ignored_properties: Vec::new(),
+        properties: vec![hostile_dt_prop],
+        or: Vec::new(),
+        not: None,
+        allow_empty: None,
+        logic: Logic::default(),
+    }]);
+    assert!(
+        hostile_dt_ttl.contains("\"42\"^^<http://example.org/bad%25zz%3Edt>"),
+        "{hostile_dt_ttl}"
+    );
+    assert!(
+        hostile_dt_ttl.contains("sh:minInclusive \"1\"^^<http://example.org/num%3Eevil>"),
+        "{hostile_dt_ttl}"
+    );
+    assert!(!hostile_dt_ttl.contains("bad%zz>"), "{hostile_dt_ttl}");
+
+    // (b) Full round-trip parse + SHACL shape extraction with hostile IRIs and invalid @lang.
+    let prop = PropertyShape {
+        path: format!("http://example.org/a>b http://example.org/c\"d"),
+        min_count: None,
+        max_count: None,
+        datatype: Some(format!("http://example.org/dt> ; sh:minCount 99")),
+        class: Some("http://example.org/cls\ninjected".into()),
+        node_kind: None,
+        r#in: Some(vec![
+            InEntry {
+                lexical: evil_iri.into(),
+                datatype: String::new(),
+                lang: None,
+            },
+            InEntry {
+                lexical: "bonjour".into(),
+                datatype: "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString".into(),
+                lang: Some("fr ; sh:closed true".into()),
+            },
+            InEntry {
+                lexical: "hello".into(),
+                datatype: "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString".into(),
+                lang: Some("en-US".into()),
+            },
+            InEntry {
+                lexical: "42".into(),
+                datatype: xsd_int.into(),
+                lang: None,
+            },
+        ]),
+        pattern: None,
+        min_length: None,
+        max_length: None,
+        node: None,
+        less_than: Some("http://example.org/lt>evil".into()),
+        less_than_or_equals: Some("http://example.org/lte evil".into()),
+        equals: Some("http://example.org/eq\tevil".into()),
+        flags: None,
+        has_value: None,
+        qualified: None,
+        min_inclusive: Some(Term::typed("1", xsd_int)),
+        max_inclusive: None,
+        min_exclusive: None,
+        max_exclusive: None,
+        resolves: None,
+        severity: Severity::Violation,
+        logic: Logic {
+            disjoint: vec![evil_iri.into()],
+            strict: true,
+            ..Logic::default()
+        },
+    };
+    let root = NodeShape {
+        id: "evil/../id> .\n<http://evil.example/injected".into(),
+        target_class: evil_iri.into(),
+        target_subjects_of: Some("http://example.org/sub> .\n<http://evil.example/z".into()),
+        closed: false,
+        ignored_properties: Vec::new(),
+        properties: vec![prop],
+        or: Vec::new(),
+        not: None,
+        allow_empty: None,
+        logic: Logic::default(),
+    };
+
+    let ttl = to_turtle(&[root]);
+    // Valid BCP-47 tag survives; invalid tag must never be emitted raw.
+    assert!(ttl.contains("\"hello\"@en-US"), "{ttl}");
+    assert!(!ttl.contains("@fr ; sh:closed true"), "{ttl}");
+    assert!(!ttl.contains("<http://evil.example/p>"), "{ttl}");
+    assert!(!ttl.contains("<http://evil.example/injected>"), "{ttl}");
+    assert!(!ttl.contains("sh:minCount 99"), "{ttl}");
+    // Must parse cleanly back into an RDF graph with zero injected triples.
+    let idx = parse_ttl_index(&ttl);
+    let evil_pred = Term::iri("http://evil.example/p");
+    assert!(
+        idx.match_pattern(None, Some(&evil_pred), None).is_empty(),
+        "injected predicate must not appear in parsed graph"
+    );
+    let parsed = parse_rdf_shapes(&idx).expect("escaped Turtle must parse as valid SHACL");
+    assert!(!parsed.shapes.is_empty());
+}
+
+/// R2 Blocker 2: if a child shape with id `X` is emitted before a top-level shape with the same
+/// id `X` carrying `targetClass` or `targetSubjectsOf`, dedup must NOT drop the top-level target
+/// or constraints.
+#[test]
+fn duplicate_id_child_does_not_drop_later_top_level_target_class_or_subjects_of() {
+    let child_stub = NodeShape {
+        id: "shared_target_id".into(),
+        target_class: String::new(),
+        target_subjects_of: None,
+        closed: false,
+        ignored_properties: Vec::new(),
+        properties: Vec::new(),
+        or: Vec::new(),
+        not: None,
+        allow_empty: None,
+        logic: Logic::default(),
+    };
+    let parent_with_child = NodeShape {
+        id: "parent_first".into(),
+        target_class: ont("OtherClass"),
+        target_subjects_of: None,
+        closed: false,
+        ignored_properties: Vec::new(),
+        properties: Vec::new(),
+        or: vec![child_stub.clone()],
+        not: Some(Box::new(NodeShape {
+            id: "shared_subj_id".into(),
+            ..child_stub
+        })),
+        allow_empty: None,
+        logic: Logic::default(),
+    };
+    let top_with_target_class = NodeShape {
+        id: "shared_target_id".into(),
+        target_class: ont("Contract"),
+        target_subjects_of: None,
+        closed: false,
+        ignored_properties: Vec::new(),
+        properties: vec![PropertyShape {
+            path: ont("mustExist"),
+            min_count: Some(1),
+            max_count: None,
+            datatype: None,
+            class: None,
+            node_kind: None,
+            r#in: None,
+            pattern: None,
+            min_length: None,
+            max_length: None,
+            node: None,
+            less_than: None,
+            less_than_or_equals: None,
+            equals: None,
+            flags: None,
+            has_value: None,
+            qualified: None,
+            min_inclusive: None,
+            max_inclusive: None,
+            min_exclusive: None,
+            max_exclusive: None,
+            resolves: None,
+            severity: Severity::Violation,
+            logic: Logic::default(),
+        }],
+        or: Vec::new(),
+        not: None,
+        allow_empty: None,
+        logic: Logic::default(),
+    };
+    let top_with_target_subjects = NodeShape {
+        id: "shared_subj_id".into(),
+        target_class: String::new(),
+        target_subjects_of: Some(ont("triggerPred")),
+        closed: false,
+        ignored_properties: Vec::new(),
+        properties: Vec::new(),
+        or: Vec::new(),
+        not: None,
+        allow_empty: None,
+        logic: Logic::default(),
+    };
+
+    let ttl = to_turtle(&[
+        parent_with_child,
+        top_with_target_class,
+        top_with_target_subjects,
+    ]);
+    assert!(
+        ttl.contains(&format!("sh:targetClass <{}> ;", ont("Contract"))),
+        "top-level targetClass was dropped:\n{ttl}"
+    );
+    assert!(
+        ttl.contains(&format!("sh:targetSubjectsOf <{}> ;", ont("triggerPred"))),
+        "top-level targetSubjectsOf was dropped:\n{ttl}"
+    );
+
+    // Round-trip through full SHACL engine: a Contract missing ont:mustExist must fail!
+    let shapes_idx = parse_ttl_index(&ttl);
+    let mut data = Graph::new();
+    data.insert(
+        "https://ont.paiml.dev/v1alpha1/contract/bad1",
+        RDF_TYPE,
+        Term::iri(ont("Contract")),
+    );
+    let data_idx = TripleIndex::from_graph(&data);
+    let report = validate_shacl_full(&data_idx, &shapes_idx).expect("validate succeeds");
+    assert!(
+        !report.conforms(),
+        "top-level targetClass constraint must fire after round-trip: {:?}",
+        report.results
+    );
+}

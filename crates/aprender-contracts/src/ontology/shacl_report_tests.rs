@@ -31,6 +31,35 @@ fn conforming_and_severity_exit_codes() {
     assert_eq!(warn_info.exit_code(false), 0);
     assert_eq!(warn_info.exit_code(true), 1);
 
+    let relaxed_json: serde_json::Value =
+        serde_json::from_str(&warn_info.to_json_with_policy(false)).unwrap();
+    assert_eq!(relaxed_json["conforms"], true);
+    assert_eq!(relaxed_json["exit_code"], 0);
+
+    let strict_json: serde_json::Value =
+        serde_json::from_str(&warn_info.to_json_with_policy(true)).unwrap();
+    assert_eq!(strict_json["conforms"], false);
+    assert_eq!(strict_json["exit_code"], 1);
+
+    // Hostile IRI & invalid @lang in ValidationReport::to_turtle must be escaped/sanitized.
+    let hostile = ValidationReport {
+        results: vec![ValidationResult {
+            focus_node: Term::iri("http://example.org/a> <http://evil/p> <http://evil/o> ."),
+            result_path: None,
+            value: Some(Term::lang_string("hi", "en ; sh:conforms true")),
+            source_shape: Term::iri("urn:ex:Shape"),
+            source_constraint_component: format!("{SHACL_NS}MinCountConstraintComponent"),
+            severity: Severity::Violation,
+            message: None,
+        }],
+    };
+    let hostile_ttl = hostile.to_turtle();
+    assert!(!hostile_ttl.contains("<http://evil/p>"), "{hostile_ttl}");
+    assert!(
+        !hostile_ttl.contains("@en ; sh:conforms true"),
+        "{hostile_ttl}"
+    );
+
     let viol = ValidationReport {
         results: vec![sample_result("a", Severity::Violation, Some("err"))],
     };

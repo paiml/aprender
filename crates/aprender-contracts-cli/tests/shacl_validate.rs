@@ -553,7 +553,7 @@ fn shacl_validate_w3c_vs_consumer_policies() {
         "expected exit 3 on --require-focus with 0 focus nodes; stderr={err}"
     );
 
-    // Consumer policy --strict-severity --format json: warning-only exits 1 AND JSON exit_code == 1.
+    // Consumer policy --strict-severity --format json: warning-only exits 1, conforms == false, exit_code == 1.
     let (code, out, err) = run_pv_in(
         dir.path(),
         &[
@@ -573,7 +573,29 @@ fn shacl_validate_w3c_vs_consumer_policies() {
         "expected exit 1 on --strict-severity with warning; stderr={err}\nstdout={out}"
     );
     let strict_json: serde_json::Value = serde_json::from_str(&out).expect("strict JSON");
+    assert_eq!(strict_json["conforms"], false);
     assert_eq!(strict_json["exit_code"], 1);
+
+    // Consumer policy --strict-severity --format text agrees with JSON (non-conforming, exit 1).
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "s.ttl",
+            "--data",
+            "item.nt",
+            "--strict-severity",
+            "--format",
+            "text",
+        ],
+    );
+    assert_eq!(
+        code, 1,
+        "expected exit 1 on --strict-severity text; stderr={err}\nstdout={out}"
+    );
+    assert!(out.contains("non-conforming"), "{out}");
 
     // Passing --format json WITHOUT --w3c on 0 focus nodes must fail closed with exit 3.
     let (code, _, err) = run_pv_in(

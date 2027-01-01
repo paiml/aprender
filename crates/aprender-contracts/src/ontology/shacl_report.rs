@@ -1,7 +1,9 @@
 //! PVSHACL-001 B3a — W3C SHACL 1.0 §3.6 `sh:ValidationReport` model and deterministic serializers.
 
 use crate::ontology::index::{TripleIndex, RDF_NS};
-use crate::ontology::rdf::{escape_literal, Term, RDF_TYPE, XSD_STRING};
+use crate::ontology::rdf::{
+    escape_iri_ref, escape_literal, is_valid_lang_tag, Term, RDF_TYPE, XSD_STRING,
+};
 use crate::ontology::shacl_known::SH_NS as SHACL_NS;
 use crate::ontology::shapes::XSD_NS;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -71,7 +73,7 @@ fn ttl_iri(iri: &str) -> String {
             }
         }
     }
-    format!("<{iri}>")
+    format!("<{}>", escape_iri_ref(iri))
 }
 fn ttl_term(term: &Term) -> String {
     match term {
@@ -79,9 +81,18 @@ fn ttl_term(term: &Term) -> String {
         Term::Iri(s) => ttl_iri(s),
         Term::Literal {
             value,
+            datatype,
             lang: Some(tag),
-            ..
-        } => format!("\"{}\"@{tag}", escape_literal(value)),
+        } => {
+            const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+            if is_valid_lang_tag(tag) {
+                format!("\"{}\"@{tag}", escape_literal(value))
+            } else if datatype == XSD_STRING || datatype == RDF_LANG_STRING || datatype.is_empty() {
+                format!("\"{}\"", escape_literal(value))
+            } else {
+                format!("\"{}\"^^{}", escape_literal(value), ttl_iri(datatype))
+            }
+        }
         Term::Literal {
             value,
             datatype,
@@ -187,7 +198,11 @@ impl ValidationReport {
     pub fn to_json(&self) -> String {
         self.to_json_with_policy(false)
     }
-    /// Serialize as deterministic JSON with `exit_code` computed under `strict_severity`.
+    /// Serialize as deterministic JSON with `conforms` and `exit_code` computed under `strict_severity`.
+    ///
+    /// When `strict_severity` is `false` (default W3C SHACL §3.6.1.1), `conforms` is `true` iff
+    /// there are zero `Violation` results. When `strict_severity` is `true`, any `Warning` or
+    /// `Info` result also marks `conforms: false` and `exit_code: 1`, matching text-mode output.
     #[must_use]
     pub fn to_json_with_policy(&self, strict_severity: bool) -> String {
         #[derive(serde::Serialize)]
@@ -219,9 +234,10 @@ impl ValidationReport {
                 message: r.message.clone(),
             })
             .collect();
+        let exit_code = self.exit_code(strict_severity);
         let report = JsonReport {
-            conforms: self.conforms(),
-            exit_code: self.exit_code(strict_severity),
+            conforms: exit_code == 0,
+            exit_code,
             results,
         };
         serde_json::to_string_pretty(&report).unwrap_or_default()
