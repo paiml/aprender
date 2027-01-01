@@ -577,15 +577,13 @@ pub fn ieee_crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// Compute the canonical lowercase hex SHA-256 digest of a newline-joined criteria list.
+/// Compute the canonical lowercase hex SHA-256 digest of newline-terminated criteria IDs.
 #[must_use]
 pub fn compute_criteria_sha256(criteria: &[String]) -> String {
     let mut hasher = Sha256::new();
-    for (i, c) in criteria.iter().enumerate() {
-        if i > 0 {
-            hasher.update(b"\n");
-        }
+    for c in criteria {
         hasher.update(c.as_bytes());
+        hasher.update(b"\n");
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);

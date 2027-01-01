@@ -279,3 +279,16 @@ fn pack_and_verify_decide_apr_v2_roundtrip_and_refusals() {
     let err_dup = pack_decide_apr_v2(&dup).unwrap_err();
     assert!(matches!(err_dup, TwoHeadError::InvalidMetadata(_)));
 }
+
+#[test]
+fn compute_criteria_sha256_uses_newline_terminated_ids() {
+    let ids = vec!["a".to_string(), "b".to_string()];
+    let got = compute_criteria_sha256(&ids);
+    let single = compute_criteria_sha256(&["a".to_string()]);
+    assert_eq!(got.len(), 64);
+    assert_ne!(got, single);
+    assert_eq!(
+        got,
+        "911169ddaaf146aff539f58c26c489af3b892dff0fe283c1c264c65ae5aa59a2"
+    );
+}
