@@ -16,6 +16,7 @@ pub mod remote;
 pub mod router;
 pub mod served_backend;
 pub mod validate;
+pub mod wire_compilers;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
