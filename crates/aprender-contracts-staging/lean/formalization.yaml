@@ -812,3 +812,15 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/paged_kv/ledger_tests.rs::reserve_credits_only_already_pinned_pages_and_conserves_capacity
       evidence: FALSIFY-KVLEDGER-001..005 (contracts/kv-page-ledger-v1.yaml), verifies capacity conservation occupied(refs)=pinned<=committed<=capacity, atomic rejection, ClosedSpent shared-pin non-theft, growth debt preservation, and private-only suffix retraction across 800-step adversarial fault-replay
+  - module: ProvableContracts/Theorems/WorldLander/Core.lean
+    model_of: aprender_world::step
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-world/src/tests.rs::witness_lean_core_laws_on_real_and_empty_world
+      evidence: FALSIFY-WORLD-LANDER-001..006 (contracts/world-lander-v1.yaml), proves Laws 1-5 and 7-9 (fuel bounds, no free push, termination by tick 3175, earned landing and no mid-air end, final end, 32-bit no-overflow, exact vertical-speed account, crash reason)
+  - module: ProvableContracts/Theorems/WorldLander/Winnable.lean
+    model_of: aprender_world::pilot::play
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-world/src/tests.rs::witness_lean_winnable_on_real_and_empty_world
+      evidence: FALSIFY-WORLD-LANDER-004 and FALSIFY-WORLD-LANDER-006 (contracts/world-lander-v1.yaml), proves Law 6 (every one of the 64 starts can be landed via kernel-verified witnesses)

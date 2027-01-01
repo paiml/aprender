@@ -306,3 +306,17 @@ fn the_fingerprint_repeats_after_64_states(w: World) -> bool {
     };
     chain(a, b, 1) != chain(b, a, 1) && chain(a, b, 64) == chain(b, a, 64)
 }
+
+#[test]
+fn witness_lean_core_laws_on_real_and_empty_world() {
+    assert!(the_account_adds_up(real));
+    assert!(!the_account_adds_up(empty));
+    assert!(no_number_leaves_32_bits(real));
+    assert!(!no_number_leaves_32_bits(empty));
+}
+
+#[test]
+fn witness_lean_winnable_on_real_and_empty_world() {
+    assert!(the_pilot_lands_every_start(real));
+    assert!(!the_pilot_lands_every_start(empty));
+}

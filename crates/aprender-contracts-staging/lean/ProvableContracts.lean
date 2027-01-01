@@ -246,4 +246,6 @@ import ProvableContracts.Theorems.Inference.EmbeddingGemma2Forward
 import ProvableContracts.Theorems.Inference.AprTtftRatioVerdict
 import ProvableContracts.Theorems.Inference.GqaKvDimFailClosed
 import ProvableContracts.Theorems.Inference.KvPageLedger
+import ProvableContracts.Theorems.WorldLander.Core
+import ProvableContracts.Theorems.WorldLander.Winnable
 import ProvableContracts.Theorems.Metrics.Classification
