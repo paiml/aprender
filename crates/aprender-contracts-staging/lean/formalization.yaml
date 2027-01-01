@@ -812,3 +812,15 @@ models:
       kind: test_witnessed
       test: crates/aprender-serve/src/paged_kv/ledger_tests.rs::reserve_credits_only_already_pinned_pages_and_conserves_capacity
       evidence: FALSIFY-KVLEDGER-001..005 (contracts/kv-page-ledger-v1.yaml), verifies capacity conservation occupied(refs)=pinned<=committed<=capacity, atomic rejection, ClosedSpent shared-pin non-theft, growth debt preservation, and private-only suffix retraction across 800-step adversarial fault-replay
+  - module: ProvableContracts/Theorems/Serving/ServeCancellation.lean
+    model_of: realizar::api::stream_gate::settle
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-serve/src/api/stream_gate_tests.rs::seeded_adversarial_fault_replay_preserves_all_invariants
+      evidence: FALSIFY-SERVE-CANCEL-001..013 (contracts/apr-serve-cancellation-v1.yaml), proves top-of-loop CancelToken budget bounds, CancelOnDrop guard & normal-completion invariance, single-abandonment streaming sink exit, Q4K scheduler thread cancellation, and two-phase StreamSettlementGate invariants
+  - module: ProvableContracts/Theorems/DPO.lean
+    model_of: entrenar::train::dpo_loss_from_delta
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train/src/train/loss/mod.rs::falsify_dpo_loss_nonneg_monotonic_and_log2
+      evidence: FALSIFY-DPO-001..005 (contracts/dpo-loss-v1.yaml), proves DPO loss non-negativity, strict monotonicity in preferred log-ratio, reference-policy gradient -(beta/2), reference-policy value log(2), and log-ratio well-definedness over ℝ

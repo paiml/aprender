@@ -1,5 +1,5 @@
 {
-  "tree_sha": "2f0f8053b4c5f740f2c73b653e34127b0b683a5f",
+  "tree_sha": "537f50ef2903830376d61a79ce0b4bb7cd96810b",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "736/736",
+  "challenges_closed": "748/748",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "ee6daf6f6d97120587a55171e9660b1d3ed5c6d98e8448daa8152eb2d1cd9e08",
+      "blake3": "4bbb02e20c5bf2af748edc3169a84ca55500f929ec9c234fa8077f8e630cc1f6",
       "theorems": []
     },
     {
@@ -562,6 +562,23 @@
         "ProvableContracts.CrossEntropy.hasDerivAt_log_exp_add_const",
         "ProvableContracts.CrossEntropy.ce_onehot_backward",
         "ProvableContracts.CrossEntropy.cross_entropy_onehot_backward"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/DPO.lean",
+      "blake3": "83f24aa421c0abed84f8b096f851ec744327e8791865a98b79f666432e992215",
+      "theorems": [
+        "ProvableContracts.DPO.sigmoid_bounded",
+        "ProvableContracts.DPO.dpo_loss_nonneg",
+        "ProvableContracts.DPO.dpo_loss_eq_log",
+        "ProvableContracts.DPO.dpo_loss_zero_at_strong_preference",
+        "ProvableContracts.DPO.dpo_loss_tendsto_zero",
+        "ProvableContracts.DPO.dpo_gradient_formula",
+        "ProvableContracts.DPO.dpo_gradient_scale_nonpos",
+        "ProvableContracts.DPO.log_ratio_well_defined_and_zero_at_ref",
+        "ProvableContracts.DPO.dpo_loss_strictly_decreasing_in_preferred",
+        "ProvableContracts.DPO.dpo_gradient_at_reference_policy",
+        "ProvableContracts.DPO.dpo_loss_at_reference_eq_log_two"
       ]
     },
     {
@@ -2197,6 +2214,19 @@
         "ProvableContracts.Theorems.Serving.PrefillLastLogits.lastHead_heads",
         "ProvableContracts.Theorems.Serving.PrefillLastLogits.generate_tokens",
         "ProvableContracts.Theorems.Serving.PrefillLastLogits.generate_forwards"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Serving/ServeCancellation.lean",
+      "blake3": "6a08dba4437fd6e77860d0a36e9a5a06c3c56138912f8c421553d4719c83ba68",
+      "theorems": [
+        "ProvableContracts.Theorems.Serving.ServeCancellation.uncancelled_decode_reaches_budget",
+        "ProvableContracts.Theorems.Serving.ServeCancellation.cancelled_decode_bounded_within_one_step",
+        "ProvableContracts.Theorems.Serving.ServeCancellation.dropped_future_cancels_armed_guard",
+        "ProvableContracts.Theorems.Serving.ServeCancellation.completed_request_response_unchanged",
+        "ProvableContracts.Theorems.Serving.ServeCancellation.abandoned_stream_stops_after_one_failed_send",
+        "ProvableContracts.Theorems.Serving.ServeCancellation.scheduler_thread_token_cancels_q4k_loop",
+        "ProvableContracts.Theorems.Serving.ServeCancellation.two_phase_stream_settlement_invariants"
       ]
     },
     {
