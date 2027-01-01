@@ -54,12 +54,8 @@ impl<'a> EvalCtx<'a> {
     }
     pub(crate) fn with_prebound(index: &'a TripleIndex, pre: &Row, max_steps: usize) -> Self {
         let mut alloc = BlankAllocator::new();
-        for t in index.triples() {
-            for term in [&t.subject, &t.object] {
-                if let Some(id) = term.as_blank() {
-                    alloc.advance_past(id);
-                }
-            }
+        if let Some(id) = index.max_blank_id() {
+            alloc.advance_past(id);
         }
         pre.values()
             .filter_map(Term::as_blank)
