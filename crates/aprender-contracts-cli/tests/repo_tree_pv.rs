@@ -193,7 +193,12 @@ fn the_repo_corpus_passes_with_the_plant_fired_and_the_whole_corpus_as_focus_nod
     // PLOT-GG-001 (#6996) adds `ggplot2-ontology-v1`'s closed `ggplot2-core` shape over the 49 core rows (not in
     // `armed_shapes`): 74. SIM3D (#7245) adds `sim3d-spec-v1` and `sim3d-receipt-v1` (not armed; they grade zero focus nodes here): 76.
     // MHW-00a (#9175) adds `mhw-parity-receipt` (`contracts/shapes/multi-hardware-parity-v1.yaml`, not armed): 77.
-    assert_eq!(x["shapes_n"], 77, "{g}");
+    // PVSHACL-002 Phase 2 PR-2 (#10225) adds 12 native `.ttl` shapes (ContractIdTrimmedComponentShape,
+    // ContractIdentityQualifiedShape, ContractRelationDisjointShape, CsvRowsNonNegativeShape,
+    // DagDependsOnAcyclicShape, DagRefinesAcyclicShape, DependsOnTargetIsContractShape,
+    // IssueNumberPositiveShape, ModelSha256ComponentShape, ModelTensorCountPositiveShape,
+    // ParityComparatorClosedShape, ReceiptShaParityShape): 77 + 12 = 89.
+    assert_eq!(x["shapes_n"], 89, "{g}");
 }
 
 fn the_spec_probe_holds_on_the_repo_corpus() {
@@ -317,5 +322,5 @@ fn the_tracked_repo_graph_is_fresh() {
     assert_eq!(r.code, 0, "{}", show(&r));
     let v: serde_json::Value = serde_json::from_str(&r.stdout).expect("stdout is JSON");
     assert!(v["triples"].as_u64().unwrap_or(0) > 5000, "{}", show(&r));
-    assert_eq!(v["shapes_n"], 77, "{}", show(&r));
+    assert_eq!(v["shapes_n"], 89, "{}", show(&r));
 }
