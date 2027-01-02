@@ -1,0 +1,26 @@
+[package]
+name = "apr-browser-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "12-tool sovereign browser MCP server (APR-BROWSER-001 PR-3/3): origin-keyed keyring injection, anti-clickjacking, and Ed25519 publish gating"
+publish = false
+
+[dependencies]
+apr-browser-daemon = { path = "../apr-browser-daemon" }
+aprender-browser = { path = "../aprender-browser" }
+aprender-cdp = { path = "../aprender-cdp" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+ed25519-dalek = "3.0.0"
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

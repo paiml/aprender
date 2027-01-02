@@ -9,3 +9,5 @@ Pure-Rust, zero-cloud-relay, `#![forbid(unsafe_code)]` browser automation core (
 - **A11y Pruner (`a11y`)**: Interactive-roles-first priority queue enforcing a single byte budget (default `12,288` bytes, `max_nodes = 400`) returning `{ truncated, frontier }` (`BR-005`).
 - **SPA `nav_epoch` (`nav`)**: Increments on both `Page.frameNavigated` and `Page.navigatedWithinDocument` (`history.pushState`), rejecting stale refs (`BR-006`).
 - **Anti-Clickjacking (`occlusion`)**: Verifies visibility, opacity, viewport containment, and `DOM.getNodeForLocation(center) == backendNodeId`, else `E_OCCLUDED` (`BR-007`).
+
+Part of the [aprender](https://github.com/paiml/aprender) monorepo.
