@@ -937,10 +937,18 @@
     #[cfg(feature = "training")]
     #[test]
     fn test_finetune_recipe_conflicts_with_every_flag_it_carries() {
-        let cases: [(&str, &[&str]); 23] = [
+        let cases: [(&str, &[&str]); 31] = [
             ("file", &["model.apr"]),
             ("method", &["--method", "lora"]),
             ("preset", &["--preset", "qwen2.5-coder-7b"]),
+            ("init_recipe", &["--init-recipe", "out.yaml"]),
+            ("heldout", &["--heldout", "eval.jsonl"]),
+            ("auto_split", &["--auto-split", "0.1"]),
+            ("seed", &["--seed", "42"]),
+            ("force", &["--force"]),
+            ("lora_plus_ratio", &["--lora-plus-ratio", "16"]),
+            ("neftune_alpha", &["--neftune-alpha", "5"]),
+            ("loftq_bits", &["--loftq-bits", "4"]),
             ("rank", &["--rank", "8"]),
             ("lora_alpha", &["--lora-alpha", "8"]),
             ("lora_dropout", &["--lora-dropout", "0.05"]),
