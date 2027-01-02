@@ -85,4 +85,20 @@ theorem qvs_disjoint_count_le_total {α : Type} (targetShape disjoint : α → B
   | cons x xs ih =>
     cases ht : targetShape x <;> cases hd : disjoint x <;> simp [ht, hd] <;> omega
 
+/-- Main result for `SHACL-INV-006`: W3C conformance policy separation, recursive-shape
+    re-entry refusal (never masked by `.malformed`), and QVS disjointness counting bound. -/
+theorem core_combinators_sound {α : Type} (rs : List Severity)
+    (active : List (Nat × Nat)) (key : Nat × Nat) (inner other : Verdict)
+    (targetShape disjoint : α → Bool) (values : List α) :
+    (policyVerdict .strictSeverity rs = .conforms ↔ w3cConforms rs = true) ∧
+    (w3cConforms rs = true ↔ rs = []) ∧
+    (key ∈ active → evalShapeGuard active key inner = .refused) ∧
+    (key ∈ active → (evalShapeGuard active key inner).merge other = .refused) ∧
+    (qvsCount targetShape disjoint values ≤ allConformingCount targetShape values) :=
+  ⟨strictSeverity_policy_matches_w3c rs,
+   w3c_conforms_iff_empty rs,
+   fun h => recursive_reentry_refuses active key inner h,
+   fun h => recursive_reentry_never_masked active key inner other h,
+   qvs_disjoint_count_le_total targetShape disjoint values⟩
+
 end ProvableContracts.Theorems.Shacl.CoreCombinators

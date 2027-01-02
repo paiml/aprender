@@ -247,13 +247,13 @@ theorem optStrCmp_trans_lt (a b c : Option String)
   exact strCmp_trans_lt _ _ _ h1 h2
 
 /-- Chain two `Ordering` comparisons lexicographically. -/
-def lexCmp (o1 o2 : Ordering) : Ordering :=
+private def pairOrder (o1 o2 : Ordering) : Ordering :=
   match o1 with
   | .eq => o2
   | o => o
 
-theorem lexCmp_swap (a b : Ordering) :
-    lexCmp a.swap b.swap = (lexCmp a b).swap := by
+private theorem pairOrder_swap (a b : Ordering) :
+    pairOrder a.swap b.swap = (pairOrder a b).swap := by
   cases a <;> cases b <;> rfl
 
 /-- Canonical total comparator on [`RdfTerm`] (`Blank < Iri < Literal`). -/
@@ -267,7 +267,7 @@ def RdfTerm.cmp : RdfTerm → RdfTerm → Ordering
   | .literal _ _ _, .blank _ => .gt
   | .literal _ _ _, .iri _ => .gt
   | .literal l1 d1 g1, .literal l2 d2 g2 =>
-    lexCmp (strCmp l1 l2) (lexCmp (strCmp d1 d2) (optStrCmp g1 g2))
+    pairOrder (strCmp l1 l2) (pairOrder (strCmp d1 d2) (optStrCmp g1 g2))
 
 /-- Non-strict canonical order `a ≤ b` (`a.cmp b ≠ .gt`). -/
 def RdfTerm.le (a b : RdfTerm) : Prop :=
@@ -283,12 +283,12 @@ theorem cmp_refl (a : RdfTerm) : a.cmp a = .eq := by
   cases a with
   | blank n => exact natCmp_refl n
   | iri s => exact strCmp_refl s
-  | literal l d g => simp [RdfTerm.cmp, lexCmp, strCmp_refl, optStrCmp_refl]
+  | literal l d g => simp [RdfTerm.cmp, pairOrder, strCmp_refl, optStrCmp_refl]
 
 theorem cmp_eq_iff (a b : RdfTerm) : a.cmp b = .eq ↔ a = b := by
   cases a <;> cases b <;> simp [RdfTerm.cmp, natCmp_eq_iff, strCmp_eq_iff]
   case literal.literal l1 d1 g1 l2 d2 g2 =>
-    unfold lexCmp
+    unfold pairOrder
     cases hl : strCmp l1 l2 with
     | lt =>
       simp
@@ -332,7 +332,7 @@ theorem cmp_antisymm (a b : RdfTerm) : a.cmp b = (b.cmp a).swap := by
   · case literal.literal l1 d1 g1 l2 d2 g2 =>
       simp only [RdfTerm.cmp]
       rw [strCmp_swap l1 l2, strCmp_swap d1 d2, optStrCmp_swap g1 g2]
-      rw [lexCmp_swap, lexCmp_swap]
+      rw [pairOrder_swap, pairOrder_swap]
 
 theorem cmp_trans_lt (a b c : RdfTerm)
     (h1 : a.cmp b = .lt) (h2 : b.cmp c = .lt) : a.cmp c = .lt := by
@@ -340,7 +340,7 @@ theorem cmp_trans_lt (a b c : RdfTerm)
   · exact natCmp_trans_lt _ _ _ h1 h2
   · exact strCmp_trans_lt _ _ _ h1 h2
   · case literal.literal.literal l1 d1 g1 l2 d2 g2 l3 d3 g3 =>
-      unfold lexCmp at h1 h2 ⊢
+      unfold pairOrder at h1 h2 ⊢
       cases hl12 : strCmp l1 l2 with
       | gt => rw [hl12] at h1; cases h1
       | lt =>
@@ -425,7 +425,7 @@ theorem le_total (a b : RdfTerm) : a.le b ∨ b.le a := by
     | eq => decide
     | gt => rw [h2] at hsw; cases hsw
 
-/-- Master theorem for `SHACL-INV-001`: canonical RDF term ordering is a total order. -/
+/-- Main result for `SHACL-INV-001`: canonical RDF term ordering is a total order. -/
 theorem term_total_order (a b c : RdfTerm) :
     a.le a ∧ (a.le b → b.le a → a = b) ∧ (a.le b → b.le c → a.le c) ∧ (a.le b ∨ b.le a) :=
   ⟨le_refl a, le_antisymm a b, le_trans a b c, le_total a b⟩

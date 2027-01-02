@@ -64,7 +64,7 @@ equations:
       - "W3C sh:conforms is true iff results is empty, independent of CLI --violation-only exit policy"
       - "Recursive-shape re-entry immediately refuses with ShaclVerdict::Refused (exit 3) without provisional caching"
       - "QVS disjointness filtering never increases conforming value count"
-    lean_theorem: ProvableContracts.Theorems.Shacl.CoreCombinators.strictSeverity_policy_matches_w3c
+    lean_theorem: ProvableContracts.Theorems.Shacl.CoreCombinators.core_combinators_sound
 
 proof_obligations:
   - id: SHACL-INV-001
@@ -113,7 +113,7 @@ proof_obligations:
     formal: "∀ rs ∈ List Severity: (policy(StrictSeverity, rs) = Conforms ⟺ w3cConforms(rs) = true) ∧ (key ∈ active ⟹ evalShapeGuard(active, key, v) = Refused)"
     applies_to: core_combinators_sound
     lean:
-      theorem: ProvableContracts.Theorems.Shacl.CoreCombinators.strictSeverity_policy_matches_w3c
+      theorem: ProvableContracts.Theorems.Shacl.CoreCombinators.core_combinators_sound
       status: proved
 
 falsification_tests:

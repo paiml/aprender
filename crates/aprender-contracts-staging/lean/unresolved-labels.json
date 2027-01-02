@@ -2791,6 +2791,10 @@
     },
     {
       "contract": "parser-soundness-v1",
+      "label": "Theorems.Lex"
+    },
+    {
+      "contract": "parser-soundness-v1",
       "label": "Theorems.Parse"
     },
     {

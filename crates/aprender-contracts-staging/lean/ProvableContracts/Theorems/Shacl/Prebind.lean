@@ -155,7 +155,7 @@ theorem escapeChars_injective (xs ys : List Char)
               rcases h with ⟨hxy, hrest⟩
               rw [hxy, ih ys hrest]
 
-/-- Master theorem for `SHACL-INV-005`: `$this` pre-binding is preserved across
+/-- Main result for `SHACL-INV-005`: `$this` pre-binding is preserved across
     extension, `FILTER`, `OPTIONAL`, and `GROUP BY` aggregate pipelines. -/
 theorem sparql_prebind_invariance (pred : Row → Bool) (ext : Row → Option (String × Nat))
     (aggVar : String) (focus : Nat) (rows : List Row) (groups : List (List Row × Nat))

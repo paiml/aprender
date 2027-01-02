@@ -1,5 +1,5 @@
 {
-  "tree_sha": "6f31b010d374feb74c4b677143c0f6116381a152",
+  "tree_sha": "6d11c4719f45a61e5cc8999be1361d6c7219fc61",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,7 +7,7 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "782/782",
+  "challenges_closed": "781/781",
   "modules": [
     {
       "path": "ProvableContracts.lean",
@@ -2313,7 +2313,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Shacl/CoreCombinators.lean",
-      "blake3": "e02e9075600fd6a026f791fd7e9dee268e3effada51b8014a96eab3a0843c1b6",
+      "blake3": "37c8b0f706744c24349353dae8e46dd41655dd8b35b2e068049b25cc8bd95ea8",
       "theorems": [
         "ProvableContracts.Theorems.Shacl.CoreCombinators.w3c_conforms_iff_empty",
         "ProvableContracts.Theorems.Shacl.CoreCombinators.warning_only_not_w3c_conforms",
@@ -2321,7 +2321,8 @@
         "ProvableContracts.Theorems.Shacl.CoreCombinators.strictSeverity_policy_matches_w3c",
         "ProvableContracts.Theorems.Shacl.CoreCombinators.recursive_reentry_refuses",
         "ProvableContracts.Theorems.Shacl.CoreCombinators.recursive_reentry_never_masked",
-        "ProvableContracts.Theorems.Shacl.CoreCombinators.qvs_disjoint_count_le_total"
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.qvs_disjoint_count_le_total",
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.core_combinators_sound"
       ]
     },
     {
@@ -2346,7 +2347,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Shacl/Prebind.lean",
-      "blake3": "27cd7ddcd3a6ce36ccba2abeddab51821384063136e1454d02eedc20b31ab932",
+      "blake3": "49eb59f6e5a447eff56526a274dec73332a1b9c87ca4c3f027554b2eee271ac4",
       "theorems": [
         "ProvableContracts.Theorems.Shacl.Prebind.extendRow_preserves_this",
         "ProvableContracts.Theorems.Shacl.Prebind.evalFilter_preserves_this",
@@ -2358,7 +2359,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Shacl/TermOrder.lean",
-      "blake3": "912c51dcbe35a919127844c0470a883452b33de8a4f00eb5a34096cc1d492fb3",
+      "blake3": "06f83820c7e312163dec2889afa397d394d4092fdcebab8e93cff7740d68d8cc",
       "theorems": [
         "ProvableContracts.Theorems.Shacl.TermOrder.natCmp_refl",
         "ProvableContracts.Theorems.Shacl.TermOrder.natCmp_eq_iff",
@@ -2376,7 +2377,6 @@
         "ProvableContracts.Theorems.Shacl.TermOrder.optStrCmp_eq_iff",
         "ProvableContracts.Theorems.Shacl.TermOrder.optStrCmp_swap",
         "ProvableContracts.Theorems.Shacl.TermOrder.optStrCmp_trans_lt",
-        "ProvableContracts.Theorems.Shacl.TermOrder.lexCmp_swap",
         "ProvableContracts.Theorems.Shacl.TermOrder.blank_lt_iri",
         "ProvableContracts.Theorems.Shacl.TermOrder.iri_lt_literal",
         "ProvableContracts.Theorems.Shacl.TermOrder.cmp_refl",

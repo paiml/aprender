@@ -11,7 +11,7 @@ import ProvableContracts.Theorems.Shacl.VerdictLattice
 section
 namespace ProvableContracts.Theorems.Shacl.CoreCombinators
 open ProvableContracts.Theorems.Shacl.VerdictLattice
-theorem _root_.PvlChallenge.ProvableContracts.Theorems.Shacl.CoreCombinators.strictSeverity_policy_matches_w3c (rs : List Severity) : policyVerdict .strictSeverity rs = .conforms ↔ w3cConforms rs = true := sorry
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Shacl.CoreCombinators.core_combinators_sound {α : Type} (rs : List Severity) (active : List (Nat × Nat)) (key : Nat × Nat) (inner other : Verdict) (targetShape disjoint : α → Bool) (values : List α) : (policyVerdict .strictSeverity rs = .conforms ↔ w3cConforms rs = true) ∧ (w3cConforms rs = true ↔ rs = []) ∧ (key ∈ active → evalShapeGuard active key inner = .refused) ∧ (key ∈ active → (evalShapeGuard active key inner).merge other = .refused) ∧ (qvsCount targetShape disjoint values ≤ allConformingCount targetShape values) := sorry
 end ProvableContracts.Theorems.Shacl.CoreCombinators
 end
 
