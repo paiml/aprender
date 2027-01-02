@@ -43,6 +43,7 @@ pub(crate) mod env_test_support;
 pub mod guard;
 pub mod hooks;
 pub mod instructions;
+pub mod llm_ir;
 pub mod manifest;
 #[cfg(feature = "agents-mcp")]
 pub mod mcp_json;
