@@ -94,10 +94,8 @@ fn extract_f32_tensor(tensors: &SafeTensors<'_>, name: &str) -> Result<Option<Te
     }
 
     let bytes = tensor.data();
-    let values: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-        .collect();
+    let values: Vec<f32> =
+        bytes.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes(*chunk)).collect();
 
     Ok(Some(Tensor::from_vec(values, false)))
 }
@@ -509,25 +507,29 @@ fn build_lora_pairs<'a>(
 fn bytes_to_f32(data: &[u8], dtype: safetensors::tensor::Dtype) -> Vec<f32> {
     match dtype {
         safetensors::tensor::Dtype::F32 => {
-            data.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+            data.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
         }
         safetensors::tensor::Dtype::F16 => data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| {
-                let bits = u16::from_le_bytes([c[0], c[1]]);
+                let bits = u16::from_le_bytes(*c);
                 half::f16::from_bits(bits).to_f32()
             })
             .collect(),
         safetensors::tensor::Dtype::BF16 => data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| {
-                let bits = u16::from_le_bytes([c[0], c[1]]);
+                let bits = u16::from_le_bytes(*c);
                 half::bf16::from_bits(bits).to_f32()
             })
             .collect(),
         _ => {
             // For other dtypes, treat as f32 (best effort)
-            data.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+            data.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
         }
     }
 }

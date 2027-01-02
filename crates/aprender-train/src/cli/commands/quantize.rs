@@ -132,10 +132,8 @@ fn quantize_single_tensor(
     let original_bytes = num_elements * 4; // 4 bytes per f32
 
     let bytes = tensor.data();
-    let values: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-        .collect();
+    let values: Vec<f32> =
+        bytes.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes(*chunk)).collect();
 
     let quantized = quantize_tensor(&values, &shape, granularity, mode, bits);
     (quantized, original_bytes)

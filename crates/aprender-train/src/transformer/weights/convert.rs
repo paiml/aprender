@@ -18,18 +18,18 @@ pub(crate) fn tensor_to_f32_vec(tensor: &safetensors::tensor::TensorView<'_>) ->
     match tensor.dtype() {
         Dtype::F32 => {
             // Direct f32 conversion
-            let values: Vec<f32> = data
-                .chunks_exact(4)
-                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-                .collect();
+            let values: Vec<f32> =
+                data.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes(*chunk)).collect();
             Some(values)
         }
         Dtype::F16 => {
             // fp16 conversion
             let values: Vec<f32> = data
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|chunk| {
-                    let bits = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    let bits = u16::from_le_bytes(*chunk);
                     half::f16::from_bits(bits).to_f32()
                 })
                 .collect();
@@ -38,9 +38,11 @@ pub(crate) fn tensor_to_f32_vec(tensor: &safetensors::tensor::TensorView<'_>) ->
         Dtype::BF16 => {
             // bf16 conversion
             let values: Vec<f32> = data
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|chunk| {
-                    let bits = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    let bits = u16::from_le_bytes(*chunk);
                     half::bf16::from_bits(bits).to_f32()
                 })
                 .collect();
@@ -49,8 +51,10 @@ pub(crate) fn tensor_to_f32_vec(tensor: &safetensors::tensor::TensorView<'_>) ->
         Dtype::I32 => {
             // Integer to float (rare for transformer weights)
             let values: Vec<f32> = data
-                .chunks_exact(4)
-                .map(|chunk| i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| i32::from_le_bytes(*chunk) as f32)
                 .collect();
             Some(values)
         }

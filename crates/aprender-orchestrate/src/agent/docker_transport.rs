@@ -710,7 +710,12 @@ pub fn decode_ustar_single_file(
         )));
     }
 
-    if tar_bytes[next_header_offset..].chunks_exact(TAR_BLOCK_SIZE).any(|blk| !is_zero_block(blk)) {
+    if tar_bytes[next_header_offset..]
+        .as_chunks::<TAR_BLOCK_SIZE>()
+        .0
+        .iter()
+        .any(|blk| !is_zero_block(blk))
+    {
         return Err(TransportError::PolicyDenied(format!(
             "unexpected multi-entry tar archive for '{expected_path}'"
         )));

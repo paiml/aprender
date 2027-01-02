@@ -58,16 +58,12 @@ impl ArchForward for StCpuForward<'_> {
         // `config.json` left it unset (0). Read off the cache once it
         // exists, so this can never disagree with what was actually
         // allocated.
-        self.cache.as_ref().map_or_else(
-            || {
-                if self.model.config.context_length > 0 {
-                    self.model.config.context_length
-                } else {
-                    2048
-                }
-            },
-            AprKVCache::capacity,
-        )
+        let fallback = if self.model.config.context_length > 0 {
+            self.model.config.context_length
+        } else {
+            2048
+        };
+        self.cache.as_ref().map_or(fallback, AprKVCache::capacity)
     }
 
     fn batched_prefills(&self) -> usize {

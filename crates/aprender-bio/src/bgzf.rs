@@ -454,14 +454,14 @@ fn crc_word(word: u64, zeros: usize) -> u32 {
 pub fn crc32(data: &[u8]) -> u32 {
     let word = |bytes: &[u8]| u64::from(le32(bytes)) | u64::from(le32(&bytes[4..])) << 32;
     let mut c = !0u32;
-    let mut steps = data.chunks_exact(CRC_STEP);
-    for step in &mut steps {
+    let (steps, remainder) = data.as_chunks::<CRC_STEP>();
+    for step in steps {
         // The running value adds to the first four bytes. Then the CRC of the
         // step is the sum of that of each byte with the zeros that follow it.
         let first = word(&step[..8]) ^ u64::from(c);
         c = crc_word(first, 8) ^ crc_word(word(&step[8..]), 0);
     }
-    for &b in steps.remainder() {
+    for &b in remainder {
         c = CRC_TABLE[0][usize::from((c as u8) ^ b)] ^ (c >> 8);
     }
     !c

@@ -140,15 +140,10 @@ pub fn check_memory_safety_fuzzing(project_path: &Path) -> CheckItem {
     // Check for fuzzing setup
     let fuzz_dir = project_path.join("fuzz");
     let has_fuzz_dir = fuzz_dir.exists();
-    let has_fuzz_targets = if has_fuzz_dir {
-        glob::glob(&format!("{}/fuzz_targets/**/*.rs", fuzz_dir.display()))
-            .ok()
-            .map(|entries| entries.count() > 0)
-            .unwrap_or(false)
-            || fuzz_dir.join("fuzz_targets").exists()
-    } else {
-        false
-    };
+    let has_fuzz_targets = has_fuzz_dir
+        && (glob::glob(&format!("{}/fuzz_targets/**/*.rs", fuzz_dir.display()))
+            .is_ok_and(|entries| entries.count() > 0)
+            || fuzz_dir.join("fuzz_targets").exists());
 
     // Check for cargo-fuzz or property-based testing in Cargo.toml
     let cargo_toml = project_path.join("Cargo.toml");

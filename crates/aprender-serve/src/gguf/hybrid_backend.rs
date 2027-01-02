@@ -96,13 +96,14 @@ impl HybridPlacementPlan {
         }
 
         let hot_budget = usable_vram_bytes - pinned_vram_bytes;
-        let gpu_hot_experts = if fp.bytes_per_expert == 0 {
-            fp.total_routed_experts
-        } else {
-            usize::try_from(hot_budget / fp.bytes_per_expert)
-                .unwrap_or(usize::MAX)
-                .min(fp.total_routed_experts)
-        };
+        let gpu_hot_experts =
+            hot_budget
+                .checked_div(fp.bytes_per_expert)
+                .map_or(fp.total_routed_experts, |q| {
+                    usize::try_from(q)
+                        .unwrap_or(usize::MAX)
+                        .min(fp.total_routed_experts)
+                });
         let cpu_cold_experts = fp.total_routed_experts - gpu_hot_experts;
         let hot_bytes = (gpu_hot_experts as u64)
             .checked_mul(fp.bytes_per_expert)

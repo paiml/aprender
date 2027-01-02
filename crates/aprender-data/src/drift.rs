@@ -575,7 +575,7 @@ fn chi_squared_p_value(chi_sq: f64, df: usize) -> f64 {
 /// Standard normal CDF approximation
 fn standard_normal_cdf(z: f64) -> f64 {
     // Approximation using error function
-    0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2))
+    f64::midpoint(1.0, erf(z / std::f64::consts::SQRT_2))
 }
 
 /// Error function approximation
