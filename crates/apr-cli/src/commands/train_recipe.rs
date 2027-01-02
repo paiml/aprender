@@ -9,6 +9,7 @@
 //! This module is the schema and its validator only. The recipe is lowered
 //! onto the existing `apr finetune` arguments by `finetune::run_from_recipe`.
 
+use super::finetune_preset;
 use super::train_recipe_lora::{RawLoraFields, RecipeLora};
 use crate::error::{CliError, Result};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,8 @@ impl RecipeMethod {
 struct RawRecipe {
     recipe: Option<String>,
     name: Option<String>,
+    #[serde(default)]
+    preset: Option<String>,
     base: Option<String>,
     model_size: Option<String>,
     method: Option<String>,
@@ -500,6 +503,41 @@ impl TrainRecipe {
         .map_err(|e| refuse(origin, &[e.to_string()]))?;
 
         let mut bad = Vec::new();
+        let mut raw = raw;
+        if let Some(preset_name) = raw.preset.as_deref() {
+            if finetune_preset::lookup_preset(preset_name).is_err() {
+                bad.push(format!(
+                    "field `preset` is unknown ('{preset_name}'); valid presets: {}",
+                    finetune_preset::valid_preset_names()
+                ));
+            } else {
+                let overrides = finetune_preset::PresetOverrides {
+                    method: raw.method.clone(),
+                    vram_gb: None,
+                    rank: raw.training.rank,
+                    lora_alpha: raw.lora.as_ref().and_then(|l| l.alpha),
+                    learning_rate: raw.training.learning_rate,
+                    max_seq_len: raw.training.max_seq_len,
+                    epochs: raw.training.epochs,
+                    model_size: raw.model_size.clone(),
+                    gpu_backend: None,
+                    quantize_nf4: None,
+                };
+                match finetune_preset::resolve_preset_plan(preset_name, &overrides) {
+                    Ok(resolved) => {
+                        raw.model_size = Some(resolved.model_size);
+                        raw.method = Some(resolved.method);
+                        raw.training.rank = Some(resolved.rank);
+                        raw.training.epochs = Some(resolved.epochs);
+                        raw.training.learning_rate = Some(resolved.learning_rate);
+                        raw.training.max_seq_len = Some(resolved.max_seq_len);
+                        raw.lora.get_or_insert_with(Default::default).alpha =
+                            Some(resolved.lora_alpha);
+                    }
+                    Err(e) => bad.push(format!("field `preset`: {e}")),
+                }
+            }
+        }
         check_schema_id(&raw, &mut bad);
         let name = required(raw.name.as_ref(), "name", "a label for receipts", &mut bad);
         let base = required(raw.base.as_ref(), "base", "the base model file", &mut bad);
