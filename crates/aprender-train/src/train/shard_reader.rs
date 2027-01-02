@@ -125,43 +125,42 @@ impl ShardBatchIter {
         Ok(false)
     }
 
+    fn try_wrap_around(&mut self) -> io::Result<bool> {
+        if !self.wrap_around {
+            return Ok(false);
+        }
+        self.epochs_completed += 1;
+        if self.warn_on_wrap_around {
+            eprintln!(
+                "[P2-B] corpus wrap-around #{}: dataset_dir of {} shards exhausted; \
+                 cycling. If observed early in run, corpus is too small for the \
+                 requested step budget — extend corpus per Chinchilla D ≈ 20·N or \
+                 reduce --num-steps.",
+                self.epochs_completed,
+                self.shards.len(),
+            );
+        }
+        self.cursor_shard = 0;
+        self.cursor_reader = None;
+        self.ensure_reader()
+    }
+
     fn read_one_sequence(&mut self) -> io::Result<Option<Vec<u32>>> {
         let tokens_per_seq = self.seq_plus_one;
         let mut buf = vec![0u8; tokens_per_seq * 4];
         loop {
-            if !self.ensure_reader()? {
-                // All shards exhausted. If wrap-around is on, reset cursor
-                // and start over; else return None as before.
-                if self.wrap_around {
-                    self.epochs_completed += 1;
-                    if self.warn_on_wrap_around {
-                        eprintln!(
-                            "[P2-B] corpus wrap-around #{}: dataset_dir of {} shards exhausted; \
-                             cycling. If observed early in run, corpus is too small for the \
-                             requested step budget — extend corpus per Chinchilla D ≈ 20·N or \
-                             reduce --num-steps.",
-                            self.epochs_completed,
-                            self.shards.len(),
-                        );
-                    }
-                    self.cursor_shard = 0;
-                    self.cursor_reader = None;
-                    if !self.ensure_reader()? {
-                        // Still no readable shard after reset — give up
-                        // to avoid infinite loop on a broken shard set.
-                        return Ok(None);
-                    }
-                } else {
-                    return Ok(None);
-                }
+            if !self.ensure_reader()? && !self.try_wrap_around()? {
+                return Ok(None);
             }
             let reader = self.cursor_reader.as_mut().expect("reader set above");
             match reader.read_exact(&mut buf) {
                 Ok(()) => {
-                    let mut seq = Vec::with_capacity(tokens_per_seq);
-                    for chunk in buf.chunks_exact(4) {
-                        seq.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-                    }
+                    let seq = buf
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|chunk| u32::from_le_bytes(*chunk))
+                        .collect();
                     return Ok(Some(seq));
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::UnexpectedEof => {

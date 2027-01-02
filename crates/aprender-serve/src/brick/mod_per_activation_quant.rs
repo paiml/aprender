@@ -184,7 +184,7 @@ impl ActivationQuantBrick {
     }
 
     /// Legacy stub for backward compatibility (prefer `quantize()`)
-    #[deprecated(note = "Use quantize() for real implementation")]
+    #[deprecated(since = "0.83.0", note = "Use quantize() for real implementation")]
     pub fn execute(&self) -> Result<Vec<u8>, BrickError> {
         if self.dim == 0 {
             return Err(BrickError::InvalidInput("Zero dimension".to_string()));

@@ -193,7 +193,7 @@ impl FlashAttentionBrick {
     }
 
     /// Legacy stub for backward compatibility (prefer `forward()`)
-    #[deprecated(note = "Use forward() for real implementation")]
+    #[deprecated(since = "0.83.0", note = "Use forward() for real implementation")]
     pub fn execute(&self, _seq_len: usize) -> Result<Vec<f32>, BrickError> {
         if self.num_heads == 0 || self.head_dim == 0 {
             return Err(BrickError::InvalidInput("Zero dimension".to_string()));

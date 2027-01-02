@@ -508,7 +508,7 @@ impl Transformer {
         let mut hidden = self.embed_tokens.forward(token_ids);
         let n = self.layers.len();
         assert!(n == 0 || lora_layers.len().is_multiple_of(n), "LoRA/layer count mismatch");
-        let per = if n > 0 { lora_layers.len() / n } else { 0 };
+        let per = lora_layers.len().checked_div(n).unwrap_or(0);
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             let (attn_ad, ffn_ad) = if per > 0 {

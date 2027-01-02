@@ -538,15 +538,15 @@ fn root_lacks_model(bytes: &[u8]) -> bool {
 /// an equivalent request. An over-limit body is answered here with the sanitized 413.
 async fn pre_read_model_body(
     request: axum::http::Request<axum::body::Body>,
-) -> Result<(axum::http::Request<axum::body::Body>, bool), axum::response::Response> {
+) -> Result<(axum::http::Request<axum::body::Body>, bool), Box<axum::response::Response>> {
     let (parts, body) = request.into_parts();
     let bytes = axum::body::to_bytes(body, MODEL_ROUTE_BODY_LIMIT)
         .await
         .map_err(|_| {
-            error_envelope(
+            Box::new(error_envelope(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 sanitized_error_message(StatusCode::PAYLOAD_TOO_LARGE),
-            )
+            ))
         })?;
     let lacks_model = root_lacks_model(&bytes);
     Ok((
@@ -599,7 +599,7 @@ async fn sanitize_json_rejection(
     let (request, root_lacks_model) = if is_model_route(request.uri().path()) {
         match pre_read_model_body(request).await {
             Ok(pre_read) => pre_read,
-            Err(response) => return response,
+            Err(response) => return *response,
         }
     } else {
         (request, false)

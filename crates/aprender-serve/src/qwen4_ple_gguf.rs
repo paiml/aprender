@@ -404,8 +404,10 @@ pub fn decode_ple_conv1d(r: &Qwen4SplitReader, t: &str, ch: usize, k: usize) -> 
     let vals = if loc.qtype == GGUF_TYPE_F16 {
         dequantize_f16(&raw).map_err(|e| e.to_string())?
     } else {
-        raw.chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        raw.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect()
     };
     ensure(t, vals.len(), n)?;
