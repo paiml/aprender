@@ -13,7 +13,7 @@
 #   apr train apply --task pretrain --config deterministic.yaml --deterministic --seed 42
 
 model:
-  path: ./models/mock.gguf
+  path: ./models/invalid_empty_mock.gguf
   layers: []
 
 data:

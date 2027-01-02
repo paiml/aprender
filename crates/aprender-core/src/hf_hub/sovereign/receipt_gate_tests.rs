@@ -32,6 +32,8 @@ fn base_manifest(kind: HubRepoKind, artifacts: Vec<ArtifactEntry>) -> PublishMan
                 receipt_blake3: HEX64.to_string(),
             }],
         },
+        dual_format_parity: None,
+        spdx_provenance: None,
     }
 }
 

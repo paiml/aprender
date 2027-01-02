@@ -9,13 +9,26 @@
 use std::io::Write;
 use std::path::Path;
 
+use provable_contracts::lint::shapes_gate::target_class_map;
 use provable_contracts::ontology::rdf::{BlankAllocator, Graph};
 use provable_contracts::ontology::shacl_rdf::shapes_from_graph;
+use provable_contracts::ontology::shacl_report::{
+    default_violation_message, Severity as RdfSeverity, ValidationReport,
+};
+use provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full;
+use provable_contracts::ontology::shacl_targets::resolve_targets;
 use provable_contracts::ontology::shacl_unjudged::{unjudged_literal, unjudged_pair};
-use provable_contracts::ontology::shapes::{validate, Report};
+use provable_contracts::ontology::shapes::{
+    parse_shapes_yaml_doc, to_turtle, validate, Report, ShapeError,
+};
 use provable_contracts::ontology::turtle_parse::Texts;
 
+use crate::cli::ShapeFormat;
+
 use super::rdf_file;
+use super::shacl_cli::{
+    check_all_sparql_queries, extract_sparql_queries, load_rdf_index, load_rdf_shapes, RdfCliError,
+};
 
 /// Why there is no verdict: the exit code and what to say.
 type Refused = (i32, String);
@@ -30,6 +43,177 @@ pub fn run(shapes: &Path, data: &Path) -> Result<(), Box<dyn std::error::Error>>
     };
     if code != 0 {
         std::process::exit(code);
+    }
+    Ok(())
+}
+
+/// Unified `pv shacl validate` entry point.
+///
+/// When called with only `--shapes` and `--data` (no `--format`, `--w3c`, `--require-focus`, or
+/// `--strict-severity`), preserves the exact legacy TSV/exit contract verified by `shacl_validate.rs`.
+/// Otherwise evaluates via the full Core+SPARQL engine (`validate_shacl_full`) with explicit
+/// separation between pure W3C conformance (`--w3c`) and consumer policies (`--require-focus`,
+/// `--strict-severity`).
+pub fn run_validate(
+    shapes: &Path,
+    data: &Path,
+    format: Option<ShapeFormat>,
+    w3c: bool,
+    require_focus: bool,
+    strict_severity: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if format.is_none() && !w3c && !require_focus && !strict_severity {
+        return run(shapes, data);
+    }
+    let fmt = format.unwrap_or(ShapeFormat::Text);
+    let (report, shape_count, focus_nodes_n) = match eval_full(shapes, data) {
+        Ok(res) => res,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(err.exit_code());
+        }
+    };
+    let enforce_focus = !w3c || require_focus;
+    if enforce_focus && focus_nodes_n == 0 {
+        eprintln!("error: nothing judged; no shape has a focus node");
+        std::process::exit(3);
+    }
+    if let Err(err) = emit_full_report(&report, shape_count, focus_nodes_n, fmt, strict_severity) {
+        eprintln!("error: stdout: {err}");
+        std::process::exit(2);
+    }
+    let code = i32::from(report.exit_code(strict_severity));
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+fn eval_full(shapes: &Path, data: &Path) -> Result<(ValidationReport, usize, usize), RdfCliError> {
+    let mut blanks = BlankAllocator::new();
+    let (shapes_idx, shape_graph) = load_rdf_shapes(shapes, &mut blanks)?;
+    if shape_graph.shapes.is_empty() && shape_graph.components.is_empty() {
+        return Err(RdfCliError::Refused(format!(
+            "{}: no SHACL shapes declared",
+            shapes.display()
+        )));
+    }
+    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
+    let _ = check_all_sparql_queries(&queries)?;
+    let data_idx = load_rdf_index(data, &mut blanks)?;
+    let report = validate_shacl_full(&data_idx, &shapes_idx).map_err(|e| {
+        if e.exit_code() == 3 {
+            RdfCliError::Refused(e.to_string())
+        } else {
+            RdfCliError::Malformed(e.to_string())
+        }
+    })?;
+    let focus_nodes_n: usize = shape_graph
+        .shapes
+        .values()
+        .filter(|s| !s.deactivated && !s.targets.is_empty())
+        .map(|s| resolve_targets(&data_idx, &s.targets).len())
+        .sum();
+    Ok((report, shape_graph.shapes.len(), focus_nodes_n))
+}
+
+fn emit_full_report(
+    report: &ValidationReport,
+    shape_count: usize,
+    focus_nodes_n: usize,
+    format: ShapeFormat,
+    strict_severity: bool,
+) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    match format {
+        ShapeFormat::Text => {
+            for r in &report.results {
+                let msg = default_violation_message(r);
+                writeln!(
+                    out,
+                    "{:?} {} {}: {msg}",
+                    r.severity, r.source_shape, r.focus_node
+                )?;
+            }
+            let violations = report
+                .results
+                .iter()
+                .filter(|r| r.severity == RdfSeverity::Violation)
+                .count();
+            let warnings = report
+                .results
+                .iter()
+                .filter(|r| r.severity == RdfSeverity::Warning)
+                .count();
+            let infos = report
+                .results
+                .iter()
+                .filter(|r| r.severity == RdfSeverity::Info)
+                .count();
+            let verdict = if report.exit_code(strict_severity) == 0 {
+                "conforms"
+            } else {
+                "non-conforming"
+            };
+            writeln!(
+                out,
+                "pv shacl validate: {verdict}: {shape_count} shape(s), {focus_nodes_n} focus node(s), {violations} violation(s), {warnings} warning(s), {infos} info(s)"
+            )?;
+        }
+        ShapeFormat::Nt => out.write_all(report.to_ntriples().as_bytes())?,
+        ShapeFormat::Ttl => out.write_all(report.to_turtle().as_bytes())?,
+        ShapeFormat::Json => writeln!(out, "{}", report.to_json_with_policy(strict_severity))?,
+        ShapeFormat::Sarif => writeln!(out, "{}", report.to_sarif())?,
+    }
+    out.flush()
+}
+
+/// One-way converter from legacy YAML contract/shape blocks to lossless W3C SHACL Turtle (`.ttl`).
+///
+/// Exit codes: `0` converted; `2` unreadable or malformed YAML/shape; `3` unsupported construct or zero shapes.
+pub fn run_convert(input: &Path, out: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    let raw = match std::fs::read_to_string(input) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {}: {e}", input.display());
+            std::process::exit(2);
+        }
+    };
+    let stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("shape");
+    let targets = input.parent().map(target_class_map).unwrap_or_default();
+    let shapes = match parse_shapes_yaml_doc(stem, &raw, &targets) {
+        Ok(s) => s,
+        Err(e @ ShapeError::Unsupported { .. }) => {
+            eprintln!("error: {}: {e}", input.display());
+            std::process::exit(3);
+        }
+        Err(e) => {
+            eprintln!("error: {}: {e}", input.display());
+            std::process::exit(2);
+        }
+    };
+    if shapes.is_empty() {
+        eprintln!("error: {}: no SHACL shapes declared", input.display());
+        std::process::exit(3);
+    }
+    let ttl = to_turtle(&shapes);
+    if let Some(dest) = out {
+        if let Err(e) = std::fs::write(dest, &ttl) {
+            eprintln!("error: {}: {e}", dest.display());
+            std::process::exit(2);
+        }
+    } else {
+        let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
+        if let Err(e) = stdout
+            .write_all(ttl.as_bytes())
+            .and_then(|()| stdout.flush())
+        {
+            eprintln!("error: stdout: {e}");
+            std::process::exit(2);
+        }
     }
     Ok(())
 }

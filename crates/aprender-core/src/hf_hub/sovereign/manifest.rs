@@ -1,5 +1,6 @@
 //! Sovereign publish manifest schema (`apr-publish/v1`) for APR-PUBLISH-001.
 
+use super::hardening::{DualFormatParityReceipt, SpdxProvenance};
 use super::PublishError;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -73,6 +74,7 @@ pub enum LicensePolicy {
 
 /// Single file entry recorded inside a sovereign publish bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArtifactEntry {
     /// Relative path inside the release bundle directory.
     pub rel_path: PathBuf,
@@ -92,6 +94,7 @@ pub struct ArtifactEntry {
 
 /// Single receipt-backed evaluation metric (`PV-PUB-002`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VerifiedMetric {
     /// Benchmark suite name (e.g., `APR-CODE-EVAL-001`).
     pub benchmark_name: String,
@@ -107,6 +110,7 @@ pub struct VerifiedMetric {
 
 /// Aggregated verification receipts required before publishing (`PV-PUB-001`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReceiptBundle {
     /// Passed `pv` contract IDs.
     pub pv_contracts_passed: Vec<String>,
@@ -124,6 +128,7 @@ pub struct ReceiptBundle {
 
 /// Complete manifest describing a sovereign Hugging Face release bundle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PublishManifest {
     /// Must equal [`PUBLISH_MANIFEST_SCHEMA`] (`"apr-publish/v1"`).
     pub schema: String,
@@ -148,6 +153,12 @@ pub struct PublishManifest {
     pub artifacts: Vec<ArtifactEntry>,
     /// Cryptographic verification receipts.
     pub receipts: ReceiptBundle,
+    /// Optional dual-format parity receipt (required when shipping both `.apr` and `.gguf`).
+    #[serde(default)]
+    pub dual_format_parity: Option<DualFormatParityReceipt>,
+    /// Optional machine-readable SPDX provenance for base model and training shards.
+    #[serde(default)]
+    pub spdx_provenance: Option<SpdxProvenance>,
 }
 
 impl PublishManifest {

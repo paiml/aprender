@@ -2,7 +2,7 @@
   github_issue: 4445
   item_type: task
   title: 'apr bench (qwen35 --fast) refuses every run with warmup+iterations > 1: one session reuses its own prefix cache'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-bb
   created: 2026-09-27T11:13:42+00:00

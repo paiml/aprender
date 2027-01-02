@@ -1,0 +1,23 @@
+[package]
+name = "aprender-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sovereign pure-Rust browser automation core: policy, Fetch egress gating, canonical redactor, priority A11y pruner, SPA nav_epoch, and anti-clickjacking"
+publish = false
+
+[dependencies]
+aprender-cdp = { path = "../aprender-cdp" }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = "2.5"
+
+[lints]
+workspace = true

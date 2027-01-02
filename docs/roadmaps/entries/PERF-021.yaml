@@ -1,0 +1,18 @@
+- id: PERF-021
+  github_issue: 2706
+  item_type: task
+  title: Accelerator contract — retire boolean --gpu for a quantity, resolved-quantity reporting
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-27 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'VERIFIED PARTIAL on origin/main 2026-08-29: GpuLayerRequest (crates/apr-cli/src/commands/serve/types.rs:504), --gpu-layers, --device and --list-devices (serve_commands.rs, dispatch_run.rs:184) all ship, and explicit-wins is enforced at serve/mod.rs:83-95. Open PR #2707 (branch feat/perf-021-landing, pushed, 9 commits) reports that two of three surfaces verified nothing, so in_progress is correct. PP cross-ref (master Appendix A): PP-15 (no boolean accelerator flag on any surface; a quantity with a server-reported resolved value). Master section 12 row 0d, section 9 defect 9.'

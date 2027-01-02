@@ -10,7 +10,9 @@ use crate::ontology::path::{eval_path, PathError, PropertyPath};
 use crate::ontology::rdf::{Term, RDF_TYPE};
 use crate::ontology::rdf_datatypes;
 use crate::ontology::shacl_known::SH_NS;
-use crate::ontology::shacl_report::{Severity, ValidationReport, ValidationResult};
+use crate::ontology::shacl_report::{
+    sanitize_message, Severity, ValidationReport, ValidationResult,
+};
 use crate::ontology::shacl_targets::{resolve_targets, TargetSpec};
 use crate::ontology::sparql::expr::compare_terms;
 
@@ -153,14 +155,14 @@ impl CoreShape {
             constraints: Vec::new(),
         }
     }
-    fn effective_result_path(&self) -> Option<Term> {
+    pub(crate) fn effective_result_path(&self) -> Option<Term> {
         self.path_term.clone().or_else(|| match &self.path {
             Some(PropertyPath::Predicate(iri)) => Some(Term::iri(iri.as_str())),
             _ => None,
         })
     }
 }
-fn make_result(
+pub(crate) fn make_result(
     s: &CoreShape,
     f: &Term,
     rp: Option<Term>,
@@ -174,7 +176,7 @@ fn make_result(
         source_shape: s.id.clone(),
         source_constraint_component: format!("{SH_NS}{c}ConstraintComponent"),
         severity: s.severity,
-        message: s.message.clone(),
+        message: s.message.as_deref().map(sanitize_message),
     }
 }
 
@@ -509,6 +511,35 @@ impl EvalCtx<'_> {
     }
 }
 
+/// Evaluate a non-recursive W3C SHACL 1.0 Core leaf constraint (`C1`–`C5`, `C8`).
+/// Returns `Ok(true)` if handled, or `Ok(false)` for recursive shape combinators
+/// (`Not`/`And`/`Or`/`Xone`/`Node`/`Property`/`QualifiedValueShape`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_core_leaf_constraint(
+    data: &TripleIndex,
+    shapes: &BTreeMap<&Term, &CoreShape>,
+    regex_cache: &mut BTreeMap<(String, Option<String>), regex::Regex>,
+    shape: &CoreShape,
+    focus: &Term,
+    rp: &Option<Term>,
+    values: &[Term],
+    c: &CoreConstraint,
+    out: &mut Vec<ValidationResult>,
+) -> Result<bool, CoreEvalError> {
+    let ctx = EvalCtx {
+        shape,
+        focus,
+        rp: rp.clone(),
+        values,
+    };
+    if eval_c1_to_c4(data, regex_cache, &ctx, c, out)? {
+        return Ok(true);
+    }
+    Ok(eval_c5_and_c8(
+        data, shapes, shape, focus, rp, values, c, out,
+    ))
+}
+
 /// Validate `data` against active `shapes` using default recursion/path limits.
 /// # Errors
 /// Returns [`CoreEvalError`] on cyclic shapes, unknown refs, invalid regexes, or path errors.
@@ -551,6 +582,7 @@ pub fn validate_core_with_limits(
         data,
         shapes: shapes.iter().map(|s| (&s.id, s)).collect(),
         active: BTreeSet::new(),
+        conforms_memo: BTreeMap::new(),
         regex_cache: BTreeMap::new(),
         depth: 0,
         limits: (max_depth, path_max_steps),
@@ -578,6 +610,7 @@ struct Evaluator<'a> {
     data: &'a TripleIndex,
     shapes: BTreeMap<&'a Term, &'a CoreShape>,
     active: BTreeSet<(Term, Term)>,
+    conforms_memo: BTreeMap<(Term, Term), bool>,
     regex_cache: BTreeMap<(String, Option<String>), regex::Regex>,
     depth: usize,
     limits: (usize, usize),
@@ -588,6 +621,24 @@ impl<'a> Evaluator<'a> {
             .get(id)
             .copied()
             .ok_or_else(|| CoreEvalError::UnknownShape(id.clone()))
+    }
+    fn shape_conforms(&mut self, shape: &CoreShape, focus: &Term) -> Result<bool, CoreEvalError> {
+        if shape.deactivated {
+            return Ok(true);
+        }
+        let key = (shape.id.clone(), focus.clone());
+        if self.depth >= self.limits.0 || self.active.contains(&key) {
+            return Err(CoreEvalError::RecursionLimit {
+                shape: Box::new(key.0),
+                focus: Box::new(key.1),
+            });
+        }
+        if let Some(&ok) = self.conforms_memo.get(&key) {
+            return Ok(ok);
+        }
+        let ok = self.eval_shape(shape, focus)?.is_empty();
+        self.conforms_memo.insert(key, ok);
+        Ok(ok)
     }
     fn count_conforming(&mut self, sids: &[Term], v: &Term) -> Result<usize, CoreEvalError> {
         let mut hits = 0usize;
@@ -600,9 +651,9 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
             };
-            match self.eval_shape(shape, v) {
-                Ok(res) if res.is_empty() => hits += 1,
-                Ok(_) => {}
+            match self.shape_conforms(shape, v) {
+                Ok(true) => hits += 1,
+                Ok(false) => {}
                 Err(err) => record_core_err(&mut first_malformed, err)?,
             }
         }
@@ -683,8 +734,8 @@ impl<'a> Evaluator<'a> {
         let mut first_malformed: Option<CoreEvalError> = None;
         let target_shape = self.lookup(sid)?;
         for v in ctx.values {
-            let main_ok = match self.eval_shape(target_shape, v) {
-                Ok(r) => r.is_empty(),
+            let main_ok = match self.shape_conforms(target_shape, v) {
+                Ok(ok) => ok,
                 Err(err) => {
                     record_core_err(&mut first_malformed, err)?;
                     false

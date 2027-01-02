@@ -6,7 +6,9 @@
 use std::path::Path;
 
 use provable_contracts::ontology::rdf::BlankAllocator;
+use provable_contracts::ontology::shacl_meta::validate_meta_shacl;
 use provable_contracts::ontology::shacl_parse_rdf::CoreConstraint;
+use provable_contracts::ontology::shacl_report::Severity;
 use provable_contracts::ontology::shapes::parse_shapes_str;
 use regex::RegexBuilder;
 
@@ -50,13 +52,35 @@ fn check(shapes: &Path) -> Result<String, RdfCliError> {
         }
     }
     let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
-    // Always check all SPARQL queries before returning a Malformed regex error so Refused(3) dominates Malformed(2).
+    // Always check all SPARQL queries before returning Malformed errors so Refused(3) dominates Malformed(2).
     let _ = check_all_sparql_queries(&queries)?;
     if let Some(err) = regex_err {
         return Err(err);
     }
+    let meta_report = validate_meta_shacl(&shapes_idx).map_err(|e| {
+        if e.exit_code() == 3 {
+            RdfCliError::Refused(format!("meta-shacl: {e}"))
+        } else {
+            RdfCliError::Malformed(format!("meta-shacl: {e}"))
+        }
+    })?;
+    let meta_violations: Vec<String> = meta_report
+        .results
+        .iter()
+        .filter(|r| r.severity == Severity::Violation)
+        .map(|r| {
+            let msg = r.message.as_deref().unwrap_or("meta-shacl violation");
+            format!("{} ({msg})", r.focus_node)
+        })
+        .collect();
+    if !meta_violations.is_empty() {
+        return Err(RdfCliError::Malformed(format!(
+            "meta-shacl violation(s): {}",
+            meta_violations.join("; ")
+        )));
+    }
     Ok(format!(
-        "pv shape-check: OK ({} shape(s), {} SPARQL query(ies) verified)",
+        "pv shape-check: OK ({} shape(s), {} SPARQL query(ies) verified, meta-shacl OK)",
         shape_graph.shapes.len(),
         queries.len()
     ))

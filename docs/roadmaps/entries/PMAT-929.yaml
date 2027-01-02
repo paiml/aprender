@@ -1,0 +1,14 @@
+- id: PMAT-929
+  github_issue: null
+  item_type: task
+  title: '0.65.0 release under PP-LLAMA-001 v3.1: verify every LANDED §12 row on main, land the open rows, cut through the F-9 gate (paiml-implement run, receipt docs/audits/impl-PMAT-929-receipt.md)'
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-09-03 12:00:00+00:00
+  updated: 2026-09-04 16:30:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria:
+  - 'perf_gate.sh --phase release PASS on the release sha with no SKIP hiding a FAIL; dogfood --phase pre-publish GO; tag from cargo metadata, absent on crates.io; cascade only through check_publish_preflight.sh (R1-R5), never --allow-dirty; post-publish dogfood on the published crate'
+  - 'receipt in docs/audits/ with claimed-vs-rerun table, jidoka log, estimates with basis, transcript-gate PASS, status-lint PASS'
+  notes: 'Tickets minted in this run: PMAT-930..953 (ledger scanner, dogfood gates, PERF-009 guard blind spot, stdio MCP transport races, wgpu init deadlock). Operator decisions quoted in the receipt.'

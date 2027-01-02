@@ -198,6 +198,7 @@ import ProvableContracts.Theorems.BLAS.BlisGemm
 import ProvableContracts.Theorems.Document.DocumentIntegrityA
 import ProvableContracts.Theorems.Document.DocumentIntegrityB
 import ProvableContracts.Theorems.Security.AprModelSecurity
+import ProvableContracts.Theorems.Security.BrowserPolicy
 import ProvableContracts.Theorems.Attention.ScaledScoreGuarantees
 import ProvableContracts.Theorems.RMSNorm.QkHeadNorm
 import ProvableContracts.Theorems.Training.DropoutLayer
@@ -211,7 +212,9 @@ import ProvableContracts.Theorems.Quantization.Q3kSuperBlock
 import ProvableContracts.Theorems.Rand.CounterGenerators
 import ProvableContracts.Theorems.Quantization.GgmlTypeIds
 import ProvableContracts.Theorems.Training.LoraMergeSeveral
+import ProvableContracts.Theorems.DPO
 import ProvableContracts.Theorems.Serving.BidirectionalWindow
+import ProvableContracts.Theorems.Serving.ServeCancellation
 import ProvableContracts.Theorems.Serving.SharedPageUpdate
 import ProvableContracts.Theorems.Serving.TensorRange
 import ProvableContracts.Theorems.Inference.ServeStreamToolCalls
@@ -227,6 +230,7 @@ import ProvableContracts.Theorems.Inference.ShardedGgufMerge
 import ProvableContracts.Theorems.Compute.BlisThreadCap
 import ProvableContracts.Theorems.Inference.RopeExtrapolation
 import ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry
+import ProvableContracts.Theorems.Training.KdLossForwardKl
 import ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles
 import ProvableContracts.Theorems.Shacl.PathClosure
 import ProvableContracts.Theorems.Shacl.TriBool

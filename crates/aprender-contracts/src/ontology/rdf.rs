@@ -84,7 +84,9 @@ pub fn is_valid_iri_syntax(s: &str) -> bool {
         && !s.chars().any(is_forbidden_iri_char)
 }
 
-fn is_valid_lang_tag(tag: &str) -> bool {
+/// RFC 5646 / Turtle `LANGTAG` check (`[a-zA-Z]+ ('-' [a-zA-Z0-9]+)*`).
+#[must_use]
+pub fn is_valid_lang_tag(tag: &str) -> bool {
     let mut parts = tag.split('-');
     let Some(first) = parts.next() else {
         return false;
@@ -553,8 +555,40 @@ pub fn ont(name: &str) -> String {
     format!("{ONT_BASE}{name}")
 }
 
+/// Escape characters forbidden in RFC 3987 / Turtle `<IRIREF>` (`<= 0x20`, `0x7F..=0x9F`,
+/// whitespace, `<>"{}|^`\`, and bare `%` not followed by two ASCII hex digits) as `%XX`.
+/// Already-valid IRIs and valid `%HH` escapes pass through byte-identically.
+#[must_use]
+pub fn escape_iri_ref(iri: &str) -> String {
+    let bytes = iri.as_bytes();
+    let mut out = String::with_capacity(iri.len());
+    let mut i = 0;
+    while i < iri.len() {
+        let c = iri[i..].chars().next().expect("valid utf-8 boundary");
+        let clen = c.len_utf8();
+        if c == '%' {
+            if i + 2 < bytes.len()
+                && bytes[i + 1].is_ascii_hexdigit()
+                && bytes[i + 2].is_ascii_hexdigit()
+            {
+                out.push('%');
+            } else {
+                out.push_str("%25");
+            }
+        } else if is_forbidden_iri_char(c) {
+            for &b in &bytes[i..i + clen] {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+        i += clen;
+    }
+    out
+}
+
 /// The characters an id may carry unencoded in an IRI path segment; anything else is `%XX`.
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {

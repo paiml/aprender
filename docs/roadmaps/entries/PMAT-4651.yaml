@@ -2,7 +2,7 @@
   github_issue: 4651
   item_type: task
   title: 'PP-LLAMA-001 §12: re-date rows 13, 15, 18, 19, 21 to 2026-10-15 (operator C197; not delivered for 0.70, carried to 0.71)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-ca
   created: 2026-10-01T12:45:00Z

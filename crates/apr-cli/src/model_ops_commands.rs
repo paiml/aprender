@@ -3,9 +3,18 @@
 /// Two values the recipe may carry are NOT here: `--model-size` and `--output` are accepted
 /// and win over `model_size` and `output.dir` (finetune.rs `recipe_overrides` records it).
 #[cfg(feature = "training")]
-pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 22] = [
+pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 31] = [
     "file",
     "method",
+    "preset",
+    "init_recipe",
+    "heldout",
+    "auto_split",
+    "seed",
+    "force",
+    "lora_plus_ratio",
+    "neftune_alpha",
+    "loftq_bits",
     "rank",
     "lora_alpha",
     "lora_dropout",
@@ -36,6 +45,33 @@ pub enum ModelOpsCommands {
         /// Input model file
         #[arg(value_name = "FILE")]
         file: Option<ModelPath>,
+        /// Named verified dense preset (e.g. qwen2.5-coder-7b, qwen3-1.5b, llama3.1-8b)
+        #[arg(long, value_name = "NAME")]
+        preset: Option<FreeText>,
+        /// Scaffold a materialized, validated apr-recipe-v1 YAML at this path (requires --preset, --data, and either --heldout or --auto-split)
+        #[arg(long, value_name = "FILE")]
+        init_recipe: Option<OutputPath>,
+        /// Held-out eval JSONL file for --init-recipe
+        #[arg(long, value_name = "FILE")]
+        heldout: Option<InputFile>,
+        /// Deterministically carve a duplicate-grouped heldout fraction in (0.0, 0.5) for --init-recipe
+        #[arg(long, value_name = "FRAC")]
+        auto_split: Option<f64>,
+        /// Deterministic RNG seed for --init-recipe (default: 42)
+        #[arg(long, default_value = "42")]
+        seed: u64,
+        /// Allow --init-recipe to overwrite existing output files (never overwrites input)
+        #[arg(long)]
+        force: bool,
+        /// Opt-in LoRA+ differential B/A learning-rate ratio (must be finite and > 0)
+        #[arg(long, value_name = "RATIO")]
+        lora_plus_ratio: Option<f64>,
+        /// Opt-in NEFTune embedding noise alpha (must be finite and >= 0)
+        #[arg(long, value_name = "ALPHA")]
+        neftune_alpha: Option<f64>,
+        /// Opt-in LoftQ quantization-aware LoRA init bit-width (2..=8)
+        #[arg(long, value_name = "BITS")]
+        loftq_bits: Option<u8>,
         /// Fine-tuning method: auto, full, lora, qlora
         #[arg(long, short = 'm', default_value = "auto")]
         method: FreeText,
@@ -51,9 +87,9 @@ pub enum ModelOpsCommands {
         /// LoRA target modules (comma-separated, e.g. `q_proj,v_proj` or `all-linear`; default: `q_proj,v_proj`)
         #[arg(long, value_name = "MODULES")]
         target_modules: Option<FreeText>,
-        /// Available VRAM in GB
-        #[arg(long, default_value = "16.0")]
-        vram: f64,
+        /// Available VRAM in GB (default: 16.0 when `--preset` is omitted)
+        #[arg(long)]
+        vram: Option<f64>,
         /// Plan mode (estimate only); `--dry-run` is the same flag
         #[arg(long, alias = "dry-run")]
         plan: bool,
@@ -69,9 +105,9 @@ pub enum ModelOpsCommands {
         /// Merge adapter into base model
         #[arg(long)]
         merge: bool,
-        /// Training epochs
-        #[arg(long, default_value = "3")]
-        epochs: u32,
+        /// Training epochs (default: 3 when `--preset` is omitted)
+        #[arg(long)]
+        epochs: Option<u32>,
         /// Learning rate. Default is rank-aware: the classic 2e-4 diverges at
         /// the high LoRA ranks auto-selected to fill VRAM (e.g. rank 256), so
         /// when omitted the recommendation is auto-lowered (2e-4 at rank<=32
@@ -323,9 +359,15 @@ mod target_modules_parse_tests {
 
     #[test]
     fn target_modules_cli_parses_defaults_and_conflicts_with_recipe() {
-        assert_eq!(parse_tm(&["--target-modules", "q_proj,v_proj"]).unwrap().as_deref(), Some("q_proj,v_proj"));
+        assert_eq!(
+            parse_tm(&["--target-modules", "q_proj,v_proj"])
+                .unwrap()
+                .as_deref(),
+            Some("q_proj,v_proj")
+        );
         assert_eq!(parse_tm(&[]).unwrap(), None);
-        let err = parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
+        let err =
+            parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
         assert!(FINETUNE_RECIPE_CARRIES.contains(&"target_modules"));
     }

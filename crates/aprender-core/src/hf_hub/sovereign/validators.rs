@@ -135,7 +135,7 @@ pub(crate) fn validate_artifact_and_metric_fields(
     for a in &manifest.artifacts {
         if !is_safe_rel_path(&a.rel_path) {
             return Err(PublishError::InvalidManifest(format!(
-                "unsafe artifact path '{}'",
+                "disallowed artifact path '{}'",
                 a.rel_path.display()
             )));
         }

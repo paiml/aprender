@@ -104,12 +104,12 @@ fn dispatch_sibling_cli_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         Commands::Plot(args) => Some(plot_result(args, cli.json, cli.quiet)),
         Commands::Readme(action) => Some(readme_result(action)),
         #[cfg(feature = "visualization")]
-        Commands::Map(MapCommand::Bundle(args)) => {
-            Some(map_bundle_result(args, cli.json))
-        }
+        Commands::Map(MapCommand::Bundle(args)) => Some(map_bundle_result(args, cli.json)),
         Commands::Bio(command) => Some(crate::commands::bio::run(command, cli.json, cli.quiet)),
         Commands::Project(command) => Some(crate::commands::project::run(command, cli.json)),
-        Commands::Critic(command) => Some(crate::commands::critic::run(command, cli.json, cli.quiet)),
+        Commands::Critic(command) => {
+            Some(crate::commands::critic::run(command, cli.json, cli.quiet))
+        }
         _ => None,
     }
 }
@@ -216,8 +216,7 @@ fn plot_result(
     }
     let env = trueno_viz::plot_cli::Env::from_process();
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    trueno_viz::plot_cli::cli::run(args, &env, &mut out, &mut err)
-        .map_err(plot_error_to_cli)
+    trueno_viz::plot_cli::cli::run(args, &env, &mut out, &mut err).map_err(plot_error_to_cli)
 }
 
 /// Keep `plot_cli`'s usage/failed split (PMAT-7082) on apr's existing exit codes: a command the verb
@@ -497,37 +496,37 @@ fn dispatch_runtime_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
     let Commands::Run {
         source,
-            positional_prompt,
-            input,
-            prompt,
-            max_tokens,
-            stream,
-            language,
-            task,
-            format,
-            no_gpu,
-            gpu,
-            revalidate,
-            offline,
-            benchmark,
-            trace,
-            trace_steps,
-            trace_verbose,
-            trace_output,
-            trace_level,
-            trace_payload,
-            profile,
-            temperature,
-            top_k,
-            top_p,
-            seed,
-            repeat_penalty,
-            repeat_last_n,
-            logprobs,
-            chat,
-            split_prompt,
-            batch_jsonl,
-            verbose,
+        positional_prompt,
+        input,
+        prompt,
+        max_tokens,
+        stream,
+        language,
+        task,
+        format,
+        no_gpu,
+        gpu,
+        revalidate,
+        offline,
+        benchmark,
+        trace,
+        trace_steps,
+        trace_verbose,
+        trace_output,
+        trace_level,
+        trace_payload,
+        profile,
+        temperature,
+        top_k,
+        top_p,
+        seed,
+        repeat_penalty,
+        repeat_last_n,
+        logprobs,
+        chat,
+        split_prompt,
+        batch_jsonl,
+        verbose,
         backend: BackendArg { backend },
         thinking,
         json_schema,
@@ -548,11 +547,10 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
     }
     request_f2_revalidate(*revalidate);
     // Above the `batch_jsonl` early return below (see `run_accel_plan`).
-    let (effective_no_gpu, accel_forced) =
-        match run_accel_plan(*gpu, *no_gpu, backend.as_deref()) {
-            Ok(plan) => plan,
-            Err(e) => return Some(Err(e)),
-        };
+    let (effective_no_gpu, accel_forced) = match run_accel_plan(*gpu, *no_gpu, backend.as_deref()) {
+        Ok(plan) => plan,
+        Err(e) => return Some(Err(e)),
+    };
 
     // Batch JSONL mode: load model once, process all prompts
     #[cfg(feature = "inference")]
@@ -573,7 +571,9 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
 
     // GH-240: merge global --json flag into output format
     let effective_format = if cli.json { "json" } else { format.as_str() };
-    let trace_steps = trace_steps.as_deref().map(batuta_common::cli_roles::strings);
+    let trace_steps = trace_steps
+        .as_deref()
+        .map(batuta_common::cli_roles::strings);
     Some(dispatch_run(
         source,
         positional_prompt.as_ref().map(PromptText::as_string),
@@ -794,7 +794,8 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                 if *no_weights {
                     // #7330: config + index only; still gated by UMD-01a open_no_weights_invocation.
                     let p: &std::path::Path = file.as_ref();
-                    let tok = crate::invocation_context::open_no_weights_invocation(p, budget, gpu)?;
+                    let tok =
+                        crate::invocation_context::open_no_weights_invocation(p, budget, gpu)?;
                     crate::commands::inspect_families::run_no_weights(p, j, &tok)
                 } else {
                     crate::pipe::with_stdin_support(file, |p| {
@@ -828,8 +829,17 @@ fn dispatch_inspection_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             min_score,
             checksum,
         } => {
-            let (q, s, ms, j, sc, cs) = (*quality, *strict, *min_score, cli.json, cli.skip_contract, *checksum);
-            crate::pipe::with_stdin_support(file, |p| validate::run_with_checksum(p, q, s, ms, j, sc, cs))
+            let (q, s, ms, j, sc, cs) = (
+                *quality,
+                *strict,
+                *min_score,
+                cli.json,
+                cli.skip_contract,
+                *checksum,
+            );
+            crate::pipe::with_stdin_support(file, |p| {
+                validate::run_with_checksum(p, q, s, ms, j, sc, cs)
+            })
         }
 
         Commands::ValidateManifest {
@@ -954,8 +964,17 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
             | TraceSubcommand::Attach { .. }),
         ) => return trace::run_renacer(sub),
         Some(TraceSubcommand::Model {
-            file: f, layer: l, reference: r, json: j, verbose: v, payload: p,
-            diff: d, interactive: i, save_tensor: st, save_tensor_dir: sd, save_tensor_layers: sl,
+            file: f,
+            layer: l,
+            reference: r,
+            json: j,
+            verbose: v,
+            payload: p,
+            diff: d,
+            interactive: i,
+            save_tensor: st,
+            save_tensor_dir: sd,
+            save_tensor_layers: sl,
         }) => (f, l, r, *j, *v, *p, *d, *i, st, sd, sl),
         None => {
             let f = file.as_ref().ok_or_else(|| {
@@ -963,7 +982,19 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
                     "apr trace requires a model <FILE> or subcommand (model, exec, syscall, attach)".into(),
                 )
             })?;
-            (f, layer, reference, *json, *verbose, *payload, *diff, *interactive, save_tensor, save_tensor_dir, save_tensor_layers)
+            (
+                f,
+                layer,
+                reference,
+                *json,
+                *verbose,
+                *payload,
+                *diff,
+                *interactive,
+                save_tensor,
+                save_tensor_dir,
+                save_tensor_layers,
+            )
         }
     };
     let r = crate::error::resolve_model_path(f)?;
@@ -975,7 +1006,16 @@ fn dispatch_trace_command(cli: &Cli) -> Result<(), CliError> {
     }
     #[cfg(not(feature = "inference"))]
     let _ = (st, sd, sl);
-    trace::run(&r, l.as_deref(), rf.as_deref(), j || cli.json, v || cli.verbose, p, d, i)
+    trace::run(
+        &r,
+        l.as_deref(),
+        rf.as_deref(),
+        j || cli.json,
+        v || cli.verbose,
+        p,
+        d,
+        i,
+    )
 }
 
 /// Dispatch diagnostic commands: trace, tensors, diff.
@@ -1209,20 +1249,59 @@ fn dispatch_format_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 #[rustfmt::skip]
 pub(crate) fn dispatch_finetune_early_to(cli: &Cli, out: &mut impl std::io::Write) -> Option<Result<(), CliError>> {
     let Commands::ModelOps(ModelOpsCommands::Finetune {
-        file, method, rank, lora_alpha, lora_dropout, target_modules, vram, plan, data, output,
+        file, preset, init_recipe, heldout, auto_split, seed, force, lora_plus_ratio, neftune_alpha, loftq_bits, method, rank, lora_alpha, lora_dropout, target_modules, vram, plan, data, output,
         adapter, merge, epochs, learning_rate, model_size, task, num_classes, checkpoint_format,
         oversample, max_seq_len, quantize_nf4, qlora, steps, gpus, gpu_backend, role, bind,
         coordinator, expect_workers, wait_gpu, adapters, adapters_config, experimental_mps,
         gpu_share, profile, recipe,
     }) = cli.command.as_ref() else { return None; };
+    if let Some(out_recipe) = init_recipe.as_deref() {
+        let Some(preset_name) = preset.as_deref() else {
+            return Some(Err(CliError::ValidationFailed(
+                "apr finetune --init-recipe requires --preset <NAME>".into(),
+            )));
+        };
+        let Some(train_in) = data.as_deref() else {
+            return Some(Err(CliError::ValidationFailed(
+                "apr finetune --init-recipe requires --data <TRAIN_JSONL>".into(),
+            )));
+        };
+        let base_path = file
+            .as_deref()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("model.apr"));
+        let res = commands::finetune_init::run_finetune_init(&commands::finetune_init::FinetuneInitArgs {
+            preset: preset_name.to_string(),
+            base: base_path,
+            train_input: train_in.to_path_buf(),
+            heldout: heldout.as_deref().map(Path::to_path_buf),
+            auto_split: *auto_split,
+            seed: *seed,
+            vram_gb: *vram,
+            out_recipe: out_recipe.to_path_buf(),
+            force: *force,
+        });
+        return Some(res.map(|r| {
+            let _ = writeln!(
+                out,
+                "Wrote validated apr-recipe-v1 to {} (train={} rows, heldout={} rows)",
+                r.recipe_path.display(),
+                r.train_rows,
+                r.heldout_rows
+            );
+        }));
+    }
+    if let Err(e) = reject_unwired_finetune_knobs(*plan, *lora_plus_ratio, *neftune_alpha, *loftq_bits) {
+        return Some(Err(e));
+    }
     if *qlora || (steps.is_some() && method.eq_ignore_ascii_case("qlora")) {
         let bad = [
-            (file.is_some(), "<model>"), (data.is_some(), "--data"), (output.is_some(), "--output"),
+            (file.is_some(), "<model>"), (preset.is_some(), "--preset"), (data.is_some(), "--data"), (output.is_some(), "--output"),
             (recipe.is_some(), "--recipe"), (gpus.is_some(), "--gpus"), (gpu_backend != "auto", "--gpu-backend"),
-            (*profile, "--profile"), ((*vram - 16.0).abs() > f64::EPSILON, "--vram"), (*wait_gpu != 0, "--wait-gpu"),
+            (*profile, "--profile"), (vram.is_some(), "--vram"), (*wait_gpu != 0, "--wait-gpu"),
             (*experimental_mps, "--experimental-mps"), (*gpu_share != 50, "--gpu-share"),
             (model_size.is_some(), "--model-size"), (checkpoint_format != "auto", "--checkpoint-format"),
-            (*quantize_nf4, "--quantize-nf4"), (*epochs != 3, "--epochs"), (role.is_some(), "--role"),
+            (*quantize_nf4, "--quantize-nf4"), (epochs.is_some(), "--epochs"), (role.is_some(), "--role"),
             (bind.is_some(), "--bind"), (coordinator.is_some(), "--coordinator"),
             (expect_workers.is_some(), "--expect-workers"), (adapter.is_some(), "--adapter"),
             (*merge, "--merge"), (task.is_some(), "--task"), (*num_classes != 5, "--num-classes"),
@@ -1242,10 +1321,32 @@ pub(crate) fn dispatch_finetune_early_to(cli: &Cli, out: &mut impl std::io::Writ
     }
     if *profile { eprintln!("StepProfiler enabled for finetune (PMAT-486)"); }
     recipe.as_deref().map(|r| finetune::run_from_recipe(r, &finetune::RecipeRunFlags {
-        vram_gb: *vram, plan_only: *plan, output_path: output.as_deref(), model_size: model_size.as_deref(),
+        vram_gb: vram.unwrap_or(16.0), plan_only: *plan, output_path: output.as_deref(), model_size: model_size.as_deref(),
         checkpoint_format, gpus: gpus.as_deref(), gpu_backend, wait_gpu: *wait_gpu,
         json_output: cli.json, experimental_mps: *experimental_mps, gpu_share: *gpu_share,
     }))
+}
+
+#[cfg(feature = "training")]
+fn reject_unwired_finetune_knobs(
+    plan: bool,
+    lora_plus_ratio: Option<f64>,
+    neftune_alpha: Option<f64>,
+    loftq_bits: Option<u8>,
+) -> std::result::Result<(), CliError> {
+    if plan {
+        return Ok(());
+    }
+    let knob = lora_plus_ratio
+        .map(|_| "--lora-plus-ratio")
+        .or_else(|| neftune_alpha.map(|_| "--neftune-alpha"))
+        .or_else(|| loftq_bits.map(|_| "--loftq-bits"));
+    if let Some(flag) = knob {
+        return Err(CliError::ValidationFailed(format!(
+            "{flag} is validated in apr-recipe-v1 but not yet wired into the selected trainer execution backend (fail-closed; refusing silent drop)"
+        )));
+    }
+    Ok(())
 }
 
 /// Dispatch model management commands: merge, finetune, prune, distill, pull, list, rm, tui.
@@ -1302,6 +1403,15 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         #[cfg(feature = "training")]
         Commands::ModelOps(ModelOpsCommands::Finetune {
             file,
+            preset,
+            init_recipe: _,
+            heldout: _,
+            auto_split: _,
+            seed: _,
+            force: _,
+            lora_plus_ratio: _,
+            neftune_alpha: _,
+            loftq_bits: _,
             method,
             rank,
             lora_alpha,
@@ -1338,41 +1448,96 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             profile: _,
             recipe: _,
         }) => {
-            finetune::run(
-                file.as_deref(),
-                method,
-                *rank,
-                *vram,
-                *plan,
-                data.as_deref(),
-                output.as_deref(),
-                adapter.as_deref(),
-                *merge,
-                *epochs,
-                *learning_rate,
-                model_size.as_deref(),
-                task.as_deref(),
-                *num_classes,
-                checkpoint_format,
-                *oversample,
-                *max_seq_len,
-                *quantize_nf4,
-                gpus.as_deref(),
-                gpu_backend,
-                role.as_deref(),
-                bind.as_deref(),
-                coordinator.as_deref(),
-                *expect_workers,
-                *wait_gpu,
-                &batuta_common::cli_roles::strings(adapters),
-                adapters_config.as_deref(),
-                cli.json,
-                *experimental_mps,
-                *gpu_share,
-                *lora_alpha,
-                *lora_dropout,
-                target_modules.as_deref(),
-            )
+            let resolved_preset = preset.as_deref().map(|preset_name| {
+                commands::finetune_preset::resolve_preset_plan(
+                    preset_name,
+                    &commands::finetune_preset::PresetOverrides {
+                        method: Some(method.to_string()),
+                        vram_gb: *vram,
+                        rank: *rank,
+                        lora_alpha: lora_alpha.map(f64::from),
+                        learning_rate: *learning_rate,
+                        max_seq_len: *max_seq_len,
+                        epochs: *epochs,
+                        model_size: model_size.as_deref().map(String::from),
+                        gpu_backend: Some(gpu_backend.clone()),
+                        quantize_nf4: (*quantize_nf4).then_some(true),
+                    },
+                )
+            });
+            match resolved_preset.transpose() {
+                Ok(Some(resolved)) => finetune::run(
+                    file.as_deref(),
+                    &resolved.method,
+                    Some(resolved.rank),
+                    resolved.vram_gb,
+                    *plan,
+                    data.as_deref(),
+                    output.as_deref(),
+                    adapter.as_deref(),
+                    *merge,
+                    resolved.epochs,
+                    Some(resolved.learning_rate),
+                    Some(resolved.model_size.as_str()),
+                    task.as_deref(),
+                    *num_classes,
+                    checkpoint_format,
+                    *oversample,
+                    Some(resolved.max_seq_len),
+                    resolved.quantize_nf4,
+                    gpus.as_deref(),
+                    gpu_backend,
+                    role.as_deref(),
+                    bind.as_deref(),
+                    coordinator.as_deref(),
+                    *expect_workers,
+                    *wait_gpu,
+                    &batuta_common::cli_roles::strings(adapters),
+                    adapters_config.as_deref(),
+                    cli.json,
+                    *experimental_mps,
+                    *gpu_share,
+                    Some(resolved.lora_alpha as f32),
+                    *lora_dropout,
+                    target_modules.as_deref(),
+                ),
+                Err(e) => Err(e),
+                Ok(None) => finetune::run(
+                    file.as_deref(),
+                    method,
+                    *rank,
+                    vram.unwrap_or(16.0),
+                    *plan,
+                    data.as_deref(),
+                    output.as_deref(),
+                    adapter.as_deref(),
+                    *merge,
+                    epochs.unwrap_or(3),
+                    *learning_rate,
+                    model_size.as_deref(),
+                    task.as_deref(),
+                    *num_classes,
+                    checkpoint_format,
+                    *oversample,
+                    *max_seq_len,
+                    *quantize_nf4,
+                    gpus.as_deref(),
+                    gpu_backend,
+                    role.as_deref(),
+                    bind.as_deref(),
+                    coordinator.as_deref(),
+                    *expect_workers,
+                    *wait_gpu,
+                    &batuta_common::cli_roles::strings(adapters),
+                    adapters_config.as_deref(),
+                    cli.json,
+                    *experimental_mps,
+                    *gpu_share,
+                    *lora_alpha,
+                    *lora_dropout,
+                    target_modules.as_deref(),
+                ),
+            }
         }
         Commands::ModelOps(ModelOpsCommands::Prune {
             file,
@@ -1581,7 +1746,8 @@ mod batch_jsonl_logprobs_4026 {
     #[cfg(feature = "visualization")]
     #[test]
     fn plot_usage_error_exits_5() {
-        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Usage("unknown key".into()));
+        let e =
+            crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Usage("unknown key".into()));
         assert_eq!(e.exit_code_value(), 5, "{e}");
         assert!(e.to_string().contains("plot: unknown key"), "{e}");
     }
@@ -1589,7 +1755,9 @@ mod batch_jsonl_logprobs_4026 {
     #[cfg(feature = "visualization")]
     #[test]
     fn plot_failure_exits_4() {
-        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Failed("cannot read x.csv".into()));
+        let e = crate::plot_error_to_cli(trueno_viz::plot_cli::PlotError::Failed(
+            "cannot read x.csv".into(),
+        ));
         assert_eq!(e.exit_code_value(), 4, "{e}");
         assert!(e.to_string().contains("plot: cannot read x.csv"), "{e}");
     }

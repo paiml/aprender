@@ -1,0 +1,18 @@
+- id: PMAT-936
+  github_issue: null
+  item_type: bug
+  title: 'check_shell_lint_ratchet.sh ratcheted a nondeterministic number: bashrs 7.0.1 cross-contaminates files linted in
+    one invocation, so the same main tree counted 13 errors on the fleet and 53 on a workstation, and a branch that removed
+    180 findings counted 57 on the fleet (#2860 RED) and 12 locally'
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-09-03 21:30:00+00:00
+  updated: 2026-09-03 21:30:00+00:00
+  spec: null
+  acceptance_criteria:
+  - 'the ratchet lints each script in its own bashrs invocation (sorted, file name prefixed); the count is identical on
+    any host for the same tree; baseline re-seeded 13 -> 9 with the shrink-only meta-ratchet green; bashrs gating findings
+    0 on the ratchet script'
+  notes: 'Measured 2026-09-03 (PMAT-929): single-invocation main=53 / batch=12 locally, 13 / 57 on the fleet; per-file
+    main=12 / batch=9 on both. Landed in PR #2860'

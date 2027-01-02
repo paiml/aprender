@@ -2,7 +2,7 @@
   github_issue: 4741
   item_type: task
   title: 'PY-PORT-2: port publishable_crates / package_include_diff / coverage_report_scope to Rust (C301)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-w4664
   created: 2026-10-04T17:05:00Z

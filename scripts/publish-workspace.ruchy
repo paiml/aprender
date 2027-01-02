@@ -1,0 +1,692 @@
+#!/usr/bin/env ruchy
+// Idempotent topological crates.io publisher for the aprender monorepo.
+//
+// Usage:
+//   PUBLISH_MODE=self-test ruchy run scripts/publish-workspace.ruchy
+//   PUBLISH_MODE=dry-run   ruchy run scripts/publish-workspace.ruchy
+//   PUBLISH_MODE=check     ruchy run scripts/publish-workspace.ruchy
+//   PUBLISH_MODE=publish   ruchy run scripts/publish-workspace.ruchy
+//   (Optional env: PUBLISH_TIER=<1..N>, PUBLISH_ALLOW_ENV_TOKEN=1)
+
+fn min_crates() -> i64 {
+    70
+}
+
+fn fail(msg: &str) {
+    eprintln("ERROR: " + msg);
+    assert(false, msg);
+}
+
+fn sparse_index_path(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let n = lower.len();
+    if n == 1 {
+        "1/" + lower
+    } else if n == 2 {
+        "2/" + lower
+    } else if n == 3 {
+        "3/" + lower.slice(0, 1) + "/" + lower
+    } else {
+        lower.slice(0, 2) + "/" + lower.slice(2, 4) + "/" + lower
+    }
+}
+
+fn sparse_index_url(name: &str) -> String {
+    "https://index.crates.io/" + sparse_index_path(name)
+}
+
+fn validate_universe_count(count: i64) -> String {
+    if count < min_crates() {
+        "ERR: vacuous universe (" + count.to_string() + " < " + min_crates().to_string() + ")"
+    } else {
+        "OK"
+    }
+}
+
+fn parse_pos_int(s: &str) -> i64 {
+    if s.len() == 0 {
+        return -1;
+    }
+    let mut acc = 0;
+    let mut i = 0;
+    while i < s.len() {
+        let ch = s.slice(i, i + 1);
+        let d = if ch == "0" { 0 }
+            else if ch == "1" { 1 }
+            else if ch == "2" { 2 }
+            else if ch == "3" { 3 }
+            else if ch == "4" { 4 }
+            else if ch == "5" { 5 }
+            else if ch == "6" { 6 }
+            else if ch == "7" { 7 }
+            else if ch == "8" { 8 }
+            else if ch == "9" { 9 }
+            else { -1 };
+        if d < 0 {
+            return -1;
+        }
+        acc = acc * 10 + d;
+        i = i + 1;
+    }
+    acc
+}
+
+fn validate_tier(tier: i64, max_t: i64) -> String {
+    if tier < 1 || tier > max_t {
+        "ERR: tier " + tier.to_string() + " outside 1.." + max_t.to_string()
+    } else {
+        "OK"
+    }
+}
+
+fn validate_version(ver: &str) -> String {
+    let parts = ver.split(".");
+    if ver.len() == 0 || parts.len() != 3 {
+        "ERR: invalid semver '" + ver + "'"
+    } else {
+        "OK"
+    }
+}
+
+fn validate_mode(mode: &str) -> String {
+    if mode == "self-test" || mode == "dry-run" || mode == "check" || mode == "publish" {
+        "OK"
+    } else {
+        "ERR: unknown PUBLISH_MODE '" + mode + "' (expected self-test|dry-run|check|publish)"
+    }
+}
+
+fn check_clean_publish_env(has_cargo_config: bool, has_env_token: bool, allow_env_token: bool) -> String {
+    if has_cargo_config {
+        "ERR: .cargo/config.toml present (remove dev patch config before publishing)"
+    } else if has_env_token && !allow_env_token {
+        "ERR: CARGO_REGISTRY_TOKEN is set (unset stale env token or pass --allow-env-token)"
+    } else {
+        "OK"
+    }
+}
+
+fn check_facade_upstreams_ready(all_upstreams_live: bool) -> String {
+    if !all_upstreams_live {
+        "ERR: facade upstream crates are not yet live on sparse index"
+    } else {
+        "OK"
+    }
+}
+
+fn facade_crates() -> [String] {
+    ["provable-contracts", "provable-contracts-macros", "provable-contracts-cli"]
+}
+
+fn extract_workspace_version_text(content: &str) -> String {
+    let lines = content.split("\n");
+    let mut in_wp = false;
+    for raw in lines {
+        let line = raw.trim();
+        if line == "[workspace.package]" {
+            in_wp = true;
+        } else if line.starts_with("[") {
+            in_wp = false;
+        } else if in_wp && line.starts_with("version") && line.contains("=") && line.contains("\"") {
+            let parts = line.split("\"");
+            if parts.len() >= 2 {
+                return parts[1].trim().to_string();
+            }
+        }
+    }
+    "".to_string()
+}
+
+fn read_version_from(manifest_path: &str) -> String {
+    match fs_read(manifest_path) {
+        Ok(txt) => {
+            let ver = extract_workspace_version_text(txt);
+            if ver.len() == 0 {
+                fail("no [workspace.package] version found in " + manifest_path);
+            }
+            ver
+        }
+        Err(_) => {
+            fail("failed to read manifest " + manifest_path);
+            "".to_string()
+        }
+    }
+}
+
+fn parse_sparse_index_response(http_code: &str, body: &str, version: &str) -> String {
+    if http_code == "404" {
+        return "MISSING";
+    }
+    if http_code != "200" {
+        return "ERR: unexpected HTTP status " + http_code;
+    }
+    let vers_needle = "\"vers\":\"" + version + "\"";
+    let lines = body.split("\n");
+    for line in lines {
+        if line.contains(vers_needle) {
+            if line.contains("\"yanked\":false") {
+                return "LIVE";
+            } else {
+                return "YANKED";
+            }
+        }
+    }
+    "MISSING"
+}
+
+fn sparse_index_status(name: &str, version: &str) -> String {
+    let url = sparse_index_url(name);
+    let res = Command::new("curl")
+        .arg("-sS")
+        .arg("-A")
+        .arg("aprender-publish-workspace/1.0")
+        .arg("-w")
+        .arg("\n%{http_code}")
+        .arg(url)
+        .output();
+    match res {
+        Ok(o) => {
+            if o.status.code != 0 {
+                fail("curl transport/TLS error querying sparse index for " + name);
+            }
+            match String::from_utf8(o.stdout) {
+                Ok(out) => {
+                    let lines = out.split("\n");
+                    if lines.len() < 1 {
+                        fail("empty curl response for " + name);
+                    }
+                    let code = lines[lines.len() - 1].trim();
+                    let status = parse_sparse_index_response(code, out, version);
+                    if status.starts_with("ERR:") {
+                        fail("sparse index query failed for " + name + ": " + status);
+                    }
+                    status
+                }
+                Err(_) => {
+                    fail("non-UTF8 sparse index response for " + name);
+                    "ERR"
+                }
+            }
+        }
+        Err(_) => {
+            fail("failed to invoke curl for " + name);
+            "ERR"
+        }
+    }
+}
+
+fn sparse_index_has_version(name: &str, version: &str) -> bool {
+    sparse_index_status(name, version) == "LIVE"
+}
+
+fn wait_for_sparse_index(name: &str, version: &str) -> bool {
+    let mut attempt = 0;
+    let mut delay = 3;
+    while attempt < 8 {
+        if sparse_index_has_version(name, version) {
+            return true;
+        }
+        let _ = Command::new("sleep").arg(delay.to_string()).output();
+        delay = delay * 2;
+        if delay > 30 {
+            delay = 30;
+        }
+        attempt = attempt + 1;
+    }
+    false
+}
+
+fn list_contains(items: [String], needle: &str) -> bool {
+    for x in items {
+        if x == needle {
+            return true;
+        }
+    }
+    false
+}
+
+// Mechanically derive topological publish tiers from `cargo metadata --no-deps --format-version 1`.
+// Returns encoded tiers separated by "\n" (each line comma-separated crate names), or "ERR: ...".
+fn derive_tiers_from_metadata_json(meta_json: &str) -> String {
+    let meta = json_parse(meta_json);
+    let pkgs = meta["packages"];
+
+    let mut names = [];
+    let mut i = 0;
+    while i < pkgs.len() {
+        let p = pkgs[i];
+        let pub_field = p["publish"];
+        let is_publishable = pub_field == nil || pub_field.len() > 0;
+        if is_publishable {
+            let name = p["name"];
+            if list_contains(names, name) {
+                return "ERR: duplicate workspace package '" + name + "'";
+            }
+            names.push(name);
+        }
+        i = i + 1;
+    }
+
+    if names.len() == 0 {
+        return "ERR: vacuous cargo metadata (0 publishable packages)";
+    }
+
+    // Collect in-workspace normal/build dependency edges as "pkg|dep" strings.
+    let mut edges = [];
+    let mut j = 0;
+    while j < pkgs.len() {
+        let p = pkgs[j];
+        let name = p["name"];
+        if list_contains(names, name) {
+            let deps = p["dependencies"];
+            let mut d = 0;
+            while d < deps.len() {
+                let dep = deps[d];
+                let kind = dep["kind"];
+                if kind == nil || kind == "build" {
+                    let dep_name = dep["name"];
+                    if dep_name != name && list_contains(names, dep_name) {
+                        edges.push(name + "|" + dep_name);
+                    }
+                }
+                d = d + 1;
+            }
+        }
+        j = j + 1;
+    }
+
+    // Level-by-level topological sort (Kahn's algorithm): tier(dep) < tier(pkg).
+    let mut placed = [];
+    let mut tier_lines = [];
+    while placed.len() < names.len() {
+        let mut ready = [];
+        for cand in names {
+            if !list_contains(placed, cand) {
+                let mut blocked = false;
+                let prefix = cand + "|";
+                for e in edges {
+                    if e.starts_with(prefix) {
+                        let dep_name = e.slice(prefix.len(), e.len());
+                        if !list_contains(placed, dep_name) {
+                            blocked = true;
+                        }
+                    }
+                }
+                if !blocked {
+                    ready.push(cand);
+                }
+            }
+        }
+        if ready.len() == 0 {
+            return "ERR: dependency cycle detected among unplaced workspace crates";
+        }
+        let mut line = "";
+        let mut r = 0;
+        while r < ready.len() {
+            placed.push(ready[r]);
+            if r > 0 {
+                line = line + ",";
+            }
+            line = line + ready[r];
+            r = r + 1;
+        }
+        tier_lines.push(line);
+    }
+
+    let mut out = "";
+    let mut k = 0;
+    while k < tier_lines.len() {
+        if k > 0 {
+            out = out + "\n";
+        }
+        out = out + tier_lines[k];
+        k = k + 1;
+    }
+    out
+}
+
+fn load_workspace_tiers() -> [String] {
+    let res = Command::new("cargo")
+        .arg("metadata")
+        .arg("--no-deps")
+        .arg("--format-version")
+        .arg("1")
+        .output();
+    match res {
+        Ok(o) => {
+            if o.status.code != 0 {
+                fail("cargo metadata --no-deps --format-version 1 failed");
+            }
+            match String::from_utf8(o.stdout) {
+                Ok(txt) => {
+                    let derived = derive_tiers_from_metadata_json(txt);
+                    if derived.starts_with("ERR:") {
+                        fail(derived);
+                    }
+                    let mut tiers = derived.split("\n");
+                    // Append facade workspace crates as the final tier after all root crates.
+                    let facades = facade_crates();
+                    let mut fline = "";
+                    let mut f = 0;
+                    while f < facades.len() {
+                        if f > 0 {
+                            fline = fline + ",";
+                        }
+                        fline = fline + facades[f];
+                        f = f + 1;
+                    }
+                    tiers.push(fline);
+                    tiers
+                }
+                Err(_) => {
+                    fail("non-UTF8 cargo metadata output");
+                    []
+                }
+            }
+        }
+        Err(_) => {
+            fail("failed to execute cargo metadata");
+            []
+        }
+    }
+}
+
+fn parse_cli_args(args: [String], initial_mode: &str, initial_tier: i64, initial_allow_env: bool) -> String {
+    let mut mode = initial_mode.to_string();
+    let mut only_tier = initial_tier;
+    let mut allow_env_token = initial_allow_env;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        if a == "--self-test" {
+            mode = "self-test".to_string();
+        } else if a == "--check" {
+            mode = "check".to_string();
+        } else if a == "--dry-run" {
+            mode = "dry-run".to_string();
+        } else if a == "--publish" {
+            mode = "publish".to_string();
+        } else if a == "--allow-env-token" {
+            allow_env_token = true;
+        } else if a == "--tier" {
+            if i + 1 >= args.len() {
+                return "ERR: --tier requires a positive integer";
+            }
+            i = i + 1;
+            only_tier = parse_pos_int(args[i]);
+            if only_tier < 1 {
+                return "ERR: invalid --tier value '" + args[i] + "'";
+            }
+        } else if a == "--" {
+            // separator
+        } else {
+            return "ERR: unknown argument '" + a + "'";
+        }
+        i = i + 1;
+    }
+    let allow_str = if allow_env_token { "1" } else { "0" };
+    mode + "|" + only_tier.to_string() + "|" + allow_str
+}
+
+fn extract_script_args(raw_args: [String]) -> [String] {
+    let mut out = [];
+    let mut idx = 0;
+    if raw_args.len() >= 3 && raw_args[1] == "run" && raw_args[2].ends_with(".ruchy") {
+        idx = 3;
+    } else if raw_args.len() >= 2 && raw_args[1].ends_with(".ruchy") {
+        idx = 2;
+    } else if raw_args.len() >= 1 && raw_args[0].ends_with(".ruchy") {
+        idx = 1;
+    }
+    while idx < raw_args.len() {
+        out.push(raw_args[idx]);
+        idx = idx + 1;
+    }
+    out
+}
+
+fn run_self_test() {
+    println("Running publish-workspace.ruchy --self-test (offline)...");
+
+    // 1. Sparse index path formatting
+    assert_eq(sparse_index_path("a"), "1/a");
+    assert_eq(sparse_index_path("ab"), "2/ab");
+    assert_eq(sparse_index_path("abc"), "3/a/abc");
+    assert_eq(sparse_index_path("apr-cli"), "ap/r-/apr-cli");
+    assert_eq(sparse_index_path("Aprender-Core"), "ap/re/aprender-core");
+
+    // 2. Anti-vacuity checks
+    assert(validate_universe_count(0).starts_with("ERR:"));
+    assert(validate_universe_count(12).starts_with("ERR:"));
+    assert_eq(validate_universe_count(73), "OK");
+
+    // 3. Tier bounds
+    assert(validate_tier(0, 15).starts_with("ERR:"));
+    assert(validate_tier(16, 15).starts_with("ERR:"));
+    assert(validate_tier(parse_pos_int("bogus"), 15).starts_with("ERR:"));
+    assert_eq(parse_pos_int("10"), 10);
+    assert_eq(validate_tier(1, 15), "OK");
+    assert_eq(validate_tier(15, 15), "OK");
+
+    // 4. Semver & [workspace.package] extraction guard
+    assert(validate_version("").starts_with("ERR:"));
+    assert(validate_version("not-semver").starts_with("ERR:"));
+    assert_eq(validate_version("0.83.3"), "OK");
+    assert_eq(
+        extract_workspace_version_text("[package]\nversion = \"9.9.9\"\n[workspace.package]\nversion = \"0.83.3\"\n"),
+        "0.83.3"
+    );
+
+    // 5. Fail-closed CLI / mode parsing (default dry-run, reject unknown flags/modes)
+    assert_eq(parse_cli_args([], "dry-run", 0, false), "dry-run|0|0");
+    assert(parse_cli_args(["--dryrun"], "dry-run", 0, false).starts_with("ERR:"));
+    assert(parse_cli_args(["--tier=5"], "dry-run", 0, false).starts_with("ERR:"));
+    assert(validate_mode("bogus").starts_with("ERR:"));
+    assert_eq(parse_cli_args(["--publish", "--tier", "3"], "dry-run", 0, false), "publish|3|0");
+
+    // 6. Sparse index HTTP status + yanked:false parsing
+    assert_eq(parse_sparse_index_response("404", "", "0.83.3"), "MISSING");
+    assert(parse_sparse_index_response("429", "", "0.83.3").starts_with("ERR:"));
+    assert(parse_sparse_index_response("500", "", "0.83.3").starts_with("ERR:"));
+    assert_eq(
+        parse_sparse_index_response("200", "{\"vers\":\"0.83.3\",\"yanked\":false}\n", "0.83.3"),
+        "LIVE"
+    );
+    assert_eq(
+        parse_sparse_index_response("200", "{\"vers\":\"0.83.3\",\"yanked\":true}\n", "0.83.3"),
+        "YANKED"
+    );
+
+    // 7. Mechanical Kahn's topological derivation from cargo metadata JSON
+    let sample_meta = "{\"packages\":[{\"name\":\"app\",\"publish\":null,\"dependencies\":[{\"name\":\"mid\",\"kind\":null}]},{\"name\":\"mid\",\"publish\":null,\"dependencies\":[{\"name\":\"base\",\"kind\":null}]},{\"name\":\"base\",\"publish\":null,\"dependencies\":[]},{\"name\":\"internal\",\"publish\":[],\"dependencies\":[]}]}";
+    let derived = derive_tiers_from_metadata_json(sample_meta);
+    assert_eq(derived, "base\nmid\napp");
+
+    // Cycle detection must fail closed
+    let cycle_meta = "{\"packages\":[{\"name\":\"a\",\"publish\":null,\"dependencies\":[{\"name\":\"b\",\"kind\":null}]},{\"name\":\"b\",\"publish\":null,\"dependencies\":[{\"name\":\"a\",\"kind\":null}]}]}";
+    assert(derive_tiers_from_metadata_json(cycle_meta).starts_with("ERR:"));
+
+    // Vacuous metadata must fail closed
+    let empty_meta = "{\"packages\":[{\"name\":\"internal\",\"publish\":[],\"dependencies\":[]}]}";
+    assert(derive_tiers_from_metadata_json(empty_meta).starts_with("ERR:"));
+
+    // 8. Publish environment & facade upstream guards
+    assert(check_clean_publish_env(true, false, false).starts_with("ERR:"));
+    assert(check_clean_publish_env(false, true, false).starts_with("ERR:"));
+    assert_eq(check_clean_publish_env(false, true, true), "OK");
+    assert_eq(check_clean_publish_env(false, false, false), "OK");
+    assert(check_facade_upstreams_ready(false).starts_with("ERR:"));
+    assert_eq(check_facade_upstreams_ready(true), "OK");
+
+    println("PASS: publish-workspace.ruchy --self-test (mechanical topo sort + fail-closed guards)");
+}
+
+fn run_tier(tier_num: i64, is_facade_tier: bool, crates: [String], root_version: &str, facade_version: &str, mode: &str) {
+    let target_ver = if is_facade_tier { facade_version } else { root_version };
+    println("=== Tier " + tier_num.to_string() + " (" + crates.len().to_string() + " crates, target=" + target_ver + ") ===");
+
+    if is_facade_tier && mode == "publish" {
+        let ready = sparse_index_has_version("aprender-contracts", root_version)
+            && sparse_index_has_version("aprender-contracts-macros", root_version)
+            && sparse_index_has_version("aprender-contracts-cli", root_version);
+        let guard = check_facade_upstreams_ready(ready);
+        if guard != "OK" {
+            fail(guard);
+        }
+    }
+
+    for c in crates {
+        if mode == "dry-run" {
+            println("  [dry-run] " + c + " @" + target_ver + " -> " + sparse_index_url(c));
+        } else if mode == "check" {
+            let st = sparse_index_status(c, target_ver);
+            println("  [" + st + "] " + c + " @" + target_ver);
+        } else {
+            let st = sparse_index_status(c, target_ver);
+            if st == "LIVE" {
+                println("  [skip]    " + c + " @" + target_ver + " already live");
+            } else if st == "YANKED" {
+                fail(c + " @" + target_ver + " is yanked on crates.io; bump version before publishing");
+            } else {
+                println("  [publish] cargo publish " + c);
+                let res = if is_facade_tier {
+                    Command::new("env")
+                        .arg("SCCACHE_DISABLE=1")
+                        .arg("cargo")
+                        .arg("publish")
+                        .arg("--manifest-path")
+                        .arg("crates/facades/" + c + "/Cargo.toml")
+                        .output()
+                } else {
+                    Command::new("env")
+                        .arg("SCCACHE_DISABLE=1")
+                        .arg("cargo")
+                        .arg("publish")
+                        .arg("-p")
+                        .arg(c)
+                        .output()
+                };
+                match res {
+                    Ok(o) => {
+                        if o.status.code != 0 {
+                            fail("cargo publish failed for " + c);
+                        }
+                    }
+                    Err(_) => fail("failed to launch cargo publish for " + c),
+                }
+                if !wait_for_sparse_index(c, target_ver) {
+                    fail("timed out waiting for sparse index: " + c + " @" + target_ver);
+                }
+                println("  [indexed] " + c + " @" + target_ver);
+            }
+        }
+    }
+}
+
+fn main() {
+    let args = extract_script_args(env_args());
+    let mut mode = "dry-run".to_string();
+    let mut only_tier = 0;
+    let mut allow_env_token = false;
+
+    match env_var("PUBLISH_MODE") {
+        Ok(m) => {
+            if m.len() > 0 {
+                let mc = validate_mode(m);
+                if mc != "OK" {
+                    fail(mc);
+                }
+                mode = m;
+            }
+        }
+        Err(_) => {}
+    }
+    match env_var("PUBLISH_TIER") {
+        Ok(t) => {
+            if t.len() > 0 {
+                only_tier = parse_pos_int(t);
+                if only_tier < 1 {
+                    fail("invalid PUBLISH_TIER '" + t + "'");
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    match env_var("PUBLISH_ALLOW_ENV_TOKEN") {
+        Ok(v) => {
+            if v == "1" || v == "true" {
+                allow_env_token = true;
+            } else if v.len() > 0 && v != "0" && v != "false" {
+                fail("invalid PUBLISH_ALLOW_ENV_TOKEN '" + v + "'");
+            }
+        }
+        Err(_) => {}
+    }
+
+    let parsed = parse_cli_args(args, mode, only_tier, allow_env_token);
+    if parsed.starts_with("ERR:") {
+        fail(parsed);
+    }
+    let parts = parsed.split("|");
+    mode = parts[0];
+    only_tier = if parts[1] == "0" { 0 } else { parse_pos_int(parts[1]) };
+    allow_env_token = parts[2] == "1";
+
+    if mode == "self-test" {
+        run_self_test();
+        return;
+    }
+
+    let tiers = load_workspace_tiers();
+    let max_t = tiers.len();
+    let mut total = 0;
+    for line in tiers {
+        total = total + line.split(",").len();
+    }
+    let univ = validate_universe_count(total);
+    if univ != "OK" {
+        fail(univ);
+    }
+
+    let root_version = read_version_from("Cargo.toml");
+    let ver_check = validate_version(root_version);
+    if ver_check != "OK" {
+        fail(ver_check);
+    }
+    let facade_version = read_version_from("crates/facades/Cargo.toml");
+    let fver_check = validate_version(facade_version);
+    if fver_check != "OK" {
+        fail(fver_check);
+    }
+
+    if mode == "publish" {
+        let has_cfg = fs_exists(".cargo/config.toml");
+        let has_tok = match env_var("CARGO_REGISTRY_TOKEN") {
+            Ok(v) => v.len() > 0,
+            Err(_) => false,
+        };
+        let env_check = check_clean_publish_env(has_cfg, has_tok, allow_env_token);
+        if env_check != "OK" {
+            fail(env_check);
+        }
+    }
+
+    println("publish-workspace.ruchy mode=" + mode + " root_version=" + root_version + " facade_version=" + facade_version + " crates=" + total.to_string() + " tiers=" + max_t.to_string());
+
+    if only_tier != 0 {
+        let tc = validate_tier(only_tier, max_t);
+        if tc != "OK" {
+            fail(tc);
+        }
+        let idx = only_tier - 1;
+        run_tier(only_tier, only_tier == max_t, tiers[idx].split(","), root_version, facade_version, mode);
+    } else {
+        let mut t = 1;
+        while t <= max_t {
+            run_tier(t, t == max_t, tiers[t - 1].split(","), root_version, facade_version, mode);
+            t = t + 1;
+        }
+    }
+}
+
+main();

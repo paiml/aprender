@@ -2,7 +2,7 @@
   github_issue: 4215
   item_type: task
   title: 'Qwen3.5 CUDA greedy decode: persistent embedding buffer, GPU argmax, no format!/Vec on the launch path'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-24T08:28:19Z

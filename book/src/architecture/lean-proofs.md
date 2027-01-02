@@ -914,6 +914,12 @@ date and no theorem counts.
 - Test: `crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip` (`FALSIFY-SEC-001`, roundtrip; companion tamper/manifest tests live in `crypto.rs` and `publish_tests.rs`).
 - Not proved: `AMS-DET-004` unconditional salt-injectivity into 32-byte keys (remains `sorry`; false by pigeonhole on unbounded `Bytes`), cryptographic IND-CCA2/MAC/SHA-256/Argon2id collision resistance, nonce uniqueness across calls, constant-time tag verification / timing side-channel resistance, distinct-key ciphertext inequality (`encrypt(m, k1) ≠ encrypt(m, k2)`), tensor-name keying in manifests (modeled positionally as `List Bytes`), canonical JSON serialization, and cryptographic manifest signing.
 
+**`ProvableContracts.Theorems.Security.BrowserPolicy`**
+- Proved: total, deterministic, fail-closed `BrowserPolicy::evaluate` decision kernel over `ActionCtx` (`2×7×4×4×2×5 = 2,240` contexts, zero axioms across all 9 security theorems): non-allowlisted URL schemes denied (`BR-POL-001`), `browser_eval` structurally impossible on authenticated profiles (`BR-POL-002`), zero `allow_loopback_any_port` gap (`BR-POL-003`), DNS `"localhost"` never granted loopback exemption (`BR-POL-004`), untrusted origin egress denied (`BR-POL-005`), self-HITL never elevates privileged actions (`BR-POL-006`), replayed `PUBLISH FREE` receipts hard-denied (`BR-POL-007`), valid `PUBLISH FREE` receipts strictly narrower than HITL (`BR-POL-008`), and unknown WebMCP tools unconditionally denied (`BR-POL-009`).
+- Code: `evaluate_policy` in `crates/aprender-contracts/src/browser_policy.rs`, `contracts/apr-browser-policy-v1.yaml`, and exhaustive 2,240-row differential vector fixture `contracts/fixtures/browser-policy-br008-vectors.jsonl` (consumed by Track A `crates/aprender-browser`).
+- Test: `crates/aprender-contracts/src/browser_policy_tests.rs::exhaustive_2240_lean_rust_differential_conformance` (`FALSIFY-BR-001`, 2,240/2,240 Lean↔Rust parity + zero-escape audit).
+- Not proved: URL string parsing (`url::Url`), OS-keyring credential lookup, Ed25519 signature verification, Unix socket `peer_cred` extraction, and CDP wire framing (verified by runtime/falsification tests `BR-001..BR-007`).
+
 ## Contracts With No Open Proof
 
 Every promise of the contracts in this section is proved, or is closed by a named Rust test because it
@@ -1048,6 +1054,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `SlidingWindowAttention` in `crates/aprender-serve/src/layers/sliding_window.rs`.
 - Test: `falsify_bdw_001_window_is_the_near_keys`.
 - Not proved: the attention scores.
+
+**`ProvableContracts.Theorems.Serving.ServeCancellation`** (`contracts/apr-serve-cancellation-v1.yaml`)
+- Proved: top-of-loop `CancelToken` budget bounds (`ASC-INV-001`, `ASC-INV-002`, zero decode work when pre-cancelled, `polls ≤ tokens + 1`), `CancelOnDrop` armed-drop cancellation and disarmed normal-completion invariance (`ASC-INV-003`, `ASC-INV-005`), single-abandonment streaming sink exit (`ASC-INV-004`), dedicated-thread Q4K scheduler cancellation (`ASC-INV-006`), and two-phase `StreamSettlementGate` / `settle` invariants preserving `retired_count ≤ 1` and `queue_in_flight ≤ queue_capacity` (`ASC-INV-007`).
+- Code: `settle` and `StreamSettlementGate` in `crates/aprender-serve/src/api/stream_gate.rs`, `CancelToken` / `CancelOnDrop` in `crates/aprender-serve/src/generate/cancel.rs`, and `streaming_token_sink` in `crates/aprender-serve/src/api/openai_handlers.rs`.
+- Test: `crates/aprender-serve/src/api/stream_gate_tests.rs::seeded_adversarial_fault_replay_preserves_all_invariants` (`FALSIFY-SERVE-CANCEL-001..013`).
+- Not proved: async tokio task scheduling, HTTP socket framing, and CUDA kernel launch synchronization (covered by runtime falsifiers `FALSIFY-SERVE-CANCEL-004..011`).
 
 **`ProvableContracts.Theorems.Serving.SharedPageUpdate`** (`contracts/paged-kv-update-cow-v1.yaml`)
 - Proved: `update_tokens` changes the token count of one sequence and nothing that another sequence
@@ -1264,6 +1276,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `KvPageLedger` in `crates/aprender-serve/src/paged_kv/ledger.rs`.
 - Test: `crates/aprender-serve/src/paged_kv/ledger_tests.rs::reserve_credits_only_already_pinned_pages_and_conserves_capacity` (plus `FALSIFY-KVLEDGER-002..005`).
 - Not proved: Rust `Vec<u16>` heap layout, `SEEN_BIT` MSB scratch-mask encoding, `u16`/`usize` machine overflow beyond `MAX_REFS = 32767`, and multi-row scheduler orchestration (`test_witnessed`).
+
+**`ProvableContracts.Theorems.Training.KdLossForwardKl`** (`contracts/kd-loss-forward-kl-v1.yaml`)
+- Proved: 5 knowledge-distillation forward-KL obligations (`KD-PRE-001`..`KD-INV-005`) plus `kd_forward_kl_soft_target_spec` and `kd_loss_alpha1_and_shift_invariance` over `ℝ`: positive `T²` and normalized temperature-scaled softmaxes (`kd_precondition_well_defined`), Gibbs' inequality `KL(p ‖ q) ≥ 0` (`kd_forward_kl_gibbs_nonneg`), non-negativity of soft-target KL, `T² · KL`, and combined `kd_loss` with `α = 1` pure-CE and `α = 0` soft-target boundary identities (`kd_postcondition_forward_kl_nonneg`), exact zero characterization `KL(p ‖ q) = 0 ↔ p = q` (`kd_forward_kl_zero_iff`), exact `HasDerivAt` antiderivative consistency `∂/∂s_j [T² · KL(p_t ‖ p_s)] = T · (p_s_j − p_t_j)` (`kd_loss_gradient_consistency`), and `α = 1` teacher independence / logit shift invariance (`kd_loss_alpha1_and_shift_invariance`).
+- Code: `kd_loss`, `kd_logit_gradient`, and `kd_loss_and_grad` in `crates/aprender-train-distill/src/kd_step.rs`.
+- Test: `crates/aprender-train-distill/src/kd_step.rs::pmat_868_kd_loss_soft_term_is_forward_kl` (plus `kd_loss_alpha_1_is_pure_ce`).
+- Not proved: `KD-FRM-006` Rust shared-slice immutability (`modifies(∅)`, enforced at compile time by Rust's `&[f32]` borrow checker and `test_witnessed`), IEEE-754 `f32` rounding, probability floor clamping (`1e-9`), temperature clamping (`1e-6`), and batch-level Rust loop orchestration (`test_witnessed`).
 
 **`ProvableContracts.Theorems.WorldLander.Core`** and **`ProvableContracts.Theorems.WorldLander.Winnable`** (`contracts/world-lander-v1.yaml`)
 - Proved: all 9 lunar-lander laws (`WL-LAW-001`..`WL-LAW-009`, 10 theorems across `ProvableContracts.Theorems.WorldLander.Core` and `ProvableContracts.Theorems.WorldLander.Winnable`) in pure Lean 4 core (no Mathlib, standard axioms only): fuel bounds (`fuel_law`), no free push (`no_free_push`), termination by tick 3175 (`every_game_ends`), earned landing and no mid-air termination (`landing_is_earned`, `no_play_ends_in_the_air`), terminal idempotency (`the_end_is_final`), winnability of all 64 starts via kernel-verified witnesses (`every_start_can_be_won`), 32-bit signed no-overflow (`no_overflow`), exact vertical-speed account (`the_explanation_adds_up`), and crash reason (`every_crash_has_a_reason`).

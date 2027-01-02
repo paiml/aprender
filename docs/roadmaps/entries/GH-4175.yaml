@@ -2,7 +2,7 @@
   github_issue: 4175
   item_type: task
   title: 'clean-room B2: packaged-tarball test gate, all crates'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T07:51:58.558709285+00:00

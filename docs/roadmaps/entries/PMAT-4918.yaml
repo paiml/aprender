@@ -2,7 +2,7 @@
   github_issue: 4918
   item_type: task
   title: streaming chat emits tool_calls (A3)
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: null
   created: 2026-10-08T13:32:24Z
