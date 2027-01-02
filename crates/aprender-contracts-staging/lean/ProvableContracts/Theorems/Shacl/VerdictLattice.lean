@@ -32,7 +32,7 @@ def Verdict.exitCode : Verdict → Nat
 def Verdict.toCoreVerdict : Verdict → CoreVerdict
   | .conforms => .pass
   | .violation => .fail
-  | .malformed => .fail
+  | .malformed => .unknown
   | .refused => .unknown
 
 def Verdict.merge (a b : Verdict) : Verdict :=
@@ -85,5 +85,11 @@ theorem refused_absorbs (b : Verdict) : Verdict.refused.merge b = .refused := by
 theorem toCoreVerdict_conforms_iff (a : Verdict) :
     a.toCoreVerdict = .pass ↔ a = .conforms := by
   cases a <;> simp [Verdict.toCoreVerdict]
+
+theorem toCoreVerdict_malformed_unknown :
+    Verdict.malformed.toCoreVerdict = .unknown := rfl
+
+theorem toCoreVerdict_refused_unknown :
+    Verdict.refused.toCoreVerdict = .unknown := rfl
 
 end ProvableContracts.Theorems.Shacl.VerdictLattice

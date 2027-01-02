@@ -1,0 +1,121 @@
+metadata:
+  version: "1.0.0"
+  kind: schema
+  created: "2027-01-02"
+  author: PAIML Engineering
+  description: >
+    PVSHACL-002 Phase 3 — SHACL Advanced Features (SHACL-AF) stratified inference
+    and runtime soundness contract for aprender-contracts. Governs static-classifier
+    soundness for the closed constructive V_s-preserving recursive-SCC allowlist,
+    finite per-stratum Herbrand-base termination, canonical insertion-order
+    confluence, strict [true^^xsd:boolean] sh:expression conformance, and
+    fail-closed budget exhaustion preservation.
+  references:
+    - "W3C SHACL Advanced Features Working Group Note"
+    - "docs/specifications/PVSHACL-002-full-shacl-leverage.md"
+    - "crates/aprender-contracts/src/ontology/shacl_af/stratify.rs"
+
+equations:
+  static_classifier_soundness:
+    formula: "∀ V_s ∀ targets ⊆ V_s ∀ r ∈ AfRuleAst: isPositiveSafe(V_s, r) = true ⟹ Monotone(evalRule(targets, r)) ∧ PreservesUniverse(V_s, evalRule(targets, r))"
+    domain: "Finite per-stratum term universe V_s, focus target set targets ⊆ V_s, SHACL-AF triple rule AST r"
+    codomain: "Prop (monotonicity and V_s-universe preservation)"
+    invariants:
+      - "Only constructive V_s-preserving expressions are admitted inside recursive SCC strata"
+      - "Non-monotonic aggregates (sh:count) and set difference (sh:minus) are statically rejected in recursive SCCs"
+    lean_theorem: ProvableContracts.Theorems.Shacl.AfStratified.isPositiveSafe_sound
+  herbrand_termination:
+    formula: "∀ F ∀ H_s ∀ g_0 ⊆ H_s: inflationary(F) ∧ preserves(H_s, F) ∧ extensional(F) ⟹ SetEquiv(F(iterStep(F, |H_s|, g_0)), iterStep(F, |H_s|, g_0))"
+    domain: "Finite per-stratum Herbrand base H_s, inflationary H_s-preserving extensional operator F, initial graph g_0 ⊆ H_s"
+    codomain: "SetEquiv fixed point reached in at most |H_s| iterations"
+    invariants:
+      - "Every recursive SCC stratum converges in at most |H_s| iterations"
+      - "No fresh blank-node minting is permitted inside recursive SCC strata"
+    lean_theorem: ProvableContracts.Theorems.Shacl.AfStratified.fixpoint_terminates_le_herbrand
+  canonical_confluence:
+    formula: "∀ F ∀ g_1 g_2 ∀ k ∈ ℕ: extensional(F) ∧ SetEquiv(g_1, g_2) ⟹ SetEquiv(iterStep(F, k, g_1), iterStep(F, k, g_2))"
+    domain: "Extensional stratum operator F, membership-equivalent input graphs g_1 and g_2, iteration count k"
+    codomain: "SetEquiv outputs invariant under input triple insertion order"
+    invariants:
+      - "Derived triple sets are invariant under arbitrary input triple permutations"
+      - "Canonical N-Triples digests are deterministic across runs"
+    lean_theorem: ProvableContracts.Theorems.Shacl.AfStratified.fixpoint_canonical_confluent
+  expression_constraint_soundness:
+    formula: "∀ vals ∈ List RdfTerm: conformsExpr(vals) = true ⟺ vals = [literal(\"true\", xsd:boolean, none)]"
+    domain: "Evaluated node-expression output list vals for a Pillar 5 sh:expression constraint"
+    codomain: "Bool"
+    invariants:
+      - "Empty, multi-valued, non-boolean, and false outputs never conform"
+    lean_theorem: ProvableContracts.Theorems.Shacl.AfStratified.conformsExpr_sound
+  budget_fail_closed:
+    formula: "∀ inner other ∈ ShaclVerdict: evalBudgeted(0, inner) = Refused ∧ merge(evalBudgeted(0, inner), other) = Refused"
+    domain: "Exhausted step budget (0 remaining) and arbitrary sibling verdict"
+    codomain: "ShaclVerdict::Refused (exit 3)"
+    invariants:
+      - "Exhausting step, string, iteration, or derived-triple budgets always refuses with exit 3"
+      - "No sibling verdict can mask a budget-exhaustion refusal"
+    lean_theorem: ProvableContracts.Theorems.Shacl.AfStratified.budget_exhausted_fail_closed
+
+proof_obligations:
+  - id: AF-INV-001
+    type: invariant
+    property: "Recursive-SCC static classifier guarantees monotonicity and V_s-universe preservation"
+    formal: "∀ V_s ∀ targets ⊆ V_s ∀ r ∈ AfRuleAst: isPositiveSafe(V_s, r) = true ⟹ Monotone(evalRule(targets, r)) ∧ PreservesUniverse(V_s, evalRule(targets, r))"
+    applies_to: static_classifier_soundness
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.AfStratified.isPositiveSafe_sound
+      status: proved
+  - id: AF-INV-002
+    type: invariant
+    property: "Stratified fixpoint iteration terminates within |H_s| steps on finite Herbrand base H_s"
+    formal: "∀ F ∀ H_s ∀ g_0 ⊆ H_s: inflationary(F) ∧ preserves(H_s, F) ∧ extensional(F) ⟹ SetEquiv(F(iterStep(F, |H_s|, g_0)), iterStep(F, |H_s|, g_0))"
+    applies_to: herbrand_termination
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.AfStratified.fixpoint_terminates_le_herbrand
+      status: proved
+  - id: AF-INV-003
+    type: invariant
+    property: "Stratified fixpoint inference is canonically confluent under input triple permutation"
+    formal: "∀ F ∀ g_1 g_2 ∀ k ∈ ℕ: extensional(F) ∧ SetEquiv(g_1, g_2) ⟹ SetEquiv(iterStep(F, k, g_1), iterStep(F, k, g_2))"
+    applies_to: canonical_confluence
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.AfStratified.fixpoint_canonical_confluent
+      status: proved
+  - id: AF-INV-004
+    type: invariant
+    property: "Pillar 5 sh:expression conforms iff evaluation yields exactly [true^^xsd:boolean]"
+    formal: "∀ vals ∈ List RdfTerm: conformsExpr(vals) = true ⟺ vals = [literal(\"true\", xsd:boolean, none)]"
+    applies_to: expression_constraint_soundness
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.AfStratified.conformsExpr_sound
+      status: proved
+  - id: AF-INV-005
+    type: invariant
+    property: "Budget exhaustion fails closed with Refused (exit 3) and cannot be masked"
+    formal: "∀ inner other ∈ ShaclVerdict: evalBudgeted(0, inner) = Refused ∧ merge(evalBudgeted(0, inner), other) = Refused"
+    applies_to: budget_fail_closed
+    lean:
+      theorem: ProvableContracts.Theorems.Shacl.AfStratified.budget_exhausted_fail_closed
+      status: proved
+
+falsification_tests:
+  - id: FALSIFY-AF-001
+    rule: "Constructive recursive-SCC allowlist admits monotone rules and rejects non-allowlisted constructs"
+    prediction: "Positive transitive closure compiles into a RecursiveScc stratum while sh:count, sh:minus, and blank-node minting in recursive SCCs are refused with exit 3"
+    test: "cargo test -p aprender-contracts --lib stratify_recursive_scc_constructive_allowlist_witness"
+    if_fails: "Non-monotonic or universe-expanding rules enter a recursive SCC and break fixpoint termination"
+  - id: FALSIFY-AF-002
+    rule: "Negative cycles via sh:condition, sh:filterShape, QVS, or transitive sh:Function are refused"
+    prediction: "Every planted unstratifiable negative cycle returns AfRefusalKind::UnstratifiableNegativeCycle (exit 3)"
+    test: "cargo test -p aprender-contracts --test pvshacl_002_phase3_pr1_af_stratifier defect_unstratifiable_negative_cycle_via_condition_sh_not"
+    if_fails: "An unstratifiable negative dependency compiles without refusal and produces order-dependent derivations"
+  - id: FALSIFY-AF-003
+    rule: "Deterministic rule ordering and canonical BLAKE3 DAG blank-node confluence"
+    prediction: "Permuted input binding orders yield bit-identical canonical BLAKE3 blank-node labels"
+    test: "cargo test -p aprender-contracts --test pvshacl_002_phase3_pr1_af_stratifier deterministic_rule_ordering_and_canonical_dag_bnode_confluence"
+    if_fails: "Rule execution order or blank-node labels drift across input permutations"
+  - id: FALSIFY-AF-004
+    rule: "Anti-laundering authority boundary refuses authoritative head predicates and classes"
+    prediction: "Rules attempting to write authoritative predicates or classes are refused with exit 3"
+    test: "cargo test -p aprender-contracts --test pvshacl_002_phase3_pr1_af_stratifier defect_anti_laundering_authority_boundary_refuses_authoritative_heads"
+    if_fails: "Inference rules can forge authoritative proof or ontology assertions"

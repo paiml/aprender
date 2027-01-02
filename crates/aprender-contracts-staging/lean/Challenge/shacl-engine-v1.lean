@@ -1,4 +1,7 @@
+import ProvableContracts.Theorems.Shacl.CoreCombinators
 import ProvableContracts.Theorems.Shacl.PathClosure
+import ProvableContracts.Theorems.Shacl.Prebind
+import ProvableContracts.Theorems.Shacl.TermOrder
 import ProvableContracts.Theorems.Shacl.TriBool
 import ProvableContracts.Theorems.Shacl.VerdictLattice
 
@@ -6,9 +9,28 @@ import ProvableContracts.Theorems.Shacl.VerdictLattice
 -- Each `PvlChallenge.X` restates the contract-bound theorem `X` with its proof replaced by `sorry`.
 
 section
+namespace ProvableContracts.Theorems.Shacl.CoreCombinators
+open ProvableContracts.Theorems.Shacl.VerdictLattice
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Shacl.CoreCombinators.strictSeverity_policy_matches_w3c (rs : List Severity) : policyVerdict .strictSeverity rs = .conforms ↔ w3cConforms rs = true := sorry
+end ProvableContracts.Theorems.Shacl.CoreCombinators
+end
+
+section
 namespace ProvableContracts.Theorems.Shacl.PathClosure
 theorem _root_.PvlChallenge.ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_iff {n : Nat} (adj : Fin n → Fin n → Bool) (start w : Fin n) : iter (bfsStep adj) n (singleton start) w = true ↔ Path adj start w := sorry
 end ProvableContracts.Theorems.Shacl.PathClosure
+end
+
+section
+namespace ProvableContracts.Theorems.Shacl.Prebind
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Shacl.Prebind.sparql_prebind_invariance (pred : Row → Bool) (ext : Row → Option (String × Nat)) (aggVar : String) (focus : Nat) (rows : List Row) (groups : List (List Row × Nat)) (h : ∀ r, r ∈ rows → hasPrebound focus r) : (∀ r, r ∈ evalFilter pred (evalOptional ext rows) → hasPrebound focus r) ∧ (∀ r, r ∈ evalGroupByAggregate aggVar focus groups → hasPrebound focus r) := sorry
+end ProvableContracts.Theorems.Shacl.Prebind
+end
+
+section
+namespace ProvableContracts.Theorems.Shacl.TermOrder
+theorem _root_.PvlChallenge.ProvableContracts.Theorems.Shacl.TermOrder.term_total_order (a b c : RdfTerm) : a.le a ∧ (a.le b → b.le a → a = b) ∧ (a.le b → b.le c → a.le c) ∧ (a.le b ∨ b.le a) := sorry
+end ProvableContracts.Theorems.Shacl.TermOrder
 end
 
 section

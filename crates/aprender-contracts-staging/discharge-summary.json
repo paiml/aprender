@@ -1,5 +1,5 @@
 {
-  "tree_sha": "99cf06e1ae12e1ca42cf9292d60824506dab9e1a",
+  "tree_sha": "6f31b010d374feb74c4b677143c0f6116381a152",
   "toolchain": "leanprover/lean4:v4.29.0-rc4",
   "mathlib_rev": "1d042d3e1e93904b24c4fe209c75d2adbb22ee24",
   "build_exit": 0,
@@ -7,11 +7,11 @@
   "leanchecker_exit": 0,
   "axioms_ok": true,
   "escapes_ok": true,
-  "challenges_closed": "773/773",
+  "challenges_closed": "782/782",
   "modules": [
     {
       "path": "ProvableContracts.lean",
-      "blake3": "47c378532d3f5bb0fb72fc6eaecc689e9c802a072ec7323add96a0a369fe0603",
+      "blake3": "34d6ebfd5cc8e35f5eb49385ecbedb8dccbe33327371a4ac5de27eaab0504323",
       "theorems": []
     },
     {
@@ -2296,6 +2296,35 @@
       ]
     },
     {
+      "path": "ProvableContracts/Theorems/Shacl/AfStratified.lean",
+      "blake3": "d160aa50ae592514d3d4f3ad391701d38e01e0542fd8edd2fa50691d4a8a091e",
+      "theorems": [
+        "ProvableContracts.Theorems.Shacl.AfStratified.acyclic_nodeExpr_terminates",
+        "ProvableContracts.Theorems.Shacl.AfStratified.isExprPositiveSafe_sound",
+        "ProvableContracts.Theorems.Shacl.AfStratified.isPositiveSafe_sound",
+        "ProvableContracts.Theorems.Shacl.AfStratified.mem_dedupTriples",
+        "ProvableContracts.Theorems.Shacl.AfStratified.nodup_dedupTriples",
+        "ProvableContracts.Theorems.Shacl.AfStratified.nodup_step_equiv",
+        "ProvableContracts.Theorems.Shacl.AfStratified.fixpoint_terminates_le_herbrand",
+        "ProvableContracts.Theorems.Shacl.AfStratified.fixpoint_canonical_confluent",
+        "ProvableContracts.Theorems.Shacl.AfStratified.conformsExpr_sound",
+        "ProvableContracts.Theorems.Shacl.AfStratified.budget_exhausted_fail_closed"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Shacl/CoreCombinators.lean",
+      "blake3": "e02e9075600fd6a026f791fd7e9dee268e3effada51b8014a96eab3a0843c1b6",
+      "theorems": [
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.w3c_conforms_iff_empty",
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.warning_only_not_w3c_conforms",
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.violationOnly_policy_conforms_on_warning_only",
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.strictSeverity_policy_matches_w3c",
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.recursive_reentry_refuses",
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.recursive_reentry_never_masked",
+        "ProvableContracts.Theorems.Shacl.CoreCombinators.qvs_disjoint_count_le_total"
+      ]
+    },
+    {
       "path": "ProvableContracts/Theorems/Shacl/PathClosure.lean",
       "blake3": "d03fe572c5acb65a465fd40029383b0acb6c7fdf98e5aa39e7d9e3bed28b3c94",
       "theorems": [
@@ -2313,6 +2342,52 @@
         "ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_complete",
         "ProvableContracts.Theorems.Shacl.PathClosure.zeroOrMore_iff",
         "ProvableContracts.Theorems.Shacl.PathClosure.oneOrMore_iff"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Shacl/Prebind.lean",
+      "blake3": "27cd7ddcd3a6ce36ccba2abeddab51821384063136e1454d02eedc20b31ab932",
+      "theorems": [
+        "ProvableContracts.Theorems.Shacl.Prebind.extendRow_preserves_this",
+        "ProvableContracts.Theorems.Shacl.Prebind.evalFilter_preserves_this",
+        "ProvableContracts.Theorems.Shacl.Prebind.evalOptional_preserves_this",
+        "ProvableContracts.Theorems.Shacl.Prebind.evalGroupBy_preserves_this",
+        "ProvableContracts.Theorems.Shacl.Prebind.escapeChars_injective",
+        "ProvableContracts.Theorems.Shacl.Prebind.sparql_prebind_invariance"
+      ]
+    },
+    {
+      "path": "ProvableContracts/Theorems/Shacl/TermOrder.lean",
+      "blake3": "912c51dcbe35a919127844c0470a883452b33de8a4f00eb5a34096cc1d492fb3",
+      "theorems": [
+        "ProvableContracts.Theorems.Shacl.TermOrder.natCmp_refl",
+        "ProvableContracts.Theorems.Shacl.TermOrder.natCmp_eq_iff",
+        "ProvableContracts.Theorems.Shacl.TermOrder.natCmp_swap",
+        "ProvableContracts.Theorems.Shacl.TermOrder.natCmp_trans_lt",
+        "ProvableContracts.Theorems.Shacl.TermOrder.listNatCmp_refl",
+        "ProvableContracts.Theorems.Shacl.TermOrder.listNatCmp_eq_iff",
+        "ProvableContracts.Theorems.Shacl.TermOrder.listNatCmp_swap",
+        "ProvableContracts.Theorems.Shacl.TermOrder.listNatCmp_trans_lt",
+        "ProvableContracts.Theorems.Shacl.TermOrder.strCmp_refl",
+        "ProvableContracts.Theorems.Shacl.TermOrder.strCmp_eq_iff",
+        "ProvableContracts.Theorems.Shacl.TermOrder.strCmp_swap",
+        "ProvableContracts.Theorems.Shacl.TermOrder.strCmp_trans_lt",
+        "ProvableContracts.Theorems.Shacl.TermOrder.optStrCmp_refl",
+        "ProvableContracts.Theorems.Shacl.TermOrder.optStrCmp_eq_iff",
+        "ProvableContracts.Theorems.Shacl.TermOrder.optStrCmp_swap",
+        "ProvableContracts.Theorems.Shacl.TermOrder.optStrCmp_trans_lt",
+        "ProvableContracts.Theorems.Shacl.TermOrder.lexCmp_swap",
+        "ProvableContracts.Theorems.Shacl.TermOrder.blank_lt_iri",
+        "ProvableContracts.Theorems.Shacl.TermOrder.iri_lt_literal",
+        "ProvableContracts.Theorems.Shacl.TermOrder.cmp_refl",
+        "ProvableContracts.Theorems.Shacl.TermOrder.cmp_eq_iff",
+        "ProvableContracts.Theorems.Shacl.TermOrder.cmp_antisymm",
+        "ProvableContracts.Theorems.Shacl.TermOrder.cmp_trans_lt",
+        "ProvableContracts.Theorems.Shacl.TermOrder.le_refl",
+        "ProvableContracts.Theorems.Shacl.TermOrder.le_antisymm",
+        "ProvableContracts.Theorems.Shacl.TermOrder.le_trans",
+        "ProvableContracts.Theorems.Shacl.TermOrder.le_total",
+        "ProvableContracts.Theorems.Shacl.TermOrder.term_total_order"
       ]
     },
     {
@@ -2343,7 +2418,7 @@
     },
     {
       "path": "ProvableContracts/Theorems/Shacl/VerdictLattice.lean",
-      "blake3": "276bbf13f4ee39fb71d54b207e81617e89845669a35a461a060bc9da0aac2da1",
+      "blake3": "8e27eb14f53d48b85542a52a851b660ee0ca9d28a53d614bf47d4a2f5a751d6d",
       "theorems": [
         "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_comm",
         "ProvableContracts.Theorems.Shacl.VerdictLattice.merge_assoc",
@@ -2357,7 +2432,9 @@
         "ProvableContracts.Theorems.Shacl.VerdictLattice.fail_closed_no_masking",
         "ProvableContracts.Theorems.Shacl.VerdictLattice.violation_never_conforms",
         "ProvableContracts.Theorems.Shacl.VerdictLattice.refused_absorbs",
-        "ProvableContracts.Theorems.Shacl.VerdictLattice.toCoreVerdict_conforms_iff"
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.toCoreVerdict_conforms_iff",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.toCoreVerdict_malformed_unknown",
+        "ProvableContracts.Theorems.Shacl.VerdictLattice.toCoreVerdict_refused_unknown"
       ]
     },
     {

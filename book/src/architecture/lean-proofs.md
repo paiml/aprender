@@ -1145,7 +1145,7 @@ float rounding is not covered, except where an entry says that the values may be
 - Not proved: XSD lexical parsing and IEEE-754 floating-point edge cases in `effective_boolean_value` and `compare_terms`.
 
 **`ProvableContracts.Theorems.Shacl.VerdictLattice`** (`contracts/shacl-engine-v1.yaml`)
-- Proved: `ShaclVerdict.merge` forms a bounded join-semilattice (`Conforms < Violation < Malformed < Refused`) with commutativity, associativity, idempotence, `Conforms` identity, `Refused` absorption, monotone `exitCode` (`0/1/2/3`), and fail-closed `toCoreVerdict` mapping.
+- Proved: `ShaclVerdict.merge` forms a bounded join-semilattice (`Conforms < Violation < Malformed < Refused`) with commutativity, associativity, idempotence, `Conforms` identity, `Refused` absorption, monotone `exitCode` (`0/1/2/3`), and fail-closed `toCoreVerdict` mapping (`toCoreVerdict .malformed = .unknown`, `toCoreVerdict .refused = .unknown`).
 - Code: `ShaclVerdict::merge` in `crates/aprender-contracts/src/ontology/shacl_verdict.rs`.
 - Test: `crates/aprender-contracts/src/ontology/shacl_verdict.rs::merge_exit_code_monotone` (plus commutativity, associativity, identity, and absorption tests in the same module).
 - Not proved: CLI argument parsing or OS process exit-code propagation outside `ShaclVerdict::exit_code`.
@@ -1155,6 +1155,30 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `eval_path` in `crates/aprender-contracts/src/ontology/path.rs`.
 - Test: `crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes`.
 - Not proved: runtime step-budget exhaustion (`PathError::BudgetExceeded`) and RDF blank-node list parsing (`parse_property_path`).
+
+**`ProvableContracts.Theorems.Shacl.TermOrder`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: canonical RDF term ordering (`Blank < Iri < Literal` with lexical form, datatype, and optional language tag) satisfies reflexivity, antisymmetry, transitivity, and totality (`term_total_order`).
+- Code: `Term::cmp_canonical` in `crates/aprender-contracts/src/ontology/rdf.rs`.
+- Test: `crates/aprender-contracts/src/ontology/rdf_order_tests.rs::prop_triple_cmp_canonical_total_order`.
+- Not proved: UTF-8 byte-slice encoding invariants outside Unicode scalar-value lexicographic order (`test_witnessed`).
+
+**`ProvableContracts.Theorems.Shacl.Prebind`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: Appendix A `$this` pre-binding invariance (`sparql_prebind_invariance`) across row extension, `FILTER`, `OPTIONAL`, and `GROUP BY`/aggregates, plus N-Triples literal escaping injectivity (`escapeChars_injective`).
+- Code: `check_prebind_safety` and `eval_algebra` in `crates/aprender-contracts/src/ontology/sparql/`.
+- Test: `crates/aprender-contracts/src/ontology/sparql/check_tests.rs::falsify_shacl_004_refuses_this_rebind_and_minus`.
+- Not proved: full SPARQL 1.1 lexer/parser grammar coverage (`test_witnessed`).
+
+**`ProvableContracts.Theorems.Shacl.CoreCombinators`** (`contracts/shacl-engine-v1.yaml`)
+- Proved: W3C SHACL 1.0 §3.6.1.1 report conformance (`w3c_conforms_iff_empty`, `warning_only_not_w3c_conforms`), CLI exit-policy separation (`strictSeverity_policy_matches_w3c`, `violationOnly_policy_conforms_on_warning_only`), fail-closed recursive-shape re-entry refusal (`recursive_reentry_refuses`, `recursive_reentry_never_masked`), and QVS disjointness counting bound (`qvs_disjoint_count_le_total`).
+- Code: `validate_shacl_full` in `crates/aprender-contracts/src/ontology/shacl_sparql_eval.rs`.
+- Test: `crates/aprender-contracts/src/ontology/shacl_rdf_tests.rs::severity_message_and_deactivated`.
+- Not proved: XSD regex engine and datatype lexical coercion details (`test_witnessed`).
+
+**`ProvableContracts.Theorems.Shacl.AfStratified`** (`contracts/pvshacl-af-v1.yaml`)
+- Proved: acyclic `NodeExpr` structural termination (`acyclic_nodeExpr_terminates`), static-classifier soundness for the closed constructive recursive-SCC allowlist (`isPositiveSafe_sound`: `Monotone ∧ PreservesUniverse V_s`), `NoDup` step equivalence (`nodup_step_equiv`), finite per-stratum Herbrand-base termination (`fixpoint_terminates_le_herbrand`, `≤ |H_s|`), canonical insertion-order confluence (`fixpoint_canonical_confluent`), strict `[true^^xsd:boolean]` `sh:expression` soundness (`conformsExpr_sound`), and fail-closed budget exhaustion preservation (`budget_exhausted_fail_closed`).
+- Code: `stratify_af_program` in `crates/aprender-contracts/src/ontology/shacl_af/stratify.rs`.
+- Test: `crates/aprender-contracts/src/ontology/shacl_af/stratify_tests.rs::stratify_recursive_scc_constructive_allowlist_witness`.
+- Not proved: cryptographic BLAKE3 collision resistance for canonical DAG blank-node labels (`test_witnessed`).
 
 **`ProvableContracts.Theorems.AprCode.Sovereign`** (`contracts/apr-code-sovereign-v1.yaml`)
 - Proved: `allowEgress` blocks external network sockets in `localAirGap` mode and unconditionally blocks telemetry across all modes and endpoints (`pv_code_001_airgap_and_telemetry`); `classifyTurnReceipt` returns `inputNotConsumed` on any prompt byte drop and `ok_iff_integrity` proves `classifyTurnReceipt r expected = .ok ↔` exact byte conservation, valid 64-character lowercase hex SHA-256 prompt and model digests, and exact pinned model digest equality; `allowWrite` blocks writes to `readOnlyEvalSuite`, `readOnlyContractPin`, and `outsideWorkspace` (`allowWrite_true_iff`: `allowWrite z = true ↔ z = .workspaceWritable`); and `pass_iff_measured_green` proves `isVerifiedPass o = true ↔` `verifierRan = true ∧ verifierExitCode = 0 ∧ evalSuiteDigestIntact = true`, while unmeasured runs (`verifierRan = false`) never pass.

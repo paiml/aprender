@@ -1410,3 +1410,7 @@ pub fn stratify_af_program(
         target_read_predicates,
     })
 }
+
+#[cfg(test)]
+#[path = "stratify_tests.rs"]
+mod tests;
