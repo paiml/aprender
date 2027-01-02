@@ -36,6 +36,7 @@ pub(crate) mod rdf_datatypes;
 pub mod readme;
 pub mod receipts;
 pub(crate) mod run_memo;
+pub mod shacl_af;
 pub mod shacl_bridge;
 pub mod shacl_controls;
 pub mod shacl_core_eval;
