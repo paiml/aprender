@@ -149,7 +149,7 @@ impl Qwen4GpuRunner {
         let (dq, dk, dv) = (upload_scratch(&self.exec.context, s0, q)?, upload_scratch(&self.exec.context, s1, k)?, upload_scratch(&self.exec.context, s2, v)?);
         let (dal, dbr, dout) = (upload_scratch(&self.exec.context, s3, alpha)?, upload_scratch(&self.exec.context, s4, beta_raw)?, alloc_scratch(&self.exec.context, s5, v_n)?);
         let (mut pq, mut pk, mut pv, mut pal, mut pdt, mut pa, mut pbr, mut pst, mut po) = (dq.as_ptr(), dk.as_ptr(), dv.as_ptr(), dal.as_ptr(), dt_b.buf.as_ptr(), ssm_a.buf.as_ptr(), dbr.as_ptr(), st.as_ptr(), dout.as_ptr());
-        let mut args: [*mut c_void; 9] = [(&mut pq as *mut u64).cast(), (&mut pk as *mut u64).cast(), (&mut pv as *mut u64).cast(), (&mut pal as *mut u64).cast(), (&mut pdt as *mut u64).cast(), (&mut pa as *mut u64).cast(), (&mut pbr as *mut u64).cast(), (&mut pst as *mut u64).cast(), (&mut po as *mut u64).cast()];
+        let mut args: [*mut c_void; 9] = [(&raw mut pq).cast(), (&raw mut pk).cast(), (&raw mut pv).cast(), (&raw mut pal).cast(), (&raw mut pdt).cast(), (&raw mut pa).cast(), (&raw mut pbr).cast(), (&raw mut pst).cast(), (&raw mut po).cast()];
         let cfg = LaunchConfig { grid: self.k_gdn.grid(), block: self.k_gdn.block(), shared_mem: self.k_gdn.shared_mem_bytes() };
         // SAFETY: All input/output/weight/state buffer sizes were validated above; stream syncs unconditionally.
         let ls = run_launch_then_sync(|| unsafe { self.exec.stream.launch_kernel(&mut self.m_gdn, self.k_gdn.name(), &cfg, &mut args) }, || self.exec.stream.synchronize(), bad);
@@ -166,8 +166,8 @@ impl Qwen4GpuRunner {
         let (dq, dk, dv, dg) = (upload_scratch(&self.exec.context, s0, q_raw)?, upload_scratch(&self.exec.context, s1, k_raw)?, upload_scratch(&self.exec.context, s2, v_raw)?, upload_scratch(&self.exec.context, s3, gate)?);
         let (dpos, dq_out, dout) = (upload_scratch(&self.exec.context, &mut self.u32_scratch, &[pos])?, alloc_scratch(&self.exec.context, s4, q_n)?, alloc_scratch(&self.exec.context, s5, q_n)?);
         let (mut pq, mut pk, mut pv, mut pqn, mut pkn, mut pcos, mut psin, mut ppos, mut pqo, mut pkc, mut pvc, mut pg, mut po) = (dq.as_ptr(), dk.as_ptr(), dv.as_ptr(), qn.buf.as_ptr(), kn.buf.as_ptr(), self.rope_cos.as_ptr(), self.rope_sin.as_ptr(), dpos.as_ptr(), dq_out.as_ptr(), kc.as_ptr(), vc.as_ptr(), dg.as_ptr(), dout.as_ptr());
-        let mut a1: [*mut c_void; 11] = [(&mut pq as *mut u64).cast(), (&mut pk as *mut u64).cast(), (&mut pv as *mut u64).cast(), (&mut pqn as *mut u64).cast(), (&mut pkn as *mut u64).cast(), (&mut pcos as *mut u64).cast(), (&mut psin as *mut u64).cast(), (&mut ppos as *mut u64).cast(), (&mut pqo as *mut u64).cast(), (&mut pkc as *mut u64).cast(), (&mut pvc as *mut u64).cast()];
-        let mut a2: [*mut c_void; 6] = [(&mut pqo as *mut u64).cast(), (&mut pkc as *mut u64).cast(), (&mut pvc as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut ppos as *mut u64).cast(), (&mut po as *mut u64).cast()];
+        let mut a1: [*mut c_void; 11] = [(&raw mut pq).cast(), (&raw mut pk).cast(), (&raw mut pv).cast(), (&raw mut pqn).cast(), (&raw mut pkn).cast(), (&raw mut pcos).cast(), (&raw mut psin).cast(), (&raw mut ppos).cast(), (&raw mut pqo).cast(), (&raw mut pkc).cast(), (&raw mut pvc).cast()];
+        let mut a2: [*mut c_void; 6] = [(&raw mut pqo).cast(), (&raw mut pkc).cast(), (&raw mut pvc).cast(), (&raw mut pg).cast(), (&raw mut ppos).cast(), (&raw mut po).cast()];
         let c1 = LaunchConfig { grid: self.k_qsa_prep.grid(), block: self.k_qsa_prep.block(), shared_mem: self.k_qsa_prep.shared_mem_bytes() };
         let c2 = LaunchConfig { grid: self.k_qsa_dec.grid(), block: self.k_qsa_dec.block(), shared_mem: self.k_qsa_dec.shared_mem_bytes() };
         // SAFETY: All input, norm, RoPE, KV-cache, and output buffer sizes were validated above; stream syncs unconditionally.
@@ -188,16 +188,16 @@ impl Qwen4GpuRunner {
         let (mut px, mut pids, mut pmid, mut pw, mut psh, mut psg, mut po) = (dx.as_ptr(), dids.as_ptr(), dmid.as_ptr(), dwts.as_ptr(), dsh.as_ptr(), dsg.as_ptr(), dout.as_ptr());
         let ls = if is_ud {
             let (mut pmid_pad, mut po_pad) = (pmid + (mid_n * 4) as u64, po + (ne * 4) as u64);
-            let mut a1 = ud_gu4_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast(), (&mut pmid_pad as *mut u64).cast());
-            let mut a2 = ud_dn4_args((&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast(), (&mut po_pad as *mut u64).cast());
+            let mut a1 = ud_gu4_args((&raw mut px).cast(), (&raw mut pg).cast(), (&raw mut pu).cast(), (&raw mut pids).cast(), (&raw mut pmid).cast(), (&raw mut pmid_pad).cast());
+            let mut a2 = ud_dn4_args((&raw mut pmid).cast(), (&raw mut pd).cast(), (&raw mut pids).cast(), (&raw mut pw).cast(), (&raw mut psh).cast(), (&raw mut psd).cast(), (&raw mut psg).cast(), (&raw mut po).cast(), (&raw mut po_pad).cast());
             let (s_gu, s_dn) = (ud_gu_slot(dt_gu).map_err(bad)?, ud_dn_slot(dt_dn).map_err(bad)?);
             let (n1, c1, m1) = get_or_init_moe_slot(&mut self.ud_gu_cache, s_gu, || { let (n, p, g, b) = build_ud_gu_spec(dt_gu, ne_u, nf_u, nx_u32, tk_u)?; Ok((n, LaunchConfig { grid: g, block: b, shared_mem: 0 }, CudaModule::from_ptx(&self.exec.context, &p)?)) }, bad)?;
             let (n2, c2, m2) = get_or_init_moe_slot(&mut self.ud_dn_cache, s_dn, || { let (n, p, g, b) = build_ud_dn_spec(dt_dn, ne_u, nf_u, nx_u32, tk_u)?; Ok((n, LaunchConfig { grid: g, block: b, shared_mem: 0 }, CudaModule::from_ptx(&self.exec.context, &p)?)) }, bad)?;
             // SAFETY: All resident UD weight and 2x-padded scratch buffers were validated above; stream syncs unconditionally.
             run_two_launches_then_sync(|| unsafe { self.exec.stream.launch_kernel(m1, n1, c1, &mut a1) }, || unsafe { self.exec.stream.launch_kernel(m2, n2, c2, &mut a2) }, || self.exec.stream.synchronize(), bad)
         } else {
-            let mut a1: [*mut c_void; 5] = moe_gate_up_args((&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast());
-            let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut po as *mut u64).cast()];
+            let mut a1: [*mut c_void; 5] = moe_gate_up_args((&raw mut px).cast(), (&raw mut pg).cast(), (&raw mut pu).cast(), (&raw mut pids).cast(), (&raw mut pmid).cast());
+            let mut a2: [*mut c_void; 8] = [(&raw mut pmid).cast(), (&raw mut pd).cast(), (&raw mut pids).cast(), (&raw mut pw).cast(), (&raw mut psh).cast(), (&raw mut psd).cast(), (&raw mut psg).cast(), (&raw mut po).cast()];
             let slot = moe_cache_slot(dt_gu).map_err(bad)?;
             let (n1, c1, m1, n2, c2, m2) = get_or_init_moe_slot(&mut self.moe_cache, slot, || {
                 let ((n1, ptx1, g1, b1), (n2, ptx2, g2, b2)) = build_moe_specs(dt_gu, ne_u, nf_u, nx_u32, tk_u)?;

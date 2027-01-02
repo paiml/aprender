@@ -50,6 +50,7 @@ impl Qwen4B2FastKernels {
         let (mut px, mut po) = (x.as_ptr(), out.as_ptr());
         let mut args: [*mut c_void; 2] = [(&raw mut px).cast(), (&raw mut po).cast()];
         let (m, sp) = (&mut self.init_streams, self.plan.init_streams);
+        // SAFETY: Buffer lengths were validated by check_init_streams_lens; stream syncs unconditionally.
         run_launch_then_sync(|| unsafe { stream.launch_kernel(m, sp.name, &spec_cfg(sp), &mut args) }, || stream.synchronize(), GpuError::InvalidLaunchConfig)
     }
     /// Run BF16 LM-head GEMV followed by 4-byte device-side argmax; returns argmax token ID (`u32::MAX` on NaN).
@@ -60,7 +61,9 @@ impl Qwen4B2FastKernels {
         let mut a2: [*mut c_void; 2] = [(&raw mut pl).cast(), (&raw mut pid).cast()];
         let (lm_m, am_m, lm_s, am_s) = (&mut self.lm_head_bf16, &mut self.device_argmax, self.plan.lm_head_bf16, self.plan.device_argmax);
         run_two_launches_then_sync(
+            // SAFETY: LM-head buffer lengths were validated by check_lm_head_lens; stream syncs unconditionally.
             || unsafe { stream.launch_kernel(lm_m, lm_s.name, &spec_cfg(lm_s), &mut a1) },
+            // SAFETY: Logits and argmax buffer lengths were validated by check_lm_head_lens; stream syncs unconditionally.
             || unsafe { stream.launch_kernel(am_m, am_s.name, &spec_cfg(am_s), &mut a2) },
             || stream.synchronize(), GpuError::InvalidLaunchConfig,
         )?;

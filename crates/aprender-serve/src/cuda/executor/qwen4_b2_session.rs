@@ -85,6 +85,7 @@ impl Qwen4B2GpuSession {
             check_gdn_b2_lens([b.q0.len(), b.k0.len(), b.q0.len(), b.k0.len()], [b.v0.len(), b.v0.len(), b.o0.len(), b.o0.len()], [b.al0.len(), b.br0.len(), b.al0.len(), b.br0.len(), b.dt_bias.len(), b.ssm_a.len()], st.len(), &cfg).map_err(bad)?;
             let (mut pq, mut pk, mut pv, mut pal, mut pdt, mut pa, mut pbr, mut pst, mut po) = (b.q0.as_ptr(), b.k0.as_ptr(), b.v0.as_ptr(), b.al0.as_ptr(), b.dt_bias.as_ptr(), b.ssm_a.as_ptr(), b.br0.as_ptr(), st.as_ptr(), b.o0.as_ptr());
             let mut args: [*mut c_void; 9] = [(&raw mut pq).cast(), (&raw mut pk).cast(), (&raw mut pv).cast(), (&raw mut pal).cast(), (&raw mut pdt).cast(), (&raw mut pa).cast(), (&raw mut pbr).cast(), (&raw mut pst).cast(), (&raw mut po).cast()];
+            // SAFETY: Buffer lengths were validated by check_gdn_b2_lens; stream syncs unconditionally.
             run_launch_then_sync(|| unsafe { stream.launch_kernel(&mut self.m_gdn1, self.k_gdn1.name(), &lc, &mut args) }, || stream.synchronize(), bad)?;
         }
         Ok(())
