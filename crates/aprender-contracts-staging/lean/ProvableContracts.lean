@@ -232,7 +232,11 @@ import ProvableContracts.Theorems.Inference.RopeExtrapolation
 import ProvableContracts.Theorems.Training.CruxF09GradientNormTelemetry
 import ProvableContracts.Theorems.Training.KdLossForwardKl
 import ProvableContracts.Theorems.Inference.CruxE07LatencyPercentiles
+import ProvableContracts.Theorems.Shacl.AfStratified
+import ProvableContracts.Theorems.Shacl.CoreCombinators
 import ProvableContracts.Theorems.Shacl.PathClosure
+import ProvableContracts.Theorems.Shacl.Prebind
+import ProvableContracts.Theorems.Shacl.TermOrder
 import ProvableContracts.Theorems.Shacl.TriBool
 import ProvableContracts.Theorems.Shacl.VerdictLattice
 import ProvableContracts.Theorems.AprCode.Sovereign

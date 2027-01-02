@@ -691,7 +691,31 @@ models:
     relation:
       kind: test_witnessed
       test: crates/aprender-contracts/src/ontology/path_tests.rs::eval_cycle_self_loop_and_disconnected_nodes
-      evidence: FALSIFY-SHACL-005 (contracts/shacl-engine-v1.yaml), verifies cycle-safe finite-graph BFS termination and zeroOrMore/oneOrMore reachability soundness and completeness
+      evidence: FALSIFY-SHACL-004 (contracts/shacl-engine-v1.yaml), verifies cycle-safe finite-graph BFS termination and zeroOrMore/oneOrMore reachability soundness and completeness
+  - module: ProvableContracts/Theorems/Shacl/TermOrder.lean
+    model_of: provable_contracts::ontology::rdf::Term::cmp_canonical
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/rdf_order_tests.rs::prop_triple_cmp_canonical_total_order
+      evidence: FALSIFY-SHACL-001 (contracts/shacl-engine-v1.yaml), verifies canonical Blank < Iri < Literal strict total order reflexivity, antisymmetry, transitivity, and totality
+  - module: ProvableContracts/Theorems/Shacl/Prebind.lean
+    model_of: provable_contracts::ontology::sparql::check::check_prebind_safety
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/sparql/check_tests.rs::falsify_shacl_004_refuses_this_rebind_and_minus
+      evidence: FALSIFY-SHACL-005 (contracts/shacl-engine-v1.yaml), verifies SPARQL $this pre-binding preservation across BGP, OPTIONAL, FILTER, and GROUP BY aggregates plus literal escaping injectivity
+  - module: ProvableContracts/Theorems/Shacl/CoreCombinators.lean
+    model_of: provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/shacl_rdf_tests.rs::severity_message_and_deactivated
+      evidence: FALSIFY-SHACL-006 (contracts/shacl-engine-v1.yaml), verifies W3C SHACL 1.0 §3.6.1.1 conformance vs CLI exit-code policy, recursive-shape re-entry refusal, and QVS disjointness counting
+  - module: ProvableContracts/Theorems/Shacl/AfStratified.lean
+    model_of: provable_contracts::ontology::shacl_af::stratify::stratify_af_program
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-contracts/src/ontology/shacl_af/stratify_tests.rs::stratify_recursive_scc_constructive_allowlist_witness
+      evidence: FALSIFY-AF-001..004 (contracts/pvshacl-af-v1.yaml), verifies static-classifier soundness (Monotone ∧ PreservesUniverse V_s), finite Herbrand-base termination ≤ |H_s|, canonical confluence, strict sh:expression soundness, and fail-closed budget preservation
   - module: ProvableContracts/Theorems/AprCode/Sovereign.lean
     model_of: batuta::agent::sovereign::airgap::allow_egress
     relation:
