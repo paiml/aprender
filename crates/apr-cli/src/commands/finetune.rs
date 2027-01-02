@@ -754,9 +754,18 @@ fn report_checkpoint_output(output_path: &Path, json_output: bool) -> Result<()>
     Ok(())
 }
 
-/// Verify and report the committed atomic generation after a cooperative signal interrupt.
+/// Format the verified atomic generation report after a cooperative signal interrupt.
+///
+/// Under `--json`, returns a single compact JSON object (`display_training_result`
+/// suppresses human output under `--json`, so stdout contains exactly one JSON object).
+/// Under human mode, returns the formatted lines naming the committed generation and
+/// checkpoint directory. Returns `Err(CliError::ValidationFailed)` if no valid atomic
+/// generation was committed.
 #[cfg(feature = "training")]
-fn report_interrupted_checkpoint_output(output_path: &Path, json_output: bool) -> Result<()> {
+pub(crate) fn format_interrupted_checkpoint_output(
+    output_path: &Path,
+    json_output: bool,
+) -> Result<String> {
     let checkpoint_dir = resolve_checkpoint_dir(output_path);
     let latest = entrenar::finetune::instruct_trainer::latest_valid_generation(&checkpoint_dir)
         .map_err(|e| CliError::ValidationFailed(format!("Failed to verify checkpoint: {e}")))?
@@ -773,12 +782,28 @@ fn report_interrupted_checkpoint_output(output_path: &Path, json_output: bool) -
             "checkpoint": latest.display().to_string(),
             "checkpoint_dir": checkpoint_dir.display().to_string(),
         });
-        println!("{payload}");
+        Ok(payload.to_string())
     } else {
-        output::pipeline_stage("Saving", output::StageStatus::Done);
-        println!("  Atomic checkpoint committed: {}", latest.display());
-        println!("  Checkpoints: {}", checkpoint_dir.display());
+        Ok(format!(
+            "  Atomic checkpoint committed: {}\n  Checkpoints: {}",
+            latest.display(),
+            checkpoint_dir.display()
+        ))
     }
+}
+
+/// Verify and report the committed atomic generation after a cooperative signal interrupt.
+///
+/// Contract: cooperative `SIGTERM`/`SIGINT` exits cleanly (`Ok(())`, exit code `0`) once
+/// the atomic checkpoint generation is verified on disk, and fails loudly (`Err`) if no
+/// valid atomic generation exists.
+#[cfg(feature = "training")]
+fn report_interrupted_checkpoint_output(output_path: &Path, json_output: bool) -> Result<()> {
+    let formatted = format_interrupted_checkpoint_output(output_path, json_output)?;
+    if !json_output {
+        output::pipeline_stage("Saving", output::StageStatus::Done);
+    }
+    println!("{formatted}");
     Ok(())
 }
 

@@ -68,9 +68,22 @@ pub struct CheckpointManifest {
     pub files: BTreeMap<String, CheckpointFileEntry>,
 }
 
+/// Explicit training phase at checkpoint time so pre-validation interrupts and
+/// post-validation epoch-complete checkpoints are never ambiguous on resume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointPhase {
+    /// Checkpoint taken during or at the end of training steps, before epoch validation.
+    Training,
+    /// Checkpoint taken after epoch validation and best-checkpoint evaluation completed.
+    EpochComplete,
+}
+
 /// Resumable trainer position and scalar state persisted in `trainer_state.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrainerCheckpointState {
+    /// Explicit training phase when this checkpoint was captured.
+    pub phase: CheckpointPhase,
     /// Zero-based epoch index at checkpoint time.
     pub epoch: usize,
     /// Number of training steps completed within the current epoch (`0..=steps_per_epoch`).
@@ -83,7 +96,7 @@ pub struct TrainerCheckpointState {
     pub steps_per_epoch: usize,
     /// Base random seed used for deterministic dataset shuffling.
     pub rng_seed: u64,
-    /// Active learning rate at checkpoint time.
+    /// Scheduler learning rate at checkpoint time (LR for the next step to execute on resume).
     pub learning_rate: f32,
     /// Epoch index with lowest validation loss (`None` before first validation).
     pub best_epoch: Option<usize>,
@@ -120,7 +133,9 @@ pub struct TrainerCheckpointState {
 /// handler was already installed outside this function.
 pub fn install_cooperative_stop_handler() -> crate::Result<Arc<AtomicBool>> {
     let flag = PROCESS_STOP_FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)));
+    let mut installed_now = false;
     let install_result = HANDLER_INSTALL_STATE.get_or_init(|| {
+        installed_now = true;
         let handler_flag = Arc::clone(flag);
         ctrlc::set_handler(move || {
             handler_flag.store(true, Ordering::Release);
@@ -130,7 +145,12 @@ pub fn install_cooperative_stop_handler() -> crate::Result<Arc<AtomicBool>> {
 
     match install_result {
         Ok(()) => {
-            flag.store(false, Ordering::Release);
+            // Only reset on re-entry; on first installation `flag` was already
+            // initialized to `false` before `ctrlc::set_handler`, so resetting
+            // after registration could drop a signal delivered in that window.
+            if !installed_now {
+                flag.store(false, Ordering::Release);
+            }
             Ok(Arc::clone(flag))
         }
         Err(msg) => Err(crate::Error::ConfigError(msg.clone())),
@@ -155,6 +175,10 @@ fn parse_orphan_tmp_name(name: &str) -> Option<(u64, u32, u64)> {
 }
 
 /// Check whether a *different* process with `pid` appears alive on this host.
+///
+/// On non-Linux targets where `/proc/<pid>` is unavailable without `unsafe` FFI,
+/// this fails closed (`true`) so startup cleanup never deletes an in-flight
+/// temporary checkpoint directory belonging to a live sibling process.
 fn is_other_process_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return false;
@@ -166,7 +190,7 @@ fn is_other_process_alive(pid: u32) -> bool {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
-        false
+        true
     }
 }
 
@@ -225,13 +249,18 @@ pub fn cleanup_orphan_checkpoints(ckpt_root: &Path) -> crate::Result<usize> {
     Ok(removed)
 }
 
-/// Parse a `gen-<N>` directory name into its generation number `N`.
+/// Parse a canonical `gen-<N>` directory name (`N >= 1`, no leading zeros) into `N`.
 fn parse_generation_name(name: &str) -> Option<u64> {
     let suffix = name.strip_prefix("gen-")?;
     if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    suffix.parse::<u64>().ok()
+    let gen_num = suffix.parse::<u64>().ok()?;
+    if gen_num >= 1 && suffix == gen_num.to_string() {
+        Some(gen_num)
+    } else {
+        None
+    }
 }
 
 /// List all `gen-<N>` subdirectories in `ckpt_root` (no-follow symlinks), sorted descending by `N`.
@@ -467,6 +496,63 @@ fn verify_manifest_file(
     Ok(())
 }
 
+/// Verify `dir` is a real directory (not a symlink) and `manifest.json` is a regular file.
+fn verify_checkpoint_dir_and_manifest_path(dir: &Path) -> crate::Result<PathBuf> {
+    let dir_meta = std::fs::symlink_metadata(dir).map_err(|e| {
+        crate::Error::Io(format!("Failed to stat checkpoint dir {}: {e}", dir.display()))
+    })?;
+    if !dir_meta.file_type().is_dir() {
+        return Err(crate::Error::Validation(format!(
+            "Checkpoint directory {} must be a real directory (not a symlink)",
+            dir.display()
+        )));
+    }
+
+    let manifest_path = dir.join("manifest.json");
+    let manifest_meta = std::fs::symlink_metadata(&manifest_path).map_err(|e| {
+        crate::Error::Io(format!(
+            "Failed to stat checkpoint manifest {}: {e}",
+            manifest_path.display()
+        ))
+    })?;
+    if !manifest_meta.file_type().is_file() {
+        return Err(crate::Error::Validation(format!(
+            "Checkpoint manifest {} must be a regular file (not a symlink)",
+            manifest_path.display()
+        )));
+    }
+    Ok(manifest_path)
+}
+
+/// Verify that a `gen-*` directory name is canonical (`N >= 1`, no leading zeros)
+/// and agrees with `manifest_gen`.
+fn verify_manifest_generation(
+    dir: &Path,
+    manifest_path: &Path,
+    manifest_gen: u64,
+) -> crate::Result<()> {
+    let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    if !dir_name.starts_with("gen-") {
+        return Ok(());
+    }
+    let Some(dir_gen) = parse_generation_name(dir_name) else {
+        return Err(crate::Error::Validation(format!(
+            "Non-canonical checkpoint generation directory name '{dir_name}' \
+             (expected gen-<N> with N >= 1 and no leading zeros)"
+        )));
+    };
+    if manifest_gen != dir_gen {
+        return Err(crate::Error::Validation(format!(
+            "Checkpoint manifest {} generation {} does not match directory gen-{dir_gen}",
+            manifest_path.display(),
+            manifest_gen
+        )));
+    }
+    Ok(())
+}
+
 /// Verify `manifest.json` and every file's byte length and SHA-256 digest in `dir`.
 ///
 /// # Errors
@@ -474,7 +560,7 @@ fn verify_manifest_file(
 /// schema version, disagrees with its `gen-<N>` directory name, omits required
 /// checkpoint files, references non-regular/unsafe paths, or fails size/SHA-256 checks.
 pub fn verify_checkpoint_manifest(dir: &Path) -> crate::Result<CheckpointManifest> {
-    let manifest_path = dir.join("manifest.json");
+    let manifest_path = verify_checkpoint_dir_and_manifest_path(dir)?;
     let raw = std::fs::read(&manifest_path).map_err(|e| {
         crate::Error::Io(format!(
             "Failed to read checkpoint manifest {}: {e}",
@@ -497,16 +583,7 @@ pub fn verify_checkpoint_manifest(dir: &Path) -> crate::Result<CheckpointManifes
         )));
     }
 
-    if let Some(dir_gen) = dir.file_name().and_then(|n| n.to_str()).and_then(parse_generation_name)
-    {
-        if manifest.generation != dir_gen {
-            return Err(crate::Error::Validation(format!(
-                "Checkpoint manifest {} generation {} does not match directory gen-{dir_gen}",
-                manifest_path.display(),
-                manifest.generation
-            )));
-        }
-    }
+    verify_manifest_generation(dir, &manifest_path, manifest.generation)?;
 
     for required in REQUIRED_MANIFEST_FILES {
         if !manifest.files.contains_key(required) {
@@ -570,4 +647,224 @@ pub fn prune_old_generations(ckpt_root: &Path, retain_generations: usize) -> cra
     }
 
     Ok(pruned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state(epoch: usize, phase: CheckpointPhase) -> TrainerCheckpointState {
+        TrainerCheckpointState {
+            phase,
+            epoch,
+            completed_steps_in_epoch: 1,
+            dataloader_offset: 1,
+            global_step: epoch + 1,
+            steps_per_epoch: 4,
+            rng_seed: 42,
+            learning_rate: 1e-4,
+            best_epoch: Some(epoch),
+            best_val_loss: Some(1.5),
+            patience_counter: 0,
+            epoch_loss: 1.2,
+            epoch_tokens: 10,
+            train_loss: Some(0.12),
+            val_loss: Some(1.5),
+            optimizer_state_format: OPTIMIZER_STATE_FORMAT_ADAMW_STEP_ONLY.to_string(),
+            optimizer_step: epoch + 1,
+            interrupted: phase == CheckpointPhase::Training,
+        }
+    }
+
+    fn commit_sample_gen(root: &Path) -> PathBuf {
+        commit_atomic_checkpoint(
+            root,
+            br#"{"task":"instruct"}"#,
+            b"fake-safetensors-payload-bytes",
+            &test_state(0, CheckpointPhase::Training),
+            DEFAULT_RETAIN_GENERATIONS,
+        )
+        .expect("commit sample generation")
+    }
+
+    #[test]
+    fn parse_generation_name_enforces_canonical_positive_integers() {
+        assert_eq!(parse_generation_name("gen-1"), Some(1));
+        assert_eq!(parse_generation_name("gen-10"), Some(10));
+        assert_eq!(parse_generation_name("gen-42"), Some(42));
+        assert_eq!(parse_generation_name("gen-0"), None);
+        assert_eq!(parse_generation_name("gen-01"), None);
+        assert_eq!(parse_generation_name("gen-001"), None);
+        assert_eq!(parse_generation_name("gen-"), None);
+        assert_eq!(parse_generation_name("gen--1"), None);
+        assert_eq!(parse_generation_name("gen-1a"), None);
+    }
+
+    #[test]
+    fn verify_checkpoint_manifest_rejects_non_canonical_gen_dirs() {
+        for bad_name in ["gen-0", "gen-01"] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let gen1 = commit_sample_gen(tmp.path());
+            let renamed = tmp.path().join(bad_name);
+            std::fs::rename(&gen1, &renamed).expect("rename to non-canonical name");
+
+            // list_generation_dirs / latest_valid_generation must ignore non-canonical dirs.
+            assert!(
+                latest_valid_generation(tmp.path()).expect("scan").is_none(),
+                "{bad_name} must not be accepted as a valid generation"
+            );
+
+            // Direct verification must also fail loudly.
+            let err = verify_checkpoint_manifest(&renamed)
+                .expect_err("non-canonical dir name must fail verification")
+                .to_string();
+            assert!(
+                err.contains("Non-canonical checkpoint generation directory name"),
+                "unexpected error for {bad_name}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_checkpoint_manifest_rejects_generation_mismatch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let gen1 = commit_sample_gen(tmp.path());
+        let gen2 = tmp.path().join("gen-2");
+        std::fs::rename(&gen1, &gen2).expect("rename gen-1 -> gen-2");
+
+        let err = verify_checkpoint_manifest(&gen2)
+            .expect_err("generation mismatch must fail")
+            .to_string();
+        assert!(err.contains("does not match directory gen-2"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn verify_checkpoint_manifest_rejects_unsupported_schema_version() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let gen1 = commit_sample_gen(tmp.path());
+        let manifest_path = gen1.join("manifest.json");
+        let mut manifest: CheckpointManifest =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.schema_version = CHECKPOINT_MANIFEST_SCHEMA_VERSION + 99;
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+
+        let err = verify_checkpoint_manifest(&gen1)
+            .expect_err("unsupported schema_version must fail")
+            .to_string();
+        assert!(err.contains("Unsupported checkpoint manifest schema_version"), "{err}");
+    }
+
+    #[test]
+    fn verify_checkpoint_manifest_rejects_size_mismatch() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let gen1 = commit_sample_gen(tmp.path());
+        std::fs::write(gen1.join("model.safetensors"), b"short").expect("truncate payload");
+
+        let err = verify_checkpoint_manifest(&gen1)
+            .expect_err("truncated payload must fail size check")
+            .to_string();
+        assert!(err.contains("size mismatch"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn verify_checkpoint_manifest_rejects_path_traversal_in_manifest() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, b"secret").expect("write outside file");
+
+        let gen1 = commit_sample_gen(tmp.path());
+        let manifest_path = gen1.join("manifest.json");
+        let mut manifest: CheckpointManifest =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.files.insert(
+            "../outside.txt".to_string(),
+            CheckpointFileEntry { sha256: format!("{:x}", Sha256::digest(b"secret")), bytes: 6 },
+        );
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+
+        let err = verify_checkpoint_manifest(&gen1)
+            .expect_err("path traversal filename must fail")
+            .to_string();
+        assert!(err.contains("Unsafe filename"), "unexpected error: {err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_checkpoint_manifest_rejects_symlinked_manifest_payload_and_dir() {
+        use std::os::unix::fs::symlink;
+
+        // 1. Symlinked manifest.json
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let gen1 = commit_sample_gen(tmp.path());
+            let real_manifest = tmp.path().join("real-manifest.json");
+            std::fs::rename(gen1.join("manifest.json"), &real_manifest).unwrap();
+            symlink(&real_manifest, gen1.join("manifest.json")).unwrap();
+
+            let err = verify_checkpoint_manifest(&gen1)
+                .expect_err("symlinked manifest.json must fail")
+                .to_string();
+            assert!(err.contains("must be a regular file"), "unexpected error: {err}");
+        }
+
+        // 2. Symlinked payload file (model.safetensors)
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let gen1 = commit_sample_gen(tmp.path());
+            let real_weights = tmp.path().join("real-weights.safetensors");
+            std::fs::rename(gen1.join("model.safetensors"), &real_weights).unwrap();
+            symlink(&real_weights, gen1.join("model.safetensors")).unwrap();
+
+            let err = verify_checkpoint_manifest(&gen1)
+                .expect_err("symlinked payload must fail")
+                .to_string();
+            assert!(err.contains("must be a regular file"), "unexpected error: {err}");
+        }
+
+        // 3. Symlinked checkpoint directory
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let gen1 = commit_sample_gen(tmp.path());
+            let link_dir = tmp.path().join("gen-1-link");
+            symlink(&gen1, &link_dir).unwrap();
+
+            let err = verify_checkpoint_manifest(&link_dir)
+                .expect_err("symlinked checkpoint dir must fail")
+                .to_string();
+            assert!(err.contains("must be a real directory"), "unexpected error: {err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_orphan_checkpoints_preserves_live_pid_and_skips_symlinked_orphan() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // Live sibling process PID: parent process is guaranteed alive and != std::process::id().
+        let live_pid = std::os::unix::process::parent_id();
+        assert_ne!(live_pid, std::process::id());
+        let live_tmp = tmp.path().join(format!(".ckpt-gen-1.tmp.{live_pid}.0"));
+        std::fs::create_dir_all(&live_tmp).expect("create live-PID tmp dir");
+        std::fs::write(live_tmp.join("in_progress.bin"), b"live").unwrap();
+
+        // Symlinked orphan dir pointing to a real directory outside checkpoint root.
+        let target_dir = tmp.path().join("real-target");
+        std::fs::create_dir_all(&target_dir).expect("create target dir");
+        std::fs::write(target_dir.join("keep.txt"), b"keep").unwrap();
+        let symlink_orphan = tmp.path().join(".ckpt-gen-2.tmp.99999999.0");
+        symlink(&target_dir, &symlink_orphan).expect("create symlinked orphan");
+
+        // Genuine dead-PID orphan dir should still be cleaned up.
+        let dead_orphan = tmp.path().join(".ckpt-gen-3.tmp.99999999.1");
+        std::fs::create_dir_all(&dead_orphan).expect("create dead orphan");
+
+        let removed = cleanup_orphan_checkpoints(tmp.path()).expect("cleanup");
+        assert_eq!(removed, 1, "only the genuine dead-PID orphan dir may be removed");
+        assert!(live_tmp.exists(), "live-PID temp dir must be preserved");
+        assert!(symlink_orphan.symlink_metadata().is_ok(), "symlinked orphan must be skipped");
+        assert!(target_dir.join("keep.txt").exists(), "symlink target must remain untouched");
+        assert!(!dead_orphan.exists(), "dead-PID orphan must be removed");
+    }
 }

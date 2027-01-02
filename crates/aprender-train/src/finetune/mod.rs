@@ -66,7 +66,7 @@ mod tests_ssc_contract_falsify;
 pub use atomic_checkpoint::{
     cleanup_orphan_checkpoints, commit_atomic_checkpoint, install_cooperative_stop_handler,
     latest_valid_generation, prune_old_generations, verify_checkpoint_manifest,
-    CheckpointFileEntry, CheckpointManifest, TrainerCheckpointState,
+    CheckpointFileEntry, CheckpointManifest, CheckpointPhase, TrainerCheckpointState,
     CHECKPOINT_MANIFEST_SCHEMA_VERSION, DEFAULT_RETAIN_GENERATIONS,
     OPTIMIZER_STATE_FORMAT_ADAMW_STEP_ONLY,
 };
