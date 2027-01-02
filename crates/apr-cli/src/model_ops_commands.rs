@@ -3,10 +3,18 @@
 /// Two values the recipe may carry are NOT here: `--model-size` and `--output` are accepted
 /// and win over `model_size` and `output.dir` (finetune.rs `recipe_overrides` records it).
 #[cfg(feature = "training")]
-pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 23] = [
+pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 31] = [
     "file",
     "method",
     "preset",
+    "init_recipe",
+    "heldout",
+    "auto_split",
+    "seed",
+    "force",
+    "lora_plus_ratio",
+    "neftune_alpha",
+    "loftq_bits",
     "rank",
     "lora_alpha",
     "lora_dropout",
@@ -40,6 +48,30 @@ pub enum ModelOpsCommands {
         /// Named verified dense preset (e.g. qwen2.5-coder-7b, qwen3-1.5b, llama3.1-8b)
         #[arg(long, value_name = "NAME")]
         preset: Option<FreeText>,
+        /// Scaffold a materialized, validated apr-recipe-v1 YAML at this path (requires --preset, --data, and either --heldout or --auto-split)
+        #[arg(long, value_name = "FILE")]
+        init_recipe: Option<OutputPath>,
+        /// Held-out eval JSONL file for --init-recipe
+        #[arg(long, value_name = "FILE")]
+        heldout: Option<InputFile>,
+        /// Deterministically carve a duplicate-grouped heldout fraction in (0.0, 0.5) for --init-recipe
+        #[arg(long, value_name = "FRAC")]
+        auto_split: Option<f64>,
+        /// Deterministic RNG seed for --init-recipe (default: 42)
+        #[arg(long, default_value = "42")]
+        seed: u64,
+        /// Allow --init-recipe to overwrite existing output files (never overwrites input)
+        #[arg(long)]
+        force: bool,
+        /// Opt-in LoRA+ differential B/A learning-rate ratio (must be finite and > 0)
+        #[arg(long, value_name = "RATIO")]
+        lora_plus_ratio: Option<f64>,
+        /// Opt-in NEFTune embedding noise alpha (must be finite and >= 0)
+        #[arg(long, value_name = "ALPHA")]
+        neftune_alpha: Option<f64>,
+        /// Opt-in LoftQ quantization-aware LoRA init bit-width (2..=8)
+        #[arg(long, value_name = "BITS")]
+        loftq_bits: Option<u8>,
         /// Fine-tuning method: auto, full, lora, qlora
         #[arg(long, short = 'm', default_value = "auto")]
         method: FreeText,

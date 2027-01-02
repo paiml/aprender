@@ -2050,6 +2050,20 @@ pub(crate) fn recipe_receipt_for_run(
 pub(crate) fn run_from_recipe(recipe_path: &Path, flags: &RecipeRunFlags<'_>) -> Result<()> {
     let (recipe, receipt) = recipe_receipt_for_run(recipe_path, flags)?;
     if !flags.plan_only {
+        if let Some(knob) = recipe
+            .lora_plus_lr_ratio
+            .map(|_| "training.lora_plus_lr_ratio")
+            .or_else(|| {
+                recipe
+                    .neftune_noise_alpha
+                    .map(|_| "training.neftune_noise_alpha")
+            })
+            .or_else(|| recipe.loftq_bits.map(|_| "training.loftq_bits"))
+        {
+            return Err(CliError::ValidationFailed(format!(
+                "{knob} is validated in apr-recipe-v1 but not yet wired into the selected trainer execution backend (fail-closed; refusing silent drop)"
+            )));
+        }
         // PMAT-7241: name the base format and refuse a corrupt, unsupported or
         // quantized-GGUF base before any model is loaded.
         let base_format = super::finetune_base::preflight_base(&recipe.base)?;

@@ -83,6 +83,8 @@ struct RawData {
 struct RawEval {
     heldout: Option<String>,
     benchmark: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -102,6 +104,12 @@ struct RawTraining {
     max_seq_len: Option<usize>,
     warmup: Option<f64>,
     weight_decay: Option<f64>,
+    #[serde(default)]
+    lora_plus_lr_ratio: Option<f64>,
+    #[serde(default)]
+    neftune_noise_alpha: Option<f64>,
+    #[serde(default)]
+    loftq_bits: Option<u8>,
 }
 
 /// The `lora:` block (issue #7240: `lora.alpha`, `lora.dropout`, `lora.target_modules`).
@@ -154,6 +162,8 @@ pub(crate) struct TrainRecipe {
     /// Optional pin: the sha256 the training file must have.
     pub(crate) data_sha256_pin: Option<String>,
     pub(crate) heldout: PathBuf,
+    /// Optional pin: the sha256 the heldout eval file must have.
+    pub(crate) eval_sha256_pin: Option<String>,
     pub(crate) benchmark: Option<String>,
     pub(crate) seed: u64,
     pub(crate) teacher: Option<RecipeTeacher>,
@@ -161,6 +171,12 @@ pub(crate) struct TrainRecipe {
     pub(crate) epochs: Option<u32>,
     pub(crate) learning_rate: Option<f64>,
     pub(crate) max_seq_len: Option<usize>,
+    /// Opt-in LoRA+ B/A differential LR ratio (`None` by default).
+    pub(crate) lora_plus_lr_ratio: Option<f64>,
+    /// Opt-in NEFTune embedding noise alpha (`None` by default).
+    pub(crate) neftune_noise_alpha: Option<f64>,
+    /// Opt-in LoftQ quantization-aware SVD init bit-width `2..=8` (`None` by default).
+    pub(crate) loftq_bits: Option<u8>,
     /// LoRA alpha, dropout, target modules, warmup and weight decay (PMAT-7240).
     pub(crate) lora: RecipeLora,
     pub(crate) output_dir: Option<PathBuf>,
@@ -354,14 +370,14 @@ fn check_data(raw: &RawRecipe, bad: &mut Vec<String>) -> (String, Option<String>
     (train, pin)
 }
 
-/// The held-out eval file and optional benchmark name.
+/// The held-out eval file, optional benchmark name, and optional sha256 pin.
 fn check_eval(
     raw: &RawRecipe,
     train: &str,
     base_dir: &Path,
     bad: &mut Vec<String>,
-) -> (String, Option<String>) {
-    let (heldout, benchmark) = match raw.eval.as_ref() {
+) -> (String, Option<String>, Option<String>) {
+    let (heldout, benchmark, pin) = match raw.eval.as_ref() {
         Some(e) => (
             required(
                 e.heldout.as_ref(),
@@ -370,6 +386,7 @@ fn check_eval(
                 bad,
             ),
             e.benchmark.clone(),
+            e.sha256.clone(),
         ),
         None => {
             bad.push(
@@ -377,7 +394,7 @@ fn check_eval(
                  cannot be compared)"
                     .to_string(),
             );
-            (String::new(), None)
+            (String::new(), None, None)
         }
     };
     if !heldout.is_empty()
@@ -389,7 +406,14 @@ fn check_eval(
     if benchmark.as_deref().is_some_and(|b| b.trim().is_empty()) {
         bad.push("field `eval.benchmark` is empty (omit it or name a benchmark)".to_string());
     }
-    (heldout, benchmark)
+    if let Some(p) = &pin {
+        if !is_sha256(p) {
+            bad.push(format!(
+                "field `eval.sha256` must be 64 lower-case hex characters, got {p:?}"
+            ));
+        }
+    }
+    (heldout, benchmark, pin)
 }
 
 /// `seed` must be present and an unsigned integer.
@@ -406,7 +430,52 @@ fn check_seed(seed: Option<i64>, bad: &mut Vec<String>) -> Option<u64> {
     }
 }
 
-fn check_training(t: &RawTraining, out: &mut Vec<String>) {
+fn check_lora_plus_and_loftq(t: &RawTraining, method: Option<RecipeMethod>, out: &mut Vec<String>) {
+    if let Some(ratio) = t.lora_plus_lr_ratio {
+        if !(ratio.is_finite() && ratio > 0.0) {
+            out.push(format!(
+                "field `training.lora_plus_lr_ratio` must be finite and > 0, got {ratio}"
+            ));
+        } else if let Some(lr) = t.learning_rate {
+            let lr_b = lr * ratio;
+            if !lr_b.is_finite() || lr_b <= 0.0 {
+                out.push(format!(
+                    "field `training.lora_plus_lr_ratio` ({ratio}) * learning_rate ({lr}) underflowed or overflowed"
+                ));
+            }
+        }
+        if method == Some(RecipeMethod::Distill) {
+            out.push(
+                "field `training.lora_plus_lr_ratio` requires lora or qlora method".to_string(),
+            );
+        }
+    }
+    if let Some(bits) = t.loftq_bits {
+        if !(2..=8).contains(&bits) {
+            out.push(format!(
+                "field `training.loftq_bits` must be in 2..=8, got {bits}"
+            ));
+        }
+        if method == Some(RecipeMethod::Distill) {
+            out.push("field `training.loftq_bits` requires lora or qlora method".to_string());
+        }
+    }
+}
+
+fn check_neftune(t: &mut RawTraining, out: &mut Vec<String>) {
+    if let Some(alpha) = t.neftune_noise_alpha {
+        if !(alpha.is_finite() && alpha >= 0.0) {
+            out.push(format!(
+                "field `training.neftune_noise_alpha` must be finite and >= 0, got {alpha}"
+            ));
+        } else if alpha == 0.0 {
+            // Normalize -0.0 -> +0.0.
+            t.neftune_noise_alpha = Some(0.0);
+        }
+    }
+}
+
+fn check_training(t: &mut RawTraining, method: Option<RecipeMethod>, out: &mut Vec<String>) {
     if t.rank == Some(0) {
         out.push("field `training.rank` must be greater than 0".to_string());
     }
@@ -423,6 +492,8 @@ fn check_training(t: &RawTraining, out: &mut Vec<String>) {
     if t.max_seq_len == Some(0) {
         out.push("field `training.max_seq_len` must be greater than 0".to_string());
     }
+    check_lora_plus_and_loftq(t, method, out);
+    check_neftune(t, out);
 }
 
 fn check_teacher(
@@ -469,6 +540,43 @@ fn check_teacher(
     })
 }
 
+fn apply_preset_defaults(raw: &mut RawRecipe, bad: &mut Vec<String>) {
+    let Some(preset_name) = raw.preset.as_deref() else {
+        return;
+    };
+    if finetune_preset::lookup_preset(preset_name).is_err() {
+        bad.push(format!(
+            "field `preset` is unknown ('{preset_name}'); valid presets: {}",
+            finetune_preset::valid_preset_names()
+        ));
+        return;
+    }
+    let overrides = finetune_preset::PresetOverrides {
+        method: raw.method.clone(),
+        vram_gb: None,
+        rank: raw.training.rank,
+        lora_alpha: raw.lora.as_ref().and_then(|l| l.alpha),
+        learning_rate: raw.training.learning_rate,
+        max_seq_len: raw.training.max_seq_len,
+        epochs: raw.training.epochs,
+        model_size: raw.model_size.clone(),
+        gpu_backend: None,
+        quantize_nf4: None,
+    };
+    match finetune_preset::resolve_preset_plan(preset_name, &overrides) {
+        Ok(resolved) => {
+            raw.model_size = Some(resolved.model_size);
+            raw.method = Some(resolved.method);
+            raw.training.rank = Some(resolved.rank);
+            raw.training.epochs = Some(resolved.epochs);
+            raw.training.learning_rate = Some(resolved.learning_rate);
+            raw.training.max_seq_len = Some(resolved.max_seq_len);
+            raw.lora.get_or_insert_with(Default::default).alpha = Some(resolved.lora_alpha);
+        }
+        Err(e) => bad.push(format!("field `preset`: {e}")),
+    }
+}
+
 impl TrainRecipe {
     /// Read and validate a recipe file. Nothing but the recipe is opened.
     pub(crate) fn load(path: &Path) -> Result<Self> {
@@ -496,48 +604,14 @@ impl TrainRecipe {
     /// Validate recipe text. `base_dir` anchors relative paths; `origin` is
     /// how the recipe is named in an error.
     pub(crate) fn parse(src: &str, base_dir: &Path, origin: &str) -> Result<Self> {
-        let raw: RawRecipe = serde_saphyr::from_str_with_options(
+        let mut raw: RawRecipe = serde_saphyr::from_str_with_options(
             src,
             serde_saphyr::options! { strict_booleans: true, merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary, emit_comments: false, reject_non_finite_typeless_float: false },
         )
         .map_err(|e| refuse(origin, &[e.to_string()]))?;
 
         let mut bad = Vec::new();
-        let mut raw = raw;
-        if let Some(preset_name) = raw.preset.as_deref() {
-            if finetune_preset::lookup_preset(preset_name).is_err() {
-                bad.push(format!(
-                    "field `preset` is unknown ('{preset_name}'); valid presets: {}",
-                    finetune_preset::valid_preset_names()
-                ));
-            } else {
-                let overrides = finetune_preset::PresetOverrides {
-                    method: raw.method.clone(),
-                    vram_gb: None,
-                    rank: raw.training.rank,
-                    lora_alpha: raw.lora.as_ref().and_then(|l| l.alpha),
-                    learning_rate: raw.training.learning_rate,
-                    max_seq_len: raw.training.max_seq_len,
-                    epochs: raw.training.epochs,
-                    model_size: raw.model_size.clone(),
-                    gpu_backend: None,
-                    quantize_nf4: None,
-                };
-                match finetune_preset::resolve_preset_plan(preset_name, &overrides) {
-                    Ok(resolved) => {
-                        raw.model_size = Some(resolved.model_size);
-                        raw.method = Some(resolved.method);
-                        raw.training.rank = Some(resolved.rank);
-                        raw.training.epochs = Some(resolved.epochs);
-                        raw.training.learning_rate = Some(resolved.learning_rate);
-                        raw.training.max_seq_len = Some(resolved.max_seq_len);
-                        raw.lora.get_or_insert_with(Default::default).alpha =
-                            Some(resolved.lora_alpha);
-                    }
-                    Err(e) => bad.push(format!("field `preset`: {e}")),
-                }
-            }
-        }
+        apply_preset_defaults(&mut raw, &mut bad);
         check_schema_id(&raw, &mut bad);
         let name = required(raw.name.as_ref(), "name", "a label for receipts", &mut bad);
         let base = required(raw.base.as_ref(), "base", "the base model file", &mut bad);
@@ -553,10 +627,10 @@ impl TrainRecipe {
         let method = check_method(&raw, &mut bad);
 
         let (train, pin) = check_data(&raw, &mut bad);
-        let (heldout, benchmark) = check_eval(&raw, &train, base_dir, &mut bad);
+        let (heldout, benchmark, eval_pin) = check_eval(&raw, &train, base_dir, &mut bad);
         let seed = check_seed(raw.seed, &mut bad);
         let teacher = check_teacher(raw.teacher.as_ref(), method, base_dir, &mut bad);
-        check_training(&raw.training, &mut bad);
+        check_training(&mut raw.training, method, &mut bad);
         let lora = RecipeLora::check(&raw.lora_fields(), &mut bad);
         let output_dir = raw.output.as_ref().map(|o| {
             required(
@@ -578,6 +652,7 @@ impl TrainRecipe {
             train: base_dir.join(train),
             data_sha256_pin: pin,
             heldout: base_dir.join(heldout),
+            eval_sha256_pin: eval_pin,
             benchmark,
             seed,
             teacher,
@@ -585,6 +660,9 @@ impl TrainRecipe {
             epochs: raw.training.epochs,
             learning_rate: raw.training.learning_rate,
             max_seq_len: raw.training.max_seq_len,
+            lora_plus_lr_ratio: raw.training.lora_plus_lr_ratio,
+            neftune_noise_alpha: raw.training.neftune_noise_alpha,
+            loftq_bits: raw.training.loftq_bits,
             lora,
             output_dir: output_dir.map(|d| base_dir.join(d)),
             recipe_sha256: sha256_bytes(src.as_bytes()),
@@ -620,6 +698,14 @@ impl TrainRecipe {
                 bad.push(format!(
                     "field `data.sha256` pins {pin} but {} hashes to {actual}",
                     self.train.display()
+                ));
+            }
+        }
+        if let (Some(pin), Some(actual)) = (&self.eval_sha256_pin, sha256_file(&self.heldout)) {
+            if *pin != actual {
+                bad.push(format!(
+                    "field `eval.sha256` pins {pin} but {} hashes to {actual}",
+                    self.heldout.display()
                 ));
             }
         }

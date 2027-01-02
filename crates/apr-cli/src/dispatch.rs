@@ -1249,12 +1249,51 @@ fn dispatch_format_commands(cli: &Cli) -> Option<Result<(), CliError>> {
 #[rustfmt::skip]
 pub(crate) fn dispatch_finetune_early_to(cli: &Cli, out: &mut impl std::io::Write) -> Option<Result<(), CliError>> {
     let Commands::ModelOps(ModelOpsCommands::Finetune {
-        file, preset, method, rank, lora_alpha, lora_dropout, target_modules, vram, plan, data, output,
+        file, preset, init_recipe, heldout, auto_split, seed, force, lora_plus_ratio, neftune_alpha, loftq_bits, method, rank, lora_alpha, lora_dropout, target_modules, vram, plan, data, output,
         adapter, merge, epochs, learning_rate, model_size, task, num_classes, checkpoint_format,
         oversample, max_seq_len, quantize_nf4, qlora, steps, gpus, gpu_backend, role, bind,
         coordinator, expect_workers, wait_gpu, adapters, adapters_config, experimental_mps,
         gpu_share, profile, recipe,
     }) = cli.command.as_ref() else { return None; };
+    if let Some(out_recipe) = init_recipe.as_deref() {
+        let Some(preset_name) = preset.as_deref() else {
+            return Some(Err(CliError::ValidationFailed(
+                "apr finetune --init-recipe requires --preset <NAME>".into(),
+            )));
+        };
+        let Some(train_in) = data.as_deref() else {
+            return Some(Err(CliError::ValidationFailed(
+                "apr finetune --init-recipe requires --data <TRAIN_JSONL>".into(),
+            )));
+        };
+        let base_path = file
+            .as_deref()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("model.apr"));
+        let res = commands::finetune_init::run_finetune_init(&commands::finetune_init::FinetuneInitArgs {
+            preset: preset_name.to_string(),
+            base: base_path,
+            train_input: train_in.to_path_buf(),
+            heldout: heldout.as_deref().map(Path::to_path_buf),
+            auto_split: *auto_split,
+            seed: *seed,
+            vram_gb: *vram,
+            out_recipe: out_recipe.to_path_buf(),
+            force: *force,
+        });
+        return Some(res.map(|r| {
+            let _ = writeln!(
+                out,
+                "Wrote validated apr-recipe-v1 to {} (train={} rows, heldout={} rows)",
+                r.recipe_path.display(),
+                r.train_rows,
+                r.heldout_rows
+            );
+        }));
+    }
+    if let Err(e) = reject_unwired_finetune_knobs(*plan, *lora_plus_ratio, *neftune_alpha, *loftq_bits) {
+        return Some(Err(e));
+    }
     if *qlora || (steps.is_some() && method.eq_ignore_ascii_case("qlora")) {
         let bad = [
             (file.is_some(), "<model>"), (preset.is_some(), "--preset"), (data.is_some(), "--data"), (output.is_some(), "--output"),
@@ -1286,6 +1325,28 @@ pub(crate) fn dispatch_finetune_early_to(cli: &Cli, out: &mut impl std::io::Writ
         checkpoint_format, gpus: gpus.as_deref(), gpu_backend, wait_gpu: *wait_gpu,
         json_output: cli.json, experimental_mps: *experimental_mps, gpu_share: *gpu_share,
     }))
+}
+
+#[cfg(feature = "training")]
+fn reject_unwired_finetune_knobs(
+    plan: bool,
+    lora_plus_ratio: Option<f64>,
+    neftune_alpha: Option<f64>,
+    loftq_bits: Option<u8>,
+) -> std::result::Result<(), CliError> {
+    if plan {
+        return Ok(());
+    }
+    let knob = lora_plus_ratio
+        .map(|_| "--lora-plus-ratio")
+        .or_else(|| neftune_alpha.map(|_| "--neftune-alpha"))
+        .or_else(|| loftq_bits.map(|_| "--loftq-bits"));
+    if let Some(flag) = knob {
+        return Err(CliError::ValidationFailed(format!(
+            "{flag} is validated in apr-recipe-v1 but not yet wired into the selected trainer execution backend (fail-closed; refusing silent drop)"
+        )));
+    }
+    Ok(())
 }
 
 /// Dispatch model management commands: merge, finetune, prune, distill, pull, list, rm, tui.
@@ -1343,6 +1404,14 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
         Commands::ModelOps(ModelOpsCommands::Finetune {
             file,
             preset,
+            init_recipe: _,
+            heldout: _,
+            auto_split: _,
+            seed: _,
+            force: _,
+            lora_plus_ratio: _,
+            neftune_alpha: _,
+            loftq_bits: _,
             method,
             rank,
             lora_alpha,
@@ -1379,8 +1448,8 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             profile: _,
             recipe: _,
         }) => {
-            if let Some(preset_name) = preset.as_deref() {
-                match commands::finetune_preset::resolve_preset_plan(
+            let resolved_preset = preset.as_deref().map(|preset_name| {
+                commands::finetune_preset::resolve_preset_plan(
                     preset_name,
                     &commands::finetune_preset::PresetOverrides {
                         method: Some(method.to_string()),
@@ -1394,46 +1463,46 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                         gpu_backend: Some(gpu_backend.clone()),
                         quantize_nf4: (*quantize_nf4).then_some(true),
                     },
-                ) {
-                    Ok(resolved) => finetune::run(
-                        file.as_deref(),
-                        &resolved.method,
-                        Some(resolved.rank),
-                        resolved.vram_gb,
-                        *plan,
-                        data.as_deref(),
-                        output.as_deref(),
-                        adapter.as_deref(),
-                        *merge,
-                        resolved.epochs,
-                        Some(resolved.learning_rate),
-                        Some(resolved.model_size.as_str()),
-                        task.as_deref(),
-                        *num_classes,
-                        checkpoint_format,
-                        *oversample,
-                        Some(resolved.max_seq_len),
-                        resolved.quantize_nf4,
-                        gpus.as_deref(),
-                        gpu_backend,
-                        role.as_deref(),
-                        bind.as_deref(),
-                        coordinator.as_deref(),
-                        *expect_workers,
-                        *wait_gpu,
-                        &batuta_common::cli_roles::strings(adapters),
-                        adapters_config.as_deref(),
-                        cli.json,
-                        *experimental_mps,
-                        *gpu_share,
-                        Some(resolved.lora_alpha as f32),
-                        *lora_dropout,
-                        target_modules.as_deref(),
-                    ),
-                    Err(e) => Err(e),
-                }
-            } else {
-                finetune::run(
+                )
+            });
+            match resolved_preset.transpose() {
+                Ok(Some(resolved)) => finetune::run(
+                    file.as_deref(),
+                    &resolved.method,
+                    Some(resolved.rank),
+                    resolved.vram_gb,
+                    *plan,
+                    data.as_deref(),
+                    output.as_deref(),
+                    adapter.as_deref(),
+                    *merge,
+                    resolved.epochs,
+                    Some(resolved.learning_rate),
+                    Some(resolved.model_size.as_str()),
+                    task.as_deref(),
+                    *num_classes,
+                    checkpoint_format,
+                    *oversample,
+                    Some(resolved.max_seq_len),
+                    resolved.quantize_nf4,
+                    gpus.as_deref(),
+                    gpu_backend,
+                    role.as_deref(),
+                    bind.as_deref(),
+                    coordinator.as_deref(),
+                    *expect_workers,
+                    *wait_gpu,
+                    &batuta_common::cli_roles::strings(adapters),
+                    adapters_config.as_deref(),
+                    cli.json,
+                    *experimental_mps,
+                    *gpu_share,
+                    Some(resolved.lora_alpha as f32),
+                    *lora_dropout,
+                    target_modules.as_deref(),
+                ),
+                Err(e) => Err(e),
+                Ok(None) => finetune::run(
                     file.as_deref(),
                     method,
                     *rank,
@@ -1467,7 +1536,7 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
                     *lora_alpha,
                     *lora_dropout,
                     target_modules.as_deref(),
-                )
+                ),
             }
         }
         Commands::ModelOps(ModelOpsCommands::Prune {
