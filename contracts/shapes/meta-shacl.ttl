@@ -1,0 +1,176 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix meta: <https://ont.paiml.dev/v1alpha1/meta-shacl/> .
+
+meta:ShapeShape a sh:NodeShape ;
+    sh:targetClass sh:NodeShape ;
+    sh:targetClass sh:PropertyShape ;
+    sh:targetObjectsOf sh:property ;
+    sh:property [
+        sh:path sh:severity ;
+        sh:maxCount 1 ;
+        sh:in ( sh:Violation sh:Warning sh:Info ) ;
+        sh:message "sh:severity must be sh:Violation, sh:Warning, or sh:Info (maxCount 1)" ;
+    ] ;
+    sh:property [
+        sh:path sh:deactivated ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:boolean ;
+        sh:message "sh:deactivated must be a single xsd:boolean" ;
+    ] ;
+    sh:property [
+        sh:path sh:message ;
+        sh:nodeKind sh:Literal ;
+        sh:message "sh:message values must be literals" ;
+    ] ;
+    sh:property [
+        sh:path sh:property ;
+        sh:nodeKind sh:BlankNodeOrIRI ;
+        sh:message "sh:property values must be IRIs or blank nodes" ;
+    ] ;
+    sh:property [
+        sh:path sh:closed ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:boolean ;
+        sh:message "sh:closed must be a single xsd:boolean" ;
+    ] ;
+    sh:property [
+        sh:path sh:targetClass ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:targetClass values must be IRIs" ;
+    ] ;
+    sh:property [
+        sh:path sh:targetSubjectsOf ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:targetSubjectsOf values must be IRIs" ;
+    ] ;
+    sh:property [
+        sh:path sh:targetObjectsOf ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:targetObjectsOf values must be IRIs" ;
+    ] ;
+    sh:property [
+        sh:path sh:minCount ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:message "sh:minCount must be a non-negative xsd:integer (maxCount 1)" ;
+    ] ;
+    sh:property [
+        sh:path sh:maxCount ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:message "sh:maxCount must be a non-negative xsd:integer (maxCount 1)" ;
+    ] ;
+    sh:property [
+        sh:path sh:minLength ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:message "sh:minLength must be a non-negative xsd:integer (maxCount 1)" ;
+    ] ;
+    sh:property [
+        sh:path sh:maxLength ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:message "sh:maxLength must be a non-negative xsd:integer (maxCount 1)" ;
+    ] ;
+    sh:property [
+        sh:path sh:qualifiedMinCount ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:message "sh:qualifiedMinCount must be a non-negative xsd:integer (maxCount 1)" ;
+    ] ;
+    sh:property [
+        sh:path sh:qualifiedMaxCount ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:message "sh:qualifiedMaxCount must be a non-negative xsd:integer (maxCount 1)" ;
+    ] ;
+    sh:property [
+        sh:path sh:pattern ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:message "sh:pattern must be a single xsd:string" ;
+    ] ;
+    sh:property [
+        sh:path sh:flags ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:message "sh:flags must be a single xsd:string" ;
+    ] ;
+    sh:property [
+        sh:path sh:nodeKind ;
+        sh:maxCount 1 ;
+        sh:in ( sh:BlankNode sh:IRI sh:Literal sh:BlankNodeOrIRI sh:BlankNodeOrLiteral sh:IRIOrLiteral ) ;
+        sh:message "sh:nodeKind must be one of the 6 W3C SHACL node kinds (maxCount 1)" ;
+    ] ;
+    sh:property [
+        sh:path sh:datatype ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:datatype values must be IRIs" ;
+    ] ;
+    sh:property [
+        sh:path sh:class ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:class values must be IRIs" ;
+    ] ;
+    sh:property [
+        sh:path sh:equals ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:equals values must be IRIs" ;
+    ] ;
+    sh:property [
+        sh:path sh:disjoint ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:disjoint values must be IRIs" ;
+    ] ;
+    sh:property [
+        sh:path sh:lessThan ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:lessThan values must be IRIs" ;
+    ] ;
+    sh:property [
+        sh:path sh:lessThanOrEquals ;
+        sh:nodeKind sh:IRI ;
+        sh:message "sh:lessThanOrEquals values must be IRIs" ;
+    ] ;
+.
+
+meta:PropertyShapeShape a sh:NodeShape ;
+    sh:targetClass sh:PropertyShape ;
+    sh:targetObjectsOf sh:property ;
+    sh:property [
+        sh:path sh:path ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:BlankNodeOrIRI ;
+        sh:message "every sh:PropertyShape must have exactly one sh:path (IRI or blank node)" ;
+    ] ;
+.
+
+meta:SparqlConstraintShape a sh:NodeShape ;
+    sh:targetClass sh:SPARQLConstraint ;
+    sh:targetObjectsOf sh:sparql ;
+    sh:property [
+        sh:path sh:select ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:message "every sh:SPARQLConstraint must have exactly one xsd:string sh:select" ;
+    ] ;
+.
+
+meta:ConstraintComponentShape a sh:NodeShape ;
+    sh:targetClass sh:ConstraintComponent ;
+    sh:property [
+        sh:path sh:parameter ;
+        sh:minCount 1 ;
+        sh:nodeKind sh:BlankNodeOrIRI ;
+        sh:message "every sh:ConstraintComponent must declare at least one sh:parameter" ;
+    ] ;
+.

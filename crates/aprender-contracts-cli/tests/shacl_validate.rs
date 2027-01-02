@@ -739,3 +739,48 @@ shape:
         "expected exit 3 on unknown sh:* predicate; stderr={err}"
     );
 }
+
+// ── PVSHACL-002 Phase 1 PR-1: `pv shacl check` Meta-SHACL (`shacl-shacl`) ────
+
+#[test]
+fn shacl_check_enforces_meta_shacl_and_preserves_refused_dominance() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Valid shapes graph passes both DX-3 and Meta-SHACL.
+    std::fs::write(dir.path().join("ok.ttl"), PR2_WARN_SHAPES).expect("write ok.ttl");
+    let (code, out, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "ok.ttl"]);
+    assert_eq!(code, 0, "stderr={err}\nstdout={out}");
+    assert!(out.contains("meta-shacl OK"), "stdout={out}");
+
+    // 2. Planted Meta-SHACL defect: sh:PropertyShape missing sh:path -> exit 2 (Malformed).
+    std::fs::write(
+        dir.path().join("bad_meta.ttl"),
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.org/> .\nex:P a sh:PropertyShape ; sh:minCount 1 .\n",
+    )
+    .expect("write bad_meta.ttl");
+    let (code, _, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "bad_meta.ttl"]);
+    assert_eq!(
+        code, 2,
+        "expected exit 2 on meta-shacl violation; stderr={err}"
+    );
+    assert!(
+        err.contains("meta-shacl") || err.contains("sh:path"),
+        "expected meta-shacl diagnostic in stderr={err}"
+    );
+
+    // 3. Refused(3) dominance: forbidden SPARQL (SERVICE) MUST exit 3 even when a malformed regex
+    //    defect (exit 2) is also present in the same shapes file.
+    std::fs::write(
+        dir.path().join("refused_wins.ttl"),
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.org/> .\nex:S a sh:NodeShape ;\n  sh:targetClass ex:Item ;\n  sh:property [ sh:path ex:p ; sh:pattern \"[\" ] ;\n  sh:sparql [ sh:select \"SELECT $this WHERE { SERVICE <http://example.org/ep> { $this ?p ?o } }\" ] .\n",
+    )
+    .expect("write refused_wins.ttl");
+    let (code, _, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "check", "--shapes", "refused_wins.ttl"],
+    );
+    assert_eq!(
+        code, 3,
+        "Refused(3) must dominate Malformed(2) regex/meta-shacl defects; stderr={err}"
+    );
+}

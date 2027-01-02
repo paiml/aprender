@@ -313,6 +313,9 @@ subsumes:
   - {sub: Label, sup: PlotRow}
   - {sub: OutputTarget, sup: PlotRow}
 
+# PVSHACL-002 Phase 1: execution scopes for SHACL shapes (default `pr`).
+shape_scopes: [pr, release, manual]
+
 readers:
   concepts: ontology/sigma.rs
   subsumes: ontology/sigma.rs, ontology/extract/mod.rs, lint/subsumption.rs, ontology/owl.rs
@@ -325,3 +328,4 @@ readers:
   not_expressible: ontology/sigma.rs
   entity_type_target_class: ontology/shapes.rs
   llm_context_role_synonyms: ontology/extract/llm_context.rs
+  shape_scopes: ontology/sigma.rs, ontology/shacl_ratchet.rs, lint/shapes_gate.rs
