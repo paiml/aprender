@@ -340,8 +340,34 @@ fn repo_ontology_yaml_declares_shape_scopes_and_exports_owl_cleanly() {
     sigma
         .check_integrity()
         .expect("ontology.yaml check_integrity");
-    assert_eq!(sigma.shape_scopes, vec!["pr", "release", "manual"]);
+    assert_eq!(
+        sigma.effective_shape_scopes(),
+        vec!["pr", "release", "manual"]
+    );
     owl::export(&sigma).expect("OWL 2 EL export succeeds with shape_scopes");
+}
+
+#[test]
+fn sigma_parses_explicit_shape_scopes_with_reader_and_exports_owl() {
+    let yaml = r#"
+schema: sigma-v1
+concepts:
+  C: { doc: "c" }
+shape_scopes: [pr, release, manual]
+readers:
+  concepts: ontology/sigma.rs
+  shape_scopes: ontology/sigma.rs, ontology/shacl_ratchet.rs
+"#;
+    let sigma = Sigma::from_yaml(yaml).expect("parse explicit shape_scopes");
+    sigma
+        .check_integrity()
+        .expect("explicit shape_scopes check_integrity");
+    assert_eq!(sigma.shape_scopes, vec!["pr", "release", "manual"]);
+    assert_eq!(
+        sigma.effective_shape_scopes(),
+        vec!["pr", "release", "manual"]
+    );
+    owl::export(&sigma).expect("OWL 2 EL export succeeds with explicit shape_scopes");
 }
 
 #[test]

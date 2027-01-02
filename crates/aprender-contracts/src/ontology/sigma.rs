@@ -371,6 +371,17 @@ impl Sigma {
         Ok(())
     }
 
+    /// Effective shape execution scopes: declared `shape_scopes` when present in Σ,
+    /// otherwise the canonical default `["pr", "release", "manual"]`.
+    #[must_use]
+    pub fn effective_shape_scopes(&self) -> Vec<String> {
+        if self.shape_scopes.is_empty() {
+            vec!["pr".to_owned(), "release".to_owned(), "manual".to_owned()]
+        } else {
+            self.shape_scopes.clone()
+        }
+    }
+
     /// ONT-4d: every `subsumes` edge names declared concepts, and the hierarchy is acyclic (R-19). A cycle is
     /// reported as the path that closes it, first concept repeated at the end.
     fn check_subsumes(&self) -> Result<(), SigmaError> {
