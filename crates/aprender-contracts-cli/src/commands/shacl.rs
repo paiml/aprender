@@ -163,6 +163,7 @@ fn emit_full_report(
         ShapeFormat::Nt => out.write_all(report.to_ntriples().as_bytes())?,
         ShapeFormat::Ttl => out.write_all(report.to_turtle().as_bytes())?,
         ShapeFormat::Json => writeln!(out, "{}", report.to_json_with_policy(strict_severity))?,
+        ShapeFormat::Sarif => writeln!(out, "{}", report.to_sarif())?,
     }
     out.flush()
 }

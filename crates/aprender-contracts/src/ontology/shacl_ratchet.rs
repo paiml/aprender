@@ -553,3 +553,199 @@ pub fn verify_digest_baseline(
     }
     drifts
 }
+
+// ── PVSHACL-002 Phase 1 PR-2: Fingerprint-Locked Soft-Arming & Wave-1 Arming ─────────────────────────
+
+/// Canonical violation tuple `(shape_iri, focus, path, value, component, severity)` for
+/// fingerprint-locked soft-arming.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ViolationRecord {
+    pub shape_iri: String,
+    pub focus: String,
+    pub path: Option<String>,
+    pub value: Option<String>,
+    pub component: String,
+    pub severity: Severity,
+}
+
+/// Canonical SHA-256 fingerprint over a [`ViolationRecord`], using length-prefixed encoding
+/// so no delimiter collision is possible.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ViolationFingerprint(pub String);
+
+impl ViolationFingerprint {
+    /// Compute the deterministic lowercase hex SHA-256 fingerprint of `rec`.
+    #[must_use]
+    pub fn compute(rec: &ViolationRecord) -> Self {
+        fn feed(h: &mut Sha256, tag: &str, val: Option<&str>) {
+            h.update(tag.as_bytes());
+            match val {
+                Some(s) => {
+                    h.update([1u8]);
+                    h.update((s.len() as u64).to_be_bytes());
+                    h.update(s.as_bytes());
+                }
+                None => {
+                    h.update([0u8]);
+                }
+            }
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(b"pvshacl-softarm-v1\0");
+        feed(&mut hasher, "shape", Some(rec.shape_iri.as_str()));
+        feed(&mut hasher, "focus", Some(rec.focus.as_str()));
+        feed(&mut hasher, "path", rec.path.as_deref());
+        feed(&mut hasher, "value", rec.value.as_deref());
+        feed(&mut hasher, "component", Some(rec.component.as_str()));
+        feed(&mut hasher, "severity", Some(rec.severity.iri()));
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            let _ = write!(hex, "{b:02x}");
+        }
+        Self(hex)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Committed baseline of accepted violation fingerprints per soft-armed shape.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SoftArmedBaseline {
+    pub shape_fingerprints: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl SoftArmedBaseline {
+    /// Parse the optional `"soft_armed_fingerprints"` object from a `lint-baseline.json` string.
+    /// Absent file or absent key yields an empty baseline (backward-compatible).
+    pub fn from_baseline_json(text: Option<&str>) -> Result<Self, String> {
+        let Some(text) = text else {
+            return Ok(Self::default());
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| format!("invalid baseline JSON: {e}"))?;
+        let Some(val) = parsed.get("soft_armed_fingerprints") else {
+            return Ok(Self::default());
+        };
+        let Some(obj) = val.as_object() else {
+            return Err("soft_armed_fingerprints is not an object".to_owned());
+        };
+        let mut shape_fingerprints = BTreeMap::new();
+        for (shape, fps) in obj {
+            let Some(arr) = fps.as_array() else {
+                return Err(format!("soft_armed_fingerprints.{shape} is not an array"));
+            };
+            let mut set = BTreeSet::new();
+            for item in arr {
+                let Some(fp) = item.as_str() else {
+                    return Err(format!(
+                        "soft_armed_fingerprints.{shape} contains non-string element"
+                    ));
+                };
+                set.insert(fp.to_owned());
+            }
+            shape_fingerprints.insert(shape.clone(), set);
+        }
+        Ok(Self { shape_fingerprints })
+    }
+
+    /// Build a baseline directly from observed [`ViolationRecord`]s.
+    #[must_use]
+    pub fn from_records(records: &[ViolationRecord]) -> Self {
+        let mut shape_fingerprints: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for rec in records {
+            let fp = ViolationFingerprint::compute(rec);
+            shape_fingerprints
+                .entry(rec.shape_iri.clone())
+                .or_default()
+                .insert(fp.0);
+        }
+        Self { shape_fingerprints }
+    }
+}
+
+/// Result of checking current violations against a [`SoftArmedBaseline`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SoftArmOutcome {
+    /// `(shape_iri, fingerprint)` pairs that appeared in `current` but were NOT in `baseline`.
+    pub new_violations: Vec<(String, String)>,
+    /// Per soft-armed shape: how many baseline fingerprints are no longer present (burn-down progress).
+    pub burned_down: BTreeMap<String, usize>,
+}
+
+impl SoftArmOutcome {
+    /// `true` iff zero new (unbaselined) violations were introduced for any soft-armed shape.
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.new_violations.is_empty()
+    }
+}
+
+/// Check `current` violations against `baseline` for every soft-armed shape.
+///
+/// Any violation on a soft-armed shape whose canonical fingerprint is absent from `baseline`
+/// is recorded in `new_violations` (fail-closed: blocks both additions and swaps).
+#[must_use]
+pub fn check_soft_armed(
+    baseline: &SoftArmedBaseline,
+    current: &[ViolationRecord],
+) -> SoftArmOutcome {
+    let mut observed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut new_violations = Vec::new();
+    for rec in current {
+        let Some(allowed) = baseline.shape_fingerprints.get(&rec.shape_iri) else {
+            continue;
+        };
+        let fp = ViolationFingerprint::compute(rec).0;
+        if !allowed.contains(&fp) {
+            new_violations.push((rec.shape_iri.clone(), fp.clone()));
+        }
+        observed
+            .entry(rec.shape_iri.clone())
+            .or_default()
+            .insert(fp);
+    }
+    new_violations.sort();
+    new_violations.dedup();
+
+    let mut burned_down = BTreeMap::new();
+    for (shape, base_fps) in &baseline.shape_fingerprints {
+        let cur_fps = observed.get(shape);
+        let cleared = base_fps
+            .iter()
+            .filter(|fp| cur_fps.is_none_or(|set| !set.contains(*fp)))
+            .count();
+        if cleared > 0 {
+            burned_down.insert(shape.clone(), cleared);
+        }
+    }
+
+    SoftArmOutcome {
+        new_violations,
+        burned_down,
+    }
+}
+
+/// Select Wave-1 arming candidates: `pr`-scoped shapes (absent scope defaults to `Pr`)
+/// with `violations == 0 && warnings == 0 && focus_nodes >= 1`.
+#[must_use]
+pub fn wave1_arming_candidates(
+    focus_counts: &BTreeMap<String, usize>,
+    violations_by_shape: &BTreeMap<String, usize>,
+    warnings_by_shape: &BTreeMap<String, usize>,
+    scopes: &BTreeMap<String, ShapeScope>,
+) -> Vec<String> {
+    focus_counts
+        .iter()
+        .filter(|(shape, &focus_n)| {
+            let scope = scopes.get(*shape).copied().unwrap_or(ShapeScope::Pr);
+            let violations = violations_by_shape.get(*shape).copied().unwrap_or(0);
+            let warnings = warnings_by_shape.get(*shape).copied().unwrap_or(0);
+            scope == ShapeScope::Pr && focus_n >= 1 && violations == 0 && warnings == 0
+        })
+        .map(|(shape, _)| shape.clone())
+        .collect()
+}

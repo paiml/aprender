@@ -242,6 +242,96 @@ impl ValidationReport {
         };
         serde_json::to_string_pretty(&report).unwrap_or_default()
     }
+
+    /// Serialize as deterministic SARIF 2.1.0 JSON (`--format sarif`).
+    #[must_use]
+    pub fn to_sarif(&self) -> String {
+        #[derive(serde::Serialize)]
+        struct SarifMessage {
+            text: String,
+        }
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SarifProperties {
+            focus_node: String,
+            source_shape: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            result_path: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            value: Option<String>,
+        }
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SarifResult {
+            rule_id: String,
+            level: &'static str,
+            message: SarifMessage,
+            properties: SarifProperties,
+        }
+        #[derive(serde::Serialize)]
+        struct SarifDriver {
+            name: &'static str,
+            information_uri: &'static str,
+        }
+        #[derive(serde::Serialize)]
+        struct SarifTool {
+            driver: SarifDriver,
+        }
+        #[derive(serde::Serialize)]
+        struct SarifRun {
+            tool: SarifTool,
+            results: Vec<SarifResult>,
+        }
+        #[derive(serde::Serialize)]
+        struct SarifLog {
+            #[serde(rename = "$schema")]
+            schema: &'static str,
+            version: &'static str,
+            runs: Vec<SarifRun>,
+        }
+
+        let results = self
+            .canonical_results()
+            .into_iter()
+            .map(|r| {
+                let level = match r.severity {
+                    Severity::Violation => "error",
+                    Severity::Warning => "warning",
+                    Severity::Info => "note",
+                };
+                let text = r
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| r.source_constraint_component.clone());
+                SarifResult {
+                    rule_id: r.source_constraint_component.clone(),
+                    level,
+                    message: SarifMessage { text },
+                    properties: SarifProperties {
+                        focus_node: r.focus_node.to_string(),
+                        source_shape: r.source_shape.to_string(),
+                        result_path: r.result_path.as_ref().map(ToString::to_string),
+                        value: r.value.as_ref().map(ToString::to_string),
+                    },
+                }
+            })
+            .collect();
+
+        let log = SarifLog {
+            schema: "https://json.schemastore.org/sarif-2.1.0.json",
+            version: "2.1.0",
+            runs: vec![SarifRun {
+                tool: SarifTool {
+                    driver: SarifDriver {
+                        name: "pv",
+                        information_uri: "https://github.com/paiml/aprender",
+                    },
+                },
+                results,
+            }],
+        };
+        serde_json::to_string_pretty(&log).unwrap_or_default()
+    }
 }
 
 fn collect_rdf_list_items(

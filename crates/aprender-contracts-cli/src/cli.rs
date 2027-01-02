@@ -789,6 +789,8 @@ pub enum ShapeFormat {
     Ttl,
     /// Deterministic JSON report.
     Json,
+    /// SARIF 2.1.0 JSON report.
+    Sarif,
 }
 
 /// aprender#3715 — the release subject `extract:release-evidence` reads, for `pv lint --gate shapes` and
