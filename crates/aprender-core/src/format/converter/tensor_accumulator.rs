@@ -85,7 +85,7 @@ fn record_tensor_stats(
 
 fn compute_f16_raw_tensor_stats(name: &str, raw_bytes: &[u8], is_bf16: bool) -> TensorStats {
     let (mut acc, mut w_mean, mut m2) = (TensorAccumulator::new(), 0.0f64, 0.0f64);
-    for c in raw_bytes.chunks_exact(2) {
+    for c in raw_bytes.as_chunks::<2>().0 {
         let bits = u16::from_le_bytes([c[0], c[1]]);
         let v = if is_bf16 {
             f32::from_bits(u32::from(bits) << 16)

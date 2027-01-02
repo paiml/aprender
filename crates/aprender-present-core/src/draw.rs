@@ -273,7 +273,7 @@ impl ImageData {
     pub fn to_ppm(&self) -> String {
         use std::fmt::Write as _;
         let mut out = format!("P3\n{} {}\n255\n", self.width, self.height);
-        for px in self.rgba.chunks_exact(4) {
+        for px in self.rgba.as_chunks::<4>().0 {
             _ = writeln!(out, "{} {} {}", px[0], px[1], px[2]);
         }
         out

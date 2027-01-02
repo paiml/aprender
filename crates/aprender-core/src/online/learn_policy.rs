@@ -162,7 +162,7 @@ impl MacroKernelPolicy {
             .and_then(|a| a.iter().map(|v| v.as_u64()).collect::<Option<Vec<_>>>())
             .ok_or_else(|| err("invalid policy updates"))?;
         let mut out = Self::new(1.0)?;
-        for (i, row) in flat.chunks_exact(48).enumerate() {
+        for (i, row) in flat.as_chunks::<48>().0.iter().enumerate() {
             if (0..6).any(|d| row[d * 6 + d] <= 0.0) {
                 return Err(err("non-positive diagonal in A"));
             }

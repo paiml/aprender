@@ -389,8 +389,8 @@ fn dec_ch(raw: &str, sha: &str, len: usize) -> Result<Vec<f64>, Refusal> {
     };
     req!(bytes.len() == want, "R12", "len");
     let mut vals = Vec::with_capacity(bytes.len() / 8);
-    for ch in bytes.chunks_exact(8) {
-        let v = f64::from_le_bytes(ch.try_into().expect("8"));
+    for ch in bytes.as_chunks::<8>().0 {
+        let v = f64::from_le_bytes(*ch);
         req!(v.is_finite(), "R-write", "nan");
         vals.push(v);
     }
@@ -427,7 +427,7 @@ fn read_pts(k: &mut Keys, ep: &str, life: usize) -> Result<Vec<Vec<[f64; 3]>>, R
             .ok_or_else(|| r12("pts"))?;
         let sl = raw.get(o + 4..end).ok_or_else(|| r12("pts"))?;
         let mut pts = Vec::with_capacity(n);
-        for c in sl.chunks_exact(24) {
+        for c in sl.as_chunks::<24>().0 {
             let f = |i| f64::from_le_bytes(c[i..i + 8].try_into().expect("8"));
             let p = [f(0), f(8), f(16)];
             req!(p.iter().all(|x| x.is_finite()), "R-write", "pts");

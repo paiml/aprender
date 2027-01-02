@@ -92,7 +92,7 @@ impl<'de> Deserialize<'de> for Sha256Digest {
                 let raw = v.as_bytes();
                 if raw.len() != 64 { return Err(E::custom("expected 64 lowercase hex characters")); }
                 let mut out = [0u8; 32];
-                for (dst, pair) in out.iter_mut().zip(raw.chunks_exact(2)) {
+                for (dst, pair) in out.iter_mut().zip(raw.as_chunks::<2>().0) {
                     let (Some(hi), Some(lo)) = (hex_nibble(pair[0]), hex_nibble(pair[1])) else { return Err(E::custom("invalid hex")); };
                     *dst = (hi << 4) | lo;
                 }
