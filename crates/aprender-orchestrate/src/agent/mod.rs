@@ -34,6 +34,7 @@ mod code_envelope;
 mod code_prompts;
 pub mod contracts;
 pub mod custom_agents;
+pub mod docker_transport;
 pub mod driver;
 /// Shared test-support for env-mutating tests (PMAT-876): a single
 /// process-wide `ENV_LOCK` + save/restore guard so all env-touching
