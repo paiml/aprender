@@ -235,3 +235,17 @@ ex:SubClassShape a ex:CustomShapeClass ; sh:property [ sh:path ex:r ; sh:minCoun
     assert_eq!(prov.get(imp_prop), Some(&imp));
     assert_eq!(prov.get(sub_prop), Some(&sub));
 }
+
+#[test]
+fn sanitize_message_strips_ansi_controls_and_caps_4kib() {
+    let dirty = "\x1b[31mRED\x1b[0m\x1b]0;title\x07\x00line1\r\n\tline2\u{0085}\x7fok";
+    let clean = sanitize_message(dirty);
+    assert_eq!(clean, "REDline1   line2ok");
+
+    // Multi-byte UTF-8 boundary truncation must stay <= MAX_MESSAGE_BYTES and end with "...".
+    let long_utf8 = "€".repeat(2000); // 6000 bytes (3 bytes/char)
+    let capped = sanitize_message(&long_utf8);
+    assert!(capped.len() <= MAX_MESSAGE_BYTES);
+    assert!(capped.ends_with("..."));
+    assert!(capped.len() >= MAX_MESSAGE_BYTES - 5);
+}

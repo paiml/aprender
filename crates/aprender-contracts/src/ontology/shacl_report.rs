@@ -374,13 +374,82 @@ pub fn build_shape_provenance(shapes_idx: &TripleIndex) -> BTreeMap<Term, Term> 
     provenance
 }
 
-/// Deterministic human-readable message for a [`ValidationResult`]: returns its explicit
-/// `sh:message` when non-empty, otherwise synthesizes a concise description naming the
+/// Maximum UTF-8 byte length for a sanitized `sh:message` (4 KiB).
+pub const MAX_MESSAGE_BYTES: usize = 4096;
+
+fn skip_ansi_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    chars.next();
+    while let Some(&c) = chars.peek() {
+        let b = c as u32;
+        if (0x20..=0x3F).contains(&b) {
+            chars.next();
+            continue;
+        }
+        if (0x40..=0x7E).contains(&b) {
+            chars.next();
+        }
+        break;
+    }
+}
+
+fn skip_ansi_osc(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    chars.next();
+    while let Some(c) = chars.next() {
+        if c == '\x07' {
+            break;
+        }
+        if c == '\x1b' && chars.peek() == Some(&'\\') {
+            chars.next();
+            break;
+        }
+    }
+}
+
+fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.peek().copied() {
+        Some('[') => skip_ansi_csi(chars),
+        Some(']') => skip_ansi_osc(chars),
+        Some(c) if ('@'..='_').contains(&c) => {
+            chars.next();
+        }
+        _ => {}
+    }
+}
+
+/// Strip ANSI CSI/OSC escape sequences and C0/C1 control characters from `raw`,
+/// normalizing `\r`/`\n`/`\t` to single spaces and capping output at [`MAX_MESSAGE_BYTES`]
+/// on a valid UTF-8 character boundary.
+#[must_use]
+pub fn sanitize_message(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_MESSAGE_BYTES));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            skip_ansi_escape(&mut chars);
+        } else if matches!(ch, '\r' | '\n' | '\t') {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    if out.len() > MAX_MESSAGE_BYTES {
+        let mut cut = MAX_MESSAGE_BYTES - 3;
+        while cut > 0 && !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str("...");
+    }
+    out
+}
+
+/// Deterministic human-readable message for a [`ValidationResult`]: returns its sanitized
+/// explicit `sh:message` when non-empty, otherwise synthesizes a concise description naming the
 /// constraint component, path (if present), and offending value (if present).
 #[must_use]
 pub fn default_violation_message(r: &ValidationResult) -> String {
     if let Some(msg) = r.message.as_deref().filter(|m| !m.is_empty()) {
-        return msg.to_owned();
+        return sanitize_message(msg);
     }
     let comp = r
         .source_constraint_component
@@ -393,7 +462,7 @@ pub fn default_violation_message(r: &ValidationResult) -> String {
     if let Some(val) = &r.value {
         let _ = write!(out, " (value {val})");
     }
-    out
+    sanitize_message(&out)
 }
 
 #[cfg(test)]
