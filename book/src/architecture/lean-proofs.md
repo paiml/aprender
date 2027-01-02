@@ -1283,6 +1283,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `crates/aprender-train-distill/src/kd_step.rs::pmat_868_kd_loss_soft_term_is_forward_kl` (plus `kd_loss_alpha_1_is_pure_ce`).
 - Not proved: `KD-FRM-006` Rust shared-slice immutability (`modifies(∅)`, enforced at compile time by Rust's `&[f32]` borrow checker and `test_witnessed`), IEEE-754 `f32` rounding, probability floor clamping (`1e-9`), temperature clamping (`1e-6`), and batch-level Rust loop orchestration (`test_witnessed`).
 
+**`ProvableContracts.Theorems.WorldLander.Core`** and **`ProvableContracts.Theorems.WorldLander.Winnable`** (`contracts/world-lander-v1.yaml`)
+- Proved: all 9 lunar-lander laws (`WL-LAW-001`..`WL-LAW-009`, 10 theorems across `ProvableContracts.Theorems.WorldLander.Core` and `ProvableContracts.Theorems.WorldLander.Winnable`) in pure Lean 4 core (no Mathlib, standard axioms only): fuel bounds (`fuel_law`), no free push (`no_free_push`), termination by tick 3175 (`every_game_ends`), earned landing and no mid-air termination (`landing_is_earned`, `no_play_ends_in_the_air`), terminal idempotency (`the_end_is_final`), winnability of all 64 starts via kernel-verified witnesses (`every_start_can_be_won`), 32-bit signed no-overflow (`no_overflow`), exact vertical-speed account (`the_explanation_adds_up`), and crash reason (`every_crash_has_a_reason`).
+- Code: `step`, `start`, `why`, and `pilot::play` in `crates/aprender-world/src/lib.rs` and `crates/aprender-world/src/pilot.rs`.
+- Test: `crates/aprender-world/src/tests.rs::witness_lean_core_laws_on_real_and_empty_world` and `crates/aprender-world/src/tests.rs::witness_lean_winnable_on_real_and_empty_world` (plus `FALSIFY-WORLD-LANDER-001..006`).
+- Not proved: Rust `i64` compiler lowering and cross-implementation Lean-vs-Rust replay (tracked in `#9787`, `test_witnessed`).
+
 ## Definitions Without a Proof
 
 **`ProvableContracts.Defs.Autograd`**
