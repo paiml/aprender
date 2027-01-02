@@ -263,7 +263,23 @@ const KNOWN_SHACL_PREDICATES: &[&str] = &[
     "nodeValidator",
     "propertyValidator",
     "labelTemplate",
-    // W3C SHACL-AF (Advanced Features, Pillars 1–6)
+    // Validation report vocabulary (allowed when shapes & reports share a graph in tests)
+    "conforms",
+    "result",
+    "focusNode",
+    "resultPath",
+    "value",
+    "sourceShape",
+    "sourceConstraintComponent",
+    "sourceConstraint",
+    "resultSeverity",
+    "resultMessage",
+    "detail",
+    "shapesGraphWellFormed",
+];
+
+/// Closed allowlist of W3C SHACL-AF (Advanced Features, Pillars 1–6) predicates.
+const KNOWN_SHACL_AF_PREDICATES: &[&str] = &[
     "target",
     "returnType",
     "bodyExpression",
@@ -298,25 +314,30 @@ const KNOWN_SHACL_PREDICATES: &[&str] = &[
     "predicate",
     "object",
     "construct",
-    // Validation report vocabulary (allowed when shapes & reports share a graph in tests)
-    "conforms",
-    "result",
-    "focusNode",
-    "resultPath",
-    "value",
-    "sourceShape",
-    "sourceConstraintComponent",
-    "sourceConstraint",
-    "resultSeverity",
-    "resultMessage",
-    "detail",
-    "shapesGraphWellFormed",
 ];
+
+/// Return the first SHACL-AF predicate present in `index`, if any.
+///
+/// Used by Core-only evaluators (such as `shacl_bridge::validate_rdf_shapes`) to fail closed
+/// with `Unsupported` rather than silently ignoring SHACL-AF declarations.
+#[must_use]
+pub fn first_af_predicate(index: &TripleIndex) -> Option<(Term, String)> {
+    for t in index.triples() {
+        if let Some(local) = t.predicate.strip_prefix(SH_NS) {
+            if KNOWN_SHACL_AF_PREDICATES.contains(&local) {
+                return Some((t.subject.clone(), format!("sh:{local}")));
+            }
+        }
+    }
+    None
+}
 
 fn check_known_shacl_predicates(index: &TripleIndex) -> Res<()> {
     for t in index.triples() {
         if let Some(local) = t.predicate.strip_prefix(SH_NS) {
-            if !KNOWN_SHACL_PREDICATES.contains(&local) {
+            if !KNOWN_SHACL_PREDICATES.contains(&local)
+                && !KNOWN_SHACL_AF_PREDICATES.contains(&local)
+            {
                 return Err(RdfShapeParseError::Unsupported(format!(
                     "unknown or unsupported SHACL predicate `sh:{local}` on {}",
                     t.subject

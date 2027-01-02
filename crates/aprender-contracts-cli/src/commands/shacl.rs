@@ -10,19 +10,12 @@ use std::io::Write;
 use std::path::Path;
 
 use provable_contracts::lint::shapes_gate::target_class_map;
-use provable_contracts::ontology::index::TripleIndex;
 use provable_contracts::ontology::rdf::{BlankAllocator, Graph};
-use provable_contracts::ontology::shacl_af::ast::{AfDocument, AfError, AuthorityPolicy};
-use provable_contracts::ontology::shacl_af::eval::{
-    eval_expression_constraints, resolve_all_focus_nodes, AfEvalBudget, AfEvalEnv, EffectiveIndex,
-};
+use provable_contracts::ontology::shacl_af::eval::{AfEvalBudget, EffectiveIndex};
 use provable_contracts::ontology::shacl_af::infer::{run_af_inference, InferMode, InferOutput};
-use provable_contracts::ontology::shacl_af::parse::parse_af_document;
-use provable_contracts::ontology::shacl_af::stratify::{stratify_af_program, StratifiedAfProgram};
-use provable_contracts::ontology::shacl_parse_rdf::RdfShapeGraph;
 use provable_contracts::ontology::shacl_rdf::shapes_from_graph;
 use provable_contracts::ontology::shacl_report::{
-    default_violation_message, Severity as RdfSeverity, ValidationReport, ValidationResult,
+    default_violation_message, Severity as RdfSeverity, ValidationReport,
 };
 use provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full;
 use provable_contracts::ontology::shacl_unjudged::{unjudged_literal, unjudged_pair};
@@ -31,14 +24,12 @@ use provable_contracts::ontology::shapes::{
 };
 use provable_contracts::ontology::turtle_parse::Texts;
 
-const SH_EXPRESSION_CONSTRAINT_COMPONENT: &str =
-    "http://www.w3.org/ns/shacl#ExpressionConstraintComponent";
-
 use crate::cli::ShapeFormat;
 
 use super::rdf_file;
 use super::shacl_cli::{
-    check_all_sparql_queries, extract_sparql_queries, load_rdf_index, load_rdf_shapes, RdfCliError,
+    compile_static_sparql_and_af, count_all_focus_nodes, load_rdf_index, load_rdf_shapes,
+    map_af_err, RdfCliError,
 };
 
 /// Why there is no verdict: the exit code and what to say.
@@ -72,57 +63,6 @@ pub struct InferArgs<'a> {
     pub max_iterations: Option<usize>,
 }
 
-fn map_af_err(err: AfError) -> RdfCliError {
-    if err.exit_code() == 3 {
-        RdfCliError::Refused(err.to_string())
-    } else {
-        RdfCliError::Malformed(err.to_string())
-    }
-}
-
-/// Run static SPARQL DX-3 checks and SHACL-AF parsing/stratification without short-circuiting,
-/// guaranteeing `Refused(3)` strictly dominates `Malformed(2)` across both checks.
-fn compile_static_sparql_and_af(
-    shapes_idx: &TripleIndex,
-    shape_graph: &RdfShapeGraph,
-) -> Result<(AfDocument, StratifiedAfProgram), RdfCliError> {
-    let sparql_err = extract_sparql_queries(shapes_idx, shape_graph)
-        .and_then(|queries| check_all_sparql_queries(&queries).map(|_| ()))
-        .err();
-    let af_res = parse_af_document(shapes_idx)
-        .and_then(|doc| {
-            let program = stratify_af_program(&doc, shape_graph, &AuthorityPolicy::default())?;
-            Ok((doc, program))
-        })
-        .map_err(map_af_err);
-
-    let mut worst_code: i32 = 0;
-    let mut messages = Vec::new();
-    if let Some(err) = sparql_err {
-        worst_code = worst_code.max(err.exit_code());
-        messages.push(err.to_string());
-    }
-    match af_res {
-        Ok(pair) if worst_code == 0 => Ok(pair),
-        Ok(_) => {
-            if worst_code == 3 {
-                Err(RdfCliError::Refused(messages.join("; ")))
-            } else {
-                Err(RdfCliError::Malformed(messages.join("; ")))
-            }
-        }
-        Err(af_err) => {
-            worst_code = worst_code.max(af_err.exit_code());
-            messages.push(af_err.to_string());
-            if worst_code == 3 {
-                Err(RdfCliError::Refused(messages.join("; ")))
-            } else {
-                Err(RdfCliError::Malformed(messages.join("; ")))
-            }
-        }
-    }
-}
-
 fn build_af_budget(
     max_steps: Option<usize>,
     max_derived: Option<usize>,
@@ -151,6 +91,8 @@ fn build_af_budget(
 }
 
 fn execute_infer(args: InferArgs<'_>) -> Result<InferOutput, RdfCliError> {
+    // Validate budget CLI flags first so Refused(3) on zero budget is never masked by Malformed(2).
+    let mut budget = build_af_budget(args.max_steps, args.max_derived, args.max_iterations)?;
     let mut blanks = BlankAllocator::new();
     let (shapes_idx, shape_graph) = load_rdf_shapes(args.shapes, &mut blanks)?;
     if shape_graph.shapes.is_empty() && shape_graph.components.is_empty() {
@@ -159,8 +101,7 @@ fn execute_infer(args: InferArgs<'_>) -> Result<InferOutput, RdfCliError> {
             args.shapes.display()
         )));
     }
-    let (doc, program) = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
-    let mut budget = build_af_budget(args.max_steps, args.max_derived, args.max_iterations)?;
+    let compiled = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
     let data_idx = load_rdf_index(args.data, &mut blanks)?;
     let mode = if args.single_pass {
         InferMode::SinglePass
@@ -171,8 +112,8 @@ fn execute_infer(args: InferArgs<'_>) -> Result<InferOutput, RdfCliError> {
         &data_idx,
         &shapes_idx,
         &shape_graph,
-        &program,
-        &doc,
+        &compiled.program,
+        &compiled.doc,
         mode,
         &mut budget,
     )
@@ -294,7 +235,7 @@ fn eval_full(
             shapes.display()
         )));
     }
-    let (doc, program) = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
+    let compiled = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
     let data_idx = load_rdf_index(data, &mut blanks)?;
 
     let mut budget = AfEvalBudget::default();
@@ -308,8 +249,8 @@ fn eval_full(
             &data_idx,
             &shapes_idx,
             &shape_graph,
-            &program,
-            &doc,
+            &compiled.program,
+            &compiled.doc,
             mode,
             &mut budget,
         )
@@ -323,7 +264,7 @@ fn eval_full(
         data_idx
     };
 
-    let mut report = validate_shacl_full(&effective_idx, &shapes_idx).map_err(|e| {
+    let report = validate_shacl_full(&effective_idx, &shapes_idx).map_err(|e| {
         if e.exit_code() == 3 {
             RdfCliError::Refused(e.to_string())
         } else {
@@ -331,65 +272,8 @@ fn eval_full(
         }
     })?;
 
-    let eff = EffectiveIndex::new(&effective_idx);
-    let env = AfEvalEnv {
-        eff: &eff,
-        shapes_idx: &shapes_idx,
-        shapes: &shape_graph,
-        doc: &doc,
-    };
-
-    if !doc.expr_constraints.is_empty() {
-        let expr_violations = eval_expression_constraints(&env, &mut budget).map_err(map_af_err)?;
-        for v in expr_violations {
-            let severity = shape_graph
-                .shapes
-                .get(&v.shape_id)
-                .map_or(RdfSeverity::Violation, |s| s.severity);
-            let message = v.messages.into_iter().next().or_else(|| {
-                Some(
-                    "SHACL-AF sh:expression constraint did not evaluate to true^^xsd:boolean"
-                        .into(),
-                )
-            });
-            // ValidationReport::conforms() is dynamically `self.results.is_empty()` (no separate
-            // mutable conforms flag), so pushing expression violations updates conformance directly.
-            report.results.push(ValidationResult {
-                focus_node: v.focus_node,
-                result_path: None,
-                value: None,
-                source_shape: v.shape_id,
-                source_constraint_component: SH_EXPRESSION_CONSTRAINT_COMPONENT.to_owned(),
-                severity,
-                message,
-            });
-        }
-        report.results.sort();
-        report.results.dedup();
-    }
-
-    let mut focus_nodes_n = 0usize;
-    for s in shape_graph.shapes.values().filter(|s| !s.deactivated) {
-        let has_custom_target = doc.targets.iter().any(|ct| match ct {
-            provable_contracts::ontology::shacl_af::ast::CustomTarget::NodeExprTarget {
-                owning_shape,
-                ..
-            }
-            | provable_contracts::ontology::shacl_af::ast::CustomTarget::SparqlTarget {
-                owning_shape,
-                ..
-            }
-            | provable_contracts::ontology::shacl_af::ast::CustomTarget::SparqlTargetType {
-                owning_shape,
-                ..
-            } => owning_shape == &s.id,
-        });
-        if !s.targets.is_empty() || has_custom_target {
-            focus_nodes_n += resolve_all_focus_nodes(&env, &s.id, &mut budget)
-                .map_err(map_af_err)?
-                .len();
-        }
-    }
+    let focus_nodes_n =
+        count_all_focus_nodes(&effective_idx, &shapes_idx, &shape_graph, &compiled.doc)?;
     Ok((report, shape_graph.shapes.len(), focus_nodes_n))
 }
 

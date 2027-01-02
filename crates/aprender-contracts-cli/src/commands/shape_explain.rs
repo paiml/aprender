@@ -10,7 +10,7 @@ use provable_contracts::ontology::sparql::parse::{Expr, ParsedQuery, Pattern, Pr
 use provable_contracts::ontology::sparql::plan::{explain_query, plan_bgp};
 
 use super::shacl_cli::{
-    check_all_sparql_queries, extract_sparql_queries, load_rdf_index, load_rdf_shapes, RdfCliError,
+    compile_static_sparql_and_af, load_rdf_index, load_rdf_shapes, RdfCliError,
 };
 
 pub fn run(shapes: &Path, data: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
@@ -37,11 +37,11 @@ fn explain(shapes: &Path, data: Option<&Path>) -> Result<String, RdfCliError> {
             shapes.display()
         )));
     }
+    // Evaluate ALL SPARQL and SHACL-AF static checks upfront so Refused(3) dominates Malformed(2).
+    let compiled = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
+    let queries = compiled.queries;
+    let parsed_queries = compiled.parsed_queries;
     let data_idx = data.map(|p| load_rdf_index(p, &mut blanks)).transpose()?;
-
-    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
-    // Evaluate ALL queries upfront so Refused(3) always dominates Malformed(2).
-    let parsed_queries = check_all_sparql_queries(&queries)?;
 
     let mut out = String::new();
     let _ = writeln!(out, "SHAPES: {}", shape_graph.shapes.len());

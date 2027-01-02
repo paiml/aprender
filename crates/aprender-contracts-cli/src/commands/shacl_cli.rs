@@ -8,6 +8,14 @@ use std::path::Path;
 use provable_contracts::ontology::index::TripleIndex;
 use provable_contracts::ontology::path::PropertyPath;
 use provable_contracts::ontology::rdf::{BlankAllocator, Term, XSD_STRING};
+use provable_contracts::ontology::shacl_af::ast::{
+    AfDocument, AfError, AuthorityPolicy, CustomTarget,
+};
+use provable_contracts::ontology::shacl_af::eval::{
+    resolve_all_focus_nodes, AfEvalBudget, AfEvalEnv, EffectiveIndex,
+};
+use provable_contracts::ontology::shacl_af::parse::parse_af_document;
+use provable_contracts::ontology::shacl_af::stratify::{stratify_af_program, StratifiedAfProgram};
 use provable_contracts::ontology::shacl_known::SH_NS;
 use provable_contracts::ontology::shacl_parse_rdf::{
     parse_rdf_shapes, RdfShapeGraph, RdfShapeParseError,
@@ -231,4 +239,110 @@ pub fn check_all_sparql_queries(
         return Err(RdfCliError::Malformed(messages.join("; ")));
     }
     Ok(parsed)
+}
+
+/// Map a SHACL-AF error into the fail-closed CLI exit lattice (`3` Refused, `2` Malformed).
+#[must_use]
+pub fn map_af_err(err: AfError) -> RdfCliError {
+    if err.exit_code() == 3 {
+        RdfCliError::Refused(err.to_string())
+    } else {
+        RdfCliError::Malformed(err.to_string())
+    }
+}
+
+/// Compiled static SHACL-SPARQL + SHACL-AF artifacts verified upfront.
+pub struct CompiledStaticShacl {
+    pub doc: AfDocument,
+    pub program: StratifiedAfProgram,
+    pub queries: Vec<ExtractedSparqlQuery>,
+    pub parsed_queries: Vec<ParsedQuery>,
+}
+
+/// Run static SPARQL DX-3 checks and SHACL-AF parsing/stratification without short-circuiting,
+/// guaranteeing `Refused(3)` strictly dominates `Malformed(2)` across every CLI command.
+pub fn compile_static_sparql_and_af(
+    shapes_idx: &TripleIndex,
+    shape_graph: &RdfShapeGraph,
+) -> Result<CompiledStaticShacl, RdfCliError> {
+    let sparql_res = extract_sparql_queries(shapes_idx, shape_graph).and_then(|queries| {
+        let parsed = check_all_sparql_queries(&queries)?;
+        Ok((queries, parsed))
+    });
+    let af_res = parse_af_document(shapes_idx)
+        .and_then(|doc| {
+            let program = stratify_af_program(&doc, shape_graph, &AuthorityPolicy::default())?;
+            Ok((doc, program))
+        })
+        .map_err(map_af_err);
+
+    let mut worst_code: i32 = 0;
+    let mut messages = Vec::new();
+    let sparql_ok = match sparql_res {
+        Ok(pair) => Some(pair),
+        Err(err) => {
+            worst_code = worst_code.max(err.exit_code());
+            messages.push(err.to_string());
+            None
+        }
+    };
+    let af_ok = match af_res {
+        Ok(pair) => Some(pair),
+        Err(err) => {
+            worst_code = worst_code.max(err.exit_code());
+            messages.push(err.to_string());
+            None
+        }
+    };
+    if worst_code == 3 {
+        return Err(RdfCliError::Refused(messages.join("; ")));
+    }
+    if worst_code == 2 {
+        return Err(RdfCliError::Malformed(messages.join("; ")));
+    }
+    let ((queries, parsed_queries), (doc, program)) = match (sparql_ok, af_ok) {
+        (Some(s), Some(a)) => (s, a),
+        _ => {
+            return Err(RdfCliError::Malformed(
+                "internal static SHACL check inconsistency".into(),
+            ));
+        }
+    };
+    Ok(CompiledStaticShacl {
+        doc,
+        program,
+        queries,
+        parsed_queries,
+    })
+}
+
+/// Count total focus nodes across all active shapes (standard targets + Pillar 1 custom `sh:target`).
+pub fn count_all_focus_nodes(
+    data_idx: &TripleIndex,
+    shapes_idx: &TripleIndex,
+    shape_graph: &RdfShapeGraph,
+    doc: &AfDocument,
+) -> Result<usize, RdfCliError> {
+    let eff = EffectiveIndex::new(data_idx);
+    let env = AfEvalEnv {
+        eff: &eff,
+        shapes_idx,
+        shapes: shape_graph,
+        doc,
+    };
+    let mut budget = AfEvalBudget::default();
+    let mut focus_nodes_n = 0usize;
+    for s in shape_graph.shapes.values().filter(|s| !s.deactivated) {
+        let has_custom_target = doc.targets.iter().any(|ct| match ct {
+            CustomTarget::NodeExprTarget { owning_shape, .. }
+            | CustomTarget::SparqlTarget { owning_shape, .. }
+            | CustomTarget::SparqlTargetType { owning_shape, .. } => owning_shape == &s.id,
+        });
+        if !s.targets.is_empty() || has_custom_target {
+            focus_nodes_n += resolve_all_focus_nodes(&env, &s.id, &mut budget)
+                .map_err(map_af_err)?
+                .len();
+        }
+    }
+    Ok(focus_nodes_n)
 }

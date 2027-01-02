@@ -1472,4 +1472,245 @@ ex:MixedShape a sh:NodeShape ;
             "Refused(3) AF cycle must dominate Malformed(2) SPARQL for {args:?}; stderr={err}"
         );
     }
+
+    // 7. Mixed Malformed(2) SPARQL extraction (non-xsd:string sh:select) + Refused(3) AF cycle:
+    //    `pv shacl check` must exit 3 (`Refused(3)` strictly dominates `Malformed(2)`).
+    let mixed_extract = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+
+ex:BadComp a sh:ConstraintComponent ;
+    sh:parameter [ sh:path ex:p ] ;
+    sh:validator [ sh:select 42 ] .
+
+ex:MixedExtractShape a sh:NodeShape ;
+    sh:targetClass ex:Item ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:condition [
+            sh:not [
+                sh:property [ sh:path derived:flag ; sh:minCount 1 ] ;
+            ] ;
+        ] ;
+        sh:subject sh:this ;
+        sh:predicate derived:flag ;
+        sh:object true ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("mixed_extract.ttl"), mixed_extract)
+        .expect("write mixed_extract.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "check", "--shapes", "mixed_extract.ttl"],
+    );
+    assert_eq!(
+        code, 3,
+        "Refused(3) AF cycle must dominate Malformed(2) SPARQL extraction in pv shacl check; stderr={err}"
+    );
+
+    // 8. `--max-steps 0` (Refused 3) is never masked by a Malformed(2) shapes file.
+    std::fs::write(dir.path().join("malformed.ttl"), "<<<not valid turtle>>>")
+        .expect("write malformed.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "malformed.ttl",
+            "--data",
+            "data.ttl",
+            "--max-steps",
+            "0",
+        ],
+    );
+    assert_eq!(
+        code, 3,
+        "--max-steps 0 (Refused 3) must dominate Malformed(2) file; stderr={err}"
+    );
+}
+
+#[test]
+fn shacl_af_custom_targets_sibling_commands_deactivated_and_multiplicity() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Pillar 1 custom `sh:target` + `sh:property` violation MUST exit 1 across validate,
+    //    shape-validate, and shacl stats (never silent exit 0).
+    let custom_target_shapes = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:CustomTargetShape a sh:NodeShape ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:select "SELECT ?this WHERE { ?this <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Widget> }" ;
+    ] ;
+    sh:property [
+        sh:path ex:requiredProp ;
+        sh:minCount 1 ;
+    ] .
+"#;
+    let bad_widget = "@prefix ex: <http://example.org/> .\nex:w1 a ex:Widget .\n";
+    std::fs::write(dir.path().join("ct.ttl"), custom_target_shapes).expect("write ct.ttl");
+    std::fs::write(dir.path().join("widget.ttl"), bad_widget).expect("write widget.ttl");
+
+    for args in [
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "ct.ttl",
+            "--data",
+            "widget.ttl",
+            "--format",
+            "json",
+        ][..],
+        &[
+            "shape-validate",
+            "widget.ttl",
+            "--shapes",
+            "ct.ttl",
+            "--format",
+            "json",
+        ][..],
+        &["shacl", "stats", "--shapes", "ct.ttl", "widget.ttl"][..],
+    ] {
+        let (code, out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 1,
+            "Pillar 1 sh:target + sh:property violation must exit 1 for {args:?}; stderr={err}\nstdout={out}"
+        );
+    }
+
+    // 2. Sibling CLI commands fail closed on `sh:expression` violations (exit 1) and AF cycles (exit 3).
+    let expr_only = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:ExprOnly a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:expression [ sh:exists [ sh:path ex:missing ] ] .
+"#;
+    std::fs::write(dir.path().join("expr_only.ttl"), expr_only).expect("write expr_only.ttl");
+    for args in [
+        &[
+            "shape-validate",
+            "widget.ttl",
+            "--shapes",
+            "expr_only.ttl",
+            "--format",
+            "json",
+        ][..],
+        &["shacl", "stats", "--shapes", "expr_only.ttl", "widget.ttl"][..],
+    ] {
+        let (code, out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 1,
+            "sibling command must enforce sh:expression (exit 1) for {args:?}; stderr={err}\nstdout={out}"
+        );
+    }
+
+    let neg_cycle = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+
+ex:NegCycle a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:condition [
+            sh:not [ sh:property [ sh:path derived:flag ; sh:minCount 1 ] ] ;
+        ] ;
+        sh:subject sh:this ;
+        sh:predicate derived:flag ;
+        sh:object true ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("neg.ttl"), neg_cycle).expect("write neg.ttl");
+    for args in [
+        &["shape-validate", "widget.ttl", "--shapes", "neg.ttl"][..],
+        &["shacl", "stats", "--shapes", "neg.ttl", "widget.ttl"][..],
+        &["shacl", "explain", "--shapes", "neg.ttl"][..],
+    ] {
+        let (code, _out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 3,
+            "sibling command must refuse AF negative cycle (exit 3) for {args:?}; stderr={err}"
+        );
+    }
+
+    // 3. `sh:deactivated true` on a shape carrying `sh:expression` MUST NOT emit a violation.
+    let deact_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:DeactExpr a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:deactivated true ;
+    sh:expression [ sh:exists [ sh:path ex:missing ] ] .
+"#;
+    std::fs::write(dir.path().join("deact.ttl"), deact_expr).expect("write deact.ttl");
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "deact.ttl",
+            "--data",
+            "widget.ttl",
+            "--w3c",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        code, 0,
+        "deactivated sh:expression shape must conform (exit 0); stderr={err}\nstdout={out}"
+    );
+    let deact_doc: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+    assert_eq!(deact_doc["conforms"], true);
+
+    // 4. W3C result multiplicity (sh:lessThan duplicate violations) is preserved alongside sh:expression.
+    let mult_shapes = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:MultShape a sh:NodeShape ;
+    sh:targetClass ex:Pair ;
+    sh:property [
+        sh:path ex:a ;
+        sh:lessThan ex:b ;
+    ] ;
+    sh:expression [ sh:exists [ sh:path ex:a ] ] .
+"#;
+    let mult_data = r#"
+@prefix ex: <http://example.org/> .
+ex:p1 a ex:Pair ; ex:a 5 ; ex:b 3 , 2 .
+"#;
+    std::fs::write(dir.path().join("mult.ttl"), mult_shapes).expect("write mult.ttl");
+    std::fs::write(dir.path().join("mult_data.ttl"), mult_data).expect("write mult_data.ttl");
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "mult.ttl",
+            "--data",
+            "mult_data.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(code, 1, "stderr={err}\nstdout={out}");
+    let mult_doc: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+    let results = mult_doc["results"].as_array().expect("results array");
+    assert_eq!(
+        results.len(),
+        2,
+        "both sh:lessThan violations (5 !< 3 and 5 !< 2) must be preserved without dedup: {out}"
+    );
 }

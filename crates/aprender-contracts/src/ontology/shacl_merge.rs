@@ -501,17 +501,27 @@ pub fn check_shapes_graph_dx3_and_meta(
     shape_graph: &RdfShapeGraph,
 ) -> Result<ShapeCheckSummary, ShapeMergeError> {
     let regex_err = first_pattern_regex_error(shape_graph);
-    let queries = extract_all_sparql_queries(shapes_idx, shape_graph)?;
     let mut worst_code: u8 = 0;
     let mut messages = Vec::new();
-    for q in &queries {
-        let buf = q.path.as_ref().map(|p| substitute_path(&q.src, p));
-        let src = buf.as_deref().unwrap_or(&q.src);
-        if let Err(failure) = check_sparql_source(src, &q.prefixes, &q.prebound) {
-            worst_code = worst_code.max(failure.exit_code);
-            messages.push(format!("{} ({}): {failure}", q.owner, q.source_id));
+    let sparql_queries_n = match extract_all_sparql_queries(shapes_idx, shape_graph) {
+        Ok(queries) => {
+            for q in &queries {
+                let buf = q.path.as_ref().map(|p| substitute_path(&q.src, p));
+                let src = buf.as_deref().unwrap_or(&q.src);
+                if let Err(failure) = check_sparql_source(src, &q.prefixes, &q.prebound) {
+                    worst_code = worst_code.max(failure.exit_code);
+                    messages.push(format!("{} ({}): {failure}", q.owner, q.source_id));
+                }
+            }
+            queries.len()
         }
-    }
+        Err(err) => {
+            let code = if err.exit_code() == 3 { 3 } else { 2 };
+            worst_code = worst_code.max(code);
+            messages.push(err.to_string());
+            0
+        }
+    };
     let (af_rules_n, af_strata_n) =
         match compile_af_program(shapes_idx, shape_graph, &AuthorityPolicy::default()) {
             Ok(prog) => (prog.rules.len(), prog.strata_count),
@@ -536,7 +546,7 @@ pub fn check_shapes_graph_dx3_and_meta(
     Ok(ShapeCheckSummary {
         shapes_n: shape_graph.shapes.len(),
         components_n: shape_graph.components.len(),
-        sparql_queries_n: queries.len(),
+        sparql_queries_n,
         af_rules_n,
         af_strata_n,
     })
