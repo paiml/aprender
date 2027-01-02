@@ -1901,4 +1901,113 @@ ex:OrphanAf a sh:NodeShape ;
         Some(1),
         "pv shacl stats must populate focus_nodes_by_shape for custom sh:target: {stats_out}"
     );
+
+    // 9. Co-occurring AF predicates on a single NodeExpr node MUST be refused with exit 3.
+    let cooccur_af = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:CooccurShape a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:expression [
+        sh:exists [ sh:path ex:present ] ;
+        sh:limit 0 ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("cooccur.ttl"), cooccur_af).expect("write cooccur.ttl");
+    for args in [
+        &["shacl", "check", "--shapes", "cooccur.ttl"][..],
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "cooccur.ttl",
+            "--data",
+            "widget.ttl",
+            "--format",
+            "json",
+        ][..],
+    ] {
+        let (code, _out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 3,
+            "co-occurring AF predicates on NodeExpr must exit 3 for {args:?}; stderr={err}"
+        );
+    }
+
+    // 10. `sh:condition [ sh:expression [ ... ] ]` MUST be statically refused (exit 3) in `pv shacl check`.
+    let cond_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+
+ex:CondExprShape a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:condition [ sh:expression [ sh:exists [ sh:path ex:present ] ] ] ;
+        sh:subject sh:this ;
+        sh:predicate derived:ok ;
+        sh:object true ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("cond_expr.ttl"), cond_expr).expect("write cond_expr.ttl");
+    let (code, _out, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "cond_expr.ttl"]);
+    assert_eq!(
+        code, 3,
+        "sh:expression on sh:condition shape must be refused statically (exit 3); stderr={err}"
+    );
+
+    // 11. 0-focus custom-target-only shape appears in `pv shacl stats` JSON with count 0.
+    let empty_data = "@prefix ex: <http://example.org/> .\nex:other a ex:Other .\n";
+    std::fs::write(dir.path().join("other.ttl"), empty_data).expect("write other.ttl");
+    let (code, zero_stats, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "stats", "--shapes", "ct.ttl", "other.ttl"],
+    );
+    assert_eq!(code, 0, "stderr={err}\nstdout={zero_stats}");
+    let zero_doc: serde_json::Value =
+        serde_json::from_str(&zero_stats).expect("valid zero stats json");
+    assert_eq!(
+        zero_doc["focus_nodes_by_shape"]["<http://example.org/CustomTargetShape>"].as_u64(),
+        Some(0),
+        "0-focus custom sh:target shape must appear in focus_nodes_by_shape with 0: {zero_stats}"
+    );
+
+    // 12. Malformed(2) AF rule alongside a valid `sh:expression` shape exits 2 (not falsely escalated to 3).
+    let mal_af_and_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:ValidExpr a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:expression [ sh:exists [ sh:path ex:missing ] ] .
+
+ex:BadRule a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:object true ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("mal_af_expr.ttl"), mal_af_and_expr)
+        .expect("write mal_af_expr.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "mal_af_expr.ttl",
+            "--data",
+            "widget.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        code, 2,
+        "Malformed(2) AF rule must exit 2 (not falsely escalated to 3); stderr={err}"
+    );
 }

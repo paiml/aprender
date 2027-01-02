@@ -331,7 +331,9 @@ fn resolve_stats_focus_nodes(
             focus_set.extend(custom);
         }
     }
-    if focus_set.is_empty() && shape.targets.is_empty() {
+    let has_custom_target =
+        af_doc.is_some_and(|doc| doc.targets.iter().any(|ct| ct.owning_shape() == id));
+    if shape.targets.is_empty() && !has_custom_target {
         None
     } else {
         Some(focus_set.into_iter().collect())

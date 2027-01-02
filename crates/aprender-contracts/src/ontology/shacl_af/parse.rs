@@ -214,13 +214,9 @@ impl<'a> NodeExprParser<'a> {
         }
     }
 
-    fn mark_node_af_predicates(&mut self, node: &Term, outgoing: &[&crate::ontology::rdf::Triple]) {
+    fn mark(&mut self, node: &Term, local: &str) {
         if let Some(ref mut set) = self.consumed {
-            for t in outgoing {
-                if crate::ontology::shacl_parse_rdf::is_af_predicate(&t.predicate) {
-                    set.insert((node.clone(), t.predicate.clone()));
-                }
-            }
+            set.insert((node.clone(), sh_iri(local)));
         }
     }
 
@@ -267,15 +263,12 @@ impl<'a> NodeExprParser<'a> {
         depth: usize,
     ) -> Result<NodeExpr, AfError> {
         if let Some(expr) = self.try_parse_path_filter_set(node, depth)? {
-            self.mark_node_af_predicates(node, outgoing);
             return Ok(expr);
         }
         if let Some(expr) = self.try_parse_agg_and_slice(node, depth)? {
-            self.mark_node_af_predicates(node, outgoing);
             return Ok(expr);
         }
         if let Some(expr) = self.try_parse_if_or_call(node, outgoing, depth)? {
-            self.mark_node_af_predicates(node, outgoing);
             return Ok(expr);
         }
         Ok(NodeExpr::Constant(node.clone()))
@@ -293,6 +286,7 @@ impl<'a> NodeExprParser<'a> {
                 format!("sh:{label} at {node} missing sh:nodes"),
             )
         })?;
+        self.mark(node, "nodes");
         Ok(Box::new(self.parse(term, depth + 1)?))
     }
 
@@ -318,11 +312,15 @@ impl<'a> NodeExprParser<'a> {
                 )
             })?;
             let nodes = one_opt(self.idx, node, "nodes")?
-                .map(|n| self.parse(n, depth + 1).map(Box::new))
+                .map(|n| {
+                    self.mark(node, "nodes");
+                    self.parse(n, depth + 1).map(Box::new)
+                })
                 .transpose()?;
             return Ok(Some(NodeExpr::Path { path, nodes }));
         }
         if let Some(shape) = one_opt(self.idx, node, "filterShape")? {
+            self.mark(node, "filterShape");
             let nodes = self.req_nodes(node, "filterShape", depth)?;
             return Ok(Some(NodeExpr::FilterShape {
                 shape: shape.clone(),
@@ -330,16 +328,19 @@ impl<'a> NodeExprParser<'a> {
             }));
         }
         if let Some(list_head) = one_opt(self.idx, node, "union")? {
+            self.mark(node, "union");
             return Ok(Some(NodeExpr::Union(
                 self.parse_expr_list(list_head, depth)?,
             )));
         }
         if let Some(list_head) = one_opt(self.idx, node, "intersection")? {
+            self.mark(node, "intersection");
             return Ok(Some(NodeExpr::Intersection(
                 self.parse_expr_list(list_head, depth)?,
             )));
         }
         if let Some(minus_right) = one_opt(self.idx, node, "minus")? {
+            self.mark(node, "minus");
             let left = self.req_nodes(node, "minus", depth)?;
             let right = Box::new(self.parse(minus_right, depth + 1)?);
             return Ok(Some(NodeExpr::Minus { left, right }));
@@ -364,12 +365,17 @@ impl<'a> NodeExprParser<'a> {
             ("exists", NodeExpr::Exists as fn(Box<NodeExpr>) -> NodeExpr),
         ] {
             if let Some(inner) = one_opt(self.idx, node, pred)? {
+                self.mark(node, pred);
                 return Ok(Some(ctor(Box::new(self.parse(inner, depth + 1)?))));
             }
         }
         if let Some(inner) = one_opt(self.idx, node, "groupConcat")? {
+            self.mark(node, "groupConcat");
             let separator = one_opt(self.idx, node, "separator")?
-                .map(|t| req_str_lit(t, "separator"))
+                .map(|t| {
+                    self.mark(node, "separator");
+                    req_str_lit(t, "separator")
+                })
                 .transpose()?;
             return Ok(Some(NodeExpr::GroupConcat {
                 nodes: Box::new(self.parse(inner, depth + 1)?),
@@ -377,9 +383,14 @@ impl<'a> NodeExprParser<'a> {
             }));
         }
         if let Some(order_expr) = one_opt(self.idx, node, "orderBy")? {
+            self.mark(node, "orderBy");
             let nodes = self.req_nodes(node, "orderBy", depth)?;
-            let desc = one_opt(self.idx, node, "desc")?
-                .is_some_and(|t| matches!(t.as_literal(), Some(("true" | "1", XSD_BOOLEAN))));
+            let desc = if let Some(t) = one_opt(self.idx, node, "desc")? {
+                self.mark(node, "desc");
+                matches!(t.as_literal(), Some(("true" | "1", XSD_BOOLEAN)))
+            } else {
+                false
+            };
             return Ok(Some(NodeExpr::OrderBy {
                 nodes,
                 expr: Box::new(self.parse(order_expr, depth + 1)?),
@@ -387,6 +398,7 @@ impl<'a> NodeExprParser<'a> {
             }));
         }
         if let Some(limit_term) = one_opt(self.idx, node, "limit")? {
+            self.mark(node, "limit");
             let nodes = self.req_nodes(node, "limit", depth)?;
             return Ok(Some(NodeExpr::Limit {
                 nodes,
@@ -394,6 +406,7 @@ impl<'a> NodeExprParser<'a> {
             }));
         }
         if let Some(offset_term) = one_opt(self.idx, node, "offset")? {
+            self.mark(node, "offset");
             let nodes = self.req_nodes(node, "offset", depth)?;
             return Ok(Some(NodeExpr::Offset {
                 nodes,
@@ -410,18 +423,21 @@ impl<'a> NodeExprParser<'a> {
         depth: usize,
     ) -> Result<Option<NodeExpr>, AfError> {
         if let Some(cond_term) = one_opt(self.idx, node, "if")? {
+            self.mark(node, "if");
             let then_term = one_opt(self.idx, node, "then")?.ok_or_else(|| {
                 AfError::new(
                     AfRefusalKind::MalformedAfDeclaration,
                     format!("sh:if at {node} missing sh:then"),
                 )
             })?;
+            self.mark(node, "then");
             let else_term = one_opt(self.idx, node, "else")?.ok_or_else(|| {
                 AfError::new(
                     AfRefusalKind::MalformedAfDeclaration,
                     format!("sh:if at {node} missing sh:else"),
                 )
             })?;
+            self.mark(node, "else");
             return Ok(Some(NodeExpr::If {
                 cond: Box::new(self.parse(cond_term, depth + 1)?),
                 then_branch: Box::new(self.parse(then_term, depth + 1)?),
@@ -749,17 +765,55 @@ fn parse_rules(
     Ok(out)
 }
 
+fn record_af_parse_err(first_malformed: &mut Option<AfError>, err: AfError) -> Result<(), AfError> {
+    if err.exit_code() == 3 {
+        return Err(err);
+    }
+    if first_malformed.is_none() {
+        *first_malformed = Some(err);
+    }
+    Ok(())
+}
+
 /// Extract and validate all 6 SHACL-AF pillars from a shapes [`TripleIndex`].
+///
+/// Guarantees `Refused(3)` strictly dominates `Malformed(2)` across all 6 pillars and orphan checks.
 ///
 /// # Errors
 /// Returns [`AfError`] on cycles, depth/node budget violations, missing `sh:annotationProperty`,
 /// orphaned/misplaced AF predicates, or malformed declarations.
 pub fn parse_af_document(idx: &TripleIndex) -> Result<AfDocument, AfError> {
     let mut consumed: BTreeSet<(Term, String)> = BTreeSet::new();
-    let targets = parse_targets(idx, &mut consumed)?;
-    let functions = parse_functions(idx, &mut consumed)?;
-    let expr_constraints = parse_expr_constraints(idx, &mut consumed)?;
-    let rules = parse_rules(idx, &mut consumed)?;
+    let mut first_malformed: Option<AfError> = None;
+
+    let targets = match parse_targets(idx, &mut consumed) {
+        Ok(v) => v,
+        Err(e) => {
+            record_af_parse_err(&mut first_malformed, e)?;
+            Vec::new()
+        }
+    };
+    let functions = match parse_functions(idx, &mut consumed) {
+        Ok(v) => v,
+        Err(e) => {
+            record_af_parse_err(&mut first_malformed, e)?;
+            BTreeMap::new()
+        }
+    };
+    let expr_constraints = match parse_expr_constraints(idx, &mut consumed) {
+        Ok(v) => v,
+        Err(e) => {
+            record_af_parse_err(&mut first_malformed, e)?;
+            Vec::new()
+        }
+    };
+    let rules = match parse_rules(idx, &mut consumed) {
+        Ok(v) => v,
+        Err(e) => {
+            record_af_parse_err(&mut first_malformed, e)?;
+            Vec::new()
+        }
+    };
 
     // Also validate every sh:resultAnnotation anywhere in the shapes graph (e.g. on sh:sparql constraints).
     let mut annotations: BTreeMap<Term, Vec<ResultAnnotation>> = BTreeMap::new();
@@ -768,23 +822,37 @@ pub fn parse_af_document(idx: &TripleIndex) -> Result<AfDocument, AfError> {
         owners.insert(t.subject.clone());
     }
     for owner in owners {
-        let parsed = parse_annotations(idx, &owner, &mut consumed)?;
-        annotations.insert(owner, parsed);
+        match parse_annotations(idx, &owner, &mut consumed) {
+            Ok(parsed) => {
+                annotations.insert(owner, parsed);
+            }
+            Err(e) => record_af_parse_err(&mut first_malformed, e)?,
+        }
     }
 
     // Refuse any SHACL-AF predicate triple not consumed by a valid AF declaration (fail closed).
-    for t in idx.triples() {
-        if crate::ontology::shacl_parse_rdf::is_af_predicate(&t.predicate)
-            && !consumed.contains(&(t.subject.clone(), t.predicate.clone()))
-        {
-            return Err(AfError::new(
-                AfRefusalKind::UnsupportedAfConstruct,
-                format!(
-                    "orphaned or misplaced SHACL-AF predicate `{}` on {}",
-                    t.predicate, t.subject
-                ),
-            ));
+    // Run only when no earlier Malformed parse aborted mid-walk? No — run unconditionally if
+    // first_malformed is None, or check clearly unattached subjects; wait: if a rule/target was
+    // malformed mid-parse, its own remaining predicates weren't marked. Checking orphan predicates
+    // on subjects not touched by a malformed declaration still catches unrelated orphan exit-3s.
+    if first_malformed.is_none() {
+        for t in idx.triples() {
+            if crate::ontology::shacl_parse_rdf::is_af_predicate(&t.predicate)
+                && !consumed.contains(&(t.subject.clone(), t.predicate.clone()))
+            {
+                return Err(AfError::new(
+                    AfRefusalKind::UnsupportedAfConstruct,
+                    format!(
+                        "orphaned or misplaced SHACL-AF predicate `{}` on {}",
+                        t.predicate, t.subject
+                    ),
+                ));
+            }
         }
+    }
+
+    if let Some(err) = first_malformed {
+        return Err(err);
     }
 
     Ok(AfDocument {

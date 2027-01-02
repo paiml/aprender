@@ -812,9 +812,10 @@ pub fn validate_shacl_full(
 pub(crate) fn validate_shacl_core_sparql_only(
     data: &TripleIndex,
     shapes: &TripleIndex,
+    max_steps: usize,
 ) -> Result<ValidationReport, ShaclFullError> {
     let limits = SparqlLimits {
-        max_steps: DEFAULT_GLOBAL_MAX_STEPS,
+        max_steps,
         ..SparqlLimits::default()
     };
     let parsed = parse_rdf_shapes(shapes)?;
@@ -1220,7 +1221,8 @@ impl<'a> UnifiedEvaluator<'a> {
         out: &mut Results,
         first_malformed: &mut Option<ShaclFullError>,
     ) -> Result<(), ShaclFullError> {
-        let (Some(doc), Some(eff)) = (self.af_doc, self.eff) else {
+        let Some(eff) = self.eff else {
+            // Core-only mode (`validate_shacl_core_sparql_only` for sh:condition/sh:filterShape).
             let sh_expr = Term::iri(format!("{SH_NS}expression"));
             if !self.shapes_index.objects_of(&core.id, &sh_expr).is_empty() {
                 return Err(ShaclFullError::Af(AfError::new(
@@ -1231,6 +1233,10 @@ impl<'a> UnifiedEvaluator<'a> {
                     ),
                 )));
             }
+            return Ok(());
+        };
+        let Some(doc) = self.af_doc else {
+            // Full mode where `compile_af_for_validation` already recorded a Malformed(2) AF error.
             return Ok(());
         };
         let af_env = AfEvalEnv {
@@ -1267,11 +1273,7 @@ impl<'a> UnifiedEvaluator<'a> {
                             out.push(ValidationResult {
                                 focus_node: focus.clone(),
                                 result_path: rp.clone(),
-                                value: if core.path.is_some() {
-                                    Some(vn.clone())
-                                } else {
-                                    None
-                                },
+                                value: Some(vn.clone()),
                                 source_shape: core.id.clone(),
                                 source_constraint_component: SH_EXPRESSION_CONSTRAINT_COMPONENT
                                     .to_owned(),

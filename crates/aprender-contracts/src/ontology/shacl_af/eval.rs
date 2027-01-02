@@ -382,17 +382,19 @@ pub fn node_conforms_to_shape(
     );
     let targeted_shapes = TripleIndex::from_graph(&sg);
     let data_idx = env.eff.to_triple_index();
-    let report = validate_shacl_core_sparql_only(&data_idx, &targeted_shapes).map_err(|e| {
-        let kind = if e.exit_code() == 3 {
-            AfRefusalKind::UnsupportedAfConstruct
-        } else {
-            AfRefusalKind::MalformedAfDeclaration
-        };
-        AfError::new(
-            kind,
-            format!("shape conformance check failed on {shape_id}: {e}"),
-        )
-    })?;
+    let report =
+        validate_shacl_core_sparql_only(&data_idx, &targeted_shapes, budget.remaining_steps())
+            .map_err(|e| {
+                let kind = if e.exit_code() == 3 {
+                    AfRefusalKind::UnsupportedAfConstruct
+                } else {
+                    AfRefusalKind::MalformedAfDeclaration
+                };
+                AfError::new(
+                    kind,
+                    format!("shape conformance check failed on {shape_id}: {e}"),
+                )
+            })?;
     Ok(report.conforms())
 }
 

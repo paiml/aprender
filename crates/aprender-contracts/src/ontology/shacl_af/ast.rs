@@ -113,6 +113,18 @@ pub enum CustomTarget {
     },
 }
 
+impl CustomTarget {
+    /// Return the owning SHACL shape term for this custom target.
+    #[must_use]
+    pub const fn owning_shape(&self) -> &Term {
+        match self {
+            Self::SparqlTarget { owning_shape, .. }
+            | Self::SparqlTargetType { owning_shape, .. }
+            | Self::NodeExprTarget { owning_shape, .. } => owning_shape,
+        }
+    }
+}
+
 /// Pillar 2: W3C SHACL-AF result annotation (`sh:resultAnnotation`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultAnnotation {
