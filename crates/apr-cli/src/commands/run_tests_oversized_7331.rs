@@ -305,6 +305,7 @@ fn apr_run_batch_refuses_before_download_or_allocation() {
         40,
         true,
         false,
+        None,
         &ConstraintArgs {
             json_schema: None,
             grammar: None,

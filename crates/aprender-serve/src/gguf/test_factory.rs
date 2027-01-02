@@ -71,6 +71,13 @@ impl GGUFBuilder {
         self
     }
 
+    /// Set or replace a u32 metadata value (removes any prior entry for `key`)
+    #[must_use]
+    pub fn set_u32(mut self, key: &str, value: u32) -> Self {
+        self.metadata.retain(|(k, _, _)| k != key);
+        self.add_u32(key, value)
+    }
+
     /// Add a f32 metadata value
     #[must_use]
     pub fn add_f32(mut self, key: &str, value: f32) -> Self {

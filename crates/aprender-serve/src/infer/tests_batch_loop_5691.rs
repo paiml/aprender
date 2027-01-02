@@ -13,6 +13,8 @@ fn config() -> BatchInferenceConfig {
         no_gpu: true,
         verbose: false,
         stop_tokens: vec![],
+        thinking: None,
+        constraint: None,
     }
 }
 
