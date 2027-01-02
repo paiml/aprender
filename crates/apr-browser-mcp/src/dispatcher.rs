@@ -169,7 +169,7 @@ impl BrowserMcpServer {
         {
             return Err(BrowserError::PolicyDenied(reason).into());
         }
-        let epoch = self.nav.on_frame_navigated(raw_url);
+        let epoch = self.nav.on_frame_navigated(raw_url, &self.redactor);
         let safe_url = self.redactor.redact_url(raw_url);
         self.audit.append(
             ts_unix,
@@ -242,7 +242,7 @@ impl BrowserMcpServer {
                 let secret = self
                     .keyring
                     .resolve_for_origin(canonical_origin, &key_name)?;
-                self.redactor.register_tab_secret(&secret);
+                self.redactor.register_tab_secret(&secret)?;
                 secret.chars().count()
             }
         };

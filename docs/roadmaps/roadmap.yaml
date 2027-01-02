@@ -10895,7 +10895,7 @@ roadmap:
   item_type: task
   title: 'PP-LLAMA-001 v3.1: land #2851 and cut 0.65.0 under the spec (batch fixes, #2849, publish
     gate, dogfood GO, receipt)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-02 16:45:00+00:00
@@ -10929,7 +10929,7 @@ roadmap:
   item_type: bug
   title: 'perf_gate.sh --phase release cannot PASS while the reference cell is UNMEASURED: ArmC-sig and ArmD
     fail the pre-v3 lambda receipt that the matrix already marks SPENT'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 04:30:00+00:00
@@ -10946,7 +10946,7 @@ roadmap:
   item_type: bug
   title: 'F-9: the crates.io cascade ran cargo publish --allow-dirty with no precondition; publishing must go only
     through a preflight gate (clean tree, version from cargo metadata, tag at HEAD, HEAD on main, dogfood GO)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 07:10:00+00:00
@@ -13172,7 +13172,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: Iteration-level scheduling (Orca design) — REAL BUT PARTIAL, F-BATCH-001 red at c=2
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-27 00:00:00+00:00
@@ -13232,7 +13232,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: Receipt schema v2.2 — all metrics, workload, tokenization, scheduler block, drain
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-27 00:00:00+00:00
@@ -13271,7 +13271,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: One compute_class() and max_in_flight -> banner, /health, receipt (andon)
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-27 00:00:00+00:00
@@ -13396,7 +13396,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: mini c=8/c=16 — measure or re-decide NOT_APPLICABLE
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-27 00:00:00+00:00
@@ -13414,7 +13414,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: Dedicated single-agent intel label; forjar apply + deploy + verify
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-27 00:00:00+00:00
@@ -13537,7 +13537,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: One client, both servers; retire llama-bench from the comparator path
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-27 00:00:00+00:00
@@ -13555,7 +13555,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: Workload W2 corpus + injector; Arms D and E, REPORTING
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-27 00:00:00+00:00
@@ -13573,7 +13573,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: Accelerator contract — retire boolean --gpu for a quantity, resolved-quantity reporting
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-27 00:00:00+00:00
@@ -13637,7 +13637,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: Conformant s4.4 measurement protocol for the load test - termination rule, drain_ms, tokenization block
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-29 00:00:00+00:00
@@ -13655,7 +13655,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: apr test llm bench --band - give the s4.4 protocol a caller and perf_gate.sh real mode an input
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-29 00:00:00+00:00
@@ -13779,7 +13779,7 @@ roadmap:
   github_issue: 2706
   item_type: task
   title: Run the BEAT speed lane on perf-solo and make the job name its own runner
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-08-29 00:00:00+00:00
@@ -13814,132 +13814,6 @@ roadmap:
     origin/main: scripts/check_hardcoded_paths.sh (+158 lines) and
     scripts/hardcoded_path_shipped_baseline.txt, with the --full mode now invoked from
     .github/workflows/ci.yml; landed 50d2bc2bb / PR #2733. proof:scripts/check_hardcoded_paths.sh'
-- id: PERF-033
-  github_issue: 2706
-  item_type: task
-  title: The comparator pin was global while its builds are per-host, and it accepted a bare prefix
-  status: inprogress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m1-pin). gx10 was pointed at one of four llama.cpp trees, and a pin of 23b8cc4 accepted two different trees at rc=0. Not on origin/main. PP cross-ref (master Appendix A): PP-20, and master section 5.3, which makes the pin a per-band template with pinned_on and pin_expiry. Master section 12 row 3.'
-- id: PERF-034
-  github_issue: 2706
-  item_type: task
-  title: The decode sampler full-sorted 152,064 logits per token to keep 40
-  status: inprogress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m2-alloc). Reported 4.00 allocs/token and 5,474,948 B -> 0.00 and 0, about 10.4x; its allocation harness is only correct under --test-threads=1, fixed in the same branch. Not on origin/main. PP cross-ref (master Appendix A): master section 9 defect 4 (decode at c=1 is a gated metric under P-3) and PP-28, since the sampler is pinned on the wire for both lanes.'
-- id: PERF-035
-  github_issue: 2706
-  item_type: task
-  title: CUDA was built by no required check, and a 4,545-line CUDA path had never compiled once
-  status: inprogress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m3-cuda-ci). A type error in aprender-serve/src/cuda/mod.rs left the required scope green. Not on origin/main. PP cross-ref (master Appendix A): master section 9 defect 8, whose lever is now server_config.build_features_cli from GET /v1/effective-config (PP-2) rather than a harness flag (PP-13); PP-18 for the ancestor check on the measuring binaries.'
-- id: PERF-036
-  github_issue: 2706
-  item_type: task
-  title: 215 hardcoded machine paths in aprender-serve, across 185 files
-  status: inprogress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m5-serve-paths). The population PERF-032 ratchet now refuses to grow. Not on origin/main. PP cross-ref (master Appendix A): no invariant maps directly. It is a precondition of master section 12 row 15, the gx10 shakedown cell: a receipt is reproducible only if the paths it names exist on a host other than the author machine (PP-18 is the provenance half of the same requirement).'
-- id: PERF-037
-  github_issue: 2706
-  item_type: task
-  title: The chain only two harness invocations were swallowed, and the harness wrote its receipt before validating
-  status: inprogress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2741 (branch feat/r3-batch3, pushed). A fabricated PASS, not a late diagnosis: test_llm.rs:118 writes --output before :139 validates, so a swallowed refusal left a well-formed report the producer read as a sample - measured rc=0 and lane PASS on a run where 3 of 10 requests died. Not on origin/main. PP cross-ref (master Appendix A): PP-10 (nothing issued at or after window close; drained requests recorded with drain_ms) and PP-21 (the receipt is signed after it is complete, never before). Master section 12 rows 0b and 0c.'
-- id: PERF-039
-  github_issue: 2706
-  item_type: task
-  title: W1 corpus had three formats and no file, and seed/ignore_eos had no wire representation
-  status: inprogress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2746 (branch feat/t2-batch4, pushed). The spec said prompts-w1.jsonl, the only loader parsed YAML, the CLI help promised a JSON array, and ignore_eos appeared nowhere in the tree. prompts-w2.jsonl was already committed and unreadable by that loader, which is why PERF-020 is not complete. Not on origin/main. PP cross-ref (master Appendix A): PP-28. Master section 5.1 records that adding ignore_eos to prompts-w1.jsonl rotates the corpus sha256, which is a component of the PP-22 join key and the PP-9 cell key. Master section 12 row 0b.'
-- id: PERF-040
-  github_issue: 2706
-  item_type: task
-  title: Reconcile docs/roadmaps/roadmap.yaml with origin/main - the record said planned for shipped work
-  status: inprogress
-  priority: high
-  assigned_to: null
-  created: 2026-08-29 00:00:00+00:00
-  updated: 2026-08-29 00:00:00+00:00
-  spec: docs/specifications/PP-LLAMA-001-MASTER.md
-  acceptance_criteria: []
-  phases: []
-  subtasks: []
-  estimated_effort: null
-  labels:
-  - perf
-  - receipt-rule
-  notes: 'This ticket. Added 2026-08-29. Every one of the 26 pre-existing github_issue 2706 entries was re-decided against origin/main at 50d2bc2bb by naming a merge commit or a file that does exist there, never by trusting a report. Three planned entries were in fact shipped (PERF-008, PERF-010, PERF-016, all in PR #2710); three more were under way rather than untouched (PERF-012, PERF-013, PERF-019); one entry marked completed was not (PERF-004); and 16 tickets filed after the file was last written were absent from it entirely. PERF-038 was searched for and does not exist anywhere. Branch feat/u1-roadmap. PP cross-ref (master Appendix A): master section 13. All 42 spec fields in this file now name docs/specifications/PP-LLAMA-001-MASTER.md; the superseded documents and their local paths are in evidence/parity/LEDGER.md section 13.'
 - id: PMAT-753
   github_issue: null
   item_type: task
@@ -14139,7 +14013,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: '0.65.0 release under PP-LLAMA-001 v3.1: verify every LANDED §12 row on main, land the open rows, cut through the F-9 gate (paiml-implement run, receipt docs/audits/impl-PMAT-929-receipt.md)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 12:00:00+00:00
@@ -14154,7 +14028,7 @@ roadmap:
   item_type: bug
   title: 'PP-9 live scan read only the first pipe table of evidence/parity/LEDGER.md: a blank line after row 4 left
     rows 5 and 6 outside the spend-key universe, so a re-spend of row 6 passed spec_conformance.sh'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 13:40:00+00:00
@@ -14175,7 +14049,7 @@ roadmap:
   item_type: bug
   title: 'PMAT-930 review: L2 was a whitelist of one row shape — a ledger row with no leading pipe or one extra pipe
     passed both the first-table parse and L2; redesign L2 as a universe, add L3 (malformed row) and a mutation set'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 16:10:00+00:00
@@ -14197,7 +14071,7 @@ roadmap:
   title: 'PMAT-931 second review: the run-skip rule failed both ways (a dummy first line hid every row after it; a
     blank line inside the §13 table flagged eleven legitimate rows) and the mutation harness had no green baseline
     and scored a crash as a kill'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 17:20:00+00:00
@@ -14219,7 +14093,7 @@ roadmap:
   item_type: bug
   title: 'PMAT-932 third review: a run under a decorative header was skipped whole and a row three columns off was
     dropped rather than refused; the L2 universe is now every row that claims a spend (RECORDED or CONFORMANT)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 18:05:00+00:00
@@ -14241,7 +14115,7 @@ roadmap:
   title: 'PMAT-933 fourth review: a spend row with a non-row-id first cell (foo, #0c, 7bis) and a backticked tier
     (`RECORDED`) both escaped L2; the id is now reported, never required, the tier is read through the shared
     normalisation, and no heading ends the universe'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 19:10:00+00:00
@@ -14263,7 +14137,7 @@ roadmap:
   title: 'PMAT-934 fifth review: __RECORDED__ was not a tier, __lambda__ / <code>aaaa</code> / a zero-width space were
     new keys, and L1 deduped only RECORDED rows; one normaliser for every ledger cell, L1 on the same tiers as L2,
     and the threat model stated'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 19:50:00+00:00
@@ -14284,7 +14158,7 @@ roadmap:
   title: 'check_shell_lint_ratchet.sh ratcheted a nondeterministic number: bashrs 7.0.1 cross-contaminates files linted in
     one invocation, so the same main tree counted 13 errors on the fleet and 53 on a workstation, and a branch that removed
     180 findings counted 57 on the fleet (#2860 RED) and 12 locally'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 21:30:00+00:00
@@ -14301,7 +14175,7 @@ roadmap:
   item_type: task
   title: 'CB-200 (TDG grade gate) ratchet baseline recorded in .pmat-gates.toml [tdg] baseline = 609 so pmat comply 3.36.0
     reports Warn (debt held flat) instead of Fail; the dogfood pmat-comply row reads it as GO with the absolute count'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-03 21:30:00+00:00
@@ -14316,7 +14190,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'strict SATD 33 -> 0: every TODO/FIXME marker pmat verify 3.36.0 counted is a real fix or a keyword-free deferral that names its ticket; eleven over-cap functions in seven marker-carrying files decomposed so the pre-commit hook accepts the edits'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-04 00:10:00+00:00
@@ -14459,7 +14333,7 @@ roadmap:
   github_issue: null
   item_type: bug
   title: 'PERF-009 harness guard was blind to date -u +%s: ship-002/ship-008 discharges measured an apr run on main at count=0; the bashrs DET002 rewrites then tripped it on three stamp-only scripts'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-04 06:00:00+00:00
@@ -14474,7 +14348,7 @@ roadmap:
   github_issue: null
   item_type: bug
   title: 'stdio MCP transport: a server that exits before reading the request surfaces as "write stdin: Broken pipe" instead of its exit status and stderr (flaky test_stdio_transport_process_exit_failure under load)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-04 10:30:00+00:00
@@ -14501,7 +14375,7 @@ roadmap:
   github_issue: null
   item_type: bug
   title: 'wgpu init deadlock: the shared_instance OnceLock initializer takes DEVICE_INIT_LOCK while GpuDevice::new holds it and calls shared_instance() (ABBA); the 0.65.0 release clean-room parked 49 threads on it'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-04 15:50:00+00:00
@@ -14515,7 +14389,7 @@ roadmap:
   github_issue: null
   item_type: bug
   title: 'stdio MCP transport: a server that answers and exits 0 before reading the request still surfaced "write stdin: Broken pipe" (PMAT-950 covered only the non-zero exit); 4 batuta tests failed in the 0.65.0 release clean-room'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-04 16:10:00+00:00
@@ -14529,7 +14403,7 @@ roadmap:
   github_issue: null
   item_type: bug
   title: 'cascade-drain.sh filtered every DEFER line out of its log, so a STUCK drain reported no reason (0.65.0: 48/74 with the cycle invisible)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-04 16:40:00+00:00
@@ -14542,7 +14416,7 @@ roadmap:
   github_issue: null
   item_type: bug
   title: 'publish cycle: five sibling dev-dependencies carried a version (workspace alias), so aprender-core (needs aprender-data) could not be uploaded before aprender-test-lib (needs aprender-core); 0.65.0 cascade STUCK at 48/74'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-04 16:40:00+00:00
@@ -14584,7 +14458,7 @@ roadmap:
   github_issue: null
   item_type: bug
   title: 'aprender-test-lib unpublishable: protocol.rs include_str!s ../../../../scripts/perf-matrix.yaml (outside the crate), so the cargo publish verification build fails; 0.65.1 cascade stuck at 67/74 with the root crate behind it'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-04 20:20:00+00:00
@@ -14626,7 +14500,7 @@ roadmap:
   github_issue: null
   item_type: bug
   title: 'llama_bin.sh pin resolver rejects every non-CUDA comparator build (cmake_mismatch: declared flags without GGML_CUDA vs cache OFF), so intel and mini can never carry a parity block and check_multiplatform_dogfood.sh cannot pass on a non-grandfathered release'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-05 00:05:00+00:00
@@ -16732,7 +16606,7 @@ roadmap:
   github_issue: 3046
   item_type: task
   title: 'pr-review-receipt is DELETED: 326.8 h of PR runner-time (floor, measured) for a job nothing needs, reads or requires'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-08T07:28:32Z
@@ -16852,7 +16726,7 @@ roadmap:
   github_issue: 3047
   item_type: task
   title: 'B4: scripts/roadmap_trim.py had ZERO callers, and .githooks/pre-commit exits 2 on its own line 4 under dash'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-08T12:08:28Z
@@ -17020,7 +16894,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'PVL-1: pv lint/proof-status refuse zero contracts'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-10T11:52:02Z
@@ -17879,7 +17753,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'Branch triage: 35 branches that never had a PR, classified by path residue against main'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-14T17:40:00Z
@@ -17897,7 +17771,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'APR-RELEASE-001 §11.2: the five ontology counters, measured, with an anchor-without-a-consumer refusal'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-14T18:05:00Z
@@ -17915,7 +17789,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'ONT-1: pv census — one cardinality over the corpus (by_anchoring, by_entity_type), census.json tracked + regenerated by `make contracts`, README count read from it, and R-10 provenance marks linted by scripts/lint-provenance.sh'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-14T20:10:00Z
@@ -17932,7 +17806,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'guards-nightly has been RED on a matcher that cannot see a YAML-quoted step name'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-14T19:45:00Z
@@ -17951,7 +17825,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'examples-nightly: 6 of 22 red rows are an example built without its feature, not a broken example'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-14T20:05:00Z
@@ -17970,7 +17844,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'Silicon Nightly reported a vanished dep-info file as a SIMD failure — route its cargo through the ENV/CODE classifier'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-14T20:25:00Z
@@ -17988,7 +17862,7 @@ roadmap:
   github_issue: null
   item_type: task
   title: 'Coverage Nightly red every night on a same-process ratio that is load-immune but not instrumentation-immune'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-14T20:45:00Z
@@ -18217,7 +18091,7 @@ roadmap:
   item_type: task
   kind: code
   title: 'Release process for 0.70+: CRUX-smoke gate on the release binary; full ladder + full CRUX move to nightly; #4033 levers wired into the workflow'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-e6
   created: 2026-09-23T20:30:19.864488525+00:00
@@ -18233,7 +18107,7 @@ roadmap:
   github_issue: 4086
   item_type: task
   title: '0.70.0: dogfood''s declared check_model_ladder gate ignores a recorded emergency scope (no seam) — known-red at 0.69.1'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-23T23:52:18.558504381+00:00
@@ -18250,7 +18124,7 @@ roadmap:
   github_issue: 4110
   item_type: task
   title: 'apr --version prints +no-git on BOTH published surfaces (crates.io install, release binaries)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-23T23:59:54.621480081+00:00
@@ -18271,7 +18145,7 @@ roadmap:
   item_type: task
   kind: code
   title: check_package_includes.sh skips cfg(test) modules — it passed a crate whose published-tarball cargo test cannot compile (3 includes); the gate must build the real .crate
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T01:04:44.436321582+00:00
@@ -18292,7 +18166,7 @@ roadmap:
   item_type: task
   kind: code
   title: 'Published tarballs of aprender-train, aprender-contracts, aprender-contracts-cli, aprender-present-terminal cannot compile their tests: include! of files outside the .crate'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T01:44:20.650601111+00:00
@@ -18312,7 +18186,7 @@ roadmap:
   item_type: task
   kind: code
   title: '#4129 on the 0.69.1 lineage: apr-cli and aprender-orchestrate tests include #3990 fixtures / thinking-budgets source from outside their crate'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T04:53:51.420416768+00:00
@@ -18331,7 +18205,7 @@ roadmap:
   item_type: task
   kind: code
   title: cargo fmt --check never sees include!d .rs files — CI's fmt gate is blind to them (two 140-col lines passed)
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T06:10:40.669338522+00:00
@@ -18352,7 +18226,7 @@ roadmap:
   item_type: task
   kind: code
   title: 'P0: measured token usage for the fleet -- Claude Code + agy, by project / model / lane / hour, with the top levers'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: pvl-b
   created: 2026-09-24T06:55:50.906231018+00:00
@@ -18369,7 +18243,7 @@ roadmap:
   github_issue: 4175
   item_type: task
   title: 'clean-room B2: packaged-tarball test gate, all crates'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T07:51:58.558709285+00:00
@@ -18392,7 +18266,7 @@ roadmap:
   item_type: task
   kind: code
   title: 'apr-format: golden_v2_f32_writer_is_byte_identical fails in tree (516 vs 1092 bytes) — a dark CI target'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T12:00:00+00:00
@@ -18410,7 +18284,7 @@ roadmap:
   item_type: task
   kind: code
   title: 'aprender-orchestrate: test_resolve_project_root_nonexistent_falls_back is host-dependent (stray /tmp/Cargo.toml)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T12:00:00+00:00
@@ -18427,7 +18301,7 @@ roadmap:
   github_issue: 4197
   item_type: task
   title: 'PVL-001 EV-6c pt1: kani_assume.rs per-file kani::assume token count (use-import refused, fails closed) + rises + Baseline check; 14 tests; proc-macro2 dep; DELETE dead tests_12b.rs. NO CLI flag, baseline, Makefile, workflow'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T08:24:32.273397348+00:00
@@ -18446,7 +18320,7 @@ roadmap:
   github_issue: 4198
   item_type: task
   title: 'PVL-001 EV-10: pv obligations [ROOT] --gate (commands/obligations.rs, cli/lib/mod wiring) = pv-obligation-gate.py; 11 golden tests, fixtures, ci fragment 462; tree_reader registry +2, surface_audit pv cites +11 lines. NO ci.yml/Makefile/pmat edit'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T08:50:11.471932980+00:00
@@ -18466,7 +18340,7 @@ roadmap:
   github_issue: 4377
   item_type: task
   title: Adopt dogfood-receipt-v1 in apr-dogfood, and remove python3 from it (ARB-SELF-001 ASL-05)
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-10T13:24:25.785855612+00:00
@@ -18485,7 +18359,7 @@ roadmap:
   github_issue: 4688
   item_type: task
   title: '0.70.2 T13: BLD-002 R9 one list in code of what merge, tag and publish require'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-04T11:03:30.893042328+00:00
@@ -18504,7 +18378,7 @@ roadmap:
   github_issue: 4691
   item_type: task
   title: 'tag_coverage_gate.sh waits for a CI job that no longer exists: resolve it before the tag or refuse'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-10-04T00:00:00+00:00
@@ -18525,7 +18399,7 @@ roadmap:
   github_issue: 4718
   item_type: task
   title: '0702-P1: nightly producers for the deep lanes (deep-doctests, deep-nodefault, deep-bins-smoke)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: null
   created: 2026-10-04T09:17:34.904751550+00:00
@@ -18543,7 +18417,7 @@ roadmap:
   item_type: task
   kind: code
   title: 'Release: standing CRUX-smoke release policy in the ladder, read by autopilot, readiness and bump'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-la71
   created: 2026-10-08T01:34:09.000000000+00:00
@@ -18564,7 +18438,7 @@ roadmap:
   github_issue: 5081
   item_type: task
   title: 'nightly train: a red night opens a ticket with an owner within 60 min'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-10T17:56:26.522678124+00:00
@@ -18581,7 +18455,7 @@ roadmap:
   item_type: task
   kind: code
   title: 'pr-review: update stale agy/Claude model ids to current quorum lanes (gemini-4-argon-high, claude-sonnet-5-5, claude-haiku-5-5)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-16T10:38:47.453979621+00:00
@@ -18593,6 +18467,132 @@ roadmap:
   estimated_effort: null
   labels: []
   notes: null
+- id: PERF-033
+  github_issue: 2706
+  item_type: task
+  title: The comparator pin was global while its builds are per-host, and it accepted a bare prefix
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m1-pin). gx10 was pointed at one of four llama.cpp trees, and a pin of 23b8cc4 accepted two different trees at rc=0. Not on origin/main. PP cross-ref (master Appendix A): PP-20, and master section 5.3, which makes the pin a per-band template with pinned_on and pin_expiry. Master section 12 row 3.'
+- id: PERF-034
+  github_issue: 2706
+  item_type: task
+  title: The decode sampler full-sorted 152,064 logits per token to keep 40
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m2-alloc). Reported 4.00 allocs/token and 5,474,948 B -> 0.00 and 0, about 10.4x; its allocation harness is only correct under --test-threads=1, fixed in the same branch. Not on origin/main. PP cross-ref (master Appendix A): master section 9 defect 4 (decode at c=1 is a gated metric under P-3) and PP-28, since the sampler is pinned on the wire for both lanes.'
+- id: PERF-035
+  github_issue: 2706
+  item_type: task
+  title: CUDA was built by no required check, and a 4,545-line CUDA path had never compiled once
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m3-cuda-ci). A type error in aprender-serve/src/cuda/mod.rs left the required scope green. Not on origin/main. PP cross-ref (master Appendix A): master section 9 defect 8, whose lever is now server_config.build_features_cli from GET /v1/effective-config (PP-2) rather than a harness flag (PP-13); PP-18 for the ancestor check on the measuring binaries.'
+- id: PERF-036
+  github_issue: 2706
+  item_type: task
+  title: 215 hardcoded machine paths in aprender-serve, across 185 files
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2738 (branch feat/p1-batch2, pushed; merged from feat/m5-serve-paths). The population PERF-032 ratchet now refuses to grow. Not on origin/main. PP cross-ref (master Appendix A): no invariant maps directly. It is a precondition of master section 12 row 15, the gx10 shakedown cell: a receipt is reproducible only if the paths it names exist on a host other than the author machine (PP-18 is the provenance half of the same requirement).'
+- id: PERF-037
+  github_issue: 2706
+  item_type: task
+  title: The chain only two harness invocations were swallowed, and the harness wrote its receipt before validating
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2741 (branch feat/r3-batch3, pushed). A fabricated PASS, not a late diagnosis: test_llm.rs:118 writes --output before :139 validates, so a swallowed refusal left a well-formed report the producer read as a sample - measured rc=0 and lane PASS on a run where 3 of 10 requests died. Not on origin/main. PP cross-ref (master Appendix A): PP-10 (nothing issued at or after window close; drained requests recorded with drain_ms) and PP-21 (the receipt is signed after it is complete, never before). Master section 12 rows 0b and 0c.'
+- id: PERF-039
+  github_issue: 2706
+  item_type: task
+  title: W1 corpus had three formats and no file, and seed/ignore_eos had no wire representation
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2746 (branch feat/t2-batch4, pushed). The spec said prompts-w1.jsonl, the only loader parsed YAML, the CLI help promised a JSON array, and ignore_eos appeared nowhere in the tree. prompts-w2.jsonl was already committed and unreadable by that loader, which is why PERF-020 is not complete. Not on origin/main. PP cross-ref (master Appendix A): PP-28. Master section 5.1 records that adding ignore_eos to prompts-w1.jsonl rotates the corpus sha256, which is a component of the PP-22 join key and the PP-9 cell key. Master section 12 row 0b.'
+- id: PERF-040
+  github_issue: 2706
+  item_type: task
+  title: Reconcile docs/roadmaps/roadmap.yaml with origin/main - the record said planned for shipped work
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'This ticket. Added 2026-08-29. Every one of the 26 pre-existing github_issue 2706 entries was re-decided against origin/main at 50d2bc2bb by naming a merge commit or a file that does exist there, never by trusting a report. Three planned entries were in fact shipped (PERF-008, PERF-010, PERF-016, all in PR #2710); three more were under way rather than untouched (PERF-012, PERF-013, PERF-019); one entry marked completed was not (PERF-004); and 16 tickets filed after the file was last written were absent from it entirely. PERF-038 was searched for and does not exist anywhere. Branch feat/u1-roadmap. PP cross-ref (master Appendix A): master section 13. All 42 spec fields in this file now name docs/specifications/PP-LLAMA-001-MASTER.md; the superseded documents and their local paths are in evidence/parity/LEDGER.md section 13.'
 - id: PMAT-3351
   github_issue: 3347
   item_type: task
@@ -19758,7 +19758,7 @@ roadmap:
   github_issue: 3515
   item_type: task
   title: ONT-001 §3.7 extract:json — JSON/JSONL + vocabulary map → RDF, so a tool's --json output is a shaped entity (ARBITER I1-0)
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-19T07:20:01Z
@@ -19900,7 +19900,7 @@ roadmap:
   github_issue: 3546
   item_type: task
   title: 'install.sh: clean-container curl|bash e2e for stable+rc (sha256, version==tag+sha) as release gate + nightly'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-59
   created: 2026-09-24T18:08:23Z
@@ -20000,7 +20000,7 @@ roadmap:
   github_issue: 3569
   item_type: task
   title: 'Decision 8: census.json becomes derived (CI computes, guard refuses PR'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-tarball
   created: 2026-09-20T10:27:58Z
@@ -20334,7 +20334,7 @@ roadmap:
   item_type: task
   kind: code
   title: 'pv: implement sh:lessThan / sh:lessThanOrEquals (SHACL Core property pairs)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: pvl-b
   created: 2026-09-24T18:24:24Z
@@ -21630,7 +21630,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 3749
   item_type: task
   title: '#3745 S1: apr emits its own clap surface as JSON; arg roles come from typed markers; a model loaded through an unmarked arg is RED'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-fc
   created: 2026-09-21T17:27:26Z
@@ -22105,7 +22105,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 3809
   item_type: task
   title: 'test(serve): wire the dark FALSIFY-SRV/HTTP suite + guard that every src test file is declared'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-tarball
   created: 2026-09-24T19:05:00Z
@@ -22231,7 +22231,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 3839
   item_type: task
   title: 'Coverage owes 0.69.1: 87.82% vs floor 88, and COVERAGE_EXCLUDE_REGEX has described a different tree since April'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-9b
   created: 2026-09-23T00:00:00Z
@@ -22285,7 +22285,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 3947
   item_type: task
   title: 'aprender-core has no IQ dequantizer, so tensor_contract cannot inspect three release-blocking models — port from the validated aprender-serve decoders'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-9b
   created: 2026-09-23T00:00:00Z
@@ -22307,7 +22307,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   item_type: task
   title: 'CRUX: vLLM as a pre-release comparator engine; #3971 source-weight cache verification; #3964 ollama loads only inside
     the GPU lock'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-83
   created: '2026-09-23T08:40:00Z'
@@ -23145,7 +23145,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4179
   item_type: task
   title: 'binary-debt: qwen3_moe live falsifier nightly, fail-closed'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-88
   created: 2026-09-24T16:20:28Z
@@ -23287,7 +23287,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4215
   item_type: task
   title: 'Qwen3.5 CUDA greedy decode: persistent embedding buffer, GPU argmax, no format!/Vec on the launch path'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-24T08:28:19Z
@@ -23306,7 +23306,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4219
   item_type: task
   title: every [[bin]] --version prints the build SHA (shared build-sha)
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-88
   created: 2026-09-24T14:05:08Z
@@ -23323,7 +23323,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4228
   item_type: task
   title: 'perf(cpu): multi-row K-quant GEMM + batched Qwen3.5 prefill (CRUX #4223 T1)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-88
   created: 2026-09-24T17:44:32Z
@@ -23412,7 +23412,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4252
   item_type: task
   title: 'Mandatory apr dogfood: apr serve Qwen3.5-4B as an advisory 4th quorum lane (gx10 CUDA primary, yields on any need for the box; lambda CPU fallback opt-in and only at load1 < 24) (#4252)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-6c
   created: 2026-09-24T11:30:00Z
@@ -23451,7 +23451,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4258
   item_type: task
   title: 'Qwen3.5 CUDA: q8_activation_valid is never cleared on the qwen35 path, so DP4A reuses a stale Q8_1 activation'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-24T10:25:13Z
@@ -23469,7 +23469,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4259
   item_type: task
   title: 'GPU argmax kernel keeps the later index on an exact tie; CPU argmax keeps the first — breaks greedy token identity once #4215(b) moves argmax to GPU'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T12:01:41Z
@@ -23487,7 +23487,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4261
   item_type: task
   title: 'Qwen3.5-9B has no temp-0 refs: 0.69.3 G1 shows 9B SKIPPED; refs owed before 0.69.4 acceptance'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-24T16:47:18Z
@@ -23505,7 +23505,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4263
   item_type: task
   title: "one engine (0.69.3): every Qwen3.5 verb through realizar::session::Session"
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-ac
   labels:
@@ -23565,7 +23565,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4273
   item_type: task
   title: 'qwen35 decode attention: split over sequence + f16 KV (decode collapses 70->7.8 tok/s at 32k)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T10:58:23Z
@@ -23698,7 +23698,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4328
   item_type: task
   title: 'ci(release): cross-repo release-asset contract — RED on missing platform asset or .sha256 (C6)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-88
   created: 2026-09-24T18:06:35Z
@@ -23717,7 +23717,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4336
   item_type: task
   title: 'ci(cuda-unit): the clippy --features cuda step runs on apr-cli-only diffs (cuda_lint output)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-x4233
   created: 2026-09-25T00:00:00Z
@@ -23829,7 +23829,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4415
   item_type: task
   title: 'Lever 0: guard-cargo/guard-tree stop at the first red step — run every guard and report every failure in one pass (RC #4318: 1 failure per run, 15–71 steps dark)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-5d
   created: 2026-09-26T12:00:00+00:00
@@ -23925,7 +23925,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4445
   item_type: task
   title: 'apr bench (qwen35 --fast) refuses every run with warmup+iterations > 1: one session reuses its own prefix cache'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-bb
   created: 2026-09-27T11:13:42+00:00
@@ -24139,7 +24139,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4514
   item_type: task
   title: 'FLOW-003 v1.1: queue/release-cycle model spec with review fixes'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-27T06:56:07Z
@@ -24196,7 +24196,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4594
   item_type: task
   title: 'fix(guard): check_silicon_coverage.sh scores a short API run listing as STALE 9d (false RED)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-57
   created: 2026-09-28T14:00:00Z
@@ -24236,7 +24236,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4616
   item_type: task
   title: 'D5: serve over device KV (4096) returns 500 — refuse with 400 context exceeds N'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-2e-serve
   created: 2026-09-28T20:47:39Z
@@ -24279,7 +24279,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4633
   item_type: task
   title: 'fix(deps): wasmtime 47.0.4 -> 48.0.3 for RUSTSEC-2026-0315/0316 (security job red on main and every PR)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-00
   created: 2026-09-29T12:17:38Z
@@ -24320,7 +24320,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4646
   item_type: task
   title: 'MUT-RATCHET: mutants gate -> ratchet mode (debt file shrink-only), operator C187/C188'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-ca
   created: 2026-10-01T06:50:00Z
@@ -24344,7 +24344,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4650
   item_type: task
   title: 'apr serve: pass request tools into the GGUF chat template and parse Qwen3.5 XML tool calls (tool calling was silently dead)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-w4650
   created: 2026-10-04T00:00:00Z
@@ -24365,7 +24365,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4651
   item_type: task
   title: 'PP-LLAMA-001 §12: re-date rows 13, 15, 18, 19, 21 to 2026-10-15 (operator C197; not delivered for 0.70, carried to 0.71)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-ca
   created: 2026-10-01T12:45:00Z
@@ -24407,7 +24407,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4709
   item_type: task
   title: 'CENSUS-RATCHET: entity-bound contracts never drop and rise every release'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: null
   created: 2026-10-27T08:00:00Z
@@ -24427,7 +24427,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4715
   item_type: task
   title: 'B2: root-cause fixes for red nightlies on main'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-wmainred
   created: 2026-10-04T00:00:00Z
@@ -24446,7 +24446,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4719
   item_type: task
   title: '0702-P2: nightly producers for the readiness, milestone and preflight verdict lanes (#4719)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: null
   created: 2026-10-04T09:18:17Z
@@ -24485,7 +24485,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4741
   item_type: task
   title: 'PY-PORT-2: port publishable_crates / package_include_diff / coverage_report_scope to Rust (C301)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-w4664
   created: 2026-10-04T17:05:00Z
@@ -24526,7 +24526,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4756
   item_type: task
   title: 'examples-nightly: 29 examples fail and 7 time out on main (run 37169058144)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-wmainred
   created: 2026-10-04T17:55:00Z
@@ -24547,7 +24547,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4769
   item_type: task
   title: 'FLAKE-0: StreamingKVCache memory-bound tests commit up to 34 GB and are OOM-killed on smaller runners'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-wmainred
   created: 2026-10-04T23:34:00Z
@@ -24584,7 +24584,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4787
   item_type: task
   title: 'PY-PORT-2c: switch coverage_report_scope callers to aprender-ci-tools, delete the .py (C301)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-0d
   created: 2026-10-05T12:18:37Z
@@ -24602,7 +24602,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4788
   item_type: task
   title: 'PY-PORT-2b: port tarball_shrink_report.py to aprender-ci-tools'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-a7f
   created: 2026-10-05T12:25:13Z
@@ -24642,7 +24642,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4797
   item_type: task
   title: 'PY-PORT-2d: port tarball_build_errors.py to aprender-ci-tools tarball-build-errors (C301)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-0d
   created: 2026-10-05T13:47:26Z
@@ -24660,7 +24660,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4799
   item_type: task
   title: 'PY-PORT-2e: port llama_fit_verdict.py to aprender-ci-tools llama-fit-verdict (C301)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-0d
   created: 2026-10-05T14:32:33Z
@@ -24696,7 +24696,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4802
   item_type: task
   title: 'PY-PORT: crux-judge — retire the Python CRUX judge, oracles and certifier for tools/aprender-crux-judge'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-wprodmodels
   created: 2026-10-05T14:52:00Z
@@ -24718,7 +24718,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4806
   item_type: task
   title: '0702-P3a: nightly assets rehearsal for RR-P03/P04 — build every release asset at main''s head on a schedule, never upload, no secrets (child of #4678)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-wprodmodels
   created: 2026-10-05T15:10:00Z
@@ -24741,7 +24741,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4862
   item_type: task
   title: 'FLAKE-0: aprender-profile test_decision_span_event_attributes fails with ETXTBSY (Text file busy) exec race'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-wcensus
   created: 2026-10-06T08:20:00Z
@@ -24940,7 +24940,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4918
   item_type: task
   title: streaming chat emits tool_calls (A3)
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: null
   created: 2026-10-08T13:32:24Z
@@ -24983,7 +24983,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4936
   item_type: task
   title: 'x86-main: fence the fat_driver case-table annotations; section git fetch reads up to 3 times (P6)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-10-08T14:17:11Z
@@ -25001,7 +25001,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 4941
   item_type: task
   title: '#4941 feat(decide): the Laya ModernBERT encoder and decision library (carry)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-10T08:24:58Z
@@ -25199,7 +25199,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 5108
   item_type: task
   title: Scripts kill by name pattern; kill only the pid recorded at spawn
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-11T02:30:22Z
@@ -27130,7 +27130,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 6471
   item_type: task
   title: 'release-reconcile: milestones must reflect releases (design)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: null
   created: 2026-10-27T12:30:00Z
@@ -27289,7 +27289,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 6594
   item_type: task
   title: 'refactor: bring 5 functions under the complexity hook so bincode 1.x can be dropped from core, distribute, present-lib, simulate'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-11-01T17:16:37.585852112+00:00
@@ -27446,7 +27446,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 6675
   item_type: task
   title: 'C4: CI bot opens the version-bump PR from the green nightly (--to X.Y.Z, --workflow, CRB_NEXT)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: f20-a1
   created: 2026-11-09T08:40:05Z
@@ -27619,7 +27619,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 6729
   item_type: task
   title: 'KZ-001 b: one-command release workflow'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-11-04T14:16:18Z
@@ -27674,7 +27674,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 6806
   item_type: task
   title: 'release bump: edit workspace version without cargo-edit (Release Rehearsal 42478090078)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-11-08T16:51:47Z
@@ -28054,7 +28054,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 7510
   item_type: task
   title: 'APR-MAP-001 MAP-2: viz, present and db build for wasm32, with recorded .wasm sizes (LAB)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-11-28T00:00:00+00:00
@@ -28100,7 +28100,7 @@ Not done, pending the ruling: moving the 31 fixture files to an obviously synthe
   github_issue: 7513
   item_type: task
   title: 'MAP-5 (APR-MAP-001): map runtime, camera, culling, cached layers, level of detail'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-11-28T00:00:00Z

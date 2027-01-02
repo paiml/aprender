@@ -2,7 +2,7 @@
   github_issue: 3515
   item_type: task
   title: ONT-001 §3.7 extract:json — JSON/JSONL + vocabulary map → RDF, so a tool's --json output is a shaped entity (ARBITER I1-0)
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-19T07:20:01Z

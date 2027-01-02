@@ -2,7 +2,7 @@
   github_issue: 4769
   item_type: task
   title: 'FLAKE-0: StreamingKVCache memory-bound tests commit up to 34 GB and are OOM-killed on smaller runners'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-wmainred
   created: 2026-10-04T23:34:00Z

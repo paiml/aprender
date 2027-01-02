@@ -190,9 +190,31 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             expected_sha,
             receipt,
         } => commands::hw_matrix::run(&receipt, expected_sha.as_deref()),
-        Commands::Shacl {
-            command: cli::ShaclCommand::Validate { shapes, data },
-        } => commands::shacl::run(&shapes, &data),
+        Commands::Shacl { command } => match command {
+            cli::ShaclCommand::Validate {
+                shapes,
+                data,
+                format,
+                w3c,
+                require_focus,
+                strict_severity,
+            } => commands::shacl::run_validate(
+                &shapes,
+                &data,
+                format,
+                w3c,
+                require_focus,
+                strict_severity,
+            ),
+            cli::ShaclCommand::Check { shapes } => commands::shape_check::run(&shapes),
+            cli::ShaclCommand::Explain { shapes, data } => {
+                commands::shape_explain::run(&shapes, data.as_deref())
+            }
+            cli::ShaclCommand::Stats { shapes, data } => commands::shape_stats::run(&shapes, &data),
+            cli::ShaclCommand::Convert { input, out } => {
+                commands::shacl::run_convert(&input, out.as_deref())
+            }
+        },
         Commands::ShapeValidate {
             data,
             shapes,

@@ -2,7 +2,7 @@
   github_issue: 7510
   item_type: task
   title: 'APR-MAP-001 MAP-2: viz, present and db build for wasm32, with recorded .wasm sizes (LAB)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-11-28T00:00:00+00:00

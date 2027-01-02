@@ -914,6 +914,12 @@ date and no theorem counts.
 - Test: `crates/aprender-registry/src/crypto.rs::test_encrypt_decrypt_roundtrip` (`FALSIFY-SEC-001`, roundtrip; companion tamper/manifest tests live in `crypto.rs` and `publish_tests.rs`).
 - Not proved: `AMS-DET-004` unconditional salt-injectivity into 32-byte keys (remains `sorry`; false by pigeonhole on unbounded `Bytes`), cryptographic IND-CCA2/MAC/SHA-256/Argon2id collision resistance, nonce uniqueness across calls, constant-time tag verification / timing side-channel resistance, distinct-key ciphertext inequality (`encrypt(m, k1) ≠ encrypt(m, k2)`), tensor-name keying in manifests (modeled positionally as `List Bytes`), canonical JSON serialization, and cryptographic manifest signing.
 
+**`ProvableContracts.Theorems.Security.BrowserPolicy`**
+- Proved: total, deterministic, fail-closed `BrowserPolicy::evaluate` decision kernel over `ActionCtx` (`2×7×4×4×2×5 = 2,240` contexts, zero axioms across all 9 security theorems): non-allowlisted URL schemes denied (`BR-POL-001`), `browser_eval` structurally impossible on authenticated profiles (`BR-POL-002`), zero `allow_loopback_any_port` gap (`BR-POL-003`), DNS `"localhost"` never granted loopback exemption (`BR-POL-004`), untrusted origin egress denied (`BR-POL-005`), self-HITL never elevates privileged actions (`BR-POL-006`), replayed `PUBLISH FREE` receipts hard-denied (`BR-POL-007`), valid `PUBLISH FREE` receipts strictly narrower than HITL (`BR-POL-008`), and unknown WebMCP tools unconditionally denied (`BR-POL-009`).
+- Code: `evaluate_policy` in `crates/aprender-contracts/src/browser_policy.rs`, `contracts/apr-browser-policy-v1.yaml`, and exhaustive 2,240-row differential vector fixture `contracts/fixtures/browser-policy-br008-vectors.jsonl` (consumed by Track A `crates/aprender-browser`).
+- Test: `crates/aprender-contracts/src/browser_policy_tests.rs::exhaustive_2240_lean_rust_differential_conformance` (`FALSIFY-BR-001`, 2,240/2,240 Lean↔Rust parity + zero-escape audit).
+- Not proved: URL string parsing (`url::Url`), OS-keyring credential lookup, Ed25519 signature verification, Unix socket `peer_cred` extraction, and CDP wire framing (verified by runtime/falsification tests `BR-001..BR-007`).
+
 ## Contracts With No Open Proof
 
 Every promise of the contracts in this section is proved, or is closed by a named Rust test because it
@@ -1048,6 +1054,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Code: `SlidingWindowAttention` in `crates/aprender-serve/src/layers/sliding_window.rs`.
 - Test: `falsify_bdw_001_window_is_the_near_keys`.
 - Not proved: the attention scores.
+
+**`ProvableContracts.Theorems.Serving.ServeCancellation`** (`contracts/apr-serve-cancellation-v1.yaml`)
+- Proved: top-of-loop `CancelToken` budget bounds (`ASC-INV-001`, `ASC-INV-002`, zero decode work when pre-cancelled, `polls ≤ tokens + 1`), `CancelOnDrop` armed-drop cancellation and disarmed normal-completion invariance (`ASC-INV-003`, `ASC-INV-005`), single-abandonment streaming sink exit (`ASC-INV-004`), dedicated-thread Q4K scheduler cancellation (`ASC-INV-006`), and two-phase `StreamSettlementGate` / `settle` invariants preserving `retired_count ≤ 1` and `queue_in_flight ≤ queue_capacity` (`ASC-INV-007`).
+- Code: `settle` and `StreamSettlementGate` in `crates/aprender-serve/src/api/stream_gate.rs`, `CancelToken` / `CancelOnDrop` in `crates/aprender-serve/src/generate/cancel.rs`, and `streaming_token_sink` in `crates/aprender-serve/src/api/openai_handlers.rs`.
+- Test: `crates/aprender-serve/src/api/stream_gate_tests.rs::seeded_adversarial_fault_replay_preserves_all_invariants` (`FALSIFY-SERVE-CANCEL-001..013`).
+- Not proved: async tokio task scheduling, HTTP socket framing, and CUDA kernel launch synchronization (covered by runtime falsifiers `FALSIFY-SERVE-CANCEL-004..011`).
 
 **`ProvableContracts.Theorems.Serving.SharedPageUpdate`** (`contracts/paged-kv-update-cow-v1.yaml`)
 - Proved: `update_tokens` changes the token count of one sequence and nothing that another sequence

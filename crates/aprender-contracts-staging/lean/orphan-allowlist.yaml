@@ -35,9 +35,6 @@
 - module: ProvableContracts.Theorems.CrossEntropy.CoreSoftmaxInvariants
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
-- module: ProvableContracts.Theorems.DPO
-  ticket: "#4347"
-  reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"
 - module: ProvableContracts.Theorems.F16.Conversion
   ticket: "#4347"
   reason: "ONT-10 ruling (ii): moved out of the root import cone for 0.70.1; remove_by 0.70.1 (ORPHANED-ROOT)"

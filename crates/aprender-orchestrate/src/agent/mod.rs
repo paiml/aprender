@@ -43,6 +43,7 @@ pub(crate) mod env_test_support;
 pub mod guard;
 pub mod hooks;
 pub mod instructions;
+pub mod llm_ir;
 pub mod manifest;
 #[cfg(feature = "agents-mcp")]
 pub mod mcp_json;
@@ -66,6 +67,8 @@ pub mod status_line;
 pub mod task_tool;
 pub mod tool;
 pub mod tui;
+pub mod turn_actor;
+pub mod wal_journal;
 pub mod worktree;
 
 // Re-export key types for convenience.

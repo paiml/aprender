@@ -1,0 +1,244 @@
+metadata:
+  version: 1.0.0
+  created: '2026-12-29'
+  author: PAIML Engineering
+  registry: true
+  description: |
+    Surgical Stock-GGUF Quantization Compiler contract (Wave 1 + Wave 2).
+
+    Encodes the 8 non-negotiable mathematical and empirical safety invariants
+    derived from nagisanzenin/nagi-quant (Apache-2.0, 20 Lean 4 Proof Pillars,
+    26 Empirical Boundary Laws) into fail-closed Rust verification gates for
+    aprender-core's pure-Rust quantization compiler:
+
+      1. Zero-NoPE dmin guard (Law #17, Pillar XV T15c)
+      2. QK_K=256 inner-dim divisibility refusal — never silently fall back (Law #2)
+      3. Exact SwiGLU & GQA bilinear gauge hidden-state invariance (G_stock^eco,
+         P_res = I) + Law #1 W2A16 RMSNorm-into-2-bit fold refusal (Pillars III/XVII/XIX/XX)
+      4. Ledoit-Wolf shrinkage S_eta(H) PSD preservation (Pillars XIV/XX)
+      5. 1D Hessian-Ray & 2D (d, dmin) 4-corner FP16 KKT dominance over naive rounding
+         (Pillars XIII/XX)
+      6. Deployed-stream hv_q 5-domain Pareto acceptance guard (Laws #7, #14, Pillar XIII)
+      7. Pillar XVIII margin-weighted risk sandwich inequality & 4-tier screening gate
+         (Pillar XVIII T18a-T18g)
+      8. 3-channel repetition loop detector (Law #16, Pillar XV T15d) &
+         boilerplate-masked 8/12-gram zero-leak disjointness (Law #14)
+
+    Every gate is fail-closed (Jidoka): violating any invariant halts compilation
+    with a structured AprenderError rather than silently degrading quality.
+    Wave 2 `aprender-lean` theorem proofs will be registered once landed.
+  references:
+  - 'nagisanzenin/nagi-quant (Apache-2.0, DOI 10.5281/zenodo.25604534)'
+  - 'docs/specifications/nagi-quant-compiler-spec.md'
+  - 'crates/aprender-core/src/format/converter/quant_compiler/allocator/mod.rs'
+  - 'crates/aprender-core/src/format/converter/quant_compiler/gauge/mod.rs'
+  - 'crates/aprender-core/src/format/converter/quant_compiler/schur_cdq/mod.rs'
+  - 'crates/aprender-core/src/format/converter/quant_compiler/predictive_bridge/mod.rs'
+
+name: quant-surgical-compiler
+version: 1.0.0
+scope: crates/aprender-core/src/format/converter/quant_compiler — surgical stock-GGUF compiler
+
+equations:
+  zero_nope_dmin_guard:
+    formula: 'forall t in GlobalNoPE_Attn: scheme(t) in {Q8_0, Q6K} union {q | has_dmin(q)}'
+    domain: 'Attention tensors (AttnQ, AttnK, AttnV, AttnOutput) in GlobalNoPE layers'
+    invariants:
+    - 'Low-bit formats without explicit dmin (IQ4_XS, IQ3_XXS, IQ2_XXS) are refused on GlobalNoPE attention'
+    - 'Zero block DC-bias injection into RoPE-free global attention layers'
+    preconditions:
+    - 'tensor.attn_kind == LayerAttentionKind::GlobalNoPE'
+    - 'tensor.role in {AttnQ, AttnK, AttnV, AttnOutput}'
+  qkk_256_divisibility:
+    formula: 'scheme.block_size() == 256 => in_dim mod 256 == 0'
+    domain: 'All linear tensors assigned K-quant or IQ-quant super-block schemes'
+    invariants:
+    - 'Allocator fails closed with FormatError if in_dim % 256 != 0'
+    - 'Zero silent fallback to IQ4_NL or higher-bpw formats'
+    preconditions:
+    - 'in_dim > 0 && out_dim > 0'
+  bilinear_gauge_invariance:
+    formula: 'f_gauge(x; W_up*D, W_down*D^-1) == f(x; W_up, W_down) && f_gqa(x; P*D*W_v, W_o*D^-1*P^T) == f_gqa(x; W_v, W_o)'
+    domain: 'Diagonal s_i in [s_min, s_max] subset (0, inf) with 0 < s_min <= 1 <= s_max, P_res = I'
+    invariants:
+    - 'SwiGLU Up<->Down and GQA V<->O gauges preserve forward outputs to machine epsilon'
+    - 'Pre-norm diagonal gauge preserves W * (gamma * rmsnorm(x)) to machine epsilon'
+    - 'fold_rmsnorm_into_2bit == true is unconditionally refused (Law #1)'
+    - 'post_norm_orthogonal_rot == true is unconditionally refused (Pillar XX T20a)'
+    - 'enable_residual_perm == true without ack_breaks_ecosystem == true is refused'
+    preconditions:
+    - '0.0 < s_min <= 1.0 <= s_max'
+    - 'n_q_heads % n_kv_heads == 0'
+  ledoit_wolf_psd:
+    formula: 'S_eta(H) = (1 - eta) * H + eta * diag(diag(H)), H >= 0, eta in [0, 1] => S_eta(H) >= 0'
+    domain: 'Symmetric positive semidefinite Hessian H in R^{d x d}, shrinkage eta in [0, 1]'
+    invariants:
+    - 'x^T S_eta(H) x = (1 - eta) x^T H x + eta sum_i H_ii x_i^2 >= 0 for all x'
+    - 'Diagonal entries of S_eta(H) equal diagonal entries of H'
+    preconditions:
+    - 'H is symmetric PSD'
+    - '0.0 <= eta <= 1.0'
+  hessian_ray_kkt_dominance:
+    formula: 'L_H(q_kkt) <= L_H(q_naive) where L_H(q) = (q - w)^T H (q - w)'
+    domain: '1D Hessian-Ray scalar scale & 2D (d, dmin) 4-corner FP16 KKT super-block refinement'
+    invariants:
+    - 'FP16-rounded 4-corner KKT candidate set includes or dominates naive min-max rounding'
+    - 'Coordinate descent objective is monotonically non-increasing across passes'
+    preconditions:
+    - 'H is symmetric PSD'
+  deployed_stream_pareto_gate:
+    formula: 'accept(W_cand) <=> (forall d in {1..5}: L_d(W_cand, hv_q) <= tol_d * L_d(W_base, hv_q)) && L_max(W_cand, hv_q) <= tol_max * L_max(W_base, hv_q)'
+    domain: '5 calibration holdout domains evaluated strictly on deployed quantized activations hv_q'
+    invariants:
+    - 'Never compare W_cand(hv_q) against counterfactual W_base(hv_u) (Law #14)'
+    - 'Aggregate KL improvement cannot override a single-domain regression (Law #7)'
+    preconditions:
+    - '5 holdout domains non-empty'
+  predictive_bridge_risk_sandwich:
+    formula: 'R_margin_lo(KL, m) <= R_reasoning <= R_margin_hi(KL, m) && gate_4tier(c) = Accept => passes(T1..T4)'
+    domain: 'Pillar XVIII surrogate-identifiability envelope & 4-tier screening cascade'
+    invariants:
+    - 'Scalar KL alone cannot promote candidates near the BF16 ceiling (Law #22)'
+    - '4-tier screening gate fails closed on censored stragglers (Law #18) or tier regressions'
+    preconditions:
+    - 'Finite positive margin and KL telemetry'
+  repetition_and_zero_leak:
+    formula: 'loop(seq) <=> rep_16gram(seq) || motif_repeat(seq) || arith_spiral(seq); zero_leak(cal, eval) <=> overlap_masked_8_12gram(cal, eval) == 0'
+    domain: 'Generated token/text sequences and boilerplate-masked calibration vs eval corpora'
+    invariants:
+    - 'Detects 16-gram loops, repeated motif traps, and monotonic arithmetic spirals (Law #16)'
+    - 'Masks high-df boilerplate before checking exact 8-gram and 12-gram disjointness (Law #14)'
+    preconditions:
+    - 'Evaluation corpus non-empty'
+
+proof_obligations:
+- id: NQ-INV-001
+  type: invariant
+  property: GlobalNoPE attention tensors never receive low-bit !has_dmin() schemes (Law #17)
+  formal: '∀ t: t.attn_kind == GlobalNoPE ∧ is_attn(t.role) ⟹ scheme(t) ∉ {Iq4Xs, Iq3Xxs, Iq2Xxs}'
+  applies_to: allocator
+- id: NQ-INV-002
+  type: invariant
+  property: 256-element super-block formats refuse non-divisible inner dimensions (Law #2)
+  formal: '∀ t: scheme(t).block_size() == 256 ⟹ t.in_dim % 256 == 0'
+  applies_to: allocator
+- id: NQ-EQ-003
+  type: equivalence
+  property: Ecosystem-safe bilinear gauges preserve forward outputs and refuse Law #1 W2A16 fold
+  formal: 'norm(f_gauge(x) - f_orig(x)) ≤ eps ∧ validate(fold_rmsnorm_into_2bit=true).is_err()'
+  applies_to: gauge
+- id: NQ-INV-004
+  type: invariant
+  property: Ledoit-Wolf shrinkage preserves symmetric positive semidefiniteness
+  formal: '∀ x ∈ R^d, eta ∈ [0, 1]: H ≥ 0 ⟹ x^T S_eta(H) x ≥ 0'
+  applies_to: schur_cdq
+- id: NQ-DOM-005
+  type: ordering
+  property: 1D Hessian-Ray & 2D (d, dmin) 4-corner FP16 KKT dominates naive rounding
+  formal: 'L_H(q_kkt) ≤ L_H(q_naive)'
+  applies_to: schur_cdq
+- id: NQ-INV-006
+  type: invariant
+  property: Deployed-stream hv_q 5-domain Pareto gate rejects any single-domain regression
+  formal: '∃ d ∈ {1..5}: L_d(W_cand, hv_q) > tol_d * L_d(W_base, hv_q) ⟹ ¬accept(W_cand)'
+  applies_to: schur_cdq
+- id: NQ-INV-007
+  type: invariant
+  property: Pillar XVIII margin-weighted risk sandwich holds and 4-tier gate enforces screening
+  formal: 'R_lo ≤ R_true ≤ R_hi ∧ any_tier_fail ⟹ gate_reject'
+  applies_to: predictive_bridge
+- id: NQ-INV-008
+  type: invariant
+  property: 3-channel loop detector flags all 3 attractor classes and zero-leak audit enforces disjointness
+  formal: 'detects(16gram, motif, spiral) ∧ overlap_masked_8_12gram > 0 ⟹ audit_fail'
+  applies_to: predictive_bridge
+
+falsification_tests:
+- id: FALSIFY-NQ-001
+  rule: Zero-NoPE dmin guard (Law #17)
+  prediction: |
+    Allocating a GlobalNoPE attention tensor under a tight budget that would force
+    IQ4_XS / IQ3_XXS / IQ2_XXS either keeps it on a dmin-safe scheme (>= Q4_K / Q6_K / Q8_0)
+    or fails closed with ValidationError — never assigning a !has_dmin() low-bit scheme.
+  if_fails: |
+    GlobalNoPE attention layers received DC-bias-inducing low-bit formats without dmin,
+    reintroducing runaway generation loops (Law #17).
+  test: cargo test -p aprender-core --lib quant_compiler::allocator::tests::falsify_nq_001_zero_nope_dmin_guard
+  evidence: cargo test -p aprender-core --lib quant_compiler::allocator::tests::falsify_nq_001_zero_nope_dmin_guard
+- id: FALSIFY-NQ-002
+  rule: QK_K=256 inner-dim divisibility refusal (Law #2)
+  prediction: |
+    Passing any tensor assigned a block_size()==256 format with in_dim % 256 != 0
+    (e.g., in_dim = 384) fails closed with FormatError instead of silently falling back.
+  if_fails: |
+    Allocator silently accepted or fell back on non-256-divisible inner dimensions,
+    violating Law #2.
+  test: cargo test -p aprender-core --lib quant_compiler::allocator::tests::falsify_nq_002_qkk_256_divisibility_refusal
+  evidence: cargo test -p aprender-core --lib quant_compiler::allocator::tests::falsify_nq_002_qkk_256_divisibility_refusal
+- id: FALSIFY-NQ-003
+  rule: Exact SwiGLU & GQA bilinear gauge invariance (G_stock^eco, P_res = I) + Law #1 fold refusal
+  prediction: |
+    SwiGLU Up<->Down, GQA V<->O (with head-channel permutation), and Pre-Norm diagonal
+    gauges preserve forward-pass outputs to <= 1e-12 relative error; GaugeConfig::validate
+    fails closed when fold_rmsnorm_into_2bit, post_norm_orthogonal_rot, or unacknowledged
+    enable_residual_perm is set.
+  if_fails: |
+    Bilinear gauge broke mathematical equivalence or allowed a prohibited W2A16 /
+    ecosystem-breaking transform.
+  test: cargo test -p aprender-core --lib quant_compiler::gauge::tests::falsify_nq_003_bilinear_gauge_invariance_and_law1
+  evidence: cargo test -p aprender-core --lib quant_compiler::gauge::tests::falsify_nq_003_bilinear_gauge_invariance_and_law1
+- id: FALSIFY-NQ-004
+  rule: Ledoit-Wolf shrinkage S_eta(H) PSD preservation
+  prediction: |
+    For any symmetric PSD Hessian H and eta in [0, 1], S_eta(H) remains symmetric PSD
+    with preserved diagonal and x^T S_eta(H) x >= 0 across all test vectors.
+  if_fails: |
+    Shrinkage corrupted PSD structure or diagonal scaling, invalidating Cholesky/Schur steps.
+  test: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_004_lw_shrinkage_exact_identity_and_validation
+  evidence: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_004_lw_shrinkage_exact_identity_and_validation
+- id: FALSIFY-NQ-005
+  rule: 1D Hessian-Ray & 2D (d, dmin) 4-corner FP16 KKT dominance over naive rounding
+  prediction: |
+    Hessian-weighted reconstruction error of 1D Hessian-Ray and 2D 4-corner FP16 KKT
+    quantization is strictly <= naive rounding error on anisotropic Hessians.
+  if_fails: |
+    KKT scale solver produced worse quadratic loss than naive rounding.
+  test: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_005_bilinear_2d_kkt_beats_independent_rne
+  evidence: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_005_bilinear_2d_kkt_beats_independent_rne
+- id: FALSIFY-NQ-006
+  rule: Deployed-stream hv_q 5-domain Pareto acceptance guard (Laws #7, #14)
+  prediction: |
+    A candidate that improves aggregate loss by 10% while regressing domain 0 (FineWeb)
+    past tolerance on deployed activations hv_q is rejected; a candidate improving all
+    5 domains within L_max bound is accepted.
+  if_fails: |
+    Pareto guard allowed a single-domain regression or compared mismatched activation streams.
+  test: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_006_deployed_stream_pareto_guard
+  evidence: cargo test -p aprender-core --lib quant_compiler::schur_cdq::tests::falsify_nq_006_deployed_stream_pareto_guard
+- id: FALSIFY-NQ-007
+  rule: Pillar XVIII margin-weighted risk sandwich inequality & 4-tier screening gate
+  prediction: |
+    Risk sandwich lower <= true <= upper holds on valid margin/KL inputs, and the 4-tier
+    screening gate rejects any candidate failing a tier or reporting censored stragglers.
+  if_fails: |
+    Risk sandwich inequality inverted or 4-tier gate passed a defective candidate.
+  test: cargo test -p aprender-core --lib quant_compiler::predictive_bridge::tests::falsify_nq_007_margin_weighted_risk_exact_sandwich
+  evidence: cargo test -p aprender-core --lib quant_compiler::predictive_bridge::tests::falsify_nq_007_margin_weighted_risk_exact_sandwich
+- id: FALSIFY-NQ-008
+  rule: 3-channel repetition loop detector (Law #16) & boilerplate-masked 8/12-gram zero-leak audit (Law #14)
+  prediction: |
+    Detector flags 16-gram loops, motif loops, and arithmetic spirals while passing clean
+    text; zero-leak audit masks high-df boilerplate yet flags true 8/12-gram eval leaks.
+  if_fails: |
+    Loop detector missed an attractor class or zero-leak audit failed to separate
+    boilerplate from true benchmark contamination.
+  test: cargo test -p aprender-core --lib quant_compiler::predictive_bridge::tests::falsify_nq_008_zero_leak_scanner_boilerplate_masking_and_detection
+  evidence: cargo test -p aprender-core --lib quant_compiler::predictive_bridge::tests::falsify_nq_008_zero_leak_scanner_boilerplate_masking_and_detection
+
+qa_gate:
+  id: F-NQ-001
+  name: quant-surgical-compiler-v1 Contract
+  description: Surgical stock-GGUF compiler must satisfy all 8 boundary-law and mathematical invariants (FALSIFY-NQ-001..008).
+  checks:
+  - validation
+  - falsification

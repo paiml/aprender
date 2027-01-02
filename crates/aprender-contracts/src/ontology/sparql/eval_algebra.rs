@@ -44,10 +44,40 @@ pub fn eval_select_with_modifiers(
     mods: &SolutionModifiers,
     max: usize,
 ) -> Res<Vec<Row>> {
-    let mut ctx = EvalCtx::with_prebound(idx, pre, max);
-    let rows = ctx.eval_patterns(&q.body, vec![pre.clone()])?;
-    let projected = eval_group_order_project(&mut ctx, q, rows, &mods.order_by)?;
-    Ok(apply_distinct_slice(projected, mods))
+    let mut remaining = max;
+    eval_select_with_modifiers_budgeted(idx, q, pre, mods, &mut remaining)
+}
+
+pub(crate) fn eval_select_with_modifiers_budgeted(
+    idx: &TripleIndex,
+    q: &Query,
+    pre: &Row,
+    mods: &SolutionModifiers,
+    remaining: &mut usize,
+) -> Res<Vec<Row>> {
+    if *remaining == 0 {
+        return Err(super::EvalError::BudgetExhausted);
+    }
+    let mut ctx = EvalCtx::with_prebound(idx, pre, *remaining);
+    let res = (|| {
+        let rows = ctx.eval_patterns(&q.body, vec![pre.clone()])?;
+        let projected = eval_group_order_project(&mut ctx, q, rows, &mods.order_by)?;
+        apply_distinct_slice(&mut ctx, projected, mods)
+    })();
+    match res {
+        Ok(rows) => {
+            *remaining = remaining.saturating_sub(ctx.steps.max(1));
+            Ok(rows)
+        }
+        Err(super::EvalError::BudgetExhausted) => {
+            *remaining = 0;
+            Err(super::EvalError::BudgetExhausted)
+        }
+        Err(err) => {
+            *remaining = remaining.saturating_sub(ctx.steps.max(1));
+            Err(err)
+        }
+    }
 }
 
 /// Apply `ORDER BY`, `DISTINCT`, `OFFSET`, and `LIMIT` to a solution sequence.
@@ -57,23 +87,34 @@ pub fn apply_modifiers(
     mods: &SolutionModifiers,
     max: usize,
 ) -> Res<Vec<Row>> {
+    let mut ctx = EvalCtx::new(idx, max);
     if !mods.order_by.is_empty() {
-        let mut ctx = EvalCtx::new(idx, max);
         rows = sort_rows(&mut ctx, rows, &mods.order_by)?;
     }
-    Ok(apply_distinct_slice(rows, mods))
+    apply_distinct_slice(&mut ctx, rows, mods)
 }
 
-fn apply_distinct_slice(mut rows: Vec<Row>, mods: &SolutionModifiers) -> Vec<Row> {
+fn apply_distinct_slice(
+    ctx: &mut EvalCtx<'_>,
+    mut rows: Vec<Row>,
+    mods: &SolutionModifiers,
+) -> Res<Vec<Row>> {
     if mods.distinct {
         let mut seen = BTreeSet::new();
-        rows.retain(|r| seen.insert(r.clone()));
+        let mut deduped = Vec::with_capacity(rows.len());
+        for r in rows {
+            ctx.tick()?;
+            if seen.insert(r.clone()) {
+                deduped.push(r);
+            }
+        }
+        rows = deduped;
     }
     let iter = rows.into_iter().skip(mods.offset);
-    match mods.limit {
+    Ok(match mods.limit {
         Some(n) => iter.take(n).collect(),
         None => iter.collect(),
-    }
+    })
 }
 
 fn sort_rows(ctx: &mut EvalCtx<'_>, rows: Vec<Row>, conds: &[OrderCondition]) -> Res<Vec<Row>> {
@@ -197,12 +238,58 @@ fn merge_rows(left: &Row, right: &Row) -> Option<Row> {
     Some(merged)
 }
 
-pub(crate) fn join_rows(ctx: &mut EvalCtx<'_>, left: Vec<Row>, right: Vec<Row>) -> Res<Vec<Row>> {
+fn common_row_vars(rows: &[Row]) -> BTreeSet<&str> {
+    let mut common: BTreeSet<&str> = rows[0].keys().map(String::as_str).collect();
+    for row in &rows[1..] {
+        common.retain(|k| row.contains_key(*k));
+        if common.is_empty() {
+            break;
+        }
+    }
+    common
+}
+
+fn join_key(row: &Row, shared: &[String]) -> Vec<Term> {
+    shared.iter().filter_map(|k| row.get(k).cloned()).collect()
+}
+
+fn nested_loop_join(ctx: &mut EvalCtx<'_>, left: &[Row], right: &[Row]) -> Res<Vec<Row>> {
     let mut out = Vec::new();
-    for l in &left {
-        for r in &right {
+    for l in left {
+        for r in right {
             ctx.tick()?;
             out.extend(merge_rows(l, r));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn join_rows(ctx: &mut EvalCtx<'_>, left: Vec<Row>, right: Vec<Row>) -> Res<Vec<Row>> {
+    if left.is_empty() || right.is_empty() {
+        return Ok(Vec::new());
+    }
+    let l_common = common_row_vars(&left);
+    let r_common = common_row_vars(&right);
+    let shared: Vec<String> = l_common
+        .intersection(&r_common)
+        .map(|k| (*k).to_string())
+        .collect();
+    if shared.is_empty() {
+        return nested_loop_join(ctx, &left, &right);
+    }
+    let mut bucket: BTreeMap<Vec<Term>, Vec<usize>> = BTreeMap::new();
+    for (idx, r) in right.iter().enumerate() {
+        ctx.tick()?;
+        bucket.entry(join_key(r, &shared)).or_default().push(idx);
+    }
+    let mut out = Vec::new();
+    for l in &left {
+        ctx.tick()?;
+        if let Some(indices) = bucket.get(&join_key(l, &shared)) {
+            for &idx in indices {
+                ctx.tick()?;
+                out.extend(merge_rows(l, &right[idx]));
+            }
         }
     }
     Ok(out)
@@ -375,6 +462,7 @@ fn project_groups(
 ) -> Res<Vec<Row>> {
     let mut out = Vec::with_capacity(kept.len());
     for (rep, members) in kept {
+        ctx.tick()?;
         let (mut p, mut sc) = (Row::new(), Scoped::new());
         for item in proj {
             match item {
@@ -413,29 +501,48 @@ fn project_flat(ctx: &mut EvalCtx<'_>, proj: &[SelectItem], rows: &[Row]) -> Res
 
 type GroupMap = BTreeMap<Vec<Option<Term>>, (Row, Vec<Row>)>;
 
+fn apply_group_condition(
+    ctx: &mut EvalCtx<'_>,
+    row: &Row,
+    sc: &mut Scoped,
+    cond: &GroupCondition,
+    rep: &mut Row,
+) -> Res<Option<Term>> {
+    match cond {
+        GroupCondition::Var(v) => {
+            let val = row.get(v).cloned();
+            if let Some(t) = &val {
+                rep.insert(v.clone(), t.clone());
+            }
+            Ok(val)
+        }
+        GroupCondition::Expr { expr, alias } => {
+            let val = eval_row(ctx, row, sc, expr)?;
+            if let Some(t) = &val {
+                if let Some(a) = alias {
+                    rep.insert(a.clone(), t.clone());
+                } else if let Expr::Var(v) = expr {
+                    rep.insert(v.clone(), t.clone());
+                }
+            }
+            Ok(val)
+        }
+    }
+}
+
 fn build_groups(ctx: &mut EvalCtx<'_>, conds: &[GroupCondition], rows: Vec<Row>) -> Res<GroupMap> {
     let mut groups: GroupMap = BTreeMap::new();
     for row in rows {
         ctx.tick()?;
-        let (mut key, mut rep, mut sc) =
-            (Vec::with_capacity(conds.len()), Row::new(), Scoped::new());
+        // Pre-bound SHACL-SPARQL variables (`$this`, component params) are invariant per invocation;
+        // preserve them on every group representative so HAVING / SELECT expressions never fail open.
+        let (mut key, mut rep, mut sc) = (
+            Vec::with_capacity(conds.len()),
+            ctx.prebound.clone(),
+            Scoped::new(),
+        );
         for c in conds {
-            match c {
-                GroupCondition::Var(v) => {
-                    let val = row.get(v).cloned();
-                    if let Some(t) = &val {
-                        rep.insert(v.clone(), t.clone());
-                    }
-                    key.push(val);
-                }
-                GroupCondition::Expr { expr, alias } => {
-                    let val = eval_row(ctx, &row, &mut sc, expr)?;
-                    if let (Some(a), Some(t)) = (alias, &val) {
-                        rep.insert(a.clone(), t.clone());
-                    }
-                    key.push(val);
-                }
-            }
+            key.push(apply_group_condition(ctx, &row, &mut sc, c, &mut rep)?);
         }
         groups
             .entry(key)
@@ -444,7 +551,7 @@ fn build_groups(ctx: &mut EvalCtx<'_>, conds: &[GroupCondition], rows: Vec<Row>)
             .push(row);
     }
     if groups.is_empty() && conds.is_empty() {
-        groups.insert(Vec::new(), (Row::new(), Vec::new()));
+        groups.insert(Vec::new(), (ctx.prebound.clone(), Vec::new()));
     }
     Ok(groups)
 }
@@ -475,7 +582,14 @@ fn agg_count(
     g: &[Row],
 ) -> Res<Option<Term>> {
     let n = match arg {
-        None if distinct => g.iter().collect::<BTreeSet<_>>().len(),
+        None if distinct => {
+            let mut seen = BTreeSet::new();
+            for r in g {
+                ctx.tick()?;
+                seen.insert(r);
+            }
+            seen.len()
+        }
         None => g.len(),
         Some(e) => {
             let (mut count, mut seen) = (0usize, BTreeSet::new());
@@ -565,7 +679,7 @@ fn agg_concat(
         return Ok(Some(Term::string("")));
     }
     let Some(e) = arg else { return Ok(None) };
-    let (mut parts, mut seen) = (Vec::new(), BTreeSet::new());
+    let (mut parts, mut seen, mut total_bytes) = (Vec::new(), BTreeSet::new(), 0usize);
     for r in g {
         ctx.tick()?;
         let Some(t) = eval_row(ctx, r, &mut Scoped::new(), e)? else {
@@ -580,8 +694,15 @@ fn agg_concat(
         let Some((v, _)) = s.as_literal() else {
             return Ok(None);
         };
+        let sep_add = if parts.is_empty() { 0 } else { sep.len() };
+        total_bytes = total_bytes.saturating_add(sep_add).saturating_add(v.len());
+        if total_bytes > crate::ontology::sparql::expr::MAX_STRING_RESULT_BYTES {
+            return Ok(None);
+        }
         parts.push(v.to_string());
     }
+    // Deterministic cross-architecture ordering for GROUP_CONCAT.
+    parts.sort();
     Ok(Some(Term::string(parts.join(sep))))
 }
 

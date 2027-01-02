@@ -2,7 +2,7 @@
   github_issue: 4252
   item_type: task
   title: 'Mandatory apr dogfood: apr serve Qwen3.5-4B as an advisory 4th quorum lane (gx10 CUDA primary, yields on any need for the box; lambda CPU fallback opt-in and only at load1 < 24) (#4252)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-6c
   created: 2026-09-24T11:30:00Z

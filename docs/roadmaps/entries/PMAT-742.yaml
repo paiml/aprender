@@ -1,0 +1,17 @@
+- id: PMAT-742
+  github_issue: 2851
+  item_type: task
+  title: 'PP-LLAMA-001 v3.1: land #2851 and cut 0.65.0 under the spec (batch fixes, #2849, publish
+    gate, dogfood GO, receipt)'
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-09-02 16:45:00+00:00
+  updated: 2026-09-02 17:30:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria:
+  - '#2851 merged green on ci / gate + workspace-test; release batch merged; #2849 merged'
+  - 'v0.65.0 tagged and released with the parity guide attached; crates.io cascade drained; post-publish
+    verification via the crates.io API'
+  - 'docs/audits/impl-PMAT-742-receipt.md written; transcript-gate PASS'
+  notes: 'paiml-implement run; jidoka entries in .pmat/jidoka.jsonl'

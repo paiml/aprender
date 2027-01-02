@@ -30,8 +30,7 @@ fn unique_tmp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn profile_registry_enforces_1_profile_1_proc_1_cgroup_and_stale_lock_recovery() {
-    let base = unique_tmp_dir("prof");
-    let mut reg = ProfileRegistry::new(base.clone());
+    let mut reg = ProfileRegistry::new(PathBuf::from("/var/lib/apr-browser/profiles"));
     assert!(ProfileId::parse("unknown").is_err());
 
     let (cfg, slice) = reg.launch_spec(ProfileId::Coursera, true).expect("spec");
@@ -41,6 +40,14 @@ fn profile_registry_enforces_1_profile_1_proc_1_cgroup_and_stale_lock_recovery()
         .expect("args")
         .contains(&"--remote-debugging-pipe".to_string()));
 
+    // #10193 R2: /tmp user_data_dir must be rejected by launch_spec.
+    let tmp_base = unique_tmp_dir("prof");
+    let tmp_reg = ProfileRegistry::new(tmp_base.clone());
+    assert!(matches!(
+        tmp_reg.launch_spec(ProfileId::Coursera, true),
+        Err(DaemonError::InvalidProfile(_))
+    ));
+
     reg.register_proc(ProfileId::Coursera, 4242)
         .expect("first proc");
     assert!(matches!(
@@ -48,7 +55,7 @@ fn profile_registry_enforces_1_profile_1_proc_1_cgroup_and_stale_lock_recovery()
         Err(DaemonError::ProfileBusy(_))
     ));
 
-    let pdir = reg.profile_dir(ProfileId::Coursera);
+    let pdir = tmp_reg.profile_dir(ProfileId::Coursera);
     std::fs::create_dir_all(&pdir).expect("mkdir");
     std::fs::write(pdir.join("SingletonLock"), "lambda-4242").expect("write lock");
 
@@ -64,7 +71,7 @@ fn profile_registry_enforces_1_profile_1_proc_1_cgroup_and_stale_lock_recovery()
         ProfileRegistry::recover_singleton_lock(&pdir, |_| false).expect("absent"),
         SingletonLockStatus::Absent
     );
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&tmp_base);
 }
 
 #[test]
@@ -216,4 +223,100 @@ fn audit_ledger_detects_tampering() {
         ledger.verify_chain(),
         Err(DaemonError::AuditTampered(_))
     ));
+}
+
+#[test]
+fn canonical_hashing_rejects_delimiter_injection_second_preimages() {
+    // 1. ActionEnvelope: shifting "|ref=x" between `tool` and `target_ref` must not collide.
+    let env_a = ActionEnvelope {
+        tool: "click|ref=x".to_string(),
+        target_ref: "y".to_string(),
+        origin: "https://www.coursera.org".to_string(),
+        payload_digest: sha256_hex(b"payload"),
+        epoch: 7,
+        expiry: 2000,
+    };
+    let env_b = ActionEnvelope {
+        tool: "click".to_string(),
+        target_ref: "x|ref=y".to_string(),
+        origin: "https://www.coursera.org".to_string(),
+        payload_digest: sha256_hex(b"payload"),
+        epoch: 7,
+        expiry: 2000,
+    };
+    assert_ne!(env_a.digest_sha256(), env_b.digest_sha256());
+
+    // Also test exact boundary shift where the old `tool={}|ref={}` format collided identically:
+    // `tool = "click|ref=x", target_ref = ""` vs `tool = "click", target_ref = "x"`.
+    let env_exact_a = ActionEnvelope {
+        tool: "click|ref=x".to_string(),
+        target_ref: String::new(),
+        origin: "https://www.coursera.org".to_string(),
+        payload_digest: sha256_hex(b"payload"),
+        epoch: 7,
+        expiry: 2000,
+    };
+    let env_exact_b = ActionEnvelope {
+        tool: "click".to_string(),
+        target_ref: "x".to_string(),
+        origin: "https://www.coursera.org".to_string(),
+        payload_digest: sha256_hex(b"payload"),
+        epoch: 7,
+        expiry: 2000,
+    };
+    assert_ne!(env_exact_a.digest_sha256(), env_exact_b.digest_sha256());
+
+    // 2. CanonicalPublishReceipt: injecting "\nlesson_id=L2" in `course_id` vs separate fields
+    // must produce distinct canonical bytes AND fail Ed25519 signature verification across receipts.
+    let tmp = unique_tmp_dir("delim-receipt");
+    let mut store = NonceReplayStore::open(tmp.join("used_nonces.txt")).expect("open store");
+    let signing_key = SigningKey::from_bytes(&[9u8; 32]);
+    let mut verifier = PublishReceiptVerifier::new();
+    verifier.add_trusted_issuer("noah-ed25519-2027", signing_key.verifying_key());
+
+    let receipt_injected = CanonicalPublishReceipt {
+        v: 1,
+        issuer_key_id: "noah-ed25519-2027".to_string(),
+        profile: "coursera".to_string(),
+        action: "publish".to_string(),
+        course_id: "C1\nlesson_id=L2".to_string(),
+        lesson_id: "L3".to_string(),
+        item_id: "item-1".to_string(),
+        content_sha256: sha256_hex(b"video-bytes"),
+        envelope_digest: sha256_hex(b"env-1"),
+        iat: 1000,
+        exp: 4600,
+        nonce128: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+    };
+    let receipt_separate = CanonicalPublishReceipt {
+        course_id: "C1".to_string(),
+        lesson_id: "L2\nlesson_id=L3".to_string(),
+        ..receipt_injected.clone()
+    };
+    assert_ne!(
+        receipt_injected.canonical_bytes(),
+        receipt_separate.canonical_bytes()
+    );
+
+    let sig_injected = signing_key
+        .sign(&receipt_injected.canonical_bytes())
+        .to_bytes();
+    assert!(matches!(
+        verifier.verify_and_consume(&receipt_separate, &sig_injected, "item-1", 2000, &mut store),
+        Err(DaemonError::ReceiptInvalid(_))
+    ));
+    verifier
+        .verify_and_consume(&receipt_injected, &sig_injected, "item-1", 2000, &mut store)
+        .expect("valid signature over original receipt");
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // 3. AuditLedger: shifting "|act" between `profile` and `action` must produce distinct hashes.
+    let mut ledger_a = AuditLedger::new();
+    ledger_a.append(1000, "coursera|act", "publish");
+    let mut ledger_b = AuditLedger::new();
+    ledger_b.append(1000, "coursera", "act|publish");
+    assert_ne!(
+        ledger_a.entries()[0].entry_hash,
+        ledger_b.entries()[0].entry_hash
+    );
 }

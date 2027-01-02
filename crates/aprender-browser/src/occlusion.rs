@@ -38,6 +38,60 @@ pub struct Viewport {
     pub height: f64,
 }
 
+/// Minimum computed CSS opacity required to consider a target visibly clickable
+/// (blocks near-zero invisible clickjacking overlays such as `opacity: 0.001`).
+pub const MIN_CLICKABLE_OPACITY: f64 = 0.05;
+
+fn validate_visibility_and_opacity(visible: bool, opacity: f64) -> Result<(), BrowserError> {
+    if !visible {
+        return Err(BrowserError::Occluded(
+            "target element is not visible".to_string(),
+        ));
+    }
+    if !opacity.is_finite() || !(MIN_CLICKABLE_OPACITY..=1.0).contains(&opacity) {
+        return Err(BrowserError::Occluded(format!(
+            "target opacity must be finite and in [{MIN_CLICKABLE_OPACITY}, 1.0] (got {opacity})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_geometry(box_model: BoxModel, viewport: Viewport) -> Result<(f64, f64), BrowserError> {
+    let vp_ok = viewport.width.is_finite()
+        && viewport.height.is_finite()
+        && viewport.width > 0.0
+        && viewport.height > 0.0;
+    if !vp_ok {
+        return Err(BrowserError::Occluded(format!(
+            "viewport dimensions must be finite and > 0 (got {}x{})",
+            viewport.width, viewport.height
+        )));
+    }
+    let box_ok = box_model.x.is_finite()
+        && box_model.y.is_finite()
+        && box_model.width.is_finite()
+        && box_model.height.is_finite()
+        && box_model.width > 0.0
+        && box_model.height > 0.0;
+    if !box_ok {
+        return Err(BrowserError::Occluded(
+            "target box has non-positive or non-finite dimensions".to_string(),
+        ));
+    }
+    let (cx, cy) = box_model.center();
+    let in_bounds = cx.is_finite()
+        && cy.is_finite()
+        && (0.0..=viewport.width).contains(&cx)
+        && (0.0..=viewport.height).contains(&cy);
+    if !in_bounds {
+        return Err(BrowserError::Occluded(format!(
+            "target center ({cx:.1}, {cy:.1}) lies outside viewport ({:.1}x{:.1})",
+            viewport.width, viewport.height
+        )));
+    }
+    Ok((cx, cy))
+}
+
 /// Verify a click target is visible, non-zero, within the viewport, and unoccluded.
 ///
 /// Returns `Ok((cx, cy))` click coordinates or `Err(BrowserError::Occluded(_))`.
@@ -49,34 +103,8 @@ pub fn verify_clickable_target(
     opacity: f64,
     visible: bool,
 ) -> Result<(f64, f64), BrowserError> {
-    if !visible {
-        return Err(BrowserError::Occluded(
-            "target element is not visible".to_string(),
-        ));
-    }
-    if !opacity.is_finite() || opacity <= 0.0 {
-        return Err(BrowserError::Occluded(format!(
-            "target opacity must be finite and > 0 (got {opacity})"
-        )));
-    }
-    if !box_model.x.is_finite()
-        || !box_model.y.is_finite()
-        || !box_model.width.is_finite()
-        || !box_model.height.is_finite()
-        || box_model.width <= 0.0
-        || box_model.height <= 0.0
-    {
-        return Err(BrowserError::Occluded(
-            "target box has non-positive or non-finite dimensions".to_string(),
-        ));
-    }
-    let (cx, cy) = box_model.center();
-    if cx < 0.0 || cy < 0.0 || cx > viewport.width || cy > viewport.height {
-        return Err(BrowserError::Occluded(format!(
-            "target center ({cx:.1}, {cy:.1}) lies outside viewport ({:.1}x{:.1})",
-            viewport.width, viewport.height
-        )));
-    }
+    validate_visibility_and_opacity(visible, opacity)?;
+    let (cx, cy) = validate_geometry(box_model, viewport)?;
     match hit_node_id {
         Some(actual) if actual == expected_backend_node_id => Ok((cx, cy)),
         Some(actual) => Err(BrowserError::Occluded(format!(

@@ -30,20 +30,69 @@ pub enum NavigateOutcome {
     TimedOut,
 }
 
+/// Complete result of `navigate_racing_dialog`, preserving any interleaved CDP
+/// messages (such as `Fetch.requestPaused` or other-session events) received
+/// before the navigation resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NavigateResult {
+    /// Terminal outcome of the navigation race.
+    pub outcome: NavigateOutcome,
+    /// Interleaved CDP messages observed in arrival order (never silently dropped).
+    pub interleaved: Vec<CdpMessage>,
+}
+
 /// Send `Page.navigate` and race its response against `Page.javascriptDialogOpening`
-/// and `timeout` using `tokio::select!`.
+/// and `timeout` using `tokio::select!`, preserving all interleaved CDP messages.
 pub async fn navigate_racing_dialog<T: CdpTransport>(
     transport: &mut T,
     cmd_id: u64,
     url: &str,
     session_id: Option<SessionId>,
     timeout: Duration,
-) -> Result<NavigateOutcome, TransportError> {
+) -> Result<NavigateResult, TransportError> {
+    let mut interleaved = Vec::new();
+    let outcome =
+        navigate_racing_dialog_with_handler(transport, cmd_id, url, session_id, timeout, |msg| {
+            interleaved.push(msg);
+            None
+        })
+        .await?;
+    Ok(NavigateResult {
+        outcome,
+        interleaved,
+    })
+}
+
+/// Send `Page.navigate` and race its response against `Page.javascriptDialogOpening`
+/// and `timeout`, invoking `on_interleaved` for every non-matching CDP message.
+///
+/// If `on_interleaved` returns `Some(cmd)` (e.g., `Fetch.continueRequest` or
+/// `Fetch.failRequest` from `FetchEgressGate`), that command is sent immediately on
+/// `transport` within the same deadline so `Fetch.enable` cannot deadlock navigation.
+pub async fn navigate_racing_dialog_with_handler<T, F>(
+    transport: &mut T,
+    cmd_id: u64,
+    url: &str,
+    session_id: Option<SessionId>,
+    timeout: Duration,
+    mut on_interleaved: F,
+) -> Result<NavigateOutcome, TransportError>
+where
+    T: CdpTransport,
+    F: FnMut(CdpMessage) -> Option<CdpCommand>,
+{
+    let expected_session = session_id.clone();
     let cmd = CdpCommand::page_navigate(cmd_id, url, session_id);
-    transport.send(&cmd).await?;
 
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
+
+    let send_res = tokio::select! {
+        biased;
+        () = &mut deadline => return Ok(NavigateOutcome::TimedOut),
+        res = transport.send(&cmd) => res,
+    };
+    send_res?;
 
     loop {
         tokio::select! {
@@ -53,10 +102,21 @@ pub async fn navigate_racing_dialog<T: CdpTransport>(
             }
             msg = transport.recv() => {
                 match msg? {
-                    CdpMessage::Response(resp) if resp.id == cmd_id => {
+                    CdpMessage::Response(resp)
+                        if resp.id == cmd_id && resp.session_id == expected_session =>
+                    {
+                        if let Some(err) = resp.error {
+                            return Err(TransportError::CdpError {
+                                code: err.code,
+                                message: err.message,
+                            });
+                        }
                         return Ok(NavigateOutcome::Navigated(resp));
                     }
-                    CdpMessage::Event(ev) if ev.method == "Page.javascriptDialogOpening" => {
+                    CdpMessage::Event(ev)
+                        if ev.method == "Page.javascriptDialogOpening"
+                            && ev.session_id == expected_session =>
+                    {
                         let dialog_type = ev.params.get("type")
                             .and_then(|v| v.as_str())
                             .unwrap_or("alert")
@@ -75,7 +135,16 @@ pub async fn navigate_racing_dialog<T: CdpTransport>(
                             url: ev_url,
                         }));
                     }
-                    CdpMessage::Response(_) | CdpMessage::Event(_) => {}
+                    other => {
+                        if let Some(reply_cmd) = on_interleaved(other) {
+                            let reply_res = tokio::select! {
+                                biased;
+                                () = &mut deadline => return Ok(NavigateOutcome::TimedOut),
+                                res = transport.send(&reply_cmd) => res,
+                            };
+                            reply_res?;
+                        }
+                    }
                 }
             }
         }

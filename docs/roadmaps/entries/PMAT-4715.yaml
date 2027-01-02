@@ -2,7 +2,7 @@
   github_issue: 4715
   item_type: task
   title: 'B2: root-cause fixes for red nightlies on main'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-wmainred
   created: 2026-10-04T00:00:00Z

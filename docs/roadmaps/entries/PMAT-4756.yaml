@@ -2,7 +2,7 @@
   github_issue: 4756
   item_type: task
   title: 'examples-nightly: 29 examples fail and 7 time out on main (run 37169058144)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-wmainred
   created: 2026-10-04T17:55:00Z

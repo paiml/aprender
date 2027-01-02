@@ -2,7 +2,7 @@
   github_issue: 4328
   item_type: task
   title: 'ci(release): cross-repo release-asset contract — RED on missing platform asset or .sha256 (C6)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-88
   created: 2026-09-24T18:06:35Z

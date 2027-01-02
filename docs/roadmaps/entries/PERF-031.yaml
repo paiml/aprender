@@ -1,0 +1,18 @@
+- id: PERF-031
+  github_issue: 2706
+  item_type: task
+  title: Run the BEAT speed lane on perf-solo and make the job name its own runner
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. Open PR #2720 (branch perf/perf-solo-lane-receipt, pushed). It is the half PERF-013 left unproven: all 16 agents on intel report hostname mac-server, so RUNNER_NAME is the only field that can say which agent served a job. PP cross-ref (master Appendix A): PP-19. A speed lane that shares a host with any other job is the confound PP-19 exists to remove. Master section 12 row 12.'

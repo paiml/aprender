@@ -23,15 +23,23 @@ pub struct ActionEnvelope {
 }
 
 impl ActionEnvelope {
-    /// Compute canonical deterministic SHA256 hex digest of this action envelope.
+    /// Compute canonical deterministic SHA256 hex digest of this action envelope
+    /// using unambiguous length-prefixed framing (delimiter-injection immune).
     #[must_use]
     pub fn digest_sha256(&self) -> String {
-        let canonical = format!(
-            "v1|tool={}|ref={}|origin={}|payload={}|epoch={}|expiry={}",
-            self.tool, self.target_ref, self.origin, self.payload_digest, self.epoch, self.expiry
-        );
         let mut hasher = Sha256::new();
-        hasher.update(canonical.as_bytes());
+        hasher.update(b"apr-browser-daemon:action-envelope:v1");
+        for field in [
+            self.tool.as_str(),
+            self.target_ref.as_str(),
+            self.origin.as_str(),
+            self.payload_digest.as_str(),
+        ] {
+            hasher.update((field.len() as u64).to_le_bytes());
+            hasher.update(field.as_bytes());
+        }
+        hasher.update(self.epoch.to_le_bytes());
+        hasher.update(self.expiry.to_le_bytes());
         let bytes = hasher.finalize();
         let mut hex = String::with_capacity(64);
         for b in bytes {

@@ -2,6 +2,8 @@
 
 12-tool sovereign browser MCP server (`APR-BROWSER-001` Track A PR-3/3, `#![forbid(unsafe_code)]`, `publish = false`).
 
+Part of the [aprender](https://github.com/paiml/aprender) monorepo.
+
 ## 12 Canonical MCP Browser Tools
 1. `browser_open_session`
 2. `browser_goto`

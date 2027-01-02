@@ -190,6 +190,7 @@ fn map_parse_err(err: RdfShapeParseError) -> CoreEvalError {
         RdfShapeParseError::Path(p) => CoreEvalError::Path(p),
         RdfShapeParseError::List(l) => CoreEvalError::Path(PathError::List(l)),
         RdfShapeParseError::Malformed(m) => CoreEvalError::Malformed(m),
+        RdfShapeParseError::Unsupported(m) => CoreEvalError::Unsupported(m),
     }
 }
 
