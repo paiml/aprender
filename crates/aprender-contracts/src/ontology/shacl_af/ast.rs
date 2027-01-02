@@ -43,6 +43,8 @@ pub enum AfRefusalKind {
     MissingAnnotationProperty,
     /// Forbidden SPARQL construct (`SAMPLE`, `SERVICE`, `RAND`, `UUID`, `STRUUID`, `NOW`, update).
     ForbiddenSparqlConstruct,
+    /// Shared evaluation step, derived-triple, iteration, or string-size budget exhausted (F6/F16).
+    BudgetExhausted,
     /// Malformed SHACL-AF declaration in the shapes graph.
     MalformedAfDeclaration,
 }
