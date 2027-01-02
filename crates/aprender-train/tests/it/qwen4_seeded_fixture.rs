@@ -70,12 +70,16 @@ fn fixture_dataset() -> (Vec<Vec<u32>>, Vec<Vec<u32>>, Vec<Vec<u32>>, Vec<Vec<u3
 
 fn assert_finetune_eval_loss_falls(pipeline: &mut InstructPipeline, label: &str) {
     let (train_p, train_r, eval_p, eval_r) = fixture_dataset();
-    let base_before: Vec<f32> = pipeline.model.layers[0].self_attn.w_q.data().to_vec();
+    let base_before: Vec<f32> =
+        pipeline.cpu_model().expect("cpu model").layers[0].self_attn.w_q.data().to_vec();
     let lora_b_before: Vec<f32> = pipeline.lora_layers()[0].lora_b().data().to_vec();
 
     if !pipeline.is_cuda() {
         let ids: Vec<u32> = train_p[0].iter().chain(train_r[0].iter()).copied().collect();
-        let logits = pipeline.model.forward_with_lora(&ids, pipeline.lora_layers());
+        let logits = pipeline
+            .cpu_model()
+            .expect("cpu model")
+            .forward_with_lora(&ids, pipeline.lora_layers());
         logits.set_grad(ndarray::Array1::from(vec![1.0_f32; logits.len()]));
         if let Some(op) = logits.backward_op() {
             op.backward();
@@ -135,7 +139,8 @@ fn assert_finetune_eval_loss_falls(pipeline: &mut InstructPipeline, label: &str)
     );
     assert!(lora_delta > 1e-5, "[{label}] LoRA B did not update (delta={lora_delta})");
 
-    let base_after: Vec<f32> = pipeline.model.layers[0].self_attn.w_q.data().to_vec();
+    let base_after: Vec<f32> =
+        pipeline.cpu_model().expect("cpu model").layers[0].self_attn.w_q.data().to_vec();
     assert_eq!(base_before, base_after, "[{label}] base weights must remain frozen");
 }
 

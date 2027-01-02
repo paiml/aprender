@@ -585,7 +585,7 @@ fn falsify_cpu_lora_qkv_bias_001_forward_parity() {
 
     // Biases init to ZERO — with zero bias, dropping it is invisible. Set
     // nonzero deterministic biases so the drop is observable.
-    for layer in &mut pipeline.model.layers {
+    for layer in &mut pipeline.cpu_model_mut().expect("cpu model").layers {
         let attn = &mut layer.self_attn;
         let set = |t: &Option<crate::Tensor>, amp: f32| -> Option<crate::Tensor> {
             t.as_ref().map(|b| {
@@ -603,7 +603,7 @@ fn falsify_cpu_lora_qkv_bias_001_forward_parity() {
 
     let ids: Vec<u32> = (0..24).map(|i| (i * 37 % 1000) as u32).collect();
     let seq = ids.len();
-    let vocab = pipeline.model.config().vocab_size;
+    let vocab = pipeline.model_config().vocab_size;
 
     let ce = |logits: &crate::Tensor| -> f32 {
         let ld = logits.data();
@@ -611,9 +611,12 @@ fn falsify_cpu_lora_qkv_bias_001_forward_parity() {
         InstructPipeline::compute_causal_lm_loss(l, &ids, 0, seq - 1, vocab).0
     };
 
-    let loss_forward = ce(&pipeline.model.forward(&ids));
+    let loss_forward = ce(&pipeline.cpu_model().expect("cpu model").forward(&ids));
     // LoRA B is zero-initialized → adapter delta is exactly zero.
-    let loss_lora = ce(&pipeline.model.forward_with_lora(&ids, &pipeline.lora_layers));
+    let loss_lora = ce(&pipeline
+        .cpu_model()
+        .expect("cpu model")
+        .forward_with_lora(&ids, &pipeline.lora_layers));
 
     let delta = (loss_forward - loss_lora).abs();
     assert!(
@@ -644,7 +647,7 @@ fn falsify_cpu_lora_qkv_bias_002_grad_flow_with_biases() {
         ..InstructConfig::default()
     };
     let mut pipeline = InstructPipeline::new(&model_config, instruct_config).expect("pipeline");
-    for layer in &mut pipeline.model.layers {
+    for layer in &mut pipeline.cpu_model_mut().expect("cpu model").layers {
         let attn = &mut layer.self_attn;
         if let Some(b) = attn.b_q.as_ref() {
             let n = b.len();
@@ -697,12 +700,12 @@ fn falsify_8542_non_finite_logits_not_masked_as_sentinel_100() {
 
 /// Set `lm_head` so logits stay finite (<= 2.5e38) while cross-entropy overflows to `+inf`.
 pub(crate) fn poison_lm_head_for_inf_loss(p: &mut InstructPipeline, prompt: &[u32], resp: &[u32]) {
-    let (v, h) = (p.model.config().vocab_size, p.model.config().hidden_size);
+    let (v, h) = (p.model_config().vocab_size, p.model_config().hidden_size);
     let full: Vec<u32> = prompt.iter().chain(resp).copied().take(p.config.max_seq_len).collect();
     let mut probe = vec![0.0f32; v * h];
     (0..h.min(v)).for_each(|k| probe[k * h + k] = 1.0);
-    p.model.lm_head = Some(Tensor::from_vec(probe, false));
-    let out = p.model.forward_with_lora(&full, &p.lora_layers);
+    p.cpu_model_mut().expect("cpu model").lm_head = Some(Tensor::from_vec(probe, false));
+    let out = p.cpu_model().expect("cpu model").forward_with_lora(&full, &p.lora_layers);
     let pos = prompt.len().min(full.len()).saturating_sub(1);
     let hv = &out.data().as_slice().unwrap()[pos * v..pos * v + h];
     let scale = 2.5e38 / hv.iter().map(|x| x * x).sum::<f32>().max(1e-12);
@@ -712,7 +715,7 @@ pub(crate) fn poison_lm_head_for_inf_loss(p: &mut InstructPipeline, prompt: &[u3
         w[o * h + k] = hv[k] * scale;
         w[t * h + k] = -hv[k] * scale;
     });
-    p.model.lm_head = Some(Tensor::from_vec(w, false));
+    p.cpu_model_mut().expect("cpu model").lm_head = Some(Tensor::from_vec(w, false));
 }
 
 #[test]

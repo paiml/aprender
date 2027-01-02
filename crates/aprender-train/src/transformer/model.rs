@@ -262,6 +262,8 @@ impl Transformer {
                 Ok::<_, Error>((mapped_name, data))
             })
             .collect::<Result<Vec<_>>>()?;
+        // Release raw APR file buffer immediately after dequantization (#10234).
+        drop(reader);
         let mut weights = HashMap::with_capacity(dequanted.len());
         for (name, data) in dequanted {
             weights.insert(name, Tensor::from_vec(data, false));

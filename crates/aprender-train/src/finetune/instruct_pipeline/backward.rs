@@ -20,7 +20,7 @@ impl InstructPipeline {
         grad_final_hidden: &[f32],
         seq_len: usize,
     ) -> Option<()> {
-        let hidden_size = self.model.config.hidden_size;
+        let hidden_size = self.base_storage.config().hidden_size;
 
         // Upload gradient and run RMSNorm backward in a scope to release borrows
         // before calling the shared block-loop.
@@ -50,7 +50,7 @@ impl InstructPipeline {
                 &mut training_state.grad_final_norm_weight,
                 seq_len as u32,
                 hidden_size as u32,
-                self.model.config.rms_norm_eps,
+                self.base_storage.config().rms_norm_eps,
                 stream,
             )
             .ok()?;
@@ -70,7 +70,7 @@ impl InstructPipeline {
     #[cfg(feature = "cuda")]
     #[allow(unsafe_code)]
     pub(super) fn backward_nf4_gpu_blocks_gpu_resident(&mut self, seq_len: usize) -> Option<()> {
-        let hidden_size = self.model.config.hidden_size;
+        let hidden_size = self.base_storage.config().hidden_size;
 
         // KAIZEN-065: grad_hidden_buf already contains the gradient from lm_head backward GEMM.
         {
@@ -86,7 +86,7 @@ impl InstructPipeline {
                 &mut training_state.grad_final_norm_weight,
                 seq_len as u32,
                 hidden_size as u32,
-                self.model.config.rms_norm_eps,
+                self.base_storage.config().rms_norm_eps,
                 stream,
             )
             .ok()?;

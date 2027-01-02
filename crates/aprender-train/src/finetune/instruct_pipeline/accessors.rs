@@ -125,6 +125,80 @@ impl InstructPipeline {
         }
     }
 
+    /// Borrow the explicit base-weight storage state (`CpuBase` or `CudaNf4Base`).
+    #[must_use]
+    pub fn base_storage(&self) -> &BaseWeightStorage {
+        &self.base_storage
+    }
+
+    /// Borrow the model configuration (works in both `CpuBase` and `CudaNf4Base` modes).
+    #[must_use]
+    pub fn model_config(&self) -> &TransformerConfig {
+        self.base_storage.config()
+    }
+
+    /// Borrow the CPU [`Transformer`], or fail closed with [`crate::Error::UnsupportedOperation`]
+    /// when frozen layers reside exclusively in GPU NF4 VRAM (`CudaNf4Base`).
+    ///
+    /// # Errors
+    /// Returns [`crate::Error::UnsupportedOperation`] in `CudaNf4Base` mode.
+    pub fn cpu_model(&self) -> crate::Result<&Transformer> {
+        self.base_storage.cpu_model()
+    }
+
+    /// Mutably borrow the CPU [`Transformer`], or fail closed with
+    /// [`crate::Error::UnsupportedOperation`] when in `CudaNf4Base` mode.
+    ///
+    /// # Errors
+    /// Returns [`crate::Error::UnsupportedOperation`] in `CudaNf4Base` mode.
+    pub fn cpu_model_mut(&mut self) -> crate::Result<&mut Transformer> {
+        self.base_storage.cpu_model_mut()
+    }
+
+    /// Returns `true` when frozen transformer layers are GPU NF4-only (`CudaNf4Base`).
+    #[must_use]
+    pub fn is_cuda_nf4_base(&self) -> bool {
+        self.base_storage.is_cuda_nf4()
+    }
+
+    /// Merge LoRA adapters into host CPU base weights.
+    ///
+    /// # Errors
+    /// Returns [`crate::Error::UnsupportedOperation`] in `CudaNf4Base` mode rather than
+    /// silently dequantizing NF4 weights and claiming a lossless merge (`#10234`).
+    pub fn merge_lora_to_cpu(&mut self) -> crate::Result<()> {
+        if self.base_storage.is_cuda_nf4() {
+            return Err(crate::Error::UnsupportedOperation(
+                "in-memory LoRA merge is unsupported in CudaNf4Base mode (would require \
+                 lossy NF4 dequantization); run offline `apr finetune --merge` against \
+                 the original base checkpoint file"
+                    .into(),
+            ));
+        }
+        for lora in &mut self.lora_layers {
+            lora.merge();
+        }
+        Ok(())
+    }
+
+    /// Transition `base_storage` from `CpuBase` to `CudaNf4Base`, freeing all host FP32
+    /// transformer layers and per-LoRA `base_weight` references (`#10234`).
+    #[allow(dead_code)]
+    pub(crate) fn transition_to_cuda_nf4_base(&mut self, source_path: Option<PathBuf>) {
+        let placeholder = BaseWeightStorage::CudaNf4Base {
+            config: self.base_storage.config().clone(),
+            embed_tokens: crate::transformer::Embedding::new(0, 0),
+            norm: crate::transformer::RMSNorm::new(0, 1e-6),
+            lm_head: None,
+            source_path: None,
+        };
+        let prev = std::mem::replace(&mut self.base_storage, placeholder);
+        self.base_storage = prev.into_cuda_nf4_base(source_path);
+        for lora in &mut self.lora_layers {
+            lora.release_base_weight();
+        }
+    }
+
     /// Get GPU device name, or `None` if not using CUDA.
     #[must_use]
     pub fn gpu_name(&self) -> Option<String> {

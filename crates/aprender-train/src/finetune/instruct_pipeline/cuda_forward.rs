@@ -1,5 +1,5 @@
 #[cfg(feature = "cuda")]
-use super::{CudaBlockScratch, InstructGpuTrainingState, InstructPipeline, Transformer};
+use super::{BaseWeightStorage, CudaBlockScratch, InstructGpuTrainingState, InstructPipeline};
 
 #[cfg(feature = "cuda")]
 use crate::autograd::cuda_training::CudaTrainer;
@@ -13,7 +13,7 @@ impl InstructPipeline {
     /// GPU-accelerated forward pass saving layer inputs for backward.
     #[allow(unsafe_code)]
     pub(super) fn forward_cuda_training(
-        model: &Transformer,
+        base_storage: &BaseWeightStorage,
         token_ids: &[u32],
         trainer: &CudaTrainer,
         cuda_blocks: &mut [CudaBlock],
@@ -21,17 +21,19 @@ impl InstructPipeline {
         shared_scratch: &mut Option<CudaBlockScratch>,
     ) -> Option<()> {
         let seq_len = token_ids.len();
-        let hidden_size = model.config.hidden_size;
+        let hidden_size = base_storage.config().hidden_size;
         let max_seq_len = shared_scratch
             .as_ref()
-            .map_or(model.config.max_position_embeddings.min(512), |s| s.max_seq_len(hidden_size));
+            .map_or(base_storage.config().max_position_embeddings.min(512), |s| {
+                s.max_seq_len(hidden_size)
+            });
         let seq_len = if seq_len > max_seq_len { max_seq_len } else { seq_len };
         if seq_len == 0 {
             return None;
         }
 
         // Embed on CPU, upload to GPU
-        let hidden = model.embed_tokens.forward(token_ids);
+        let hidden = base_storage.embed_tokens().forward(token_ids);
         let hidden_data = hidden.data();
         let hidden_slice = hidden_data.as_slice().expect("contiguous hidden");
 
@@ -238,16 +240,16 @@ impl InstructPipeline {
     }
     /// GPU-accelerated forward pass (inference-only, no layer input saving).
     pub(super) fn forward_cuda_inference(
-        model: &Transformer,
+        base_storage: &BaseWeightStorage,
         token_ids: &[u32],
         trainer: &CudaTrainer,
         cuda_blocks: &mut [CudaBlock],
         shared_scratch: &mut Option<CudaBlockScratch>,
     ) -> Option<Vec<f32>> {
         let seq_len = token_ids.len();
-        let hidden_size = model.config.hidden_size;
+        let hidden_size = base_storage.config().hidden_size;
 
-        let hidden = model.embed_tokens.forward(token_ids);
+        let hidden = base_storage.embed_tokens().forward(token_ids);
         let hidden_data = hidden.data();
         let hidden_slice = hidden_data.as_slice().expect("contiguous hidden");
 
@@ -276,17 +278,46 @@ impl InstructPipeline {
         }
 
         let result_tensor = crate::Tensor::from_vec(result_data, false);
-        let normed = model.norm.forward_batched(&result_tensor, seq_len, hidden_size);
+        let normed = base_storage.norm().forward_batched(&result_tensor, seq_len, hidden_size);
         let normed_data = normed.data();
         let normed_slice = normed_data.as_slice().expect("contiguous normed");
         Some(normed_slice.to_vec())
+    }
+
+    /// GPU-accelerated inference forward + CPU `lm_head` projection (`#10234`).
+    pub(super) fn forward_cuda_inference_logits(&mut self, token_ids: &[u32]) -> Option<Vec<f32>> {
+        let seq_len = token_ids.len();
+        let hidden_size = self.base_storage.config().hidden_size;
+        let vocab_size = self.base_storage.config().vocab_size;
+
+        let (trainer, blocks) = match (&self.cuda_trainer, &mut self.cuda_blocks) {
+            (Some(ref t), Some(ref mut b)) => (t, b),
+            _ => return None,
+        };
+        let normed = Self::forward_cuda_inference(
+            &self.base_storage,
+            token_ids,
+            trainer,
+            blocks,
+            &mut self.shared_scratch,
+        )?;
+        let lm_weight = self.base_storage.lm_head_weight();
+        let lm_data = lm_weight.data();
+        let lm_slice = lm_data.as_slice().expect("contiguous lm_head");
+        Some(crate::autograd::ops::matmul::matmul_nt_compute(
+            &normed,
+            lm_slice,
+            seq_len,
+            hidden_size,
+            vocab_size,
+        ))
     }
     /// Forward pass dispatching to GPU. Returns logits as flat Vec<f32> [seq_len, vocab_size].
     /// lm_head GEMM runs on GPU: hidden[seq, hidden] @ embed_T[hidden, vocab] -> logits[seq, vocab]
     pub(super) fn forward_logits_gpu(&mut self, token_ids: &[u32]) -> Option<Vec<f32>> {
         let seq_len = token_ids.len();
-        let vocab_size = self.model.config().vocab_size;
-        let hidden_size = self.model.config().hidden_size;
+        let vocab_size = self.base_storage.config().vocab_size;
+        let hidden_size = self.base_storage.config().hidden_size;
 
         if self.gpu_training.is_some() {
             let (trainer, blocks) = match (&self.cuda_trainer, &mut self.cuda_blocks) {
@@ -295,7 +326,7 @@ impl InstructPipeline {
             };
             let mut training = self.gpu_training.take();
             let result = Self::forward_cuda_training(
-                &self.model,
+                &self.base_storage,
                 token_ids,
                 trainer,
                 blocks,
@@ -310,7 +341,7 @@ impl InstructPipeline {
                 _ => return None,
             };
             let normed_hidden = Self::forward_cuda_inference(
-                &self.model,
+                &self.base_storage,
                 token_ids,
                 trainer,
                 blocks,
@@ -361,14 +392,14 @@ impl InstructPipeline {
         token_ids: &[u32],
     ) -> Option<Vec<f32>> {
         let seq_len = token_ids.len();
-        let hidden_size = self.model.config().hidden_size;
-        let vocab_size = self.model.config().vocab_size;
+        let hidden_size = self.base_storage.config().hidden_size;
+        let vocab_size = self.base_storage.config().vocab_size;
 
         let trainer = self.cuda_trainer.as_ref()?;
         let blocks = self.cuda_blocks.as_mut()?;
         let stream = trainer.stream();
 
-        let hidden = self.model.embed_tokens.forward(token_ids);
+        let hidden = self.base_storage.embed_tokens().forward(token_ids);
         let hidden_data = hidden.data();
         let hidden_slice = hidden_data.as_slice().expect("contiguous hidden");
 
@@ -427,7 +458,7 @@ impl InstructPipeline {
 
         // CPU RMSNorm
         let result_tensor = crate::autograd::Tensor::from_vec(result, false);
-        let normed = self.model.norm.forward_batched(&result_tensor, seq_len, hidden_size);
+        let normed = self.base_storage.norm().forward_batched(&result_tensor, seq_len, hidden_size);
         let normed_data = normed.data();
         let normed_slice = normed_data.as_slice().expect("contiguous normed");
 
@@ -439,7 +470,7 @@ impl InstructPipeline {
         }
 
         // CPU lm_head
-        let lm_weight = self.model.lm_head.as_ref().unwrap_or(&self.model.embed_tokens.weight);
+        let lm_weight = self.base_storage.lm_head_weight();
         let lm_data = lm_weight.data();
         let lm_slice = lm_data.as_slice().expect("contiguous lm_head");
         let logits = crate::autograd::ops::matmul::matmul_nt_compute(
@@ -455,8 +486,8 @@ impl InstructPipeline {
     /// After this call, `training.logits_buf` contains logits on GPU. Returns true on success.
     pub(super) fn forward_logits_gpu_resident(&mut self, token_ids: &[u32]) -> bool {
         let seq_len = token_ids.len();
-        let vocab_size = self.model.config().vocab_size;
-        let hidden_size = self.model.config().hidden_size;
+        let vocab_size = self.base_storage.config().vocab_size;
+        let hidden_size = self.base_storage.config().hidden_size;
 
         if self.gpu_training.is_some() {
             let (trainer, blocks) = match (&self.cuda_trainer, &mut self.cuda_blocks) {
@@ -468,7 +499,7 @@ impl InstructPipeline {
             };
             let mut training = self.gpu_training.take();
             let result = Self::forward_cuda_training(
-                &self.model,
+                &self.base_storage,
                 token_ids,
                 trainer,
                 blocks,
@@ -486,7 +517,7 @@ impl InstructPipeline {
                 _ => return false,
             };
             let normed_hidden = match Self::forward_cuda_inference(
-                &self.model,
+                &self.base_storage,
                 token_ids,
                 trainer,
                 blocks,

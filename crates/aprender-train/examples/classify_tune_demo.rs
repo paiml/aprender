@@ -172,7 +172,7 @@ fn main() {
             epoch_loss += loss;
 
             // Quick forward pass for accuracy
-            let hidden = pipeline.model.forward_hidden(&token_ids);
+            let hidden = pipeline.cpu_model().expect("cpu model").forward_hidden(&token_ids);
             let logits = pipeline.classifier.forward(&hidden, token_ids.len());
             let logits_slice: Vec<f32> = logits.data().as_slice().expect("contiguous").to_vec();
             let pred = logits_slice

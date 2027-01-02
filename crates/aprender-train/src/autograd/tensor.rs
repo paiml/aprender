@@ -51,6 +51,19 @@ impl Tensor {
         Self::new(Array1::ones(size), requires_grad)
     }
 
+    /// Return a detached view sharing the underlying `Rc<Array1<f32>>` storage
+    /// with `requires_grad = false` and no backward graph reference (O(1), zero copy).
+    #[must_use]
+    pub fn detach(&self) -> Self {
+        Self {
+            data: Rc::clone(&self.data),
+            grad: Rc::new(RefCell::new(None)),
+            backward_op: None,
+            requires_grad: false,
+            born: super::backward::next_number(),
+        }
+    }
+
     /// Get reference to data
     pub fn data(&self) -> &Array1<f32> {
         contract_pre_data_read!();

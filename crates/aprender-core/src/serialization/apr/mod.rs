@@ -325,8 +325,6 @@ impl AprReader {
     /// # Errors
     /// Returns error if tensor not found or dtype not supported
     pub fn read_tensor_as_f32(&self, name: &str) -> Result<Vec<f32>, String> {
-        use crate::format::gguf::dequant::{dequantize_q4_k_matrix, dequantize_q6_k_matrix};
-
         let (desc, bytes) = self.get_tensor_bytes(name)?;
         let element_count: usize = desc.shape.iter().product();
         if bytes.is_empty() && element_count > 0 {
@@ -339,55 +337,167 @@ impl AprReader {
             return self.read_tensor_as_f32(embed);
         }
 
-        match desc.dtype.as_str() {
-            "F32" => Ok(bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                .collect()),
-            "F16" => Ok(bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| trueno::f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
-                .collect()),
-            "BF16" => Ok(bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| {
-                    let bits = u16::from_le_bytes([c[0], c[1]]);
-                    f32::from_bits(u32::from(bits) << 16)
-                })
-                .collect()),
-            "Q8" | "AprQ8" => {
-                if bytes.len() < 4 {
-                    return Err(format!("Tensor '{name}' Q8 data too short"));
-                }
-                let scale = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                Ok(bytes[4..]
-                    .iter()
-                    .map(|&b| f32::from(b as i8) * scale)
-                    .collect())
-            }
-            "Q4" | "AprQ4" => Ok(Self::dequantize_q4_inline(bytes, element_count)),
-            "Q4K" => dequantize_q4_k_matrix(bytes, &desc.shape, element_count)
-                .map_err(|e| format!("Tensor '{name}' Q4K dequant failed: {e}")),
-            "Q6K" => dequantize_q6_k_matrix(bytes, &desc.shape, element_count)
-                .map_err(|e| format!("Tensor '{name}' Q6K dequant failed: {e}")),
-            other => Err(format!(
-                "Tensor '{name}' not found or unsupported dtype: {other}"
-            )),
-        }
+        Self::dequantize_bytes_as_f32(name, &desc.dtype, &desc.shape, bytes)
     }
 
-    /// Inline Q4 block dequantization (matches format::v2::dequantize_q4).
-    fn dequantize_q4_inline(data: &[u8], element_count: usize) -> Vec<f32> {
+    /// Dequantize raw APR tensor bytes into `Vec<f32>` for a known dtype and shape.
+    ///
+    /// Shared between full-buffer [`AprReader::read_tensor_as_f32`] and bounded
+    /// `pread` streaming loaders (`#10234`) so both support identical dtypes.
+    ///
+    /// # Errors
+    /// Returns an error if the dtype is unsupported or the byte buffer is malformed.
+    pub fn dequantize_bytes_as_f32(
+        name: &str,
+        dtype: &str,
+        shape: &[usize],
+        bytes: &[u8],
+    ) -> Result<Vec<f32>, String> {
+        let mut out = Vec::new();
+        Self::dequantize_bytes_into(name, dtype, shape, bytes, &mut out)?;
+        Ok(out)
+    }
+
+    fn check_exact_bytes(
+        name: &str,
+        dtype: &str,
+        expected_bytes: Option<usize>,
+        actual: usize,
+    ) -> Result<(), String> {
+        let expected = expected_bytes
+            .ok_or_else(|| format!("Tensor '{name}' {dtype} byte length overflow"))?;
+        if actual != expected {
+            return Err(format!(
+                "Tensor '{name}' {dtype} byte length mismatch: expected {expected}, got {actual}"
+            ));
+        }
+        Ok(())
+    }
+
+    fn dequantize_fixed_into(
+        name: &str,
+        dtype: &str,
+        element_count: usize,
+        bytes: &[u8],
+        out: &mut Vec<f32>,
+    ) -> Result<(), String> {
+        match dtype {
+            "F32" => {
+                Self::check_exact_bytes(name, dtype, element_count.checked_mul(4), bytes.len())?;
+                out.reserve(element_count);
+                out.extend(
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from_le_bytes(*c)),
+                );
+            }
+            "F16" => {
+                Self::check_exact_bytes(name, dtype, element_count.checked_mul(2), bytes.len())?;
+                out.reserve(element_count);
+                out.extend(
+                    bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| trueno::f16_to_f32(u16::from_le_bytes(*c))),
+                );
+            }
+            "BF16" => {
+                Self::check_exact_bytes(name, dtype, element_count.checked_mul(2), bytes.len())?;
+                out.reserve(element_count);
+                out.extend(
+                    bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from_bits(u32::from(u16::from_le_bytes(*c)) << 16)),
+                );
+            }
+            "Q8" | "AprQ8" => {
+                Self::check_exact_bytes(name, "Q8", element_count.checked_add(4), bytes.len())?;
+                let scale = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                out.reserve(element_count);
+                out.extend(bytes[4..].iter().map(|&b| f32::from(b as i8) * scale));
+            }
+            _ => unreachable!("handled by caller"),
+        }
+        Ok(())
+    }
+
+    /// Dequantize raw APR tensor bytes directly into a caller-supplied reusable
+    /// `out` buffer (`#10234`), avoiding duplicate multi-GB allocations during
+    /// streaming loads.
+    ///
+    /// Rejects shape product overflows, truncated buffers, trailing bytes on
+    /// fixed-width dtypes, and any decoded length mismatch against `shape`.
+    ///
+    /// # Errors
+    /// Returns an error if the dtype is unsupported, shape overflows `usize`,
+    /// or the byte buffer length is invalid for the declared dtype and shape.
+    pub fn dequantize_bytes_into(
+        name: &str,
+        dtype: &str,
+        shape: &[usize],
+        bytes: &[u8],
+        out: &mut Vec<f32>,
+    ) -> Result<(), String> {
+        use crate::format::gguf::dequant::{dequantize_q4_k_matrix, dequantize_q6_k_matrix};
+
+        let element_count = shape
+            .iter()
+            .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+            .ok_or_else(|| format!("Tensor '{name}' shape product overflow: {shape:?}"))?;
+
+        if bytes.is_empty() && element_count > 0 {
+            return Err(format!(
+                "Tensor '{name}' has 0 payload bytes for non-empty shape {shape:?}"
+            ));
+        }
+
+        out.clear();
+        match dtype {
+            "F32" | "F16" | "BF16" | "Q8" | "AprQ8" => {
+                Self::dequantize_fixed_into(name, dtype, element_count, bytes, out)?;
+            }
+            "Q4" | "AprQ4" => {
+                Self::dequantize_q4_inline_into(bytes, element_count, out);
+            }
+            "Q4K" => {
+                // Release prior buffer before allocating decoded output so peak RAM stays 1x.
+                out.shrink_to_fit();
+                *out = dequantize_q4_k_matrix(bytes, shape, element_count)
+                    .map_err(|e| format!("Tensor '{name}' Q4K dequant failed: {e}"))?;
+            }
+            "Q6K" => {
+                out.shrink_to_fit();
+                *out = dequantize_q6_k_matrix(bytes, shape, element_count)
+                    .map_err(|e| format!("Tensor '{name}' Q6K dequant failed: {e}"))?;
+            }
+            other => {
+                return Err(format!(
+                    "Tensor '{name}' not found or unsupported dtype: {other}"
+                ));
+            }
+        }
+
+        if out.len() != element_count {
+            return Err(format!(
+                "Tensor '{name}' decoded length mismatch: expected {element_count}, got {}",
+                out.len()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Inline Q4 block dequantization into `out` (matches format::v2::dequantize_q4).
+    fn dequantize_q4_inline_into(data: &[u8], element_count: usize, result: &mut Vec<f32>) {
         use crate::format::f16_safety::F16_MIN_NORMAL;
 
         const BLOCK_SIZE: usize = 32;
-        let mut result = Vec::with_capacity(element_count);
+        result.clear();
+        result.reserve(element_count);
         let mut pos = 0;
         let mut remaining = element_count;
 
@@ -421,7 +531,6 @@ impl AprReader {
         }
 
         result.resize(element_count, 0.0);
-        result
     }
 
     /// Read tensor and validate it contains no NaN/Inf (F-CKPT-013).

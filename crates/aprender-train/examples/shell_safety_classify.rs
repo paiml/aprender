@@ -169,7 +169,7 @@ fn main() {
 
     for sample in &samples {
         let token_ids = tokenize(&sample.input, 64);
-        let hidden = pipeline.model.forward_hidden(&token_ids);
+        let hidden = pipeline.cpu_model().expect("cpu model").forward_hidden(&token_ids);
         let logits_tensor = pipeline.classifier.forward(&hidden, token_ids.len());
         let logits: Vec<f32> = logits_tensor.data().as_slice().expect("contiguous").to_vec();
         let probs = softmax(&logits);

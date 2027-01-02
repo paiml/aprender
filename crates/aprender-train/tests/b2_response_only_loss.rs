@@ -57,11 +57,12 @@ fn row_argmax_argmin(row: &[f32]) -> (u32, u32) {
 }
 
 fn build_optimal_two_token_response(pipeline: &InstructPipeline, prompt: &[u32]) -> Vec<u32> {
-    let vocab_size = pipeline.model.config().vocab_size;
+    let vocab_size = pipeline.model_config().vocab_size;
 
     let mut ids_0 = prompt.to_vec();
     ids_0.push(0);
-    let logits_0 = pipeline.model.forward_with_lora(&ids_0, pipeline.lora_layers());
+    let logits_0 =
+        pipeline.cpu_model().expect("cpu model").forward_with_lora(&ids_0, pipeline.lora_layers());
     let data_0 = logits_0.data();
     let slice_0 = data_0.as_slice().expect("contiguous logits_0");
     let pos_0 = prompt.len() - 1;
@@ -69,7 +70,8 @@ fn build_optimal_two_token_response(pipeline: &InstructPipeline, prompt: &[u32])
 
     let mut ids_1 = prompt.to_vec();
     ids_1.extend_from_slice(&[r0, 0]);
-    let logits_1 = pipeline.model.forward_with_lora(&ids_1, pipeline.lora_layers());
+    let logits_1 =
+        pipeline.cpu_model().expect("cpu model").forward_with_lora(&ids_1, pipeline.lora_layers());
     let data_1 = logits_1.data();
     let slice_1 = data_1.as_slice().expect("contiguous logits_1");
     let pos_1 = prompt.len();
@@ -167,9 +169,12 @@ fn train_step_and_evaluate_score_response_only_not_full_sequence() {
     let prompt: Vec<u32> = (1..=8).collect();
     let response = build_optimal_two_token_response(&pipeline, &prompt);
     let full_ids: Vec<u32> = prompt.iter().chain(&response).copied().collect();
-    let vocab_size = pipeline.model.config().vocab_size;
+    let vocab_size = pipeline.model_config().vocab_size;
 
-    let logits = pipeline.model.forward_with_lora(&full_ids, pipeline.lora_layers());
+    let logits = pipeline
+        .cpu_model()
+        .expect("cpu model")
+        .forward_with_lora(&full_ids, pipeline.lora_layers());
     let logits_data = logits.data();
     let logits_slice = logits_data.as_slice().expect("contiguous logits");
 
@@ -229,11 +234,14 @@ fn train_step_changing_response_target_strictly_changes_loss_with_frozen_lr() {
     let mut pipeline = pipeline_with(FROZEN_LR, 64);
     let prompt: Vec<u32> = (1..=8).collect();
     let prefix: Vec<u32> = prompt.iter().copied().chain([100, 101]).collect();
-    let vocab_size = pipeline.model.config().vocab_size;
+    let vocab_size = pipeline.model_config().vocab_size;
 
     let mut probe_ids = prefix.clone();
     probe_ids.push(0);
-    let logits = pipeline.model.forward_with_lora(&probe_ids, pipeline.lora_layers());
+    let logits = pipeline
+        .cpu_model()
+        .expect("cpu model")
+        .forward_with_lora(&probe_ids, pipeline.lora_layers());
     let logits_data = logits.data();
     let logits_slice = logits_data.as_slice().expect("contiguous logits");
     let last_pos = probe_ids.len() - 2;

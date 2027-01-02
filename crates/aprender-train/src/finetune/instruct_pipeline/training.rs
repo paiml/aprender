@@ -79,13 +79,13 @@ impl InstructPipeline {
         let window = cpu_loss_window(prompt_len, response_len, self.config.max_seq_len);
         #[cfg(feature = "cuda")]
         if self.cuda_blocks.is_some() {
-            let hidden_size = self.model.config().hidden_size;
+            let hidden_size = self.base_storage.config().hidden_size;
             let scratch_capacity = self.shared_scratch.as_ref().map(|s| s.max_seq_len(hidden_size));
             let (loss_start, loss_end, _, seq_len, prompt_len) = cuda_loss_window(
                 window.prompt_len,
                 window.seq_len,
                 scratch_capacity,
-                self.model.config().max_position_embeddings,
+                self.base_storage.config().max_position_embeddings,
             );
             return scored_window(LossWindow { seq_len, prompt_len, loss_start, loss_end }, false);
         }
@@ -118,7 +118,7 @@ impl InstructPipeline {
     pub(crate) fn validate_runtime_config(&self) -> crate::Result<()> {
         super::lora_targets::check_trainable_layers(
             &self.lora_layers,
-            self.model.config(),
+            self.base_storage.config(),
             self.config.lora_rank,
             &self.config.lora_target_modules,
         )?;
@@ -152,7 +152,7 @@ impl InstructPipeline {
         // alone exceeds max_seq_len, every response token is truncated away.
         let window = cpu_loss_window(prompt_ids.len(), response_len, self.config.max_seq_len);
         full_ids.truncate(window.seq_len);
-        let vocab_size = self.model.config().vocab_size;
+        let vocab_size = self.base_storage.config().vocab_size;
 
         // ── CUDA GPU path (NF4 QLoRA) ─────────────────────────────────
         // ── CUDA GPU path (NF4 QLoRA) ─────────────────────────────────
@@ -190,10 +190,18 @@ impl InstructPipeline {
         // the autograd graph → `op.backward()` produces zero LoRA gradients →
         // flat loss (the adapters never train). `forward_with_lora` wires the
         // [Q0,V0,Q1,V1,...] adapters into the Q/V projections (KAIZEN-011 path).
+        let Ok(cpu_model) = self.base_storage.cpu_model() else {
+            eprintln!("[CUDA] CPU training path unavailable in CudaNf4Base mode — returning NaN");
+            return InstructStepResult {
+                loss: f32::NAN,
+                num_response_tokens: window.scored(),
+                perplexity: f32::INFINITY,
+            };
+        };
         let logits = if self.lora_layers.is_empty() {
-            self.model.forward(&full_ids)
+            cpu_model.forward(&full_ids)
         } else {
-            self.model.forward_with_lora(&full_ids, &self.lora_layers)
+            cpu_model.forward_with_lora(&full_ids, &self.lora_layers)
         };
         let logits_data = logits.data().as_slice().expect("contiguous logits").to_vec();
 
@@ -262,13 +270,13 @@ impl InstructPipeline {
         // its ENTIRE response clamped out of the window — silent loss=0.0,
         // zero gradient. On the apr-code SFT corpus (system prompt ≫ 512
         // tokens) that was ~all samples: an epoch "trained" with no learning.
-        let hidden_size = self.model.config().hidden_size;
+        let hidden_size = self.base_storage.config().hidden_size;
         let scratch_capacity = self.shared_scratch.as_ref().map(|s| s.max_seq_len(hidden_size));
         let (loss_start, loss_end, num_loss_tokens, seq_len, prompt_len) = cuda_loss_window(
             prompt_len,
             seq_len,
             scratch_capacity,
-            self.model.config().max_position_embeddings,
+            self.base_storage.config().max_position_embeddings,
         );
 
         if num_loss_tokens == 0 {
@@ -285,7 +293,7 @@ impl InstructPipeline {
         // PMAT-420: If GPU embeddings are minimal (VRAM-constrained), skip the GPU-resident
         // logits path entirely — go straight to CPU-loss path which uses GPU transformer + CPU lm_head.
         let has_gpu_embed = self.gpu_training.as_ref().is_some_and(|t| {
-            t.embed_original.len() >= self.model.config().hidden_size * vocab_size
+            t.embed_original.len() >= self.base_storage.config().hidden_size * vocab_size
         });
 
         if !has_gpu_embed {
@@ -374,7 +382,7 @@ impl InstructPipeline {
 
         // 3. GPU GEMM backward: grad_hidden = grad_logits @ embed (KAIZEN-064/065/068)
         self.profiler.begin(StepProfiler::LM_BWD);
-        let hidden_size = self.model.config().hidden_size;
+        let hidden_size = self.base_storage.config().hidden_size;
 
         let gemm_ok = (|| -> Option<()> {
             let trainer = self.cuda_trainer.as_ref()?;
@@ -404,8 +412,9 @@ impl InstructPipeline {
             let cpu_ok = (|| -> Option<()> {
                 let trainer = self.cuda_trainer.as_ref()?;
                 let training = self.gpu_training.as_mut()?;
-                let embed = self.model.embed_tokens.weight.data();
-                let embed = embed.as_slice().expect("contiguous embed");
+                let lm_weight = self.base_storage.lm_head_weight();
+                let embed = lm_weight.data();
+                let embed = embed.as_slice().expect("contiguous lm_head");
                 super::super::gpu_backward_fallback::cpu_lmhead_backward(
                     trainer,
                     &training.logits_buf,
@@ -477,26 +486,33 @@ impl InstructPipeline {
         // PMAT-420: Check if GPU embeddings are available. If not (VRAM-constrained),
         // skip forward_logits_gpu entirely to avoid CUDA context poisoning.
         let has_gpu_embed = self.gpu_training.as_ref().is_some_and(|t| {
-            t.embed_original.len() >= vocab_size * self.model.config().hidden_size
+            t.embed_original.len() >= vocab_size * self.base_storage.config().hidden_size
         });
 
-        let logits_data = if has_gpu_embed {
-            match self.forward_logits_gpu(full_ids) {
-                Some(data) => data,
-                None => {
-                    let logits = self.model.forward(full_ids);
-                    logits.data().as_slice().expect("contiguous logits").to_vec()
-                }
-            }
+        let gpu_logits = if has_gpu_embed {
+            self.forward_logits_gpu(full_ids)
         } else {
             // PMAT-420: Inference-style forward + save inputs for backward
-            match self.forward_inference_saving_inputs(full_ids) {
-                Some(data) => data,
-                None => {
-                    let logits = self.model.forward(full_ids);
+            self.forward_inference_saving_inputs(full_ids)
+        };
+        let logits_data = match gpu_logits {
+            Some(data) => data,
+            None => match self.base_storage.cpu_model() {
+                Ok(cpu_model) => {
+                    let logits = cpu_model.forward(full_ids);
                     logits.data().as_slice().expect("contiguous logits").to_vec()
                 }
-            }
+                Err(_) => {
+                    eprintln!(
+                        "[CUDA] GPU forward failed in CudaNf4Base mode (no CPU layers) — skipping step"
+                    );
+                    return InstructStepResult {
+                        loss: f32::NAN,
+                        num_response_tokens: num_loss_tokens,
+                        perplexity: f32::INFINITY,
+                    };
+                }
+            },
         };
 
         let (avg_loss, grad_logits) =
@@ -510,7 +526,7 @@ impl InstructPipeline {
             };
         }
 
-        let hidden_size = self.model.config().hidden_size;
+        let hidden_size = self.base_storage.config().hidden_size;
 
         let grad_hidden = (|| -> Option<Vec<f32>> {
             let trainer = self.cuda_trainer.as_ref()?;
@@ -546,9 +562,8 @@ impl InstructPipeline {
         let grad_hidden = match grad_hidden {
             Some(g) => g,
             None => {
-                let hidden_size = self.model.config().hidden_size;
-                let lm_weight =
-                    self.model.lm_head.as_ref().unwrap_or(&self.model.embed_tokens.weight);
+                let hidden_size = self.base_storage.config().hidden_size;
+                let lm_weight = self.base_storage.lm_head_weight();
                 let lm_data = lm_weight.data();
                 let lm_slice = lm_data.as_slice().expect("contiguous lm_head");
                 crate::autograd::ops::matmul::matmul_compute(
@@ -618,7 +633,7 @@ impl InstructPipeline {
                 .copied()
                 .take(window.seq_len)
                 .collect();
-            let vocab_size = self.model.config().vocab_size;
+            let vocab_size = self.base_storage.config().vocab_size;
 
             // FALSIFY-CUDA-EVAL-GPU-FORWARD-001: when CUDA blocks exist, run
             // validation through the SAME GPU forward train_step optimizes
@@ -631,8 +646,18 @@ impl InstructPipeline {
             // inside the val pass). Falls back to the CPU path below when the
             // GPU forward declines (e.g. seq exceeds scratch capacity).
             #[cfg(feature = "cuda")]
-            let gpu_logits =
-                if self.cuda_blocks.is_some() { self.forward_logits_gpu(&full_ids) } else { None };
+            let gpu_logits = if self.cuda_blocks.is_some() {
+                let has_gpu_embed = self.gpu_training.as_ref().is_some_and(|t| {
+                    t.embed_original.len() >= vocab_size * self.base_storage.config().hidden_size
+                });
+                if has_gpu_embed {
+                    self.forward_logits_gpu(&full_ids)
+                } else {
+                    self.forward_cuda_inference_logits(&full_ids)
+                }
+            } else {
+                None
+            };
             #[cfg(not(feature = "cuda"))]
             let gpu_logits: Option<Vec<f32>> = None;
 
@@ -644,10 +669,19 @@ impl InstructPipeline {
                 // forward_with_lora path). `lora_layers` are current: synced
                 // from the GPU above (C-QLORA-EVAL-SYNC-001) or trained in
                 // place on the CPU/WGPU paths.
+                let Ok(cpu_model) = self.base_storage.cpu_model() else {
+                    eprintln!("[CUDA] GPU eval forward failed in CudaNf4Base mode — returning NaN");
+                    return InstructBatchResult {
+                        avg_loss: f32::NAN,
+                        total_response_tokens,
+                        perplexity: f32::INFINITY,
+                        grad_norm: 0.0,
+                    };
+                };
                 let logits = if self.lora_layers.is_empty() {
-                    self.model.forward(&full_ids)
+                    cpu_model.forward(&full_ids)
                 } else {
-                    self.model.forward_with_lora(&full_ids, &self.lora_layers)
+                    cpu_model.forward_with_lora(&full_ids, &self.lora_layers)
                 };
                 logits.data().as_slice().expect("contiguous logits").to_vec()
             };

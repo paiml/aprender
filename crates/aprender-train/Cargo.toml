@@ -134,6 +134,9 @@ reqwest = { version = "0.12", features = ["json", "blocking"], optional = true }
 zip = { version = "9.0", default-features = false, features = ["deflate"] }  # RO-Crate ZIP export (requires native compression, not available on WASM)
 alimentar = { workspace = true, optional = true }  # Dataset loading with parquet/arrow support (gated behind parquet feature)
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs"] }  # Safe POSIX_FADV_DONTNEED for bounded pread streaming (#10234)
+
 [build-dependencies]
 aprender-build-sha = { workspace = true }  # #4369: env_key, the one CONTRACT_* key builder
 serde = { version = "1", features = ["derive"] }

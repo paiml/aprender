@@ -14,6 +14,7 @@ mod convert;
 mod detect;
 pub(crate) mod mapping;
 pub mod mtp;
+pub mod streaming;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,9 @@ pub(crate) use detect::{
 pub(crate) use mapping::map_weight_name;
 pub use mtp::{
     is_mtp_target_name, is_mtp_tensor_name, refuse_mtp_training, validate_hf_mtp_config,
+};
+pub use streaming::{
+    StreamingAprReader, StreamingLayerScratch, StreamingSafetensorsReader, StreamingWeightSource,
 };
 
 /// Architecture type for weight name mapping

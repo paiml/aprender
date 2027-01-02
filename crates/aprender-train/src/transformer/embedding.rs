@@ -30,6 +30,27 @@ impl Embedding {
         }
     }
 
+    /// Construct directly from a weight tensor (`#10234`, zero extra alloc),
+    /// validating `weight.len() == vocab_size * hidden_size`.
+    pub(crate) fn from_weight(
+        weight: Tensor,
+        vocab_size: usize,
+        hidden_size: usize,
+    ) -> crate::Result<Self> {
+        let expected = vocab_size.checked_mul(hidden_size).ok_or_else(|| {
+            crate::Error::ConfigError(format!(
+                "Embedding dimension overflow: {vocab_size}x{hidden_size}"
+            ))
+        })?;
+        if weight.len() != expected {
+            return Err(crate::Error::ConfigError(format!(
+                "Embedding weight length mismatch: got {}, expected {expected} ({vocab_size}x{hidden_size})",
+                weight.len()
+            )));
+        }
+        Ok(Self { weight, vocab_size, hidden_size })
+    }
+
     /// Create from parameters
     ///
     /// # Contract (PMAT-326)

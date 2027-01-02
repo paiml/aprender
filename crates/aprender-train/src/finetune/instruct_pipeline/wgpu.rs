@@ -39,7 +39,14 @@ impl InstructPipeline {
         let hidden_dim = self.wgpu_training.as_ref().unwrap().hidden_dim;
         let _ = hidden_dim;
 
-        let logits_tensor = self.model.forward(full_ids);
+        let Ok(cpu_model) = self.base_storage.cpu_model() else {
+            return InstructStepResult {
+                loss: f32::NAN,
+                num_response_tokens: num_loss_tokens,
+                perplexity: f32::INFINITY,
+            };
+        };
+        let logits_tensor = cpu_model.forward(full_ids);
         let logits_data = logits_tensor.data().as_slice().expect("contiguous").to_vec();
 
         let t1 = std::time::Instant::now();
@@ -178,9 +185,12 @@ impl InstructPipeline {
         fwd.set_rms_norm_eps(_model_config.rms_norm_eps);
         fwd.set_rope_theta(f64::from(_model_config.rope_theta));
 
+        let Ok(cpu_model) = self.base_storage.cpu_model() else {
+            return;
+        };
         // KAIZEN: Only upload norm weights (tiny: 14 KB each, 28 layers = ~800 KB total).
         let mut uploaded = 0usize;
-        for (name, tensor) in self.model.named_parameters() {
+        for (name, tensor) in cpu_model.named_parameters() {
             let data = match tensor.data().as_slice() {
                 Some(s) => s,
                 None => continue,
@@ -220,7 +230,7 @@ impl InstructPipeline {
         let ce = WgslCrossEntropy::new(trainer.device_ref().clone(), trainer.queue_ref().clone());
 
         // KAIZEN: precompute lm_head + transpose, upload to GPU ONCE
-        let lm_head_raw = self.model.lm_head_weight_slice();
+        let lm_head_raw = cpu_model.lm_head_weight_slice();
         let h = hidden as usize;
         let v = vocab as usize;
         let mut lm_head_transposed = vec![0.0f32; h * v];

@@ -20,6 +20,18 @@ impl RMSNorm {
         Self { weight: Tensor::ones(hidden_size, true), eps }
     }
 
+    /// Construct directly from a weight tensor (`#10234`, zero extra alloc),
+    /// validating `weight.len() == hidden_size`.
+    pub(crate) fn from_weight(weight: Tensor, hidden_size: usize, eps: f32) -> crate::Result<Self> {
+        if weight.len() != hidden_size {
+            return Err(crate::Error::ConfigError(format!(
+                "RMSNorm weight length mismatch: got {}, expected {hidden_size}",
+                weight.len()
+            )));
+        }
+        Ok(Self { weight, eps })
+    }
+
     /// Create from parameters
     ///
     /// # Contract (PMAT-332 norm)

@@ -16,6 +16,7 @@
 //! - Popper (1959) "The Logic of Scientific Discovery"
 
 mod backward_graph;
+pub mod base_weight_storage;
 pub mod block_packing;
 pub mod classification;
 pub mod classify_eval_report;
@@ -62,6 +63,10 @@ mod tests_classification_contract_falsify;
 #[cfg(test)]
 mod tests_ssc_contract_falsify;
 
+pub use base_weight_storage::{
+    check_cpu_fp32_memory_budget, check_cpu_fp32_memory_budget_with_limit,
+    detect_effective_host_memory_limit_bytes, estimate_cpu_fp32_host_bytes, BaseWeightStorage,
+};
 pub use block_packing::{
     BlockPackedSequence, BlockPackingError, PackableSequence, MAX_DENSE_MASK_TOKENS,
 };

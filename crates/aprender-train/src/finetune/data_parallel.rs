@@ -491,7 +491,7 @@ mod tests {
 
         // Forward through the model on CPU (no tokenizer needed for raw token IDs)
         let token_ids = vec![1u32, 2, 3, 4, 5];
-        let hidden = pipeline.model.forward_hidden(&token_ids);
+        let hidden = pipeline.cpu_model().expect("cpu model").forward_hidden(&token_ids);
         let data = hidden.data();
 
         // All values must be finite (F-DP-004)
