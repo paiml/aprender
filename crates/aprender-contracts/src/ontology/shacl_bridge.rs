@@ -10,8 +10,8 @@ use crate::ontology::shacl_core_eval::{
 };
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_parse_rdf::{
-    parse_rdf_shapes, CoreConstraint as RdfConstraint, NodeKind, RdfShape, RdfShapeGraph,
-    RdfShapeParseError,
+    first_af_predicate, parse_rdf_shapes, CoreConstraint as RdfConstraint, NodeKind, RdfShape,
+    RdfShapeGraph, RdfShapeParseError,
 };
 use crate::ontology::shacl_report::ValidationReport;
 
@@ -202,6 +202,11 @@ pub fn validate_rdf_shapes(
     data: &TripleIndex,
     shapes: &TripleIndex,
 ) -> Result<ValidationReport, CoreEvalError> {
+    if let Some((subj, pred)) = first_af_predicate(shapes) {
+        return Err(CoreEvalError::Unsupported(format!(
+            "SHACL-AF predicate `{pred}` on {subj} requires full SHACL evaluator"
+        )));
+    }
     let parsed = parse_rdf_shapes(shapes).map_err(map_parse_err)?;
     let core_shapes = rdf_shapes_to_core(&parsed, shapes);
     validate_core(data, &core_shapes)

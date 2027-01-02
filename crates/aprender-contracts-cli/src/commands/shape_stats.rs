@@ -8,11 +8,11 @@ use std::time::Instant;
 
 use provable_contracts::ontology::rdf::BlankAllocator;
 use provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full;
-use provable_contracts::ontology::shacl_targets::resolve_targets;
-use provable_contracts::ontology::stats::collect_stats;
+use provable_contracts::ontology::stats::collect_stats_with_shapes_index;
 
 use super::shacl_cli::{
-    check_all_sparql_queries, extract_sparql_queries, load_rdf_index, load_rdf_shapes, RdfCliError,
+    compile_static_sparql_and_af, count_all_focus_nodes, load_rdf_index, load_rdf_shapes,
+    RdfCliError,
 };
 
 pub fn run(shapes: &Path, data: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -40,8 +40,7 @@ fn compute_stats(shapes: &Path, data: &Path) -> Result<(String, bool), RdfCliErr
             shapes.display()
         )));
     }
-    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
-    let _ = check_all_sparql_queries(&queries)?;
+    let compiled = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
     let data_idx = load_rdf_index(data, &mut blanks)?;
     let started = Instant::now();
     let report = validate_shacl_full(&data_idx, &shapes_idx).map_err(|e| {
@@ -52,17 +51,13 @@ fn compute_stats(shapes: &Path, data: &Path) -> Result<(String, bool), RdfCliErr
         }
     })?;
     let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let focus_nodes_n: usize = shape_graph
-        .shapes
-        .values()
-        .filter(|s| !s.deactivated && !s.targets.is_empty())
-        .map(|s| resolve_targets(&data_idx, &s.targets).len())
-        .sum();
+    let focus_nodes_n = count_all_focus_nodes(&data_idx, &shapes_idx, &shape_graph, &compiled.doc)?;
     if report.conforms() && data_idx.is_empty() && focus_nodes_n == 0 {
         return Err(RdfCliError::Refused(
             "nothing judged; empty data graph and no focus nodes".into(),
         ));
     }
-    let stats = collect_stats(&data_idx, &shape_graph, &report, elapsed_us);
+    let stats =
+        collect_stats_with_shapes_index(&data_idx, &shapes_idx, &shape_graph, &report, elapsed_us);
     Ok((stats.to_json(), stats.conforms))
 }

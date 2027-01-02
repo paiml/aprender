@@ -18,6 +18,8 @@ use crate::ontology::path::PropertyPath;
 use crate::ontology::rdf::{
     escape_literal, BlankAllocator, Graph, Term, Triple, ONT_BASE, RDF_TYPE, XSD_STRING,
 };
+use crate::ontology::shacl_af::ast::AuthorityPolicy;
+use crate::ontology::shacl_af::compile_af_program;
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_meta::validate_meta_shacl;
 use crate::ontology::shacl_parse_rdf::{
@@ -112,6 +114,8 @@ pub struct ShapeCheckSummary {
     pub shapes_n: usize,
     pub components_n: usize,
     pub sparql_queries_n: usize,
+    pub af_rules_n: usize,
+    pub af_strata_n: usize,
 }
 
 /// Result of merging arbitrary in-memory Turtle sources via [`merge_turtle_sources`].
@@ -497,17 +501,37 @@ pub fn check_shapes_graph_dx3_and_meta(
     shape_graph: &RdfShapeGraph,
 ) -> Result<ShapeCheckSummary, ShapeMergeError> {
     let regex_err = first_pattern_regex_error(shape_graph);
-    let queries = extract_all_sparql_queries(shapes_idx, shape_graph)?;
     let mut worst_code: u8 = 0;
     let mut messages = Vec::new();
-    for q in &queries {
-        let buf = q.path.as_ref().map(|p| substitute_path(&q.src, p));
-        let src = buf.as_deref().unwrap_or(&q.src);
-        if let Err(failure) = check_sparql_source(src, &q.prefixes, &q.prebound) {
-            worst_code = worst_code.max(failure.exit_code);
-            messages.push(format!("{} ({}): {failure}", q.owner, q.source_id));
+    let sparql_queries_n = match extract_all_sparql_queries(shapes_idx, shape_graph) {
+        Ok(queries) => {
+            for q in &queries {
+                let buf = q.path.as_ref().map(|p| substitute_path(&q.src, p));
+                let src = buf.as_deref().unwrap_or(&q.src);
+                if let Err(failure) = check_sparql_source(src, &q.prefixes, &q.prebound) {
+                    worst_code = worst_code.max(failure.exit_code);
+                    messages.push(format!("{} ({}): {failure}", q.owner, q.source_id));
+                }
+            }
+            queries.len()
         }
-    }
+        Err(err) => {
+            let code = if err.exit_code() == 3 { 3 } else { 2 };
+            worst_code = worst_code.max(code);
+            messages.push(err.to_string());
+            0
+        }
+    };
+    let (af_rules_n, af_strata_n) =
+        match compile_af_program(shapes_idx, shape_graph, &AuthorityPolicy::default()) {
+            Ok(prog) => (prog.rules.len(), prog.strata_count),
+            Err(af_err) => {
+                let code = if af_err.exit_code() == 3 { 3 } else { 2 };
+                worst_code = worst_code.max(code);
+                messages.push(format!("shacl-af: {af_err}"));
+                (0, 0)
+            }
+        };
     if worst_code == 3 {
         return Err(ShapeMergeError::Refused(messages.join("; ")));
     }
@@ -522,7 +546,9 @@ pub fn check_shapes_graph_dx3_and_meta(
     Ok(ShapeCheckSummary {
         shapes_n: shape_graph.shapes.len(),
         components_n: shape_graph.components.len(),
-        sparql_queries_n: queries.len(),
+        sparql_queries_n,
+        af_rules_n,
+        af_strata_n,
     })
 }
 

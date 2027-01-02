@@ -45,6 +45,8 @@ pub enum AfRefusalKind {
     ForbiddenSparqlConstruct,
     /// Shared evaluation step, derived-triple, iteration, or string-size budget exhausted (F6/F16).
     BudgetExhausted,
+    /// Unsupported, unimplemented, or misplaced/orphaned SHACL-AF construct (fail closed, exit 3).
+    UnsupportedAfConstruct,
     /// Malformed SHACL-AF declaration in the shapes graph.
     MalformedAfDeclaration,
 }
@@ -109,6 +111,18 @@ pub enum CustomTarget {
         owning_shape: Term,
         expr: NodeExpr,
     },
+}
+
+impl CustomTarget {
+    /// Return the owning SHACL shape term for this custom target.
+    #[must_use]
+    pub const fn owning_shape(&self) -> &Term {
+        match self {
+            Self::SparqlTarget { owning_shape, .. }
+            | Self::SparqlTargetType { owning_shape, .. }
+            | Self::NodeExprTarget { owning_shape, .. } => owning_shape,
+        }
+    }
 }
 
 /// Pillar 2: W3C SHACL-AF result annotation (`sh:resultAnnotation`).

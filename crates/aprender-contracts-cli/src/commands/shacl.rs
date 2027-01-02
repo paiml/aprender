@@ -11,12 +11,13 @@ use std::path::Path;
 
 use provable_contracts::lint::shapes_gate::target_class_map;
 use provable_contracts::ontology::rdf::{BlankAllocator, Graph};
+use provable_contracts::ontology::shacl_af::eval::{AfEvalBudget, EffectiveIndex};
+use provable_contracts::ontology::shacl_af::infer::{run_af_inference, InferMode, InferOutput};
 use provable_contracts::ontology::shacl_rdf::shapes_from_graph;
 use provable_contracts::ontology::shacl_report::{
     default_violation_message, Severity as RdfSeverity, ValidationReport,
 };
 use provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full;
-use provable_contracts::ontology::shacl_targets::resolve_targets;
 use provable_contracts::ontology::shacl_unjudged::{unjudged_literal, unjudged_pair};
 use provable_contracts::ontology::shapes::{
     parse_shapes_yaml_doc, to_turtle, validate, Report, ShapeError,
@@ -27,7 +28,8 @@ use crate::cli::ShapeFormat;
 
 use super::rdf_file;
 use super::shacl_cli::{
-    check_all_sparql_queries, extract_sparql_queries, load_rdf_index, load_rdf_shapes, RdfCliError,
+    compile_static_sparql_and_af, count_all_focus_nodes, load_rdf_index, load_rdf_shapes,
+    map_af_err, RdfCliError,
 };
 
 /// Why there is no verdict: the exit code and what to say.
@@ -47,13 +49,134 @@ pub fn run(shapes: &Path, data: &Path) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+/// Arguments for [`run_infer`].
+#[derive(Debug, Clone, Copy)]
+pub struct InferArgs<'a> {
+    pub shapes: &'a Path,
+    pub data: &'a Path,
+    pub single_pass: bool,
+    pub out: Option<&'a Path>,
+    pub combined_out: Option<&'a Path>,
+    pub receipt: Option<&'a Path>,
+    pub max_steps: Option<usize>,
+    pub max_derived: Option<usize>,
+    pub max_iterations: Option<usize>,
+}
+
+fn build_af_budget(
+    max_steps: Option<usize>,
+    max_derived: Option<usize>,
+    max_iterations: Option<usize>,
+) -> Result<AfEvalBudget, RdfCliError> {
+    let mut budget = AfEvalBudget::default();
+    if let Some(v) = max_steps {
+        if v == 0 {
+            return Err(RdfCliError::Refused("--max-steps must be >= 1".into()));
+        }
+        budget.max_steps = v;
+    }
+    if let Some(v) = max_derived {
+        if v == 0 {
+            return Err(RdfCliError::Refused("--max-derived must be >= 1".into()));
+        }
+        budget.max_derived_triples = v;
+    }
+    if let Some(v) = max_iterations {
+        if v == 0 {
+            return Err(RdfCliError::Refused("--max-iterations must be >= 1".into()));
+        }
+        budget.max_iterations_per_stratum = v;
+    }
+    Ok(budget)
+}
+
+fn execute_infer(args: InferArgs<'_>) -> Result<InferOutput, RdfCliError> {
+    // Validate budget CLI flags first so Refused(3) on zero budget is never masked by Malformed(2).
+    let mut budget = build_af_budget(args.max_steps, args.max_derived, args.max_iterations)?;
+    let mut blanks = BlankAllocator::new();
+    let (shapes_idx, shape_graph) = load_rdf_shapes(args.shapes, &mut blanks)?;
+    if shape_graph.shapes.is_empty() && shape_graph.components.is_empty() {
+        return Err(RdfCliError::Refused(format!(
+            "{}: no SHACL shapes declared",
+            args.shapes.display()
+        )));
+    }
+    let compiled = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
+    let data_idx = load_rdf_index(args.data, &mut blanks)?;
+    let mode = if args.single_pass {
+        InferMode::SinglePass
+    } else {
+        InferMode::Fixpoint
+    };
+    run_af_inference(
+        &data_idx,
+        &shapes_idx,
+        &shape_graph,
+        &compiled.program,
+        &compiled.doc,
+        mode,
+        &mut budget,
+    )
+    .map_err(map_af_err)
+}
+
+/// Execute SHACL-AF rules (`--single-pass` or `--fixpoint`) to derive canonical N-Triples
+/// and optional combined N-Triples + deterministic SHA-256 JSON receipt.
+///
+/// Exit codes: `0` success; `2` malformed input or I/O error; `3` static refusal or budget exhaustion.
+pub fn run_infer(args: InferArgs<'_>) -> Result<(), Box<dyn std::error::Error>> {
+    let output = match execute_infer(args) {
+        Ok(out) => out,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(err.exit_code());
+        }
+    };
+    if let Some(dest) = args.out {
+        if let Err(e) = std::fs::write(dest, &output.derived_ntriples) {
+            eprintln!("error: {}: {e}", dest.display());
+            std::process::exit(2);
+        }
+    } else {
+        let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
+        if let Err(e) = stdout
+            .write_all(output.derived_ntriples.as_bytes())
+            .and_then(|()| stdout.flush())
+        {
+            eprintln!("error: stdout: {e}");
+            std::process::exit(2);
+        }
+    }
+    if let Some(dest) = args.combined_out {
+        if let Err(e) = std::fs::write(dest, &output.combined_ntriples) {
+            eprintln!("error: {}: {e}", dest.display());
+            std::process::exit(2);
+        }
+    }
+    if let Some(dest) = args.receipt {
+        let json = match serde_json::to_string_pretty(&output.receipt) {
+            Ok(s) => format!("{s}\n"),
+            Err(e) => {
+                eprintln!("error: serialize receipt: {e}");
+                std::process::exit(2);
+            }
+        };
+        if let Err(e) = std::fs::write(dest, json) {
+            eprintln!("error: {}: {e}", dest.display());
+            std::process::exit(2);
+        }
+    }
+    Ok(())
+}
+
 /// Unified `pv shacl validate` entry point.
 ///
-/// When called with only `--shapes` and `--data` (no `--format`, `--w3c`, `--require-focus`, or
-/// `--strict-severity`), preserves the exact legacy TSV/exit contract verified by `shacl_validate.rs`.
-/// Otherwise evaluates via the full Core+SPARQL engine (`validate_shacl_full`) with explicit
+/// When called with only `--shapes` and `--data` (no `--format`, `--w3c`, `--require-focus`,
+/// `--strict-severity`, or `--af-infer`), preserves the exact legacy TSV/exit contract verified
+/// by `shacl_validate.rs`. Otherwise evaluates via the full Core+SPARQL+AF engine with explicit
 /// separation between pure W3C conformance (`--w3c`) and consumer policies (`--require-focus`,
-/// `--strict-severity`).
+/// `--strict-severity`, `--af-infer`).
+#[allow(clippy::too_many_arguments)]
 pub fn run_validate(
     shapes: &Path,
     data: &Path,
@@ -61,18 +184,27 @@ pub fn run_validate(
     w3c: bool,
     require_focus: bool,
     strict_severity: bool,
+    af_infer: bool,
+    af_single_pass: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if format.is_none() && !w3c && !require_focus && !strict_severity {
+    if format.is_none()
+        && !w3c
+        && !require_focus
+        && !strict_severity
+        && !af_infer
+        && !af_single_pass
+    {
         return run(shapes, data);
     }
     let fmt = format.unwrap_or(ShapeFormat::Text);
-    let (report, shape_count, focus_nodes_n) = match eval_full(shapes, data) {
-        Ok(res) => res,
-        Err(err) => {
-            eprintln!("error: {err}");
-            std::process::exit(err.exit_code());
-        }
-    };
+    let (report, shape_count, focus_nodes_n) =
+        match eval_full(shapes, data, af_infer || af_single_pass, af_single_pass) {
+            Ok(res) => res,
+            Err(err) => {
+                eprintln!("error: {err}");
+                std::process::exit(err.exit_code());
+            }
+        };
     let enforce_focus = !w3c || require_focus;
     if enforce_focus && focus_nodes_n == 0 {
         eprintln!("error: nothing judged; no shape has a focus node");
@@ -89,7 +221,12 @@ pub fn run_validate(
     Ok(())
 }
 
-fn eval_full(shapes: &Path, data: &Path) -> Result<(ValidationReport, usize, usize), RdfCliError> {
+fn eval_full(
+    shapes: &Path,
+    data: &Path,
+    af_infer: bool,
+    af_single_pass: bool,
+) -> Result<(ValidationReport, usize, usize), RdfCliError> {
     let mut blanks = BlankAllocator::new();
     let (shapes_idx, shape_graph) = load_rdf_shapes(shapes, &mut blanks)?;
     if shape_graph.shapes.is_empty() && shape_graph.components.is_empty() {
@@ -98,22 +235,45 @@ fn eval_full(shapes: &Path, data: &Path) -> Result<(ValidationReport, usize, usi
             shapes.display()
         )));
     }
-    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
-    let _ = check_all_sparql_queries(&queries)?;
+    let compiled = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
     let data_idx = load_rdf_index(data, &mut blanks)?;
-    let report = validate_shacl_full(&data_idx, &shapes_idx).map_err(|e| {
+
+    let mut budget = AfEvalBudget::default();
+    let effective_idx = if af_infer {
+        let mode = if af_single_pass {
+            InferMode::SinglePass
+        } else {
+            InferMode::Fixpoint
+        };
+        let inferred = run_af_inference(
+            &data_idx,
+            &shapes_idx,
+            &shape_graph,
+            &compiled.program,
+            &compiled.doc,
+            mode,
+            &mut budget,
+        )
+        .map_err(map_af_err)?;
+        let mut eff = EffectiveIndex::new(&data_idx);
+        for t in inferred.derived_triples {
+            eff.insert_derived(t);
+        }
+        eff.to_triple_index()
+    } else {
+        data_idx
+    };
+
+    let report = validate_shacl_full(&effective_idx, &shapes_idx).map_err(|e| {
         if e.exit_code() == 3 {
             RdfCliError::Refused(e.to_string())
         } else {
             RdfCliError::Malformed(e.to_string())
         }
     })?;
-    let focus_nodes_n: usize = shape_graph
-        .shapes
-        .values()
-        .filter(|s| !s.deactivated && !s.targets.is_empty())
-        .map(|s| resolve_targets(&data_idx, &s.targets).len())
-        .sum();
+
+    let focus_nodes_n =
+        count_all_focus_nodes(&effective_idx, &shapes_idx, &shape_graph, &compiled.doc)?;
     Ok((report, shape_graph.shapes.len(), focus_nodes_n))
 }
 

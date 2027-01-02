@@ -507,3 +507,417 @@ fn fail_closed_budgets_refuse_step_string_and_derived_triple_overflows() {
     assert_eq!(RDF_TYPE, "http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
     assert_eq!(XSD_BOOLEAN, "http://www.w3.org/2001/XMLSchema#boolean");
 }
+
+#[test]
+fn validate_sparql_and_bridge_refuse_af_predicates() {
+    use provable_contracts::ontology::shacl_bridge::validate_rdf_shapes;
+    use provable_contracts::ontology::shacl_core_eval::CoreEvalError;
+    use provable_contracts::ontology::shacl_sparql_eval::{validate_sparql, SparqlLimits};
+
+    let af_shapes = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ;
+            sh:expression [ sh:exists [ sh:path ex:p ] ] .
+        "#,
+    );
+    let data = parse_ttl("@prefix ex: <https://example.org/ex#> . ex:a a ex:C .");
+    let parsed = parse_rdf_shapes(&af_shapes).expect("parse_rdf_shapes accepts AF predicates");
+
+    let sp_err = validate_sparql(&data, &af_shapes, &parsed, SparqlLimits::default())
+        .expect_err("validate_sparql must refuse AF predicates with exit 3");
+    assert_eq!(sp_err.exit_code(), 3);
+
+    let br_err = validate_rdf_shapes(&data, &af_shapes)
+        .expect_err("shacl_bridge::validate_rdf_shapes must refuse AF predicates");
+    assert!(matches!(br_err, CoreEvalError::Unsupported(_)));
+}
+
+#[test]
+fn node_conforms_to_shape_charges_inner_core_steps_to_budget() {
+    use provable_contracts::ontology::shacl_af::eval::node_conforms_to_shape;
+
+    let shapes_idx = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:CondShape a sh:NodeShape ;
+            sh:property [
+                sh:path [ sh:oneOrMorePath ex:next ] ;
+                sh:minCount 1 ;
+            ] .
+        "#,
+    );
+    let data = parse_ttl(
+        r#"
+        @prefix ex: <https://example.org/ex#> .
+        ex:n0 ex:next ex:n1 .
+        ex:n1 ex:next ex:n2 .
+        ex:n2 ex:next ex:n3 .
+        "#,
+    );
+    let parsed = parse_rdf_shapes(&shapes_idx).expect("parse shapes");
+    let doc = parse_af_document(&shapes_idx).expect("parse AF");
+    let eff = EffectiveIndex::new(&data);
+    let env = AfEvalEnv {
+        eff: &eff,
+        shapes_idx: &shapes_idx,
+        shapes: &parsed,
+        doc: &doc,
+    };
+
+    let mut budget = AfEvalBudget::default();
+    let ok = node_conforms_to_shape(
+        &env,
+        &Term::iri(format!("{EX}CondShape")),
+        &Term::iri(format!("{EX}n0")),
+        &mut budget,
+    )
+    .expect("conforms check succeeds");
+    assert!(ok);
+    assert!(
+        budget.steps_used > 1,
+        "expected inner Core/path steps to be charged to AfEvalBudget, got steps_used={}",
+        budget.steps_used
+    );
+
+    // Exhausted budget must fail closed with exit 3.
+    let mut tiny = AfEvalBudget {
+        max_steps: 2,
+        ..AfEvalBudget::default()
+    };
+    let err = node_conforms_to_shape(
+        &env,
+        &Term::iri(format!("{EX}CondShape")),
+        &Term::iri(format!("{EX}n0")),
+        &mut tiny,
+    )
+    .expect_err("tiny step budget must fail closed during inner Core/path evaluation");
+    assert_eq!(err.exit_code(), 3);
+}
+
+#[test]
+fn disjoint_af_roles_and_exit_lattice_dominance_in_parse_and_stratify() {
+    use provable_contracts::ontology::shacl_af::parse_and_stratify_af;
+
+    // 1. Malformed(2) TripleRule + unrelated orphan AF predicate -> Refused(3) dominates.
+    let mal_plus_orphan = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:BadRuleShape a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:object true ;
+            ] .
+
+        ex:Orphan sh:exists [ sh:path ex:p ] .
+        "#,
+    );
+    let err = parse_af_document(&mal_plus_orphan)
+        .expect_err("orphan AF predicate must dominate Malformed(2) rule");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 2. Malformed(2) TripleRule + Refused(3) stratification violation (sh:SPARQLTargetType) -> Refused(3).
+    let mal_plus_strat = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:TargetTypeShape a sh:NodeShape ;
+            sh:target [
+                a ex:CustomTargetType ;
+                ex:arg "x" ;
+            ] .
+
+        ex:BadRuleShape a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:object true ;
+            ] .
+        "#,
+    );
+    let parsed_ms = parse_rdf_shapes(&mal_plus_strat).expect("parse shapes");
+    let err = parse_and_stratify_af(&mal_plus_strat, &parsed_ms, &AuthorityPolicy::default())
+        .expect_err("Refused(3) stratification must dominate Malformed(2) parse error");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 3. Intra-pillar Malformed(2) rule #1 + Refused(3) cyclic NodeExpr on rule #2 -> Refused(3).
+    let intra_pillar = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        @prefix derived: <https://paiml.com/ont/derived/> .
+
+        ex:ShapeA a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:object true ;
+            ] ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:predicate derived:loop ;
+                sh:object ex:CyclicExpr ;
+            ] .
+
+        ex:CyclicExpr sh:exists ex:CyclicExpr .
+        "#,
+    );
+    let err = parse_af_document(&intra_pillar)
+        .expect_err("cyclic NodeExpr in rule #2 must dominate Malformed(2) in rule #1");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 4. Same-subject cross-role collision (TripleRule missing sh:predicate + sh:exists) -> Refused(3).
+    let same_subj_rule_expr = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:object true ;
+                sh:exists [ sh:path ex:p ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&same_subj_rule_expr)
+        .expect_err("Rule+NodeExpr collision on malformed TripleRule must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 5. Same-subject duplicate sh:exists + nested sh:expression -> Refused(3).
+    let dup_exists_with_expr = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:expression [
+                sh:exists [ sh:path ex:a ] , [ sh:path ex:b ] ;
+                sh:expression [ sh:exists [ sh:path ex:c ] ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&dup_exists_with_expr)
+        .expect_err("duplicate sh:exists + sh:expression on same node must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 6. Same-subject sh:filterShape missing sh:nodes + co-occurring sh:exists -> Refused(3).
+    let cooccurring_node_expr = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:expression [
+                sh:filterShape ex:S ;
+                sh:exists [ sh:path ex:p ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&cooccurring_node_expr)
+        .expect_err("co-occurring sh:filterShape (missing sh:nodes) + sh:exists must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 7. Untyped SPARQLTarget with duplicate sh:select + sh:expression -> Refused(3).
+    let dup_select_target_with_expr = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:target [
+                sh:select "SELECT ?this WHERE { ?this a <https://example.org/ex#A> }" ,
+                          "SELECT ?this WHERE { ?this a <https://example.org/ex#B> }" ;
+                sh:expression [ sh:exists [ sh:path ex:p ] ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&dup_select_target_with_expr)
+        .expect_err("untyped SPARQLTarget with duplicate sh:select + sh:expression must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 8. Malformed SPARQLRule (sh:construct 123) carrying misplaced sh:subject -> Refused(3).
+    let mixed_sparql_triple_rule = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:SPARQLRule ;
+                sh:construct 123 ;
+                sh:subject sh:this ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&mixed_sparql_triple_rule)
+        .expect_err("SPARQLRule mixing sh:subject must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 9. Positive exit-2 preservation: sh:if missing sh:then with valid child NodeExprs -> Malformed(2).
+    let malformed_if_only = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:expression [
+                sh:if [ sh:exists [ sh:path ex:a ] ] ;
+                sh:else [ sh:count [ sh:path ex:b ] ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&malformed_if_only)
+        .expect_err("sh:if missing sh:then must return Malformed(2)");
+    assert_eq!(
+        err.exit_code(),
+        2,
+        "sh:if missing sh:then with valid children must stay exit 2 (not falsely escalated); err={err}"
+    );
+}
+
+#[test]
+fn exit_lattice_no_early_short_circuit_across_all_child_parsers() {
+    use provable_contracts::ontology::shacl_af::parse_and_stratify_af;
+
+    // F1A: duplicate sh:path + self-loop sh:nodes -> exit 3.
+    let f1a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ; sh:expression ex:SelfLoop .
+        ex:SelfLoop sh:path ex:a , ex:b ; sh:nodes ex:SelfLoop .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f1a).expect_err("F1A").exit_code(), 3);
+
+    // F1B: duplicate sh:path + valid sh:nodes child -> exit 2 (not falsely escalated).
+    let f1b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:expression [ sh:path ex:a , ex:b ; sh:nodes [ sh:exists [ sh:path ex:c ] ] ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f1b).expect_err("F1B").exit_code(), 2);
+
+    // F2A: malformed sh:if branch + cyclic sh:then branch -> exit 3.
+    let f2a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ; sh:expression ex:IfLoop .
+        ex:IfLoop sh:if [ sh:filterShape ex:S ] ; sh:then ex:IfLoop ; sh:else sh:this .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f2a).expect_err("F2A").exit_code(), 3);
+
+    // F2B: malformed sh:if branch + valid sh:then branch -> exit 2.
+    let f2b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:expression [ sh:if [ sh:filterShape ex:S ] ; sh:then [ sh:exists [ sh:path ex:a ] ] ; sh:else sh:this ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f2b).expect_err("F2B").exit_code(), 2);
+
+    // F3A: duplicate sh:order + cyclic TripleRule sh:object -> exit 3.
+    let f3a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:rule [ a sh:TripleRule ; sh:order 1 , 2 ; sh:subject sh:this ; sh:predicate ex:p ; sh:object [ sh:path _:cyc ] ] .
+        _:cyc sh:inversePath _:cyc .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f3a).expect_err("F3A").exit_code(), 3);
+
+    // F3B: duplicate sh:order + valid TripleRule sh:object -> exit 2.
+    let f3b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:rule [ a sh:TripleRule ; sh:order 1 , 2 ; sh:subject sh:this ; sh:predicate ex:p ; sh:object [ sh:exists [ sh:path ex:q ] ] ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f3b).expect_err("F3B").exit_code(), 2);
+
+    // F4A: duplicate sh:returnType + recursive function self-call -> exit 3 via parse_and_stratify_af.
+    let f4a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget .
+        ex:fn1 a sh:Function ;
+            sh:returnType xsd:boolean , xsd:string ;
+            sh:bodyExpression [ ex:fn1 ( sh:this ) ] .
+        "#,
+    );
+    let parsed_f4a = parse_rdf_shapes(&f4a).expect("parse shapes f4a");
+    assert_eq!(
+        parse_and_stratify_af(&f4a, &parsed_f4a, &AuthorityPolicy::default())
+            .expect_err("F4A")
+            .exit_code(),
+        3
+    );
+
+    // F4B: duplicate sh:returnType + valid sh:bodyExpression -> exit 2.
+    let f4b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget .
+        ex:fn1 a sh:Function ;
+            sh:returnType xsd:boolean , xsd:string ;
+            sh:bodyExpression [ sh:exists [ sh:path ex:p ] ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f4b).expect_err("F4B").exit_code(), 2);
+
+    // F5A: sh:union with malformed item #1 + cyclic item #2 -> exit 3.
+    let f5a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ; sh:expression ex:UnionLoop .
+        ex:UnionLoop sh:union ( [ sh:filterShape ex:S ] ex:UnionLoop ) .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f5a).expect_err("F5A").exit_code(), 3);
+
+    // F5B: sh:union with malformed item #1 + valid item #2 -> exit 2.
+    let f5b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:expression [ sh:union ( [ sh:filterShape ex:S ] [ sh:exists [ sh:path ex:a ] ] ) ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f5b).expect_err("F5B").exit_code(), 2);
+}

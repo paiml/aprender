@@ -679,14 +679,59 @@ fn evaluate_native_shapes(
     })?;
     let prop_owners = native_prop_owner_map(&unified.native_index);
 
-    for shape in native_parsed
-        .shapes
-        .values()
-        .filter(|s| !s.deactivated && !s.targets.is_empty())
-    {
+    let af_doc = crate::ontology::shacl_af::parse::parse_af_document(&unified.native_index)
+        .map_err(|e| {
+            ShapesOutcome::Unsupported(ShapeError::Malformed {
+                shape: "contracts/shapes".into(),
+                what: e.to_string(),
+            })
+        })?;
+    let has_af_targets = !af_doc.targets.is_empty();
+    let eff = crate::ontology::shacl_af::eval::EffectiveIndex::new(&data_idx);
+    let mut af_budget = crate::ontology::shacl_af::eval::AfEvalBudget {
+        max_steps: crate::ontology::shacl_sparql_eval::DEFAULT_GLOBAL_MAX_STEPS,
+        ..crate::ontology::shacl_af::eval::AfEvalBudget::default()
+    };
+
+    for shape in native_parsed.shapes.values().filter(|s| !s.deactivated) {
+        let mut focus_set: BTreeSet<Term> = if shape.targets.is_empty() {
+            BTreeSet::new()
+        } else {
+            resolve_targets(&data_idx, &shape.targets)
+                .into_iter()
+                .collect()
+        };
+        if has_af_targets {
+            let env = crate::ontology::shacl_af::eval::AfEvalEnv {
+                eff: &eff,
+                shapes_idx: &unified.native_index,
+                shapes: &native_parsed,
+                doc: &af_doc,
+            };
+            let custom = crate::ontology::shacl_af::eval::resolve_custom_targets(
+                &env,
+                &shape.id,
+                &mut af_budget,
+            )
+            .map_err(|e| {
+                ShapesOutcome::Unsupported(ShapeError::Malformed {
+                    shape: "contracts/shapes".into(),
+                    what: e.to_string(),
+                })
+            })?;
+            focus_set.extend(custom);
+        }
+        let has_custom_target = has_af_targets
+            && af_doc
+                .targets
+                .iter()
+                .any(|ct| ct.owning_shape() == &shape.id);
+        if shape.targets.is_empty() && !has_custom_target {
+            continue;
+        }
         let stem = native_shape_stem(&shape.id);
         if matches_only_filter(&stem, only) {
-            let count = resolve_targets(&data_idx, &shape.targets).len();
+            let count = focus_set.len();
             report.focus_nodes_n += count;
             focus_counts.push((stem, count));
         }

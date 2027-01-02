@@ -43,8 +43,16 @@ fn check(shapes: &Path) -> Result<String, RdfCliError> {
             RdfCliError::Malformed(e.to_string())
         }
     })?;
+    let af_suffix = if summary.af_rules_n > 0 {
+        format!(
+            ", {} AF rule(s) in {} stratum(a)",
+            summary.af_rules_n, summary.af_strata_n
+        )
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "pv shape-check: OK ({} shape(s), {} SPARQL query(ies) verified, meta-shacl OK)",
+        "pv shape-check: OK ({} shape(s), {} SPARQL query(ies) verified, meta-shacl OK{af_suffix})",
         summary.shapes_n, summary.sparql_queries_n
     ))
 }

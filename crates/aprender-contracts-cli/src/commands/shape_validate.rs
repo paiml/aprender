@@ -14,7 +14,6 @@ use provable_contracts::ontology::rdf::{BlankAllocator, Graph, Term, RDF_TYPE};
 use provable_contracts::ontology::shacl_known::SH_NS;
 use provable_contracts::ontology::shacl_report::{Severity, ValidationReport, ValidationResult};
 use provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full;
-use provable_contracts::ontology::shacl_targets::resolve_targets;
 use provable_contracts::ontology::shapes::{
     expand, parse_shapes_str, validate, NodeShape, Report as YamlReport, Severity as YamlSeverity,
 };
@@ -24,8 +23,8 @@ use crate::cli::ShapeFormat;
 
 use super::rdf_file;
 use super::shacl_cli::{
-    check_all_sparql_queries, extract_sparql_queries, is_rdf_path, load_rdf_index, load_rdf_shapes,
-    RdfCliError,
+    compile_static_sparql_and_af, count_all_focus_nodes, is_rdf_path, load_rdf_index,
+    load_rdf_shapes, RdfCliError,
 };
 
 pub fn run(
@@ -76,8 +75,7 @@ fn eval_rdf(
             shapes.display()
         )));
     }
-    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
-    let _ = check_all_sparql_queries(&queries)?;
+    let compiled = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
     let data_idx = load_rdf_index(data, &mut blanks)?;
     let report = validate_shacl_full(&data_idx, &shapes_idx).map_err(|e| {
         if e.exit_code() == 3 {
@@ -86,12 +84,7 @@ fn eval_rdf(
             RdfCliError::Malformed(e.to_string())
         }
     })?;
-    let focus_nodes_n: usize = shape_graph
-        .shapes
-        .values()
-        .filter(|s| !s.deactivated && !s.targets.is_empty())
-        .map(|s| resolve_targets(&data_idx, &s.targets).len())
-        .sum();
+    let focus_nodes_n = count_all_focus_nodes(&data_idx, &shapes_idx, &shape_graph, &compiled.doc)?;
     Ok((
         report,
         shape_graph.shapes.len(),

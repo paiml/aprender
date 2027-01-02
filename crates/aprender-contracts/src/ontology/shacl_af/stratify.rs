@@ -1074,7 +1074,14 @@ fn collect_target_read_predicates(
                 col.visit(expr, Polarity::Positive);
                 preds.extend(col.reads.into_iter().map(|(p, _)| p));
             }
-            CustomTarget::SparqlTargetType { .. } => {}
+            CustomTarget::SparqlTargetType { id, .. } => {
+                return Err(AfError::new(
+                    AfRefusalKind::UnsupportedAfConstruct,
+                    format!(
+                        "sh:SPARQLTargetType custom target {id} is not supported (fail closed)"
+                    ),
+                ));
+            }
         }
     }
     Ok(preds)
@@ -1311,6 +1318,143 @@ fn check_order_stratum_conflicts(rules: &[StratifiedRule]) -> Result<(), AfError
     Ok(())
 }
 
+fn collect_filter_shapes_slice(xs: &[NodeExpr], out: &mut BTreeSet<Term>) {
+    for e in xs {
+        collect_filter_shapes_from_expr(e, out);
+    }
+}
+
+fn collect_filter_shapes_from_expr(expr: &NodeExpr, out: &mut BTreeSet<Term>) {
+    match expr {
+        NodeExpr::This | NodeExpr::Constant(_) => {}
+        NodeExpr::Path { nodes: Some(n), .. }
+        | NodeExpr::Distinct(n)
+        | NodeExpr::Count(n)
+        | NodeExpr::Min(n)
+        | NodeExpr::Max(n)
+        | NodeExpr::Sum(n)
+        | NodeExpr::Exists(n)
+        | NodeExpr::GroupConcat { nodes: n, .. }
+        | NodeExpr::Limit { nodes: n, .. }
+        | NodeExpr::Offset { nodes: n, .. } => collect_filter_shapes_from_expr(n, out),
+        NodeExpr::Path { nodes: None, .. } => {}
+        NodeExpr::FilterShape { shape, nodes } => {
+            out.insert(shape.clone());
+            collect_filter_shapes_from_expr(nodes, out);
+        }
+        NodeExpr::Union(xs)
+        | NodeExpr::Intersection(xs)
+        | NodeExpr::FunctionCall { args: xs, .. } => {
+            collect_filter_shapes_slice(xs, out);
+        }
+        NodeExpr::Minus { left: a, right: b }
+        | NodeExpr::OrderBy {
+            nodes: a, expr: b, ..
+        } => {
+            collect_filter_shapes_from_expr(a, out);
+            collect_filter_shapes_from_expr(b, out);
+        }
+        NodeExpr::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            collect_filter_shapes_from_expr(cond, out);
+            collect_filter_shapes_from_expr(then_branch, out);
+            collect_filter_shapes_from_expr(else_branch, out);
+        }
+    }
+}
+
+fn push_child_shape_refs(
+    shape: &crate::ontology::shacl_parse_rdf::RdfShape,
+    queue: &mut Vec<Term>,
+) {
+    use crate::ontology::shacl_parse_rdf::CoreConstraint as C;
+    for c in &shape.constraints {
+        match c {
+            C::Not(s) | C::Node(s) | C::Property(s) => queue.push(s.clone()),
+            C::And(xs) | C::Or(xs) | C::Xone(xs) => queue.extend(xs.iter().cloned()),
+            C::QualifiedValueShape { shape: s, .. } => queue.push(s.clone()),
+            _ => {}
+        }
+    }
+}
+
+fn collect_condition_and_filter_roots(doc: &AfDocument) -> BTreeSet<Term> {
+    let mut roots: BTreeSet<Term> = BTreeSet::new();
+    for rule in doc.rules.iter().filter(|r| !r.deactivated) {
+        roots.extend(rule.conditions.iter().cloned());
+        if let RuleBody::TripleRule {
+            subject,
+            predicate,
+            object,
+        } = &rule.body
+        {
+            collect_filter_shapes_from_expr(subject, &mut roots);
+            collect_filter_shapes_from_expr(predicate, &mut roots);
+            collect_filter_shapes_from_expr(object, &mut roots);
+        }
+    }
+    for t in &doc.targets {
+        if let CustomTarget::NodeExprTarget { expr, .. } = t {
+            collect_filter_shapes_from_expr(expr, &mut roots);
+        }
+    }
+    for f in doc.functions.values() {
+        if let FunctionBody::BodyExpr(expr) = &f.body {
+            collect_filter_shapes_from_expr(expr, &mut roots);
+        }
+    }
+    for ec in &doc.expr_constraints {
+        collect_filter_shapes_from_expr(&ec.expr, &mut roots);
+    }
+    roots
+}
+
+fn check_no_expr_in_condition_or_filter(
+    doc: &AfDocument,
+    shapes: &RdfShapeGraph,
+) -> Result<(), AfError> {
+    let expr_shapes: BTreeSet<Term> = doc
+        .expr_constraints
+        .iter()
+        .filter(|ec| {
+            !shapes
+                .shapes
+                .get(&ec.shape_id)
+                .is_some_and(|s| s.deactivated)
+        })
+        .map(|ec| ec.shape_id.clone())
+        .collect();
+    if expr_shapes.is_empty() {
+        return Ok(());
+    }
+    let mut queue: Vec<Term> = collect_condition_and_filter_roots(doc)
+        .into_iter()
+        .collect();
+    let mut visited: BTreeSet<Term> = BTreeSet::new();
+    while let Some(sid) = queue.pop() {
+        if !visited.insert(sid.clone()) {
+            continue;
+        }
+        if expr_shapes.contains(&sid) {
+            return Err(AfError::new(
+                AfRefusalKind::UnsupportedAfConstruct,
+                format!(
+                    "sh:expression on sh:condition/sh:filterShape target {sid} is not supported (fail closed)"
+                ),
+            ));
+        }
+        if let Some(s) = shapes.shapes.get(&sid) {
+            if !s.deactivated {
+                push_child_shape_refs(s, &mut queue);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Statically verify, stratify, and compile an [`AfDocument`] against `shapes` and `policy` (F7–F10).
 ///
 /// # Errors
@@ -1321,6 +1465,7 @@ pub fn stratify_af_program(
     shapes: &RdfShapeGraph,
     policy: &AuthorityPolicy,
 ) -> Result<StratifiedAfProgram, AfError> {
+    check_no_expr_in_condition_or_filter(doc, shapes)?;
     let shape_analysis = ShapePolarityAnalysis::build(shapes);
     let (function_topo_order, func_reads) = check_function_dag(doc, &shape_analysis)?;
     let target_read_predicates = collect_target_read_predicates(doc, &shape_analysis, &func_reads)?;
