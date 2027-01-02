@@ -30,8 +30,7 @@ fn unique_tmp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn profile_registry_enforces_1_profile_1_proc_1_cgroup_and_stale_lock_recovery() {
-    let base = unique_tmp_dir("prof");
-    let mut reg = ProfileRegistry::new(base.clone());
+    let mut reg = ProfileRegistry::new(PathBuf::from("/var/lib/apr-browser/profiles"));
     assert!(ProfileId::parse("unknown").is_err());
 
     let (cfg, slice) = reg.launch_spec(ProfileId::Coursera, true).expect("spec");
@@ -41,6 +40,14 @@ fn profile_registry_enforces_1_profile_1_proc_1_cgroup_and_stale_lock_recovery()
         .expect("args")
         .contains(&"--remote-debugging-pipe".to_string()));
 
+    // #10193 R2: /tmp user_data_dir must be rejected by launch_spec.
+    let tmp_base = unique_tmp_dir("prof");
+    let tmp_reg = ProfileRegistry::new(tmp_base.clone());
+    assert!(matches!(
+        tmp_reg.launch_spec(ProfileId::Coursera, true),
+        Err(DaemonError::InvalidProfile(_))
+    ));
+
     reg.register_proc(ProfileId::Coursera, 4242)
         .expect("first proc");
     assert!(matches!(
@@ -48,7 +55,7 @@ fn profile_registry_enforces_1_profile_1_proc_1_cgroup_and_stale_lock_recovery()
         Err(DaemonError::ProfileBusy(_))
     ));
 
-    let pdir = reg.profile_dir(ProfileId::Coursera);
+    let pdir = tmp_reg.profile_dir(ProfileId::Coursera);
     std::fs::create_dir_all(&pdir).expect("mkdir");
     std::fs::write(pdir.join("SingletonLock"), "lambda-4242").expect("write lock");
 
@@ -64,7 +71,7 @@ fn profile_registry_enforces_1_profile_1_proc_1_cgroup_and_stale_lock_recovery()
         ProfileRegistry::recover_singleton_lock(&pdir, |_| false).expect("absent"),
         SingletonLockStatus::Absent
     );
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&tmp_base);
 }
 
 #[test]

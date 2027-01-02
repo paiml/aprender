@@ -2,7 +2,7 @@
   github_issue: 4787
   item_type: task
   title: 'PY-PORT-2c: switch coverage_report_scope callers to aprender-ci-tools, delete the .py (C301)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-0d
   created: 2026-10-05T12:18:37Z

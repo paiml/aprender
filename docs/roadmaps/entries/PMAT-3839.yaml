@@ -2,7 +2,7 @@
   github_issue: 3839
   item_type: task
   title: 'Coverage owes 0.69.1: 87.82% vs floor 88, and COVERAGE_EXCLUDE_REGEX has described a different tree since April'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-9b
   created: 2026-09-23T00:00:00Z

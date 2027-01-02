@@ -2,7 +2,7 @@
   github_issue: 5081
   item_type: task
   title: 'nightly train: a red night opens a ticket with an owner within 60 min'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-10T17:56:26.522678124+00:00

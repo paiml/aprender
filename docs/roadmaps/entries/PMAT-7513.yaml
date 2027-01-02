@@ -2,7 +2,7 @@
   github_issue: 7513
   item_type: task
   title: 'MAP-5 (APR-MAP-001): map runtime, camera, culling, cached layers, level of detail'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-11-28T00:00:00Z

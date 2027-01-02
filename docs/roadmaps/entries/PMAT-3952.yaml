@@ -3,7 +3,7 @@
   item_type: task
   title: 'CRUX: vLLM as a pre-release comparator engine; #3971 source-weight cache verification; #3964 ollama loads only inside
     the GPU lock'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-83
   created: '2026-09-23T08:40:00Z'

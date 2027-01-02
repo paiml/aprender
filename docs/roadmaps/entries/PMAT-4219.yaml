@@ -2,7 +2,7 @@
   github_issue: 4219
   item_type: task
   title: every [[bin]] --version prints the build SHA (shared build-sha)
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-88
   created: 2026-09-24T14:05:08Z

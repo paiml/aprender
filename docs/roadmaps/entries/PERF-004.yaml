@@ -1,0 +1,18 @@
+- id: PERF-004
+  github_issue: 2706
+  item_type: task
+  title: Receipt schema v2.2 — all metrics, workload, tokenization, scheduler block, drain
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-27 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'CORRECTED from completed 2026-08-29. Schema half IS on origin/main (scripts/lib/bench_receipt.py plus its 14-case discrimination table; perf_gate.sh arm_c_integrity requires tokenization.method and drain_ms; crates/aprender-test-lib/src/perf_gate/receipt.rs names the s4.4.9 scheduler block). Producer-mapping half is NOT: scripts/perf-receipt-fields.yaml, scripts/lib/perf_receipt.py and check_perf_receipt_fields_have_producers.sh are ABSENT from origin/main, PR #2716 was CLOSED unmerged, and PR #2711 held PERF-004-SCHEMA back after adversarial verification found its claimed end-to-end run could not have executed. Branch feat/perf-004-schema pushed. PP cross-ref (master Appendix A): PP-2, PP-13 and PP-30 (server-reported config, no inferred field, started_utc plus clock_source); also PP-4, PP-10 and PP-11. Master section 12 row 6.'

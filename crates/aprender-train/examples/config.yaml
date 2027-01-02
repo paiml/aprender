@@ -3,7 +3,7 @@
 # This demonstrates the declarative YAML API for model training
 
 model:
-  path: examples/example-model.gguf
+  path: examples/invalid_empty_example_model.gguf
   layers: []
 
 data:

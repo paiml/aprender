@@ -2,7 +2,7 @@
   github_issue: 5108
   item_type: task
   title: Scripts kill by name pattern; kill only the pid recorded at spawn
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-11T02:30:22Z

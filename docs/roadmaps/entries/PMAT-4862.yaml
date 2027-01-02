@@ -2,7 +2,7 @@
   github_issue: 4862
   item_type: task
   title: 'FLAKE-0: aprender-profile test_decision_span_event_attributes fails with ETXTBSY (Text file busy) exec race'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-wcensus
   created: 2026-10-06T08:20:00Z

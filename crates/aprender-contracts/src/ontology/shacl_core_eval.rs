@@ -10,7 +10,9 @@ use crate::ontology::path::{eval_path, PathError, PropertyPath};
 use crate::ontology::rdf::{Term, RDF_TYPE};
 use crate::ontology::rdf_datatypes;
 use crate::ontology::shacl_known::SH_NS;
-use crate::ontology::shacl_report::{Severity, ValidationReport, ValidationResult};
+use crate::ontology::shacl_report::{
+    sanitize_message, Severity, ValidationReport, ValidationResult,
+};
 use crate::ontology::shacl_targets::{resolve_targets, TargetSpec};
 use crate::ontology::sparql::expr::compare_terms;
 
@@ -37,6 +39,8 @@ pub enum CoreEvalError {
     Path(#[from] PathError),
     #[error("malformed SHACL shape: {0}")]
     Malformed(String),
+    #[error("unsupported SHACL construct or datatype: {0}")]
+    Unsupported(String),
 }
 /// W3C SHACL 1.0 §4.1.3 `sh:nodeKind` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,14 +155,14 @@ impl CoreShape {
             constraints: Vec::new(),
         }
     }
-    fn effective_result_path(&self) -> Option<Term> {
+    pub(crate) fn effective_result_path(&self) -> Option<Term> {
         self.path_term.clone().or_else(|| match &self.path {
             Some(PropertyPath::Predicate(iri)) => Some(Term::iri(iri.as_str())),
             _ => None,
         })
     }
 }
-fn make_result(
+pub(crate) fn make_result(
     s: &CoreShape,
     f: &Term,
     rp: Option<Term>,
@@ -172,7 +176,7 @@ fn make_result(
         source_shape: s.id.clone(),
         source_constraint_component: format!("{SH_NS}{c}ConstraintComponent"),
         severity: s.severity,
-        message: s.message.clone(),
+        message: s.message.as_deref().map(sanitize_message),
     }
 }
 
@@ -200,21 +204,30 @@ fn lexical_form(term: &Term) -> Option<&str> {
     }
 }
 
-fn datatype_ok(term: &Term, expected: &str) -> bool {
+fn datatype_ok(term: &Term, expected: &str) -> Result<bool, CoreEvalError> {
     let Some((val, dt)) = term.as_literal() else {
-        return false;
+        return Ok(false);
     };
     if expected == RDF_LANG_STRING {
-        return lang_tag(term).is_some();
+        return Ok(lang_tag(term).is_some());
     }
     if dt != expected {
-        return false;
+        return Ok(false);
     }
-    rdf_datatypes::supported(dt).is_err() || rdf_datatypes::literal(val, dt).is_ok()
+    // Fail closed with Unsupported (exit 3) on unsupported `xsd:*` datatypes so neither direct
+    // checks nor `sh:not` can produce false violations or fail-open passes.
+    if dt.starts_with(crate::ontology::shapes::XSD_NS) && rdf_datatypes::supported(dt).is_err() {
+        return Err(CoreEvalError::Unsupported(format!(
+            "unsupported XSD datatype `{dt}`"
+        )));
+    }
+    Ok(rdf_datatypes::supported(dt).is_err() || rdf_datatypes::literal(val, dt).is_ok())
 }
 
 fn compile_regex(pattern: &str, flags: Option<&str>) -> Result<regex::Regex, CoreEvalError> {
     let (mut b, fl) = (RegexBuilder::new(pattern), flags.unwrap_or(""));
+    b.size_limit(crate::ontology::sparql::expr::MAX_REGEX_BYTES)
+        .dfa_size_limit(crate::ontology::sparql::expr::MAX_REGEX_BYTES);
     for ch in fl.chars() {
         match ch {
             'i' => b.case_insensitive(true),
@@ -250,13 +263,12 @@ fn check_values(
 
 fn eval_c1_to_c4(
     data: &TripleIndex,
-    shape: &CoreShape,
-    focus: &Term,
-    rp: &Option<Term>,
-    values: &[Term],
+    regex_cache: &mut BTreeMap<(String, Option<String>), regex::Regex>,
+    ctx: &EvalCtx<'_>,
     c: &CoreConstraint,
     out: &mut Vec<ValidationResult>,
 ) -> Result<bool, CoreEvalError> {
+    let (shape, focus, rp, values) = (ctx.shape, ctx.focus, &ctx.rp, ctx.values);
     let mut emit = |v: Option<&Term>, comp: &str| {
         out.push(make_result(shape, focus, rp.clone(), v.cloned(), comp));
     };
@@ -274,7 +286,11 @@ fn eval_c1_to_c4(
             );
         }
         CoreConstraint::Datatype(dt) => {
-            check_values(values, "Datatype", |v| datatype_ok(v, dt), &mut emit);
+            for v in values {
+                if !datatype_ok(v, dt)? {
+                    emit(Some(v), "Datatype");
+                }
+            }
         }
         CoreConstraint::NodeKind(nk) => {
             check_values(values, "NodeKind", |v| nk.matches(v), &mut emit);
@@ -319,7 +335,13 @@ fn eval_c1_to_c4(
             &mut emit,
         ),
         CoreConstraint::Pattern { pattern, flags } => {
-            let re = compile_regex(pattern, flags.as_deref())?;
+            let key = (pattern.clone(), flags.clone());
+            let re = match regex_cache.entry(key) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(compile_regex(pattern, flags.as_deref())?)
+                }
+            };
             check_values(
                 values,
                 "Pattern",
@@ -489,6 +511,35 @@ impl EvalCtx<'_> {
     }
 }
 
+/// Evaluate a non-recursive W3C SHACL 1.0 Core leaf constraint (`C1`–`C5`, `C8`).
+/// Returns `Ok(true)` if handled, or `Ok(false)` for recursive shape combinators
+/// (`Not`/`And`/`Or`/`Xone`/`Node`/`Property`/`QualifiedValueShape`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_core_leaf_constraint(
+    data: &TripleIndex,
+    shapes: &BTreeMap<&Term, &CoreShape>,
+    regex_cache: &mut BTreeMap<(String, Option<String>), regex::Regex>,
+    shape: &CoreShape,
+    focus: &Term,
+    rp: &Option<Term>,
+    values: &[Term],
+    c: &CoreConstraint,
+    out: &mut Vec<ValidationResult>,
+) -> Result<bool, CoreEvalError> {
+    let ctx = EvalCtx {
+        shape,
+        focus,
+        rp: rp.clone(),
+        values,
+    };
+    if eval_c1_to_c4(data, regex_cache, &ctx, c, out)? {
+        return Ok(true);
+    }
+    Ok(eval_c5_and_c8(
+        data, shapes, shape, focus, rp, values, c, out,
+    ))
+}
+
 /// Validate `data` against active `shapes` using default recursion/path limits.
 /// # Errors
 /// Returns [`CoreEvalError`] on cyclic shapes, unknown refs, invalid regexes, or path errors.
@@ -498,6 +549,26 @@ pub fn validate_core(
 ) -> Result<ValidationReport, CoreEvalError> {
     validate_core_with_limits(data, shapes, DEFAULT_MAX_DEPTH, DEFAULT_PATH_MAX_STEPS)
 }
+fn is_core_refusal(err: &CoreEvalError) -> bool {
+    matches!(
+        err,
+        CoreEvalError::RecursionLimit { .. } | CoreEvalError::Unsupported(_)
+    )
+}
+
+fn record_core_err(
+    first_malformed: &mut Option<CoreEvalError>,
+    err: CoreEvalError,
+) -> Result<(), CoreEvalError> {
+    if is_core_refusal(&err) {
+        return Err(err);
+    }
+    if first_malformed.is_none() {
+        *first_malformed = Some(err);
+    }
+    Ok(())
+}
+
 /// Validate `data` against `shapes` with explicit recursion depth and path step limits.
 /// # Errors
 /// Returns [`CoreEvalError`] on cyclic shapes, unknown refs, invalid regexes, or path errors.
@@ -511,17 +582,26 @@ pub fn validate_core_with_limits(
         data,
         shapes: shapes.iter().map(|s| (&s.id, s)).collect(),
         active: BTreeSet::new(),
+        conforms_memo: BTreeMap::new(),
+        regex_cache: BTreeMap::new(),
         depth: 0,
         limits: (max_depth, path_max_steps),
     };
     let mut report = ValidationReport::default();
+    let mut first_malformed: Option<CoreEvalError> = None;
     for s in shapes
         .iter()
         .filter(|s| !s.deactivated && !s.targets.is_empty())
     {
         for focus in resolve_targets(data, &s.targets) {
-            report.results.extend(ev.eval_shape(s, &focus)?);
+            match ev.eval_shape(s, &focus) {
+                Ok(res) => report.results.extend(res),
+                Err(err) => record_core_err(&mut first_malformed, err)?,
+            }
         }
+    }
+    if let Some(err) = first_malformed {
+        return Err(err);
     }
     report.canonicalize();
     Ok(report)
@@ -530,6 +610,8 @@ struct Evaluator<'a> {
     data: &'a TripleIndex,
     shapes: BTreeMap<&'a Term, &'a CoreShape>,
     active: BTreeSet<(Term, Term)>,
+    conforms_memo: BTreeMap<(Term, Term), bool>,
+    regex_cache: BTreeMap<(String, Option<String>), regex::Regex>,
     depth: usize,
     limits: (usize, usize),
 }
@@ -540,14 +622,45 @@ impl<'a> Evaluator<'a> {
             .copied()
             .ok_or_else(|| CoreEvalError::UnknownShape(id.clone()))
     }
+    fn shape_conforms(&mut self, shape: &CoreShape, focus: &Term) -> Result<bool, CoreEvalError> {
+        if shape.deactivated {
+            return Ok(true);
+        }
+        let key = (shape.id.clone(), focus.clone());
+        if self.depth >= self.limits.0 || self.active.contains(&key) {
+            return Err(CoreEvalError::RecursionLimit {
+                shape: Box::new(key.0),
+                focus: Box::new(key.1),
+            });
+        }
+        if let Some(&ok) = self.conforms_memo.get(&key) {
+            return Ok(ok);
+        }
+        let ok = self.eval_shape(shape, focus)?.is_empty();
+        self.conforms_memo.insert(key, ok);
+        Ok(ok)
+    }
     fn count_conforming(&mut self, sids: &[Term], v: &Term) -> Result<usize, CoreEvalError> {
         let mut hits = 0usize;
+        let mut first_malformed: Option<CoreEvalError> = None;
         for sid in sids {
-            if self.eval_shape(self.lookup(sid)?, v)?.is_empty() {
-                hits += 1;
+            let shape = match self.lookup(sid) {
+                Ok(s) => s,
+                Err(err) => {
+                    record_core_err(&mut first_malformed, err)?;
+                    continue;
+                }
+            };
+            match self.shape_conforms(shape, v) {
+                Ok(true) => hits += 1,
+                Ok(false) => {}
+                Err(err) => record_core_err(&mut first_malformed, err)?,
             }
         }
-        Ok(hits)
+        match first_malformed {
+            Some(err) => Err(err),
+            None => Ok(hits),
+        }
     }
     fn eval_shape(
         &mut self,
@@ -586,14 +699,26 @@ impl<'a> Evaluator<'a> {
             values: &values,
         };
         let mut out = Vec::new();
+        let mut first_malformed: Option<CoreEvalError> = None;
         let (d, rp, vs) = (self.data, &ctx.rp, values.as_slice());
         for c in &shape.constraints {
-            if eval_c1_to_c4(d, shape, focus, rp, vs, c, &mut out)?
-                || eval_c5_and_c8(d, &self.shapes, shape, focus, rp, vs, c, &mut out)
-            {
+            match eval_c1_to_c4(d, &mut self.regex_cache, &ctx, c, &mut out) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(err) => {
+                    record_core_err(&mut first_malformed, err)?;
+                    continue;
+                }
+            }
+            if eval_c5_and_c8(d, &self.shapes, shape, focus, rp, vs, c, &mut out) {
                 continue;
             }
-            self.eval_c6_and_c7(&ctx, c, &mut out)?;
+            if let Err(err) = self.eval_c6_and_c7(&ctx, c, &mut out) {
+                record_core_err(&mut first_malformed, err)?;
+            }
+        }
+        if let Some(err) = first_malformed {
+            return Err(err);
         }
         Ok(out)
     }
@@ -606,13 +731,30 @@ impl<'a> Evaluator<'a> {
         out: &mut Vec<ValidationResult>,
     ) -> Result<(), CoreEvalError> {
         let mut matched = 0usize;
+        let mut first_malformed: Option<CoreEvalError> = None;
+        let target_shape = self.lookup(sid)?;
         for v in ctx.values {
-            let ok = self.eval_shape(self.lookup(sid)?, v)?.is_empty()
-                && match sibs {
-                    Some(sb) => self.count_conforming(sb, v)? == 0,
-                    None => true,
-                };
-            matched += usize::from(ok);
+            let main_ok = match self.shape_conforms(target_shape, v) {
+                Ok(ok) => ok,
+                Err(err) => {
+                    record_core_err(&mut first_malformed, err)?;
+                    false
+                }
+            };
+            let sib_ok = match sibs {
+                Some(sb) => match self.count_conforming(sb, v) {
+                    Ok(c) => c == 0,
+                    Err(err) => {
+                        record_core_err(&mut first_malformed, err)?;
+                        false
+                    }
+                },
+                None => true,
+            };
+            matched += usize::from(main_ok && sib_ok);
+        }
+        if let Some(err) = first_malformed {
+            return Err(err);
         }
         if bounds.0.is_some_and(|m| matched < m) {
             ctx.push(out, None, "QualifiedMinCount");
@@ -630,12 +772,37 @@ impl<'a> Evaluator<'a> {
         comp: &str,
         out: &mut Vec<ValidationResult>,
     ) -> Result<(), CoreEvalError> {
+        let mut first_malformed: Option<CoreEvalError> = None;
         for v in ctx.values {
-            if !ok(self.count_conforming(sids, v)?, sids.len()) {
-                ctx.push(out, Some(v.clone()), comp);
+            match self.count_conforming(sids, v) {
+                Ok(hits) if !ok(hits, sids.len()) => ctx.push(out, Some(v.clone()), comp),
+                Ok(_) => {}
+                Err(err) => record_core_err(&mut first_malformed, err)?,
             }
         }
-        Ok(())
+        match first_malformed {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+    fn eval_property_shape(
+        &mut self,
+        sid: &Term,
+        values: &[Term],
+        out: &mut Vec<ValidationResult>,
+    ) -> Result<(), CoreEvalError> {
+        let ps = self.lookup(sid)?;
+        let mut first_malformed: Option<CoreEvalError> = None;
+        for v in values {
+            match self.eval_shape(ps, v) {
+                Ok(res) => out.extend(res),
+                Err(err) => record_core_err(&mut first_malformed, err)?,
+            }
+        }
+        match first_malformed {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
     fn eval_c6_and_c7(
         &mut self,
@@ -651,12 +818,7 @@ impl<'a> Evaluator<'a> {
             C::Or(s) => self.eval_logical(ctx, s, |h, _| h >= 1, "Or", out)?,
             C::Xone(s) => self.eval_logical(ctx, s, |h, _| h == 1, "Xone", out)?,
             C::Node(s) => self.eval_logical(ctx, from_ref(s), |h, _| h == 1, "Node", out)?,
-            C::Property(sid) => {
-                let ps = self.lookup(sid)?;
-                for v in ctx.values {
-                    out.extend(self.eval_shape(ps, v)?);
-                }
-            }
+            C::Property(sid) => self.eval_property_shape(sid, ctx.values, out)?,
             C::QualifiedValueShape {
                 shape: s,
                 min_count: mn,

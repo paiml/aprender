@@ -1,6 +1,6 @@
 # 'entrenar inspect' doesn't exist
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 data:
   train: "data/train.parquet"

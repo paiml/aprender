@@ -3,7 +3,7 @@
   item_type: task
   kind: code
   title: 'pv: implement sh:lessThan / sh:lessThanOrEquals (SHACL Core property pairs)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: pvl-b
   created: 2026-09-24T18:24:24Z

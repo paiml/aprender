@@ -30,6 +30,7 @@ pub mod builder;
 pub mod head;
 pub mod scorer;
 pub mod temperature;
+pub mod two_head;
 
 use crate::{DecideError, Decision, DecisionMethod, PreparedRow, Task};
 use aprender::format::v2::AprV2ReaderRef;

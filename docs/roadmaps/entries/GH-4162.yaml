@@ -3,7 +3,7 @@
   item_type: task
   kind: code
   title: 'P0: measured token usage for the fleet -- Claude Code + agy, by project / model / lane / hour, with the top levers'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: pvl-b
   created: 2026-09-24T06:55:50.906231018+00:00

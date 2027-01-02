@@ -3,7 +3,7 @@
   item_type: task
   kind: code
   title: 'Release: standing CRUX-smoke release policy in the ladder, read by autopilot, readiness and bump'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-la71
   created: 2026-10-08T01:34:09.000000000+00:00

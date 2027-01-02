@@ -69,30 +69,57 @@ fn is_path_pred(p: &str) -> bool {
             | SH_ZERO_OR_ONE_PATH
     )
 }
+/// Maximum number of AST nodes allowed when parsing a SHACL property path (prevents diamond OOM).
+pub const MAX_PATH_AST_NODES: usize = 4_096;
+/// Maximum nesting depth allowed when parsing a SHACL property path.
+pub const MAX_PATH_DEPTH: usize = 32;
+
 /// Parse a SHACL property path rooted at `node` from `index` (W3C SHACL §2.3.1).
 ///
 /// # Errors
-/// Returns [`PathError`] on cycles, malformed/ambiguous blank nodes, `< 2` items, or list errors.
+/// Returns [`PathError`] on cycles, malformed/ambiguous blank nodes, `< 2` items, depth/size caps, or list errors.
 pub fn parse_property_path(index: &TripleIndex, node: &Term) -> Result<PropertyPath, PathError> {
-    Parser(index, BTreeSet::new()).node(node)
+    Parser {
+        index,
+        active: BTreeSet::new(),
+        nodes: 0,
+    }
+    .node(node, 0)
 }
-struct Parser<'a>(&'a TripleIndex, BTreeSet<Term>);
+struct Parser<'a> {
+    index: &'a TripleIndex,
+    active: BTreeSet<Term>,
+    nodes: usize,
+}
 impl Parser<'_> {
-    fn node(&mut self, n: &Term) -> Res<Path> {
+    fn node(&mut self, n: &Term, depth: usize) -> Res<Path> {
+        if depth > MAX_PATH_DEPTH {
+            return Err(bad(format!(
+                "property path nesting depth exceeds {MAX_PATH_DEPTH}"
+            )));
+        }
+        self.nodes += 1;
+        if self.nodes > MAX_PATH_AST_NODES {
+            return Err(bad(format!(
+                "property path AST size exceeds {MAX_PATH_AST_NODES} nodes"
+            )));
+        }
         match n {
             Term::Iri(iri) => Ok(Path::Predicate(iri.clone())),
             Term::Literal { .. } => Err(bad("literal cannot be a path")),
-            Term::Blank(_) if !self.1.insert(n.clone()) => Err(PathError::CyclicPathDefinition),
+            Term::Blank(_) if !self.active.insert(n.clone()) => {
+                Err(PathError::CyclicPathDefinition)
+            }
             Term::Blank(_) => {
-                let res = self.blank(n);
-                self.1.remove(n);
+                let res = self.blank(n, depth + 1);
+                self.active.remove(n);
                 res
             }
         }
     }
-    fn blank(&mut self, n: &Term) -> Res<Path> {
+    fn blank(&mut self, n: &Term, depth: usize) -> Res<Path> {
         let (mut kind, mut vals) = (None, Vec::new());
-        for t in self.0.match_pattern(Some(n), None, None) {
+        for t in self.index.match_pattern(Some(n), None, None) {
             let p = t.predicate.as_str();
             if is_path_pred(p) {
                 if kind.replace(p).is_some_and(|k| k != p) {
@@ -103,21 +130,23 @@ impl Parser<'_> {
         }
         let pred = kind.ok_or_else(|| bad("blank node has no SHACL path predicate"))?;
         match (pred, vals.as_slice()) {
-            (RDF_FIRST, _) => Ok(Path::Sequence(self.list(n, "sequence")?)),
-            (SH_ALTERNATIVE_PATH, [t]) => Ok(Path::Alternative(self.list(t, "alternative")?)),
-            (SH_INVERSE_PATH, [t]) => Ok(Path::Inverse(Box::new(self.node(t)?))),
-            (SH_ZERO_OR_MORE_PATH, [t]) => Ok(Path::ZeroOrMore(Box::new(self.node(t)?))),
-            (SH_ONE_OR_MORE_PATH, [t]) => Ok(Path::OneOrMore(Box::new(self.node(t)?))),
-            (SH_ZERO_OR_ONE_PATH, [t]) => Ok(Path::ZeroOrOne(Box::new(self.node(t)?))),
+            (RDF_FIRST, _) => Ok(Path::Sequence(self.list(n, "sequence", depth)?)),
+            (SH_ALTERNATIVE_PATH, [t]) => {
+                Ok(Path::Alternative(self.list(t, "alternative", depth)?))
+            }
+            (SH_INVERSE_PATH, [t]) => Ok(Path::Inverse(Box::new(self.node(t, depth)?))),
+            (SH_ZERO_OR_MORE_PATH, [t]) => Ok(Path::ZeroOrMore(Box::new(self.node(t, depth)?))),
+            (SH_ONE_OR_MORE_PATH, [t]) => Ok(Path::OneOrMore(Box::new(self.node(t, depth)?))),
+            (SH_ZERO_OR_ONE_PATH, [t]) => Ok(Path::ZeroOrOne(Box::new(self.node(t, depth)?))),
             _ => Err(bad(format!("multiple values for {pred}"))),
         }
     }
-    fn list(&mut self, head: &Term, kind: &str) -> Res<Vec<Path>> {
-        let items = self.0.rdf_list(head)?;
+    fn list(&mut self, head: &Term, kind: &str, depth: usize) -> Res<Vec<Path>> {
+        let items = self.index.rdf_list(head)?;
         if items.len() < 2 {
             return Err(bad(format!("{kind} path requires >= 2 elements")));
         }
-        items.iter().map(|t| self.node(t)).collect()
+        items.iter().map(|t| self.node(t, depth)).collect()
     }
 }
 /// Evaluate `path` from `focus` over `idx`, returning deduplicated terms in canonical order.
@@ -139,9 +168,17 @@ impl Eval<'_> {
     fn run(&mut self, f: &Term, p: &Path, inv: bool) -> Res<Vec<Term>> {
         Ok(self.go(f, p, inv)?.into_iter().collect())
     }
+    fn tick(&mut self) -> Res<()> {
+        if self.1 >= self.2 {
+            return Err(PathError::BudgetExhausted);
+        }
+        self.1 += 1;
+        Ok(())
+    }
     fn go(&mut self, f: &Term, p: &Path, inv: bool) -> Res<BTreeSet<Term>> {
         match p {
             Path::Predicate(iri) => {
+                self.tick()?;
                 let p = Term::iri(iri.as_str());
                 let v = if inv {
                     self.0.subjects_of(&p, f)
@@ -175,10 +212,6 @@ impl Eval<'_> {
         let mut out = BTreeSet::from_iter(zero.then(|| f.clone()));
         let (mut seen, mut q) = (BTreeSet::from([f.clone()]), VecDeque::from([f.clone()]));
         while let Some(cur) = q.pop_front() {
-            if self.1 >= self.2 {
-                return Err(PathError::BudgetExhausted);
-            }
-            self.1 += 1;
             for n in self.go(&cur, inner, inv)? {
                 out.insert(n.clone());
                 if seen.insert(n.clone()) {

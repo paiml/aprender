@@ -1,0 +1,18 @@
+- id: PERF-019
+  github_issue: 2706
+  item_type: task
+  title: One client, both servers; retire llama-bench from the comparator path
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-27 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'CORRECTED from planned 2026-08-29. scripts/check_comparator_one_client.sh is ABSENT from origin/main. PR #2713 was CLOSED unmerged; PR #2711 explicitly held PERF-019 back because its guard has a vacuous pass one level below where it believed it closed one (the sentinel proves the filter engaged, nothing proves the walker did). Branch feat/perf-019-oneclient pushed; carried in open PR #2742. PP cross-ref (master Appendix A): PP-25 (one client binary drives both lanes, its sha256 in the receipt) and master section 5.3, which retires llama-bench from the comparator path entirely. Master section 12 row 7.'

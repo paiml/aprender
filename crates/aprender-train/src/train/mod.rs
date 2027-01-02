@@ -66,8 +66,8 @@ pub use curriculum::{
 };
 pub use device::{resolve_device, Device, DeviceError};
 pub use loss::{
-    BCEWithLogitsLoss, CausalLMLoss, CrossEntropyLoss, HuberLoss, L1Loss, LossFn, MSELoss,
-    SampleWeightedLoss, SmoothL1Loss, WeightedLoss,
+    dpo_loss_from_delta, BCEWithLogitsLoss, CausalLMLoss, CrossEntropyLoss, HuberLoss, L1Loss,
+    LossFn, MSELoss, SampleWeightedLoss, SmoothL1Loss, WeightedLoss,
 };
 pub use metrics::{Accuracy, F1Score, Metric, Precision, R2Score, Recall, MAE, RMSE};
 pub use pretrain::{
