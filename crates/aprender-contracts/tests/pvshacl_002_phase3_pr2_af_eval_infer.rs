@@ -677,4 +677,119 @@ fn disjoint_af_roles_and_exit_lattice_dominance_in_parse_and_stratify() {
     let err = parse_af_document(&intra_pillar)
         .expect_err("cyclic NodeExpr in rule #2 must dominate Malformed(2) in rule #1");
     assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 4. Same-subject cross-role collision (TripleRule missing sh:predicate + sh:exists) -> Refused(3).
+    let same_subj_rule_expr = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:object true ;
+                sh:exists [ sh:path ex:p ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&same_subj_rule_expr)
+        .expect_err("Rule+NodeExpr collision on malformed TripleRule must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 5. Same-subject duplicate sh:exists + nested sh:expression -> Refused(3).
+    let dup_exists_with_expr = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:expression [
+                sh:exists [ sh:path ex:a ] , [ sh:path ex:b ] ;
+                sh:expression [ sh:exists [ sh:path ex:c ] ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&dup_exists_with_expr)
+        .expect_err("duplicate sh:exists + sh:expression on same node must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 6. Same-subject sh:filterShape missing sh:nodes + co-occurring sh:exists -> Refused(3).
+    let cooccurring_node_expr = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:expression [
+                sh:filterShape ex:S ;
+                sh:exists [ sh:path ex:p ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&cooccurring_node_expr)
+        .expect_err("co-occurring sh:filterShape (missing sh:nodes) + sh:exists must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 7. Untyped SPARQLTarget with duplicate sh:select + sh:expression -> Refused(3).
+    let dup_select_target_with_expr = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:target [
+                sh:select "SELECT ?this WHERE { ?this a <https://example.org/ex#A> }" ,
+                          "SELECT ?this WHERE { ?this a <https://example.org/ex#B> }" ;
+                sh:expression [ sh:exists [ sh:path ex:p ] ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&dup_select_target_with_expr)
+        .expect_err("untyped SPARQLTarget with duplicate sh:select + sh:expression must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 8. Malformed SPARQLRule (sh:construct 123) carrying misplaced sh:subject -> Refused(3).
+    let mixed_sparql_triple_rule = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:SPARQLRule ;
+                sh:construct 123 ;
+                sh:subject sh:this ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&mixed_sparql_triple_rule)
+        .expect_err("SPARQLRule mixing sh:subject must exit 3");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 9. Positive exit-2 preservation: sh:if missing sh:then with valid child NodeExprs -> Malformed(2).
+    let malformed_if_only = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:expression [
+                sh:if [ sh:exists [ sh:path ex:a ] ] ;
+                sh:else [ sh:count [ sh:path ex:b ] ] ;
+            ] .
+        "#,
+    );
+    let err = parse_af_document(&malformed_if_only)
+        .expect_err("sh:if missing sh:then must return Malformed(2)");
+    assert_eq!(
+        err.exit_code(),
+        2,
+        "sh:if missing sh:then with valid children must stay exit 2 (not falsely escalated); err={err}"
+    );
 }

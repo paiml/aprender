@@ -2148,4 +2148,55 @@ ex:RefusedTarget a sh:NodeShape ;
         code, 3,
         "Refused(3) stratification must dominate Malformed(2) rule (exit 3); stderr={err}"
     );
+
+    // 18. Same-subject cross-role collision (malformed TripleRule + sh:exists) -> exit 3.
+    let same_subj_rule_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:S a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:object true ;
+        sh:exists [ sh:path ex:p ] ;
+    ] .
+"#;
+    std::fs::write(
+        dir.path().join("same_subj_rule_expr.ttl"),
+        same_subj_rule_expr,
+    )
+    .expect("write same_subj_rule_expr.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "check", "--shapes", "same_subj_rule_expr.ttl"],
+    );
+    assert_eq!(
+        code, 3,
+        "Rule+NodeExpr collision on malformed TripleRule must exit 3; stderr={err}"
+    );
+
+    // 19. Same-subject co-occurring AF operators (sh:filterShape missing sh:nodes + sh:exists) -> exit 3.
+    let cooccurring_ops = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:S a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:expression [
+        sh:filterShape ex:S ;
+        sh:exists [ sh:path ex:p ] ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("cooccurring_ops.ttl"), cooccurring_ops)
+        .expect("write cooccurring_ops.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "check", "--shapes", "cooccurring_ops.ttl"],
+    );
+    assert_eq!(
+        code, 3,
+        "co-occurring sh:filterShape + sh:exists on same node must exit 3; stderr={err}"
+    );
 }

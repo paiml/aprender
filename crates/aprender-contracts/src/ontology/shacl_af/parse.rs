@@ -226,16 +226,25 @@ impl<'a> NodeExprParser<'a> {
         }
     }
 
-    fn malformed_len(&self) -> usize {
-        self.ctx
-            .as_ref()
-            .map_or(0, |ctx| ctx.malformed_subjects.len())
+    fn visit_present_children(&mut self, terms: &[&Term], depth: usize) -> Result<(), AfError> {
+        for t in terms {
+            if let Err(e) = self.parse(t, depth + 1) {
+                if e.exit_code() == 3 {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
     }
 
-    fn mark_malformed_subject(&mut self, node: &Term) {
-        if let Some(ref mut ctx) = self.ctx {
-            ctx.malformed_subjects.insert(node.clone());
-        }
+    fn visit_pred_children(
+        &mut self,
+        node: &Term,
+        local: &str,
+        depth: usize,
+    ) -> Result<(), AfError> {
+        let objs = self.idx.objects_of(node, &sh(local));
+        self.visit_present_children(&objs, depth)
     }
 
     fn parse(&mut self, node: &Term, depth: usize) -> Result<NodeExpr, AfError> {
@@ -269,14 +278,8 @@ impl<'a> NodeExprParser<'a> {
                 format!("cyclic SHACL-AF NodeExpr graph detected at {node}"),
             ));
         }
-        let prev_malformed = self.malformed_len();
         let result = self.parse_structured(node, &outgoing, depth);
         self.visiting.remove(node);
-        if let Err(ref e) = result {
-            if e.exit_code() == 2 && self.malformed_len() == prev_malformed {
-                self.mark_malformed_subject(node);
-            }
-        }
         result
     }
 
@@ -304,14 +307,22 @@ impl<'a> NodeExprParser<'a> {
         label: &str,
         depth: usize,
     ) -> Result<Box<NodeExpr>, AfError> {
-        let term = one_opt(self.idx, node, "nodes")?.ok_or_else(|| {
-            AfError::new(
+        self.mark(node, "nodes");
+        let objs = self.idx.objects_of(node, &sh("nodes"));
+        match objs.as_slice() {
+            [only] => Ok(Box::new(self.parse(only, depth + 1)?)),
+            [] => Err(AfError::new(
                 AfRefusalKind::MalformedAfDeclaration,
                 format!("sh:{label} at {node} missing sh:nodes"),
-            )
-        })?;
-        self.mark(node, "nodes");
-        Ok(Box::new(self.parse(term, depth + 1)?))
+            )),
+            _ => {
+                self.visit_present_children(&objs, depth)?;
+                Err(AfError::new(
+                    AfRefusalKind::MalformedAfDeclaration,
+                    format!("sh:nodes on {node} has multiple values"),
+                ))
+            }
+        }
     }
 
     fn parse_expr_list(&mut self, head: &Term, depth: usize) -> Result<Vec<NodeExpr>, AfError> {
@@ -323,61 +334,150 @@ impl<'a> NodeExprParser<'a> {
         Ok(exprs)
     }
 
+    fn parse_list_expr_pred(
+        &mut self,
+        node: &Term,
+        pred: &str,
+        depth: usize,
+    ) -> Result<Option<Vec<NodeExpr>>, AfError> {
+        let objs = self.idx.objects_of(node, &sh(pred));
+        if objs.is_empty() {
+            return Ok(None);
+        }
+        self.mark_node_expr(node);
+        self.mark(node, pred);
+        if objs.len() > 1 {
+            for head in &objs {
+                if let Err(e) = self.parse_expr_list(head, depth) {
+                    if e.exit_code() == 3 {
+                        return Err(e);
+                    }
+                }
+            }
+            return Err(AfError::new(
+                AfRefusalKind::MalformedAfDeclaration,
+                format!("sh:{pred} on {node} has multiple values"),
+            ));
+        }
+        Ok(Some(self.parse_expr_list(objs[0], depth)?))
+    }
+
+    fn try_parse_path_expr(
+        &mut self,
+        node: &Term,
+        depth: usize,
+    ) -> Result<Option<NodeExpr>, AfError> {
+        if self.idx.objects_of(node, &sh("path")).is_empty() {
+            return Ok(None);
+        }
+        self.mark_node_expr(node);
+        if !self.idx.objects_of(node, &sh("nodes")).is_empty() {
+            self.mark(node, "nodes");
+        }
+        let Some(path_node) = one_opt(self.idx, node, "path")? else {
+            return Ok(None);
+        };
+        let path = parse_property_path(self.idx, path_node).map_err(|e| {
+            AfError::new(
+                AfRefusalKind::CyclicNodeExpr,
+                format!("invalid sh:path in NodeExpr {node}: {e}"),
+            )
+        })?;
+        let nodes_objs = self.idx.objects_of(node, &sh("nodes"));
+        let nodes = match nodes_objs.as_slice() {
+            [] => None,
+            [only] => Some(Box::new(self.parse(only, depth + 1)?)),
+            _ => {
+                self.visit_present_children(&nodes_objs, depth)?;
+                return Err(AfError::new(
+                    AfRefusalKind::MalformedAfDeclaration,
+                    format!("sh:nodes on {node} has multiple values"),
+                ));
+            }
+        };
+        Ok(Some(NodeExpr::Path { path, nodes }))
+    }
+
+    fn try_parse_filter_shape_expr(
+        &mut self,
+        node: &Term,
+        depth: usize,
+    ) -> Result<Option<NodeExpr>, AfError> {
+        if self.idx.objects_of(node, &sh("filterShape")).is_empty() {
+            return Ok(None);
+        }
+        self.mark_node_expr(node);
+        self.mark(node, "filterShape");
+        self.mark(node, "nodes");
+        let shape = match one_opt(self.idx, node, "filterShape") {
+            Ok(Some(s)) => s,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                self.visit_pred_children(node, "nodes", depth)?;
+                return Err(e);
+            }
+        };
+        let nodes = self.req_nodes(node, "filterShape", depth)?;
+        Ok(Some(NodeExpr::FilterShape {
+            shape: shape.clone(),
+            nodes,
+        }))
+    }
+
+    fn try_parse_minus_expr(
+        &mut self,
+        node: &Term,
+        depth: usize,
+    ) -> Result<Option<NodeExpr>, AfError> {
+        if self.idx.objects_of(node, &sh("minus")).is_empty() {
+            return Ok(None);
+        }
+        self.mark_node_expr(node);
+        self.mark(node, "minus");
+        self.mark(node, "nodes");
+        let minus_right = match one_opt(self.idx, node, "minus") {
+            Ok(Some(r)) => r,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                self.visit_pred_children(node, "minus", depth)?;
+                self.visit_pred_children(node, "nodes", depth)?;
+                return Err(e);
+            }
+        };
+        let left = match self.req_nodes(node, "minus", depth) {
+            Ok(l) => l,
+            Err(e) => {
+                if e.exit_code() == 2 {
+                    self.visit_present_children(&[minus_right], depth)?;
+                }
+                return Err(e);
+            }
+        };
+        let right = Box::new(self.parse(minus_right, depth + 1)?);
+        Ok(Some(NodeExpr::Minus { left, right }))
+    }
+
     fn try_parse_path_filter_set(
         &mut self,
         node: &Term,
         depth: usize,
     ) -> Result<Option<NodeExpr>, AfError> {
-        if let Some(path_node) = one_opt(self.idx, node, "path")? {
-            self.mark_node_expr(node);
-            let path = parse_property_path(self.idx, path_node).map_err(|e| {
-                AfError::new(
-                    AfRefusalKind::CyclicNodeExpr,
-                    format!("invalid sh:path in NodeExpr {node}: {e}"),
-                )
-            })?;
-            let nodes = one_opt(self.idx, node, "nodes")?
-                .map(|n| {
-                    self.mark(node, "nodes");
-                    self.parse(n, depth + 1).map(Box::new)
-                })
-                .transpose()?;
-            return Ok(Some(NodeExpr::Path { path, nodes }));
+        if let Some(expr) = self.try_parse_path_expr(node, depth)? {
+            return Ok(Some(expr));
         }
-        if let Some(shape) = one_opt(self.idx, node, "filterShape")? {
-            self.mark_node_expr(node);
-            self.mark(node, "filterShape");
-            let nodes = self.req_nodes(node, "filterShape", depth)?;
-            return Ok(Some(NodeExpr::FilterShape {
-                shape: shape.clone(),
-                nodes,
-            }));
+        if let Some(expr) = self.try_parse_filter_shape_expr(node, depth)? {
+            return Ok(Some(expr));
         }
-        if let Some(list_head) = one_opt(self.idx, node, "union")? {
-            self.mark_node_expr(node);
-            self.mark(node, "union");
-            return Ok(Some(NodeExpr::Union(
-                self.parse_expr_list(list_head, depth)?,
-            )));
+        if let Some(items) = self.parse_list_expr_pred(node, "union", depth)? {
+            return Ok(Some(NodeExpr::Union(items)));
         }
-        if let Some(list_head) = one_opt(self.idx, node, "intersection")? {
-            self.mark_node_expr(node);
-            self.mark(node, "intersection");
-            return Ok(Some(NodeExpr::Intersection(
-                self.parse_expr_list(list_head, depth)?,
-            )));
+        if let Some(items) = self.parse_list_expr_pred(node, "intersection", depth)? {
+            return Ok(Some(NodeExpr::Intersection(items)));
         }
-        if let Some(minus_right) = one_opt(self.idx, node, "minus")? {
-            self.mark_node_expr(node);
-            self.mark(node, "minus");
-            let left = self.req_nodes(node, "minus", depth)?;
-            let right = Box::new(self.parse(minus_right, depth + 1)?);
-            return Ok(Some(NodeExpr::Minus { left, right }));
-        }
-        Ok(None)
+        self.try_parse_minus_expr(node, depth)
     }
 
-    fn try_parse_agg_and_slice(
+    fn try_parse_unary_agg(
         &mut self,
         node: &Term,
         depth: usize,
@@ -393,59 +493,129 @@ impl<'a> NodeExprParser<'a> {
             ("sum", NodeExpr::Sum as fn(Box<NodeExpr>) -> NodeExpr),
             ("exists", NodeExpr::Exists as fn(Box<NodeExpr>) -> NodeExpr),
         ] {
-            if let Some(inner) = one_opt(self.idx, node, pred)? {
+            let objs = self.idx.objects_of(node, &sh(pred));
+            if !objs.is_empty() {
                 self.mark_node_expr(node);
                 self.mark(node, pred);
-                return Ok(Some(ctor(Box::new(self.parse(inner, depth + 1)?))));
+                if objs.len() > 1 {
+                    self.visit_present_children(&objs, depth)?;
+                    return Err(AfError::new(
+                        AfRefusalKind::MalformedAfDeclaration,
+                        format!("sh:{pred} on {node} has multiple values"),
+                    ));
+                }
+                return Ok(Some(ctor(Box::new(self.parse(objs[0], depth + 1)?))));
             }
         }
-        if let Some(inner) = one_opt(self.idx, node, "groupConcat")? {
-            self.mark_node_expr(node);
-            self.mark(node, "groupConcat");
-            let separator = one_opt(self.idx, node, "separator")?
-                .map(|t| {
-                    self.mark(node, "separator");
-                    req_str_lit(t, "separator")
-                })
-                .transpose()?;
-            return Ok(Some(NodeExpr::GroupConcat {
-                nodes: Box::new(self.parse(inner, depth + 1)?),
-                separator,
-            }));
+        Ok(None)
+    }
+
+    fn try_parse_slice_pred(
+        &mut self,
+        node: &Term,
+        pred: &str,
+        depth: usize,
+    ) -> Result<Option<(Box<NodeExpr>, u64)>, AfError> {
+        if self.idx.objects_of(node, &sh(pred)).is_empty() {
+            return Ok(None);
         }
-        if let Some(order_expr) = one_opt(self.idx, node, "orderBy")? {
-            self.mark_node_expr(node);
-            self.mark(node, "orderBy");
-            let nodes = self.req_nodes(node, "orderBy", depth)?;
-            let desc = if let Some(t) = one_opt(self.idx, node, "desc")? {
-                self.mark(node, "desc");
-                matches!(t.as_literal(), Some(("true" | "1", XSD_BOOLEAN)))
-            } else {
-                false
-            };
-            return Ok(Some(NodeExpr::OrderBy {
-                nodes,
-                expr: Box::new(self.parse(order_expr, depth + 1)?),
-                desc,
-            }));
+        self.mark_node_expr(node);
+        self.mark(node, pred);
+        self.mark(node, "nodes");
+        let term = match one_opt(self.idx, node, pred) {
+            Ok(Some(t)) => t,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                self.visit_pred_children(node, "nodes", depth)?;
+                return Err(e);
+            }
+        };
+        let nodes = self.req_nodes(node, pred, depth)?;
+        let count = req_u64_lit(term, pred)?;
+        Ok(Some((nodes, count)))
+    }
+
+    fn try_parse_group_concat(
+        &mut self,
+        node: &Term,
+        depth: usize,
+    ) -> Result<Option<NodeExpr>, AfError> {
+        if self.idx.objects_of(node, &sh("groupConcat")).is_empty() {
+            return Ok(None);
         }
-        if let Some(limit_term) = one_opt(self.idx, node, "limit")? {
-            self.mark_node_expr(node);
-            self.mark(node, "limit");
-            let nodes = self.req_nodes(node, "limit", depth)?;
-            return Ok(Some(NodeExpr::Limit {
-                nodes,
-                count: req_u64_lit(limit_term, "limit")?,
-            }));
+        self.mark_node_expr(node);
+        self.mark(node, "groupConcat");
+        self.mark(node, "separator");
+        let inner = match one_opt(self.idx, node, "groupConcat") {
+            Ok(Some(t)) => t,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                self.visit_pred_children(node, "groupConcat", depth)?;
+                return Err(e);
+            }
+        };
+        let nodes = Box::new(self.parse(inner, depth + 1)?);
+        let separator = one_opt(self.idx, node, "separator")?
+            .map(|t| req_str_lit(t, "separator"))
+            .transpose()?;
+        Ok(Some(NodeExpr::GroupConcat { nodes, separator }))
+    }
+
+    fn try_parse_order_by(
+        &mut self,
+        node: &Term,
+        depth: usize,
+    ) -> Result<Option<NodeExpr>, AfError> {
+        if self.idx.objects_of(node, &sh("orderBy")).is_empty() {
+            return Ok(None);
         }
-        if let Some(offset_term) = one_opt(self.idx, node, "offset")? {
-            self.mark_node_expr(node);
-            self.mark(node, "offset");
-            let nodes = self.req_nodes(node, "offset", depth)?;
-            return Ok(Some(NodeExpr::Offset {
-                nodes,
-                count: req_u64_lit(offset_term, "offset")?,
-            }));
+        self.mark_node_expr(node);
+        self.mark(node, "orderBy");
+        self.mark(node, "nodes");
+        self.mark(node, "desc");
+        let order_expr = match one_opt(self.idx, node, "orderBy") {
+            Ok(Some(t)) => t,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                self.visit_pred_children(node, "orderBy", depth)?;
+                self.visit_pred_children(node, "nodes", depth)?;
+                return Err(e);
+            }
+        };
+        let nodes = match self.req_nodes(node, "orderBy", depth) {
+            Ok(n) => n,
+            Err(e) => {
+                if e.exit_code() == 2 {
+                    self.visit_present_children(&[order_expr], depth)?;
+                }
+                return Err(e);
+            }
+        };
+        let expr = Box::new(self.parse(order_expr, depth + 1)?);
+        let desc = one_opt(self.idx, node, "desc")?
+            .is_some_and(|t| matches!(t.as_literal(), Some(("true" | "1", XSD_BOOLEAN))));
+        Ok(Some(NodeExpr::OrderBy { nodes, expr, desc }))
+    }
+
+    fn try_parse_agg_and_slice(
+        &mut self,
+        node: &Term,
+        depth: usize,
+    ) -> Result<Option<NodeExpr>, AfError> {
+        if let Some(expr) = self.try_parse_unary_agg(node, depth)? {
+            return Ok(Some(expr));
+        }
+        if let Some(expr) = self.try_parse_group_concat(node, depth)? {
+            return Ok(Some(expr));
+        }
+        if let Some(expr) = self.try_parse_order_by(node, depth)? {
+            return Ok(Some(expr));
+        }
+        if let Some((nodes, count)) = self.try_parse_slice_pred(node, "limit", depth)? {
+            return Ok(Some(NodeExpr::Limit { nodes, count }));
+        }
+        if let Some((nodes, count)) = self.try_parse_slice_pred(node, "offset", depth)? {
+            return Ok(Some(NodeExpr::Offset { nodes, count }));
         }
         Ok(None)
     }
@@ -456,28 +626,37 @@ impl<'a> NodeExprParser<'a> {
         outgoing: &[&crate::ontology::rdf::Triple],
         depth: usize,
     ) -> Result<Option<NodeExpr>, AfError> {
-        if let Some(cond_term) = one_opt(self.idx, node, "if")? {
+        if !self.idx.objects_of(node, &sh("if")).is_empty() {
             self.mark_node_expr(node);
             self.mark(node, "if");
-            let then_term = one_opt(self.idx, node, "then")?.ok_or_else(|| {
+            self.mark(node, "then");
+            self.mark(node, "else");
+            let cond_res = one_opt(self.idx, node, "if");
+            let then_res = one_opt(self.idx, node, "then");
+            let else_res = one_opt(self.idx, node, "else");
+            if let (Ok(Some(c)), Ok(Some(t)), Ok(Some(e))) = (cond_res, then_res, else_res) {
+                return Ok(Some(NodeExpr::If {
+                    cond: Box::new(self.parse(c, depth + 1)?),
+                    then_branch: Box::new(self.parse(t, depth + 1)?),
+                    else_branch: Box::new(self.parse(e, depth + 1)?),
+                }));
+            }
+            self.visit_pred_children(node, "if", depth)?;
+            self.visit_pred_children(node, "then", depth)?;
+            self.visit_pred_children(node, "else", depth)?;
+            let _ = one_opt(self.idx, node, "if")?;
+            let _ = one_opt(self.idx, node, "then")?.ok_or_else(|| {
                 AfError::new(
                     AfRefusalKind::MalformedAfDeclaration,
                     format!("sh:if at {node} missing sh:then"),
                 )
             })?;
-            self.mark(node, "then");
-            let else_term = one_opt(self.idx, node, "else")?.ok_or_else(|| {
+            let _ = one_opt(self.idx, node, "else")?.ok_or_else(|| {
                 AfError::new(
                     AfRefusalKind::MalformedAfDeclaration,
                     format!("sh:if at {node} missing sh:else"),
                 )
             })?;
-            self.mark(node, "else");
-            return Ok(Some(NodeExpr::If {
-                cond: Box::new(self.parse(cond_term, depth + 1)?),
-                then_branch: Box::new(self.parse(then_term, depth + 1)?),
-                else_branch: Box::new(self.parse(else_term, depth + 1)?),
-            }));
         }
         let func_candidates: Vec<_> = outgoing
             .iter()
@@ -508,12 +687,35 @@ pub fn parse_node_expr(idx: &TripleIndex, node: &Term) -> Result<NodeExpr, AfErr
     NodeExprParser::new(idx).parse(node, 0)
 }
 
+/// All 20 SHACL-AF predicates exclusive to `NodeExpr` nodes.
+const NODE_EXPR_PREDICATES: &[&str] = &[
+    "nodes",
+    "filterShape",
+    "union",
+    "intersection",
+    "minus",
+    "distinct",
+    "count",
+    "min",
+    "max",
+    "sum",
+    "groupConcat",
+    "separator",
+    "orderBy",
+    "desc",
+    "limit",
+    "offset",
+    "exists",
+    "if",
+    "then",
+    "else",
+];
+
 /// Parse context tracking consumed AF predicates, disjoint AF node roles, and per-item
 /// `Malformed(2)` accumulation so `Refused(3)` strictly dominates `Malformed(2)`.
 #[derive(Default)]
 struct AfParseCtx {
     consumed: BTreeSet<(Term, String)>,
-    malformed_subjects: BTreeSet<Term>,
     first_malformed: Option<AfError>,
     shape_af_owners: BTreeSet<Term>,
     node_expr_nodes: BTreeSet<Term>,
@@ -528,12 +730,9 @@ impl AfParseCtx {
         self.consumed.insert((subject.clone(), sh_iri(local)));
     }
 
-    fn record_item_err(&mut self, subject: Option<&Term>, err: AfError) -> Result<(), AfError> {
+    fn record_item_err(&mut self, err: AfError) -> Result<(), AfError> {
         if err.exit_code() == 3 {
             return Err(err);
-        }
-        if let Some(s) = subject {
-            self.malformed_subjects.insert(s.clone());
         }
         if self.first_malformed.is_none() {
             self.first_malformed = Some(err);
@@ -610,10 +809,80 @@ fn parse_annotations(
         ctx.mark_af(owner, "resultAnnotation");
         match parse_one_annotation(idx, ann, ctx) {
             Ok(parsed) => out.push(parsed),
-            Err(e) => ctx.record_item_err(Some(ann), e)?,
+            Err(e) => ctx.record_item_err(e)?,
         }
     }
     Ok(out)
+}
+
+fn visit_exprs_for_refusal(
+    idx: &TripleIndex,
+    terms: &[&Term],
+    ctx: &mut AfParseCtx,
+) -> Result<(), AfError> {
+    for t in terms {
+        if let Err(e) = parse_node_expr_tracking(idx, t, ctx) {
+            if e.exit_code() == 3 {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_function_params(idx: &TripleIndex, fid: &Term) -> Result<Vec<String>, AfError> {
+    let mut params = Vec::new();
+    for pnode in idx.objects_of(fid, &sh("parameter")) {
+        let Some(path_t) = one_opt(idx, pnode, "path")? else {
+            continue;
+        };
+        if let Some(iri) = path_t.as_iri() {
+            let local = iri
+                .rsplit_once(['#', '/'])
+                .map_or(iri, |(_, tail)| tail)
+                .to_owned();
+            params.push(local);
+        }
+    }
+    Ok(params)
+}
+
+fn parse_function_body(
+    idx: &TripleIndex,
+    fid: &Term,
+    body_expr_objs: &[&Term],
+    ctx: &mut AfParseCtx,
+) -> Result<FunctionBody, AfError> {
+    if !body_expr_objs.is_empty() {
+        if body_expr_objs.len() > 1 {
+            visit_exprs_for_refusal(idx, body_expr_objs, ctx)?;
+            return Err(AfError::new(
+                AfRefusalKind::MalformedAfDeclaration,
+                format!("sh:bodyExpression on {fid} has multiple values"),
+            ));
+        }
+        return Ok(FunctionBody::BodyExpr(parse_node_expr_tracking(
+            idx,
+            body_expr_objs[0],
+            ctx,
+        )?));
+    }
+    if let Some(sel_t) = one_opt(idx, fid, "select")? {
+        return Ok(FunctionBody::SparqlSelect {
+            select: req_str_lit(sel_t, "select")?,
+            prefixes: collect_prefixes(idx, fid),
+        });
+    }
+    if let Some(ask_t) = one_opt(idx, fid, "ask")? {
+        return Ok(FunctionBody::SparqlAsk {
+            ask: req_str_lit(ask_t, "ask")?,
+            prefixes: collect_prefixes(idx, fid),
+        });
+    }
+    Err(AfError::new(
+        AfRefusalKind::MalformedAfDeclaration,
+        format!("sh:Function {fid} missing sh:bodyExpression, sh:select, or sh:ask"),
+    ))
 }
 
 fn parse_one_function(
@@ -622,41 +891,16 @@ fn parse_one_function(
     ctx: &mut AfParseCtx,
 ) -> Result<ShaclFunction, AfError> {
     ctx.function_nodes.insert(fid.clone());
-    let mut params = Vec::new();
-    for pnode in idx.objects_of(fid, &sh("parameter")) {
-        if let Some(path_t) = one_opt(idx, pnode, "path")? {
-            if let Some(iri) = path_t.as_iri() {
-                let local = iri
-                    .rsplit_once(['#', '/'])
-                    .map_or(iri, |(_, tail)| tail)
-                    .to_owned();
-                params.push(local);
-            }
-        }
-    }
-    let return_type = one_opt(idx, fid, "returnType")?.and_then(|t| t.as_iri().map(str::to_owned));
-    if return_type.is_some() {
+    if !idx.objects_of(fid, &sh("returnType")).is_empty() {
         ctx.mark_af(fid, "returnType");
     }
-    let body = if let Some(expr_node) = one_opt(idx, fid, "bodyExpression")? {
+    let body_expr_objs = idx.objects_of(fid, &sh("bodyExpression"));
+    if !body_expr_objs.is_empty() {
         ctx.mark_af(fid, "bodyExpression");
-        FunctionBody::BodyExpr(parse_node_expr_tracking(idx, expr_node, ctx)?)
-    } else if let Some(sel_t) = one_opt(idx, fid, "select")? {
-        FunctionBody::SparqlSelect {
-            select: req_str_lit(sel_t, "select")?,
-            prefixes: collect_prefixes(idx, fid),
-        }
-    } else if let Some(ask_t) = one_opt(idx, fid, "ask")? {
-        FunctionBody::SparqlAsk {
-            ask: req_str_lit(ask_t, "ask")?,
-            prefixes: collect_prefixes(idx, fid),
-        }
-    } else {
-        return Err(AfError::new(
-            AfRefusalKind::MalformedAfDeclaration,
-            format!("sh:Function {fid} missing sh:bodyExpression, sh:select, or sh:ask"),
-        ));
-    };
+    }
+    let params = parse_function_params(idx, fid)?;
+    let return_type = one_opt(idx, fid, "returnType")?.and_then(|t| t.as_iri().map(str::to_owned));
+    let body = parse_function_body(idx, fid, &body_expr_objs, ctx)?;
     Ok(ShaclFunction {
         id: fid.clone(),
         params,
@@ -682,19 +926,11 @@ fn parse_functions(
 
     let mut out = BTreeMap::new();
     for fid in func_ids {
-        let prev_malformed = ctx.malformed_subjects.len();
         match parse_one_function(idx, &fid, ctx) {
             Ok(func) => {
                 out.insert(fid, func);
             }
-            Err(e) => {
-                let subj = if ctx.malformed_subjects.len() == prev_malformed {
-                    Some(&fid)
-                } else {
-                    None
-                };
-                ctx.record_item_err(subj, e)?;
-            }
+            Err(e) => ctx.record_item_err(e)?,
         }
     }
     Ok(out)
@@ -710,7 +946,7 @@ fn parse_one_target(
     let sparql_target_cls = sh("SPARQLTarget");
     let types = idx.objects_of(&target_node, &rdf_type);
     if types.iter().any(|t| **t == sparql_target_cls)
-        || one_opt(idx, &target_node, "select")?.is_some()
+        || !idx.objects_of(&target_node, &sh("select")).is_empty()
     {
         ctx.sparql_target_nodes.insert(target_node.clone());
         let sel = one_opt(idx, &target_node, "select")?.ok_or_else(|| {
@@ -760,17 +996,9 @@ fn parse_targets(idx: &TripleIndex, ctx: &mut AfParseCtx) -> Result<Vec<CustomTa
         let target_node = triple.object.clone();
         ctx.shape_af_owners.insert(shape.clone());
         ctx.mark_af(&shape, "target");
-        let prev_malformed = ctx.malformed_subjects.len();
-        match parse_one_target(idx, shape, target_node.clone(), ctx) {
+        match parse_one_target(idx, shape, target_node, ctx) {
             Ok(target) => out.push(target),
-            Err(e) => {
-                let subj = if ctx.malformed_subjects.len() == prev_malformed {
-                    Some(&target_node)
-                } else {
-                    None
-                };
-                ctx.record_item_err(subj, e)?;
-            }
+            Err(e) => ctx.record_item_err(e)?,
         }
     }
     Ok(out)
@@ -785,16 +1013,10 @@ fn parse_expr_constraints(
         let shape_id = triple.subject.clone();
         ctx.shape_af_owners.insert(shape_id.clone());
         ctx.mark_af(&shape_id, "expression");
-        let prev_malformed = ctx.malformed_subjects.len();
         let expr = match parse_node_expr_tracking(idx, &triple.object, ctx) {
             Ok(e) => e,
             Err(err) => {
-                let subj = if ctx.malformed_subjects.len() == prev_malformed {
-                    Some(&triple.object)
-                } else {
-                    None
-                };
-                ctx.record_item_err(subj, err)?;
+                ctx.record_item_err(err)?;
                 continue;
             }
         };
@@ -815,37 +1037,76 @@ fn parse_expr_constraints(
     Ok(out)
 }
 
+fn record_slot_err(first_err: &mut Option<AfError>, err: AfError) {
+    if first_err.is_none() {
+        *first_err = Some(err);
+    }
+}
+
+fn parse_rule_slot(
+    idx: &TripleIndex,
+    rule_id: &Term,
+    pred: &str,
+    ctx: &mut AfParseCtx,
+    first_err: &mut Option<AfError>,
+) -> Result<Option<NodeExpr>, AfError> {
+    let objs = idx.objects_of(rule_id, &sh(pred));
+    match objs.as_slice() {
+        [] => {
+            record_slot_err(
+                first_err,
+                AfError::new(
+                    AfRefusalKind::MalformedAfDeclaration,
+                    format!("sh:TripleRule {rule_id} missing sh:{pred}"),
+                ),
+            );
+            Ok(None)
+        }
+        [only] => match parse_node_expr_tracking(idx, only, ctx) {
+            Ok(expr) => Ok(Some(expr)),
+            Err(e) if e.exit_code() == 3 => Err(e),
+            Err(e) => {
+                record_slot_err(first_err, e);
+                Ok(None)
+            }
+        },
+        _ => {
+            visit_exprs_for_refusal(idx, &objs, ctx)?;
+            record_slot_err(
+                first_err,
+                AfError::new(
+                    AfRefusalKind::MalformedAfDeclaration,
+                    format!("sh:{pred} on {rule_id} has multiple values"),
+                ),
+            );
+            Ok(None)
+        }
+    }
+}
+
 fn parse_triple_rule_body(
     idx: &TripleIndex,
     rule_id: &Term,
     ctx: &mut AfParseCtx,
 ) -> Result<RuleBody, AfError> {
-    ctx.mark_af(rule_id, "subject");
-    ctx.mark_af(rule_id, "predicate");
-    ctx.mark_af(rule_id, "object");
-    let s_t = one_opt(idx, rule_id, "subject")?.ok_or_else(|| {
-        AfError::new(
+    let mut first_err: Option<AfError> = None;
+    let s = parse_rule_slot(idx, rule_id, "subject", ctx, &mut first_err)?;
+    let p = parse_rule_slot(idx, rule_id, "predicate", ctx, &mut first_err)?;
+    let o = parse_rule_slot(idx, rule_id, "object", ctx, &mut first_err)?;
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    match (s, p, o) {
+        (Some(subject), Some(predicate), Some(object)) => Ok(RuleBody::TripleRule {
+            subject: Box::new(subject),
+            predicate: Box::new(predicate),
+            object: Box::new(object),
+        }),
+        _ => Err(AfError::new(
             AfRefusalKind::MalformedAfDeclaration,
-            format!("sh:TripleRule {rule_id} missing sh:subject"),
-        )
-    })?;
-    let p_t = one_opt(idx, rule_id, "predicate")?.ok_or_else(|| {
-        AfError::new(
-            AfRefusalKind::MalformedAfDeclaration,
-            format!("sh:TripleRule {rule_id} missing sh:predicate"),
-        )
-    })?;
-    let o_t = one_opt(idx, rule_id, "object")?.ok_or_else(|| {
-        AfError::new(
-            AfRefusalKind::MalformedAfDeclaration,
-            format!("sh:TripleRule {rule_id} missing sh:object"),
-        )
-    })?;
-    Ok(RuleBody::TripleRule {
-        subject: Box::new(parse_node_expr_tracking(idx, s_t, ctx)?),
-        predicate: Box::new(parse_node_expr_tracking(idx, p_t, ctx)?),
-        object: Box::new(parse_node_expr_tracking(idx, o_t, ctx)?),
-    })
+            format!("sh:TripleRule {rule_id} incomplete subject/predicate/object"),
+        )),
+    }
 }
 
 fn parse_one_rule(
@@ -858,8 +1119,7 @@ fn parse_one_rule(
     let triple_rule_cls = sh("TripleRule");
     let sparql_rule_cls = sh("SPARQLRule");
     ctx.rule_nodes.insert(rule_id.clone());
-    let order_micros = opt_order_micros(idx, &rule_id)?;
-    let deactivated = opt_deactivated(idx, &rule_id)?;
+
     let conditions: Vec<Term> = idx
         .objects_of(&rule_id, &sh("condition"))
         .into_iter()
@@ -868,14 +1128,32 @@ fn parse_one_rule(
     if !conditions.is_empty() {
         ctx.mark_af(&rule_id, "condition");
     }
-    let types = idx.objects_of(&rule_id, &rdf_type);
-    let has_construct = one_opt(idx, &rule_id, "construct")?.is_some();
-    let has_spo = one_opt(idx, &rule_id, "subject")?.is_some()
-        || one_opt(idx, &rule_id, "predicate")?.is_some()
-        || one_opt(idx, &rule_id, "object")?.is_some();
 
-    let body = if types.iter().any(|t| **t == sparql_rule_cls) || has_construct {
+    let types = idx.objects_of(&rule_id, &rdf_type);
+    let is_sparql_rule = types.iter().any(|t| **t == sparql_rule_cls)
+        || !idx.objects_of(&rule_id, &sh("construct")).is_empty();
+    let is_triple_rule = types.iter().any(|t| **t == triple_rule_cls)
+        || !idx.objects_of(&rule_id, &sh("subject")).is_empty()
+        || !idx.objects_of(&rule_id, &sh("predicate")).is_empty()
+        || !idx.objects_of(&rule_id, &sh("object")).is_empty();
+
+    if is_sparql_rule && is_triple_rule {
+        return Err(AfError::new(
+            AfRefusalKind::UnsupportedAfConstruct,
+            format!("sh:rule {rule_id} mixes sh:SPARQLRule and sh:TripleRule predicates"),
+        ));
+    }
+    if is_sparql_rule {
         ctx.mark_af(&rule_id, "construct");
+    } else if is_triple_rule {
+        ctx.mark_af(&rule_id, "subject");
+        ctx.mark_af(&rule_id, "predicate");
+        ctx.mark_af(&rule_id, "object");
+    }
+
+    let order_micros = opt_order_micros(idx, &rule_id)?;
+    let deactivated = opt_deactivated(idx, &rule_id)?;
+    let body = if is_sparql_rule {
         let construct_t = one_opt(idx, &rule_id, "construct")?.ok_or_else(|| {
             AfError::new(
                 AfRefusalKind::MalformedAfDeclaration,
@@ -886,7 +1164,7 @@ fn parse_one_rule(
             construct: req_str_lit(construct_t, "construct")?,
             prefixes: collect_prefixes(idx, &rule_id),
         }
-    } else if types.iter().any(|t| **t == triple_rule_cls) || has_spo {
+    } else if is_triple_rule {
         parse_triple_rule_body(idx, &rule_id, ctx)?
     } else {
         return Err(AfError::new(
@@ -912,29 +1190,16 @@ fn parse_rules(idx: &TripleIndex, ctx: &mut AfParseCtx) -> Result<Vec<AfRule>, A
         let rule_id = triple.object.clone();
         ctx.shape_af_owners.insert(owning_shape.clone());
         ctx.mark_af(&owning_shape, "rule");
-        let prev_malformed = ctx.malformed_subjects.len();
-        match parse_one_rule(idx, owning_shape, rule_id.clone(), ctx) {
+        match parse_one_rule(idx, owning_shape, rule_id, ctx) {
             Ok(rule) => out.push(rule),
-            Err(e) => {
-                let subj = if ctx.malformed_subjects.len() == prev_malformed {
-                    Some(&rule_id)
-                } else {
-                    None
-                };
-                ctx.record_item_err(subj, e)?;
-            }
+            Err(e) => ctx.record_item_err(e)?,
         }
     }
     Ok(out)
 }
 
-fn seed_af_node_roles(idx: &TripleIndex, ctx: &mut AfParseCtx) {
+fn seed_rule_and_fn_roles(idx: &TripleIndex, ctx: &mut AfParseCtx) {
     let rdf_type = Term::iri(RDF_TYPE);
-    for local in ["expression", "rule", "target"] {
-        for t in idx.match_pattern(None, Some(&sh(local)), None) {
-            ctx.shape_af_owners.insert(t.subject.clone());
-        }
-    }
     for t in idx.match_pattern(None, Some(&sh("rule")), None) {
         ctx.rule_nodes.insert(t.object.clone());
     }
@@ -958,9 +1223,28 @@ fn seed_af_node_roles(idx: &TripleIndex, ctx: &mut AfParseCtx) {
             ctx.function_nodes.insert(t.subject.clone());
         }
     }
+}
+
+fn seed_target_expr_and_ann_roles(idx: &TripleIndex, ctx: &mut AfParseCtx) {
+    let rdf_type = Term::iri(RDF_TYPE);
+    for pred in NODE_EXPR_PREDICATES {
+        for t in idx.match_pattern(None, Some(&sh(pred)), None) {
+            ctx.node_expr_nodes.insert(t.subject.clone());
+        }
+    }
     for class_local in ["SPARQLTarget", "SPARQLTargetType"] {
         for s in idx.subjects_of(&rdf_type, &sh(class_local)) {
             ctx.sparql_target_nodes.insert(s.clone());
+        }
+    }
+    for t in idx.match_pattern(None, Some(&sh("target")), None) {
+        let has_select = !idx.objects_of(&t.object, &sh("select")).is_empty();
+        let has_custom_type = idx
+            .objects_of(&t.object, &rdf_type)
+            .iter()
+            .any(|ty| ty.as_iri().is_some_and(|iri| !iri.starts_with(SH_NS)));
+        if has_select || has_custom_type {
+            ctx.sparql_target_nodes.insert(t.object.clone());
         }
     }
     for t in idx.match_pattern(None, Some(&sh("resultAnnotation")), None) {
@@ -971,6 +1255,16 @@ fn seed_af_node_roles(idx: &TripleIndex, ctx: &mut AfParseCtx) {
             ctx.annotation_nodes.insert(t.subject.clone());
         }
     }
+}
+
+fn seed_af_node_roles(idx: &TripleIndex, ctx: &mut AfParseCtx) {
+    for local in ["expression", "rule", "target"] {
+        for t in idx.match_pattern(None, Some(&sh(local)), None) {
+            ctx.shape_af_owners.insert(t.subject.clone());
+        }
+    }
+    seed_rule_and_fn_roles(idx, ctx);
+    seed_target_expr_and_ann_roles(idx, ctx);
 }
 
 fn non_shape_role_of(ctx: &AfParseCtx, node: &Term) -> Option<&'static str> {
@@ -1136,14 +1430,12 @@ pub fn parse_af_document_partial(idx: &TripleIndex) -> Result<PartialAfParse, Af
 
     check_disjoint_af_roles(idx, &ctx, &owners)?;
 
-    // Refuse any SHACL-AF predicate triple not consumed by a valid AF declaration (fail closed),
-    // skipping only subjects whose own declaration already recorded a Malformed(2) error.
+    // Refuse any SHACL-AF predicate triple not consumed by a valid AF declaration (fail closed).
     for t in idx.triples() {
         if crate::ontology::shacl_parse_rdf::is_af_predicate(&t.predicate)
             && !ctx
                 .consumed
                 .contains(&(t.subject.clone(), t.predicate.clone()))
-            && !ctx.malformed_subjects.contains(&t.subject)
         {
             return Err(AfError::new(
                 AfRefusalKind::UnsupportedAfConstruct,
