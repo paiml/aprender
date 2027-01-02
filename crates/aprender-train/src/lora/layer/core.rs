@@ -397,10 +397,10 @@ impl LoRALayer {
         &self.base_weight
     }
 
-    /// Whether the host `base_weight` tensor is populated (`d_out * d_in` elements).
+    /// Whether the host `base_weight` tensor is populated (`d_out * d_in` elements, non-zero dims).
     #[must_use]
     pub fn has_base_weight(&self) -> bool {
-        self.base_weight.len() == self.d_out * self.d_in
+        self.d_out > 0 && self.d_in > 0 && self.base_weight.len() == self.d_out * self.d_in
     }
 
     /// Release the host FP32 `base_weight` tensor once frozen weights have been uploaded

@@ -329,7 +329,7 @@ impl InstructPipeline {
             return Ok(None);
         }
         let budget_mb = Self::estimate_vram_mb(model_config, config);
-        let mut vram_guard = match VramGuard::acquire(budget_mb, "instruct-qlora") {
+        let vram_guard = match VramGuard::acquire(budget_mb, "instruct-qlora") {
             Ok(g) => {
                 eprintln!(
                     "[GPU-SHARE] VRAM reserved: {budget_mb} MB for instruct-qlora (gpu: {})",
@@ -441,7 +441,6 @@ impl InstructPipeline {
                 }
             };
 
-        let _ = vram_guard.update_actual(budget_mb);
         Ok(Some((vram_guard, trainer, blocks, shared_scratch)))
     }
 
@@ -489,10 +488,13 @@ impl InstructPipeline {
         let grad_buf_b = trainer.zeros(buf_size).ok()?;
         let grad_final_norm_weight = trainer.zeros(hidden_size).ok()?;
 
-        // Upload embeddings for GPU lm_head (KAIZEN-068). PMAT-420: skip on <=16GB.
+        // Upload lm_head weights for GPU lm_head forward/backward (KAIZEN-068).
+        // Uses `lm_head_weight()` so untied models upload `lm_head` while tied
+        // models upload `embed_tokens`. PMAT-420: skip on <=16GB.
         let vocab_size = model_config.vocab_size;
-        let embed_data = base_storage.embed_tokens().weight.data();
-        let embed_slice = embed_data.as_slice().expect("contiguous embed");
+        let lm_weight = base_storage.lm_head_weight();
+        let embed_data = lm_weight.data();
+        let embed_slice = embed_data.as_slice().expect("contiguous lm_head");
         let embed_bytes = vocab_size * hidden_size * 4; // entrenar#317: single layout
         let vram_available_mb = trainer.free_memory_mb().unwrap_or(0);
         let embed_mb = embed_bytes / (1024 * 1024);

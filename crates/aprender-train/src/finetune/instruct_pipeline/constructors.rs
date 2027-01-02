@@ -408,7 +408,7 @@ impl InstructPipeline {
             }
         }
 
-        let Some((vram_guard, trainer, blocks, shared_scratch)) =
+        let Some((mut vram_guard, trainer, blocks, shared_scratch)) =
             Self::try_init_cuda_streaming(source, model_config, &instruct_config, &lora_layers)?
         else {
             return Ok(None);
@@ -436,9 +436,27 @@ impl InstructPipeline {
             model_config,
             &instruct_config,
         );
+        if shared_scratch.is_none()
+            || gpu_training.is_none()
+            || grad_ws.is_none()
+            || opt_states.is_none()
+        {
+            eprintln!(
+                "[CUDA] Streaming NF4 training init incomplete \
+                 (scratch={}, gpu_training={}, grad_ws={}, opt_states={}) — aborting streaming path",
+                shared_scratch.is_some(),
+                gpu_training.is_some(),
+                grad_ws.is_some(),
+                opt_states.is_some(),
+            );
+            return Ok(None);
+        }
         let lora_fused_clip = grad_ws.as_ref().and_then(|ws| {
             super::super::fused_lora_clip::init_lora_fused_clip(ws, trainer.context())
         });
+
+        let budget_mb = vram_guard.budget_mb();
+        let _ = vram_guard.update_actual(budget_mb);
 
         let optimizer = AdamW::default_params(instruct_config.learning_rate);
         Ok(Some(Self {

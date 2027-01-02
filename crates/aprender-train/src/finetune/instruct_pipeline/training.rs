@@ -412,8 +412,9 @@ impl InstructPipeline {
             let cpu_ok = (|| -> Option<()> {
                 let trainer = self.cuda_trainer.as_ref()?;
                 let training = self.gpu_training.as_mut()?;
-                let embed = self.base_storage.embed_tokens().weight.data();
-                let embed = embed.as_slice().expect("contiguous embed");
+                let lm_weight = self.base_storage.lm_head_weight();
+                let embed = lm_weight.data();
+                let embed = embed.as_slice().expect("contiguous lm_head");
                 super::super::gpu_backward_fallback::cpu_lmhead_backward(
                     trainer,
                     &training.logits_buf,

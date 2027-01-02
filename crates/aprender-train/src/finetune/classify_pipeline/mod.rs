@@ -706,150 +706,13 @@ impl ClassifyPipeline {
         // Honest CPU fallback: fail fast if full FP32 host load exceeds memory budget (#10234).
         check_cpu_fp32_memory_budget(model_config)?;
         let model = Transformer::from_safetensors(model_dir, model_config)?;
-        let classifier =
-            ClassificationHead::new(model_config.hidden_size, classify_config.num_classes);
-        let mut lora_layers = Self::build_lora_layers(&model, model_config, &classify_config);
-
-        for lora in &mut lora_layers {
-            for param in lora.trainable_params() {
-                param.set_requires_grad(true);
-            }
-        }
-
-        let optimizer = AdamW::default_params(classify_config.learning_rate);
-        #[allow(unused_mut)]
-        let mut base_storage = BaseWeightStorage::cpu(model);
-
-        // ── CUDA initialization (F-CUDA-001..006, GPU-SHARE-002) ─────────
-        #[cfg(feature = "cuda")]
-        let (cuda_trainer, cuda_blocks, shared_scratch, vram_guard) = Self::try_init_cuda(
-            base_storage.cpu_model().expect("just constructed CpuBase"),
+        Ok(Self::finalize_cpu_pipeline(
+            model,
             model_config,
-            &classify_config,
-            &lora_layers,
-        );
-
-        // ── GPU training state (F-CUDA-014) ────────────────────────────
-        #[cfg(feature = "cuda")]
-        let gpu_training = Self::try_init_gpu_training(
-            &base_storage,
-            model_config,
-            classify_config.max_seq_len,
-            cuda_trainer.as_ref(),
-            cuda_blocks.as_ref(),
-        );
-
-        // ── Shared gradient workspace (C-GRADWS-001) ────────────────────
-        #[cfg(feature = "cuda")]
-        let cuda_grad_workspace = if classify_config.quantize_nf4 {
-            None // No grad workspace needed for frozen NF4 weights
-        } else {
-            cuda_trainer.as_ref().and_then(|t| {
-                CudaGradWorkspace::new(t.context(), model_config)
-                    .map_err(|e| eprintln!("[CUDA] Failed to allocate grad workspace: {e}"))
-                    .ok()
-            })
-        };
-
-        // ── NF4 LoRA training state (ENT-153) ──────────────────────────
-        #[cfg(feature = "cuda")]
-        let (cuda_lora_grad_workspace, cuda_lora_optimizer_states, cuda_lora_grad_accum) =
-            if classify_config.quantize_nf4 {
-                Self::try_init_nf4_lora_training(
-                    cuda_trainer.as_ref(),
-                    cuda_blocks.as_ref(),
-                    model_config,
-                    &classify_config,
-                )
-            } else {
-                (None, None, None)
-            };
-
-        #[cfg(feature = "cuda")]
-        if classify_config.quantize_nf4
-            && cuda_blocks.is_some()
-            && gpu_training.is_some()
-            && cuda_lora_grad_workspace.is_some()
-            && cuda_lora_optimizer_states.is_some()
-        {
-            base_storage = base_storage.into_cuda_nf4_base(Some(model_dir.to_path_buf()));
-            for lora in &mut lora_layers {
-                lora.release_base_weight();
-            }
-        }
-
-        // ── wgpu initialization (when CUDA unavailable) ──────────────────
-        #[cfg(feature = "gpu")]
-        let wgpu_forward_pass = {
-            #[cfg(feature = "cuda")]
-            let has_cuda = cuda_trainer.is_some();
-            #[cfg(not(feature = "cuda"))]
-            let has_cuda = false;
-
-            if has_cuda {
-                None
-            } else if let Ok(cpu_model) = base_storage.cpu_model() {
-                // KAIZEN-015: Pre-upload FFN weights to GPU
-                match crate::transformer::WgpuForwardPass::with_resident_weights(cpu_model) {
-                    Ok(pass) => {
-                        eprintln!(
-                            "[wgpu] Batched forward pass initialized ({} layers, resident weights)",
-                            model_config.num_hidden_layers
-                        );
-                        Some(pass)
-                    }
-                    Err(e) => {
-                        eprintln!("[wgpu] Resident init failed, trying default: {e}");
-                        match crate::transformer::WgpuForwardPass::new_default(model_config) {
-                            Ok(pass) => {
-                                eprintln!("[wgpu] Batched forward pass initialized ({} layers, upload per call)", model_config.num_hidden_layers);
-                                Some(pass)
-                            }
-                            Err(e2) => {
-                                eprintln!("[wgpu] GPU init failed, using CPU: {e2}");
-                                None
-                            }
-                        }
-                    }
-                }
-            } else {
-                None
-            }
-        };
-
-        Ok(Self {
-            base_storage,
-            classifier,
-            lora_layers,
-            config: classify_config,
-            optimizer,
+            classify_config,
             tokenizer,
-            model_dir: Some(model_dir.to_path_buf()),
-            #[cfg(feature = "cuda")]
-            cuda_trainer,
-            #[cfg(feature = "cuda")]
-            cuda_blocks,
-            #[cfg(feature = "cuda")]
-            shared_scratch,
-            #[cfg(feature = "cuda")]
-            cuda_nan_count: 0,
-            #[cfg(feature = "cuda")]
-            gpu_training,
-            #[cfg(feature = "cuda")]
-            cuda_grad_workspace,
-            #[cfg(feature = "cuda")]
-            cuda_lora_grad_workspace,
-            #[cfg(feature = "cuda")]
-            cuda_lora_optimizer_states,
-            #[cfg(feature = "cuda")]
-            cuda_lora_grad_accum,
-            #[cfg(feature = "cuda")]
-            nf4_lora_step: 0,
-            #[cfg(feature = "gpu")]
-            wgpu_forward_pass,
-            #[cfg(feature = "cuda")]
-            vram_guard,
-        })
+            Some(model_dir.to_path_buf()),
+        ))
     }
 
     /// Create pipeline from APR model file (.apr format).
@@ -915,6 +778,24 @@ impl ClassifyPipeline {
         // Honest CPU fallback: fail fast if full FP32 host load exceeds memory budget (#10234).
         check_cpu_fp32_memory_budget(model_config)?;
         let model = Transformer::from_apr(apr_path, model_config)?;
+        Ok(Self::finalize_cpu_pipeline(
+            model,
+            model_config,
+            classify_config,
+            tokenizer,
+            Some(apr_path.to_path_buf()),
+        ))
+    }
+
+    /// Wire LoRA adapters, optional CUDA/wgpu acceleration, and NF4 host-weight release
+    /// onto an already-loaded CPU `Transformer` (shared by `from_pretrained` and `from_apr`).
+    fn finalize_cpu_pipeline(
+        model: Transformer,
+        model_config: &TransformerConfig,
+        classify_config: ClassifyConfig,
+        tokenizer: Option<HfTokenizer>,
+        model_dir: Option<PathBuf>,
+    ) -> Self {
         let classifier =
             ClassificationHead::new(model_config.hidden_size, classify_config.num_classes);
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &classify_config);
@@ -977,13 +858,12 @@ impl ClassifyPipeline {
             && cuda_lora_grad_workspace.is_some()
             && cuda_lora_optimizer_states.is_some()
         {
-            base_storage = base_storage.into_cuda_nf4_base(Some(apr_path.to_path_buf()));
+            base_storage = base_storage.into_cuda_nf4_base(model_dir.clone());
             for lora in &mut lora_layers {
                 lora.release_base_weight();
             }
         }
 
-        // ── wgpu initialization ──────────────────────────────────────────
         #[cfg(feature = "gpu")]
         let wgpu_forward_pass = {
             #[cfg(feature = "cuda")]
@@ -994,7 +874,6 @@ impl ClassifyPipeline {
             if has_cuda {
                 None
             } else if let Ok(cpu_model) = base_storage.cpu_model() {
-                // KAIZEN-015: Pre-upload FFN weights to GPU
                 crate::transformer::WgpuForwardPass::with_resident_weights(cpu_model)
                     .or_else(|e| {
                         eprintln!("[wgpu] Resident init failed: {e}, trying default");
@@ -1007,14 +886,14 @@ impl ClassifyPipeline {
             }
         };
 
-        Ok(Self {
+        Self {
             base_storage,
             classifier,
             lora_layers,
             config: classify_config,
             optimizer,
             tokenizer,
-            model_dir: Some(apr_path.to_path_buf()),
+            model_dir,
             #[cfg(feature = "cuda")]
             cuda_trainer,
             #[cfg(feature = "cuda")]
@@ -1039,7 +918,7 @@ impl ClassifyPipeline {
             wgpu_forward_pass,
             #[cfg(feature = "cuda")]
             vram_guard,
-        })
+        }
     }
 
     /// Borrow the explicit base-weight storage (`CpuBase` or `CudaNf4Base`, `#10234`).
@@ -1112,7 +991,7 @@ impl ClassifyPipeline {
                 param.set_requires_grad(true);
             }
         }
-        let Some((cuda_trainer, cuda_blocks, shared_scratch, vram_guard)) =
+        let Some((cuda_trainer, cuda_blocks, shared_scratch, mut vram_guard)) =
             Self::try_init_cuda_streaming(source, model_config, &classify_config, &lora_layers)?
         else {
             return Ok(None);
@@ -1139,6 +1018,23 @@ impl ClassifyPipeline {
                 model_config,
                 &classify_config,
             );
+        if shared_scratch.is_none()
+            || gpu_training.is_none()
+            || cuda_lora_grad_workspace.is_none()
+            || cuda_lora_optimizer_states.is_none()
+        {
+            eprintln!(
+                "[CUDA] Classify streaming NF4 training init incomplete \
+                 (scratch={}, gpu_training={}, grad_ws={}, opt_states={}) — aborting streaming path",
+                shared_scratch.is_some(),
+                gpu_training.is_some(),
+                cuda_lora_grad_workspace.is_some(),
+                cuda_lora_optimizer_states.is_some(),
+            );
+            return Ok(None);
+        }
+        let budget_mb = vram_guard.budget_mb();
+        let _ = vram_guard.update_actual(budget_mb);
         let optimizer = AdamW::default_params(classify_config.learning_rate);
         Ok(Some(Self {
             base_storage,

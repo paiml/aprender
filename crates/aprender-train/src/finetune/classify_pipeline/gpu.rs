@@ -47,10 +47,13 @@ impl ClassifyPipeline {
 
     /// Build adapter-only Q/V LoRA layers (zero host FP32 `base_weight`, `#10234`).
     #[allow(dead_code)]
-    fn build_adapter_only_lora_layers(
+    pub(crate) fn build_adapter_only_lora_layers(
         model_config: &TransformerConfig,
         classify_config: &ClassifyConfig,
     ) -> Vec<LoRALayer> {
+        if classify_config.lora_rank == 0 {
+            return Vec::new();
+        }
         let lora_config = LoRAConfig::new(classify_config.lora_rank, classify_config.lora_alpha)
             .target_qv_projections();
         let mut lora_layers = Vec::new();
@@ -252,139 +255,15 @@ impl ClassifyPipeline {
 
         let mut blocks = Vec::with_capacity(model.config.num_hidden_layers);
 
-        for (i, layer) in model.layers.iter().enumerate() {
-            // Extract weight data from CPU tensors (F-CUDA-005)
-            let input_norm = layer.input_norm.weight.data();
-            let input_norm = input_norm.as_slice().expect("contiguous input_norm");
-            let post_attn_norm = layer.post_attn_norm.weight.data();
-            let post_attn_norm = post_attn_norm.as_slice().expect("contiguous post_attn_norm");
-            let w_q = layer.self_attn.w_q.data();
-            let w_q = w_q.as_slice().expect("contiguous w_q");
-            let w_k = layer.self_attn.w_k.data();
-            let w_k = w_k.as_slice().expect("contiguous w_k");
-            let w_v = layer.self_attn.w_v.data();
-            let w_v = w_v.as_slice().expect("contiguous w_v");
-            let w_o = layer.self_attn.w_o.data();
-            let w_o = w_o.as_slice().expect("contiguous w_o");
-            let w_gate = layer.ffn.w_gate.data();
-            let w_gate = w_gate.as_slice().expect("contiguous w_gate");
-            let w_up = layer.ffn.w_up.data();
-            let w_up = w_up.as_slice().expect("contiguous w_up");
-            let w_down = layer.ffn.w_down.data();
-            let w_down = w_down.as_slice().expect("contiguous w_down");
-
-            let result = if quantize_nf4 {
-                // Extract LoRA data for this layer's Q and V projections
-                let lora_scale = classify_config.lora_alpha / classify_config.lora_rank as f32;
-                let lora_rank = classify_config.lora_rank;
-                let q_lora_idx = i * 2;
-                let v_lora_idx = i * 2 + 1;
-
-                // Q LoRA
-                let q_a_data;
-                let q_b_data;
-                let q_lora = if q_lora_idx < lora_layers.len() {
-                    q_a_data = lora_layers[q_lora_idx].lora_a().data();
-                    q_b_data = lora_layers[q_lora_idx].lora_b().data();
-                    Some((
-                        q_a_data.as_slice().expect("contiguous lora_a_q"),
-                        q_b_data.as_slice().expect("contiguous lora_b_q"),
-                    ))
-                } else {
-                    None
-                };
-
-                // V LoRA
-                let v_a_data;
-                let v_b_data;
-                let v_lora = if v_lora_idx < lora_layers.len() {
-                    v_a_data = lora_layers[v_lora_idx].lora_a().data();
-                    v_b_data = lora_layers[v_lora_idx].lora_b().data();
-                    Some((
-                        v_a_data.as_slice().expect("contiguous lora_a_v"),
-                        v_b_data.as_slice().expect("contiguous lora_b_v"),
-                    ))
-                } else {
-                    None
-                };
-
-                // ENT-270: Extract QK-norm weights if present
-                let q_norm_data = layer
-                    .self_attn
-                    .q_norm
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous q_norm").to_vec());
-                let k_norm_data = layer
-                    .self_attn
-                    .k_norm
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous k_norm").to_vec());
-
-                // FALSIFY-CUDA-NF4-TRAIN-LOSS-PARITY-001: thread Q/K/V biases
-                let b_q_data = layer
-                    .self_attn
-                    .b_q
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_q").to_vec());
-                let b_k_data = layer
-                    .self_attn
-                    .b_k
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_k").to_vec());
-                let b_v_data = layer
-                    .self_attn
-                    .b_v
-                    .as_ref()
-                    .map(|t| t.data().as_slice().expect("contiguous b_v").to_vec());
-
-                crate::transformer::CudaNf4TransformerBlock::new(
-                    model_config,
-                    i,
-                    Arc::clone(&ctx),
-                    input_norm,
-                    post_attn_norm,
-                    w_q,
-                    w_k,
-                    w_v,
-                    w_o,
-                    w_gate,
-                    w_up,
-                    w_down,
-                    max_seq_len,
-                    q_lora,
-                    v_lora,
-                    lora_scale,
-                    lora_rank,
-                    q_norm_data.as_deref(),
-                    k_norm_data.as_deref(),
-                    b_q_data.as_deref(),
-                    b_k_data.as_deref(),
-                    b_v_data.as_deref(),
-                )
-                .map(CudaBlock::Nf4)
-            } else {
-                CudaTransformerBlock::new(
-                    model_config,
-                    i,
-                    Arc::clone(&ctx),
-                    input_norm,
-                    post_attn_norm,
-                    w_q,
-                    w_k,
-                    w_v,
-                    w_o,
-                    w_gate,
-                    w_up,
-                    w_down,
-                    max_seq_len,
-                    None, // b_q (legacy classify pipeline doesn't surface biases yet)
-                    None, // b_k
-                    None, // b_v
-                )
-                .map(CudaBlock::Fp32)
-            };
-
-            match result {
+        for i in 0..model.layers.len() {
+            match Self::upload_classify_cuda_layer(
+                i,
+                model,
+                model_config,
+                classify_config,
+                lora_layers,
+                &ctx,
+            ) {
                 Ok(block) => blocks.push(block),
                 Err(e) => {
                     eprintln!(
@@ -426,6 +305,116 @@ impl ClassifyPipeline {
         (Some(trainer), Some(blocks), shared_scratch, vram_guard)
     }
 
+    #[cfg(feature = "cuda")]
+    fn upload_classify_cuda_layer(
+        i: usize,
+        model: &Transformer,
+        model_config: &TransformerConfig,
+        classify_config: &ClassifyConfig,
+        lora_layers: &[LoRALayer],
+        ctx: &Arc<trueno_gpu::driver::CudaContext>,
+    ) -> crate::autograd::cuda_tensor::Result<CudaBlock> {
+        let layer = &model.layers[i];
+        let input_norm = layer.input_norm.weight.data();
+        let input_norm = input_norm.as_slice().expect("contiguous input_norm");
+        let post_attn_norm = layer.post_attn_norm.weight.data();
+        let post_attn_norm = post_attn_norm.as_slice().expect("contiguous post_attn_norm");
+        let w_q = layer.self_attn.w_q.data();
+        let w_q = w_q.as_slice().expect("contiguous w_q");
+        let w_k = layer.self_attn.w_k.data();
+        let w_k = w_k.as_slice().expect("contiguous w_k");
+        let w_v = layer.self_attn.w_v.data();
+        let w_v = w_v.as_slice().expect("contiguous w_v");
+        let w_o = layer.self_attn.w_o.data();
+        let w_o = w_o.as_slice().expect("contiguous w_o");
+        let w_gate = layer.ffn.w_gate.data();
+        let w_gate = w_gate.as_slice().expect("contiguous w_gate");
+        let w_up = layer.ffn.w_up.data();
+        let w_up = w_up.as_slice().expect("contiguous w_up");
+        let w_down = layer.ffn.w_down.data();
+        let w_down = w_down.as_slice().expect("contiguous w_down");
+
+        if !classify_config.quantize_nf4 {
+            return CudaTransformerBlock::new(
+                model_config,
+                i,
+                Arc::clone(ctx),
+                input_norm,
+                post_attn_norm,
+                w_q,
+                w_k,
+                w_v,
+                w_o,
+                w_gate,
+                w_up,
+                w_down,
+                classify_config.max_seq_len,
+                None,
+                None,
+                None,
+            )
+            .map(CudaBlock::Fp32);
+        }
+
+        let lora_rank = classify_config.lora_rank;
+        let lora_scale = classify_config.lora_alpha / lora_rank.max(1) as f32;
+        let q_a_data;
+        let q_b_data;
+        let q_lora = if i * 2 < lora_layers.len() {
+            q_a_data = lora_layers[i * 2].lora_a().data();
+            q_b_data = lora_layers[i * 2].lora_b().data();
+            Some((
+                q_a_data.as_slice().expect("contiguous lora_a_q"),
+                q_b_data.as_slice().expect("contiguous lora_b_q"),
+            ))
+        } else {
+            None
+        };
+        let v_a_data;
+        let v_b_data;
+        let v_lora = if i * 2 + 1 < lora_layers.len() {
+            v_a_data = lora_layers[i * 2 + 1].lora_a().data();
+            v_b_data = lora_layers[i * 2 + 1].lora_b().data();
+            Some((
+                v_a_data.as_slice().expect("contiguous lora_a_v"),
+                v_b_data.as_slice().expect("contiguous lora_b_v"),
+            ))
+        } else {
+            None
+        };
+        let q_norm = layer.self_attn.q_norm.as_ref().map(|t| t.data());
+        let k_norm = layer.self_attn.k_norm.as_ref().map(|t| t.data());
+        let b_q = layer.self_attn.b_q.as_ref().map(|t| t.data());
+        let b_k = layer.self_attn.b_k.as_ref().map(|t| t.data());
+        let b_v = layer.self_attn.b_v.as_ref().map(|t| t.data());
+
+        crate::transformer::CudaNf4TransformerBlock::new(
+            model_config,
+            i,
+            Arc::clone(ctx),
+            input_norm,
+            post_attn_norm,
+            w_q,
+            w_k,
+            w_v,
+            w_o,
+            w_gate,
+            w_up,
+            w_down,
+            classify_config.max_seq_len,
+            q_lora,
+            v_lora,
+            lora_scale,
+            lora_rank,
+            q_norm.as_ref().and_then(|d| d.as_slice()),
+            k_norm.as_ref().and_then(|d| d.as_slice()),
+            b_q.as_ref().and_then(|d| d.as_slice()),
+            b_k.as_ref().and_then(|d| d.as_slice()),
+            b_v.as_ref().and_then(|d| d.as_slice()),
+        )
+        .map(CudaBlock::Nf4)
+    }
+
     /// Initialize GPU training state for full-finetune backward pass (F-CUDA-014).
     ///
     /// Allocates layer-input snapshot buffers, uploads final RMSNorm weight,
@@ -449,7 +438,7 @@ impl ClassifyPipeline {
         if !cuda_training_available() {
             return Ok(None);
         }
-        let Some(mut vram_guard) = Self::acquire_vram_guard(model_config, classify_config) else {
+        let Some(vram_guard) = Self::acquire_vram_guard(model_config, classify_config) else {
             return Ok(None);
         };
         let trainer = match CudaTrainer::new() {
@@ -542,8 +531,6 @@ impl ClassifyPipeline {
                 return Ok(None);
             }
         };
-        let budget_mb = Self::estimate_vram_mb(model_config, classify_config);
-        let _ = vram_guard.update_actual(budget_mb);
         Ok(Some((trainer, blocks, shared_scratch, vram_guard)))
     }
 
