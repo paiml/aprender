@@ -9,8 +9,7 @@ use crate::ontology::shacl_af::ast::{AfDocument, AfError, AfRefusalKind, Authori
 use crate::ontology::shacl_af::eval::{
     eval_node_expr, resolve_custom_targets, AfEvalBudget, AfEvalEnv, EffectiveIndex,
 };
-use crate::ontology::shacl_af::parse::parse_af_document;
-use crate::ontology::shacl_af::stratify::stratify_af_program;
+use crate::ontology::shacl_af::parse_and_stratify_af;
 use crate::ontology::shacl_core_eval::{
     eval_core_leaf_constraint, make_result as make_core_result, CoreConstraint as EvalConstraint,
     CoreEvalError, CoreNodeKind, CoreShape, DEFAULT_MAX_DEPTH, DEFAULT_PATH_MAX_STEPS,
@@ -809,11 +808,12 @@ pub fn validate_shacl_full(
 
 /// Core+SPARQL-only evaluator used internally by `shacl_af::eval::node_conforms_to_shape`
 /// to avoid re-entering SHACL-AF target/expression evaluation during shape conformance checks.
+/// Returns `(report, steps_used)` so the caller charges its global `AfEvalBudget`.
 pub(crate) fn validate_shacl_core_sparql_only(
     data: &TripleIndex,
     shapes: &TripleIndex,
     max_steps: usize,
-) -> Result<ValidationReport, ShaclFullError> {
+) -> Result<(ValidationReport, usize), ShaclFullError> {
     let limits = SparqlLimits {
         max_steps,
         ..SparqlLimits::default()
@@ -860,7 +860,8 @@ pub(crate) fn validate_shacl_core_sparql_only(
         return Err(err);
     }
     report.canonicalize();
-    Ok(report)
+    let steps_used = limits.max_steps.saturating_sub(ev.remaining_steps);
+    Ok((report, steps_used))
 }
 
 fn compile_af_for_validation(
@@ -868,11 +869,8 @@ fn compile_af_for_validation(
     parsed: &RdfShapeGraph,
     first_malformed: &mut Option<ShaclFullError>,
 ) -> Result<Option<AfDocument>, ShaclFullError> {
-    match parse_af_document(shapes).and_then(|doc| {
-        let _ = stratify_af_program(&doc, parsed, &AuthorityPolicy::default())?;
-        Ok(doc)
-    }) {
-        Ok(doc) => Ok(Some(doc)),
+    match parse_and_stratify_af(shapes, parsed, &AuthorityPolicy::default()) {
+        Ok((doc, _)) => Ok(Some(doc)),
         Err(err) => {
             record_full_err(first_malformed, err.into())?;
             Ok(None)
@@ -1270,6 +1268,8 @@ impl<'a> UnifiedEvaluator<'a> {
                                         .into(),
                                 )
                             });
+                            // W3C SHACL 1.0 §3.6.2 ValidationResult carries core fields only;
+                            // sh:resultAnnotation declarations on ec are statically validated upfront.
                             out.push(ValidationResult {
                                 focus_node: focus.clone(),
                                 result_path: rp.clone(),

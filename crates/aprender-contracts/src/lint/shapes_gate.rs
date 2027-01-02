@@ -680,10 +680,18 @@ fn evaluate_native_shapes(
     let prop_owners = native_prop_owner_map(&unified.native_index);
 
     let af_doc = crate::ontology::shacl_af::parse::parse_af_document(&unified.native_index)
-        .ok()
-        .filter(|d| !d.targets.is_empty());
+        .map_err(|e| {
+            ShapesOutcome::Unsupported(ShapeError::Malformed {
+                shape: "contracts/shapes".into(),
+                what: e.to_string(),
+            })
+        })?;
+    let has_af_targets = !af_doc.targets.is_empty();
     let eff = crate::ontology::shacl_af::eval::EffectiveIndex::new(&data_idx);
-    let mut af_budget = crate::ontology::shacl_af::eval::AfEvalBudget::default();
+    let mut af_budget = crate::ontology::shacl_af::eval::AfEvalBudget {
+        max_steps: crate::ontology::shacl_sparql_eval::DEFAULT_GLOBAL_MAX_STEPS,
+        ..crate::ontology::shacl_af::eval::AfEvalBudget::default()
+    };
 
     for shape in native_parsed.shapes.values().filter(|s| !s.deactivated) {
         let mut focus_set: BTreeSet<Term> = if shape.targets.is_empty() {
@@ -693,24 +701,31 @@ fn evaluate_native_shapes(
                 .into_iter()
                 .collect()
         };
-        if let Some(ref doc) = af_doc {
+        if has_af_targets {
             let env = crate::ontology::shacl_af::eval::AfEvalEnv {
                 eff: &eff,
                 shapes_idx: &unified.native_index,
                 shapes: &native_parsed,
-                doc,
+                doc: &af_doc,
             };
-            if let Ok(custom) = crate::ontology::shacl_af::eval::resolve_custom_targets(
+            let custom = crate::ontology::shacl_af::eval::resolve_custom_targets(
                 &env,
                 &shape.id,
                 &mut af_budget,
-            ) {
-                focus_set.extend(custom);
-            }
+            )
+            .map_err(|e| {
+                ShapesOutcome::Unsupported(ShapeError::Malformed {
+                    shape: "contracts/shapes".into(),
+                    what: e.to_string(),
+                })
+            })?;
+            focus_set.extend(custom);
         }
-        let has_custom_target = af_doc
-            .as_ref()
-            .is_some_and(|doc| doc.targets.iter().any(|ct| ct.owning_shape() == &shape.id));
+        let has_custom_target = has_af_targets
+            && af_doc
+                .targets
+                .iter()
+                .any(|ct| ct.owning_shape() == &shape.id);
         if shape.targets.is_empty() && !has_custom_target {
             continue;
         }

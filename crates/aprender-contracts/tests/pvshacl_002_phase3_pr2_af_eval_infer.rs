@@ -534,3 +534,147 @@ fn validate_sparql_and_bridge_refuse_af_predicates() {
         .expect_err("shacl_bridge::validate_rdf_shapes must refuse AF predicates");
     assert!(matches!(br_err, CoreEvalError::Unsupported(_)));
 }
+
+#[test]
+fn node_conforms_to_shape_charges_inner_core_steps_to_budget() {
+    use provable_contracts::ontology::shacl_af::eval::node_conforms_to_shape;
+
+    let shapes_idx = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:CondShape a sh:NodeShape ;
+            sh:property [
+                sh:path [ sh:oneOrMorePath ex:next ] ;
+                sh:minCount 1 ;
+            ] .
+        "#,
+    );
+    let data = parse_ttl(
+        r#"
+        @prefix ex: <https://example.org/ex#> .
+        ex:n0 ex:next ex:n1 .
+        ex:n1 ex:next ex:n2 .
+        ex:n2 ex:next ex:n3 .
+        "#,
+    );
+    let parsed = parse_rdf_shapes(&shapes_idx).expect("parse shapes");
+    let doc = parse_af_document(&shapes_idx).expect("parse AF");
+    let eff = EffectiveIndex::new(&data);
+    let env = AfEvalEnv {
+        eff: &eff,
+        shapes_idx: &shapes_idx,
+        shapes: &parsed,
+        doc: &doc,
+    };
+
+    let mut budget = AfEvalBudget::default();
+    let ok = node_conforms_to_shape(
+        &env,
+        &Term::iri(format!("{EX}CondShape")),
+        &Term::iri(format!("{EX}n0")),
+        &mut budget,
+    )
+    .expect("conforms check succeeds");
+    assert!(ok);
+    assert!(
+        budget.steps_used > 1,
+        "expected inner Core/path steps to be charged to AfEvalBudget, got steps_used={}",
+        budget.steps_used
+    );
+
+    // Exhausted budget must fail closed with exit 3.
+    let mut tiny = AfEvalBudget {
+        max_steps: 2,
+        ..AfEvalBudget::default()
+    };
+    let err = node_conforms_to_shape(
+        &env,
+        &Term::iri(format!("{EX}CondShape")),
+        &Term::iri(format!("{EX}n0")),
+        &mut tiny,
+    )
+    .expect_err("tiny step budget must fail closed during inner Core/path evaluation");
+    assert_eq!(err.exit_code(), 3);
+}
+
+#[test]
+fn disjoint_af_roles_and_exit_lattice_dominance_in_parse_and_stratify() {
+    use provable_contracts::ontology::shacl_af::parse_and_stratify_af;
+
+    // 1. Malformed(2) TripleRule + unrelated orphan AF predicate -> Refused(3) dominates.
+    let mal_plus_orphan = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:BadRuleShape a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:object true ;
+            ] .
+
+        ex:Orphan sh:exists [ sh:path ex:p ] .
+        "#,
+    );
+    let err = parse_af_document(&mal_plus_orphan)
+        .expect_err("orphan AF predicate must dominate Malformed(2) rule");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 2. Malformed(2) TripleRule + Refused(3) stratification violation (sh:SPARQLTargetType) -> Refused(3).
+    let mal_plus_strat = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+
+        ex:TargetTypeShape a sh:NodeShape ;
+            sh:target [
+                a ex:CustomTargetType ;
+                ex:arg "x" ;
+            ] .
+
+        ex:BadRuleShape a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:object true ;
+            ] .
+        "#,
+    );
+    let parsed_ms = parse_rdf_shapes(&mal_plus_strat).expect("parse shapes");
+    let err = parse_and_stratify_af(&mal_plus_strat, &parsed_ms, &AuthorityPolicy::default())
+        .expect_err("Refused(3) stratification must dominate Malformed(2) parse error");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+
+    // 3. Intra-pillar Malformed(2) rule #1 + Refused(3) cyclic NodeExpr on rule #2 -> Refused(3).
+    let intra_pillar = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        @prefix derived: <https://paiml.com/ont/derived/> .
+
+        ex:ShapeA a sh:NodeShape ;
+            sh:targetClass ex:Widget ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:object true ;
+            ] ;
+            sh:rule [
+                a sh:TripleRule ;
+                sh:subject sh:this ;
+                sh:predicate derived:loop ;
+                sh:object ex:CyclicExpr ;
+            ] .
+
+        ex:CyclicExpr sh:exists ex:CyclicExpr .
+        "#,
+    );
+    let err = parse_af_document(&intra_pillar)
+        .expect_err("cyclic NodeExpr in rule #2 must dominate Malformed(2) in rule #1");
+    assert_eq!(err.exit_code(), 3, "err={err}");
+}

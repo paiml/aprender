@@ -2010,4 +2010,142 @@ ex:BadRule a sh:NodeShape ;
         code, 2,
         "Malformed(2) AF rule must exit 2 (not falsely escalated to 3); stderr={err}"
     );
+
+    // 13. Disjoint AF node roles: sh:expression nested directly on a NodeExpr blank node -> exit 3.
+    let nested_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:S a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:expression [
+        sh:exists [ sh:path ex:present ] ;
+        sh:expression [ sh:exists [ sh:path ex:missing ] ] ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("nested_expr.ttl"), nested_expr).expect("write nested_expr.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "check", "--shapes", "nested_expr.ttl"],
+    );
+    assert_eq!(
+        code, 3,
+        "sh:expression on NodeExpr blank node must be refused by pv shacl check (exit 3); stderr={err}"
+    );
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "nested_expr.ttl",
+            "--data",
+            "widget.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        code, 3,
+        "sh:expression on NodeExpr blank node must be refused by pv shacl validate (exit 3); stderr={err}"
+    );
+
+    // 14. Disjoint AF node roles: sh:expression misplaced on a sh:TripleRule blank node -> exit 3.
+    let rule_with_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+
+ex:S a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:predicate derived:ok ;
+        sh:object true ;
+        sh:expression [ sh:exists [ sh:path ex:missing ] ] ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("rule_expr.ttl"), rule_with_expr).expect("write rule_expr.ttl");
+    let (code, _out, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "rule_expr.ttl"]);
+    assert_eq!(
+        code, 3,
+        "sh:expression on sh:TripleRule must be refused (exit 3); stderr={err}"
+    );
+
+    // 15. Disjoint AF node roles: sh:resultAnnotation on an invalid owner (TripleRule / bare IRI) -> exit 3.
+    let bad_ann_owner = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:S a sh:NodeShape ;
+    sh:targetClass ex:Widget .
+
+ex:NotAShape sh:resultAnnotation [
+    sh:annotationProperty ex:note ;
+    sh:annotationValue "bad" ;
+] .
+"#;
+    std::fs::write(dir.path().join("bad_ann_owner.ttl"), bad_ann_owner)
+        .expect("write bad_ann_owner.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "check", "--shapes", "bad_ann_owner.ttl"],
+    );
+    assert_eq!(
+        code, 3,
+        "sh:resultAnnotation on non-shape/non-constraint owner must be refused (exit 3); stderr={err}"
+    );
+
+    // 16. Exit-lattice dominance: Malformed(2) TripleRule + orphan AF predicate -> exit 3.
+    let mal_plus_orphan = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:BadRule a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:object true ;
+    ] .
+
+ex:Orphan sh:exists [ sh:path ex:p ] .
+"#;
+    std::fs::write(dir.path().join("mal_orphan.ttl"), mal_plus_orphan)
+        .expect("write mal_orphan.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "check", "--shapes", "mal_orphan.ttl"],
+    );
+    assert_eq!(
+        code, 3,
+        "orphan AF predicate must dominate Malformed(2) rule (exit 3); stderr={err}"
+    );
+
+    // 17. Exit-lattice dominance: Malformed(2) TripleRule + Refused(3) stratification violation -> exit 3.
+    let mal_plus_strat = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:BadRule a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:object true ;
+    ] .
+
+ex:RefusedTarget a sh:NodeShape ;
+    sh:target [
+        a ex:CustomTargetType ;
+        ex:arg "x" ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("mal_strat.ttl"), mal_plus_strat).expect("write mal_strat.ttl");
+    let (code, _out, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "mal_strat.ttl"]);
+    assert_eq!(
+        code, 3,
+        "Refused(3) stratification must dominate Malformed(2) rule (exit 3); stderr={err}"
+    );
 }

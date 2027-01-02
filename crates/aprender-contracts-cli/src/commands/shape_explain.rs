@@ -5,7 +5,6 @@ use std::path::Path;
 
 use provable_contracts::ontology::index::TripleIndex;
 use provable_contracts::ontology::rdf::{BlankAllocator, Term};
-use provable_contracts::ontology::shacl_af::ast::CustomTarget;
 use provable_contracts::ontology::shacl_af::eval::{
     resolve_all_focus_nodes, AfEvalBudget, AfEvalEnv, EffectiveIndex,
 };
@@ -78,11 +77,7 @@ fn shape_has_custom_target(
     doc: &provable_contracts::ontology::shacl_af::ast::AfDocument,
     id: &Term,
 ) -> bool {
-    doc.targets.iter().any(|ct| match ct {
-        CustomTarget::NodeExprTarget { owning_shape, .. }
-        | CustomTarget::SparqlTarget { owning_shape, .. }
-        | CustomTarget::SparqlTargetType { owning_shape, .. } => owning_shape == id,
-    })
+    doc.targets.iter().any(|ct| ct.owning_shape() == id)
 }
 
 fn append_target_lines(

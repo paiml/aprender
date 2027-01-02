@@ -5,15 +5,20 @@
 //! Zero `HashMap`/`HashSet`, zero `unsafe`, zero `.unwrap()`/`.expect()` in production code.
 
 use crate::ontology::index::TripleIndex;
-use crate::ontology::path::PropertyPath;
+use crate::ontology::path::{PathError, PropertyPath};
 use crate::ontology::rdf::{Graph, Term, Triple, XSD_BOOLEAN, XSD_INTEGER, XSD_STRING};
 use crate::ontology::shacl_af::ast::{
     AfDocument, AfError, AfRefusalKind, CustomTarget, FunctionBody, NodeExpr, ResultAnnotation,
 };
+use crate::ontology::shacl_core_eval::CoreEvalError;
 use crate::ontology::shacl_parse_rdf::RdfShapeGraph;
-use crate::ontology::shacl_sparql_eval::validate_shacl_core_sparql_only;
+use crate::ontology::shacl_sparql_eval::{
+    validate_shacl_core_sparql_only, ShaclFullError, ShaclSparqlError,
+};
 use crate::ontology::shacl_targets::resolve_targets;
-use crate::ontology::sparql::eval::{eval_ask_budgeted, eval_select_budgeted, BindingRow};
+use crate::ontology::sparql::eval::{
+    eval_ask_budgeted, eval_select_budgeted, BindingRow, EvalError,
+};
 use crate::ontology::sparql::parse::{parse_sparql_with_prefixes, ParsedQuery};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -382,19 +387,25 @@ pub fn node_conforms_to_shape(
     );
     let targeted_shapes = TripleIndex::from_graph(&sg);
     let data_idx = env.eff.to_triple_index();
-    let report =
+    let (report, steps_used) =
         validate_shacl_core_sparql_only(&data_idx, &targeted_shapes, budget.remaining_steps())
             .map_err(|e| {
-                let kind = if e.exit_code() == 3 {
-                    AfRefusalKind::UnsupportedAfConstruct
-                } else {
-                    AfRefusalKind::MalformedAfDeclaration
+                let kind = match &e {
+                    ShaclFullError::Core(CoreEvalError::Path(PathError::BudgetExhausted))
+                    | ShaclFullError::Sparql(
+                        ShaclSparqlError::Path(PathError::BudgetExhausted)
+                        | ShaclSparqlError::Eval(EvalError::BudgetExhausted),
+                    ) => AfRefusalKind::BudgetExhausted,
+                    ShaclFullError::Af(af) => af.kind,
+                    _ if e.exit_code() == 3 => AfRefusalKind::UnsupportedAfConstruct,
+                    _ => AfRefusalKind::MalformedAfDeclaration,
                 };
                 AfError::new(
                     kind,
                     format!("shape conformance check failed on {shape_id}: {e}"),
                 )
             })?;
+    budget.steps_used = budget.steps_used.saturating_add(steps_used);
     Ok(report.conforms())
 }
 
