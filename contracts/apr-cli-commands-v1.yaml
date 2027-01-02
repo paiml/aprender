@@ -299,6 +299,7 @@ commands:
     requires_model: true
     kinds: {generative: receipt, embedding: receipt}
     side_effects: [network]
+    subcommands: [check, card, push, dataset]
 
   # ── Training ──
   - name: finetune

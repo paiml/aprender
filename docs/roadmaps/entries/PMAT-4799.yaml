@@ -2,7 +2,7 @@
   github_issue: 4799
   item_type: task
   title: 'PY-PORT-2e: port llama_fit_verdict.py to aprender-ci-tools llama-fit-verdict (C301)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-0d
   created: 2026-10-05T14:32:33Z

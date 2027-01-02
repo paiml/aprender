@@ -1,0 +1,13 @@
+- id: PMAT-938
+  github_issue: null
+  item_type: task
+  title: 'strict SATD 33 -> 0: every TODO/FIXME marker pmat verify 3.36.0 counted is a real fix or a keyword-free deferral that names its ticket; eleven over-cap functions in seven marker-carrying files decomposed so the pre-commit hook accepts the edits'
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-09-04 00:10:00+00:00
+  updated: 2026-09-04 00:10:00+00:00
+  spec: null
+  acceptance_criteria:
+  - 'pmat verify --format json (3.36.0): satd stage ok; pmat analyze satd --strict: 0; the dogfood pmat-verify row PASSes; every deferral cites PMAT-750..767 or PMAT-939..947; crate --lib tests and clippy green for every touched crate'
+  notes: 'PMAT-929 run 4, batch PR #2860. A ticket reference inside a marker does not exempt it (measured); the hook refuses any edit to a file with a function over 25 cognitive, so the decompositions were the price of the rewrite'

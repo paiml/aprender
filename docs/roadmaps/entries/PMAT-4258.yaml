@@ -2,7 +2,7 @@
   github_issue: 4258
   item_type: task
   title: 'Qwen3.5 CUDA: q8_activation_valid is never cleared on the qwen35 path, so DP4A reuses a stale Q8_1 activation'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-09-24T10:25:13Z

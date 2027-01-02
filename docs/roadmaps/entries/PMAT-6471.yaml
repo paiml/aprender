@@ -2,7 +2,7 @@
   github_issue: 6471
   item_type: task
   title: 'release-reconcile: milestones must reflect releases (design)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: null
   created: 2026-10-27T12:30:00Z

@@ -187,4 +187,4 @@ qa_gate:
     - 'publish_receipt_narrower_than_hitl'
     - 'web_mcp_unknown_always_denied'
     - 'exhaustive_2240_lean_rust_differential_conformance'
-  pass_criteria: 'All 9 Lean theorems proved with zero custom axioms and all 2,240 BR-008 differential vectors match.'
+  pass_criteria: 'Every Lean theorem (9/9) proved with zero custom axioms and all 2,240 BR-008 differential vectors match.'

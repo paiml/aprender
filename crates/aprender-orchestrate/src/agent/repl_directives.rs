@@ -21,8 +21,33 @@
 //! only does string parsing and filesystem reads. That keeps the parser
 //! headlessly testable (no TTY needed).
 
+use super::llm_ir::{TargetModel, WireProtocol};
 use std::io;
 use std::path::Path;
+
+/// Parse a `/model <protocol>:<model_id>` REPL switch directive.
+///
+/// Uses `split_once(':')` so model IDs containing extra colons (e.g.
+/// `openai:qwen2.5-coder:7b`) parse cleanly.
+pub fn parse_model_switch_directive(input: &str) -> Option<Result<TargetModel, String>> {
+    let trimmed = input.trim();
+    let rest = trimmed.strip_prefix("/model")?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let spec = rest.trim();
+    let Some((proto_raw, model_id)) = spec.split_once(':') else {
+        return Some(Err(
+            "usage: /model <chat_completions|openai_responses|anthropic_messages>:<model_id>"
+                .to_string(),
+        ));
+    };
+    let protocol = match WireProtocol::parse_prefix(proto_raw) {
+        Ok(p) => p,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    Some(TargetModel::new(protocol, model_id.trim()).map_err(|e| e.to_string()))
+}
 
 /// If `input` starts with `!`, return the trimmed shell command after
 /// the `!` prefix. Returns `None` for non-bang inputs (the regular
@@ -290,5 +315,23 @@ mod tests {
         let out = expand_at_paths("ping noah@paiml.com", &mut warns);
         assert_eq!(out, "ping noah@paiml.com");
         assert!(warns.is_empty());
+    }
+
+    #[test]
+    fn parse_model_switch_handles_extra_colons_and_rejects_bad_protocol() {
+        assert!(parse_model_switch_directive("hello").is_none());
+        assert!(parse_model_switch_directive("/models").is_none());
+        let ok = parse_model_switch_directive("/model openai:qwen2.5-coder:7b")
+            .expect("some")
+            .expect("ok");
+        assert_eq!(ok.provider, WireProtocol::ChatCompletions);
+        assert_eq!(ok.model_id, "qwen2.5-coder:7b");
+
+        assert!(parse_model_switch_directive("/model badproto:foo").expect("some").is_err());
+        assert!(parse_model_switch_directive("/model missing_colon").expect("some").is_err());
+        assert!(
+            parse_model_switch_directive("/model openai:gpt-4o --extra").expect("some").is_err(),
+            "internal whitespace in model_id must be rejected"
+        );
     }
 }

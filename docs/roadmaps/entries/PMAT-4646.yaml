@@ -2,7 +2,7 @@
   github_issue: 4646
   item_type: task
   title: 'MUT-RATCHET: mutants gate -> ratchet mode (debt file shrink-only), operator C187/C188'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-ca
   created: 2026-10-01T06:50:00Z

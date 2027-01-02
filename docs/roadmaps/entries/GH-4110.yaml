@@ -2,7 +2,7 @@
   github_issue: 4110
   item_type: task
   title: 'apr --version prints +no-git on BOTH published surfaces (crates.io install, release binaries)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-23T23:59:54.621480081+00:00

@@ -4,9 +4,11 @@ use crate::error::CliError;
 use crate::PublishSovereignCommands;
 use aprender::publish_sovereign::{
     check_from_manifest, check_no_python_loaders, enforce_network_policy, eval_publish_gate,
-    is_safe_rel_path, is_valid_hf_repo_id, is_valid_release_tag, validate_manifest,
-    validate_pv_pub_001, validate_pv_pub_003, validate_pv_pub_005_license, verify_card_matches,
-    verify_lineage_pin, verify_metric_receipts_in_dir, HubReleasePin, HubRepoKind,
+    is_safe_rel_path, is_valid_hf_repo_id, is_valid_release_tag, scan_bundle_hygiene,
+    validate_dual_format_parity_in_dir, validate_manifest, validate_pv_pub_001,
+    validate_pv_pub_003, validate_pv_pub_005_license, validate_spdx_provenance,
+    verify_card_matches, verify_download_back_in_dir, verify_lineage_pin,
+    verify_metric_receipts_in_dir, DownloadBackReceipt, HubReleasePin, HubRepoKind,
     ModelCardRenderer, PublishError, PublishLedgerRecord, PublishManifest, PUBLISH_MANIFEST_SCHEMA,
 };
 use sha2::{Digest, Sha256};
@@ -176,8 +178,86 @@ fn hash_file_blake3(path: &Path) -> Result<String, PublishError> {
     Ok(b3.finalize().to_hex().to_string())
 }
 
+fn hash_file_sha256(path: &Path) -> Result<String, PublishError> {
+    let mut file = fs::File::open(path).map_err(|e| {
+        PublishError::HubTransport(format!("failed to open {}: {e}", path.display()))
+    })?;
+    let mut sha = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| {
+            PublishError::HubTransport(format!("failed to read {}: {e}", path.display()))
+        })?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+    }
+    let mut sha_hex = String::with_capacity(64);
+    for byte in sha.finalize() {
+        let _ = write!(sha_hex, "{byte:02x}");
+    }
+    Ok(sha_hex)
+}
+
 fn verify_local_metric_receipts(dir: &Path, manifest: &PublishManifest) -> Result<(), CliError> {
     verify_metric_receipts_in_dir(dir, manifest, hash_file_blake3).map_err(map_err)
+}
+
+fn verify_optional_download_back(dir: &Path, manifest: &PublishManifest) -> Result<(), CliError> {
+    let path = dir.join("download-back.receipt.json");
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(CliError::ValidationFailed(format!(
+                "PV-PUB-004 halt: failed to inspect {}: {e}",
+                path.display()
+            )));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(CliError::ValidationFailed(
+            "PV-PUB-004 halt: download-back.receipt.json must be a regular non-symlink file"
+                .to_string(),
+        ));
+    }
+    let mut file = fs::File::open(&path).map_err(|e| {
+        CliError::ValidationFailed(format!(
+            "PV-PUB-004 halt: failed to open {}: {e}",
+            path.display()
+        ))
+    })?;
+    let fmeta = file.metadata().map_err(|e| {
+        CliError::ValidationFailed(format!(
+            "PV-PUB-004 halt: failed to stat opened {}: {e}",
+            path.display()
+        ))
+    })?;
+    if !fmeta.file_type().is_file() {
+        return Err(CliError::ValidationFailed(
+            "PV-PUB-004 halt: download-back.receipt.json must be a regular non-symlink file"
+                .to_string(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
+            return Err(CliError::ValidationFailed(
+                "PV-PUB-004 halt: download-back.receipt.json changed during read".to_string(),
+            ));
+        }
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw).map_err(|e| {
+        CliError::ValidationFailed(format!(
+            "PV-PUB-004 halt: failed to read {}: {e}",
+            path.display()
+        ))
+    })?;
+    let receipt = DownloadBackReceipt::from_json_str(&raw).map_err(map_err)?;
+    verify_download_back_in_dir(dir, manifest, &receipt, hash_file_sha256).map_err(map_err)
 }
 
 fn run_contract_checks(
@@ -191,7 +271,10 @@ fn run_contract_checks(
             verify_local_metric_receipts(dir, manifest)?;
             require_verified_readme(dir, manifest)
         }
-        "PV-PUB-003" => validate_pv_pub_003(manifest).map_err(map_err),
+        "PV-PUB-003" => {
+            validate_pv_pub_003(manifest).map_err(map_err)?;
+            validate_dual_format_parity_in_dir(dir, manifest, hash_file_sha256).map_err(map_err)
+        }
         "PV-PUB-004" => {
             if !is_valid_release_tag(&manifest.crate_version_tag) {
                 return Err(CliError::ValidationFailed(format!(
@@ -199,11 +282,14 @@ fn run_contract_checks(
                     manifest.crate_version_tag
                 )));
             }
-            verify_bundle_artifacts(dir, manifest)
+            verify_bundle_artifacts(dir, manifest)?;
+            verify_optional_download_back(dir, manifest)
         }
         "PV-PUB-005" => {
             validate_pv_pub_005_license(manifest).map_err(map_err)?;
-            check_no_python_loaders(dir).map_err(map_err)
+            validate_spdx_provenance(dir, manifest).map_err(map_err)?;
+            check_no_python_loaders(dir).map_err(map_err)?;
+            scan_bundle_hygiene(dir).map_err(map_err)
         }
         "PV-PUB-006" => {
             if manifest.schema != PUBLISH_MANIFEST_SCHEMA {
@@ -220,9 +306,13 @@ fn run_contract_checks(
         }
         _ => {
             validate_manifest(manifest).map_err(map_err)?;
+            validate_dual_format_parity_in_dir(dir, manifest, hash_file_sha256).map_err(map_err)?;
+            validate_spdx_provenance(dir, manifest).map_err(map_err)?;
             verify_local_metric_receipts(dir, manifest)?;
             check_no_python_loaders(dir).map_err(map_err)?;
+            scan_bundle_hygiene(dir).map_err(map_err)?;
             verify_bundle_artifacts(dir, manifest)?;
+            verify_optional_download_back(dir, manifest)?;
             require_verified_readme(dir, manifest)
         }
     }
@@ -370,8 +460,12 @@ pub(crate) fn run_push(
     }
     verify_repo_and_tag(&manifest, repo, tag)?;
     validate_manifest(&manifest).map_err(map_err)?;
+    validate_dual_format_parity_in_dir(dir, &manifest, hash_file_sha256).map_err(map_err)?;
+    validate_spdx_provenance(dir, &manifest).map_err(map_err)?;
+    scan_bundle_hygiene(dir).map_err(map_err)?;
     verify_local_metric_receipts(dir, &manifest)?;
     verify_bundle_artifacts(dir, &manifest)?;
+    verify_optional_download_back(dir, &manifest)?;
     require_verified_readme(dir, &manifest)?;
     finalize_publish(dir, &manifest, "push", allow_network, json)
 }
@@ -393,8 +487,12 @@ pub(crate) fn run_dataset(
     }
     verify_repo_and_tag(&manifest, repo, tag)?;
     validate_manifest(&manifest).map_err(map_err)?;
+    validate_dual_format_parity_in_dir(dir, &manifest, hash_file_sha256).map_err(map_err)?;
+    validate_spdx_provenance(dir, &manifest).map_err(map_err)?;
+    scan_bundle_hygiene(dir).map_err(map_err)?;
     verify_local_metric_receipts(dir, &manifest)?;
     verify_bundle_artifacts(dir, &manifest)?;
+    verify_optional_download_back(dir, &manifest)?;
     require_verified_readme(dir, &manifest)?;
     finalize_publish(dir, &manifest, "dataset", allow_network, json)
 }

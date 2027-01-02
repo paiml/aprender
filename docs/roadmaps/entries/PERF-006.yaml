@@ -1,0 +1,18 @@
+- id: PERF-006
+  github_issue: 2706
+  item_type: task
+  title: One compute_class() and max_in_flight -> banner, /health, receipt (andon)
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-27 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'CORRECTED from planned 2026-08-29. NOT on origin/main: crates/aprender-test-lib/src/perf_gate/mod.rs:310 asserts max_in_flight is neither emitted nor classified, and the only compute_class() is the bench-local one in crates/apr-cli/src/commands/bench.rs:283, not one function feeding banner + /health + receipt. Open PR #2711 (branch feat/receipt-rule-b2, pushed) carries the andon commit. PP cross-ref (master Appendix A): PP-2, PP-13 and PP-16. compute_class must be the dispatch path taken, read from the process, and max_in_flight must be server-reported. Master section 12 row 6.'

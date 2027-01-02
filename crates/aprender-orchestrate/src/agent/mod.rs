@@ -40,9 +40,11 @@ pub mod driver;
 /// tests across the crate serialize against each other.
 #[cfg(test)]
 pub(crate) mod env_test_support;
+pub mod file_tracker;
 pub mod guard;
 pub mod hooks;
 pub mod instructions;
+pub mod llm_ir;
 pub mod manifest;
 #[cfg(feature = "agents-mcp")]
 pub mod mcp_json;
@@ -65,7 +67,10 @@ pub mod sovereign;
 pub mod status_line;
 pub mod task_tool;
 pub mod tool;
+pub mod transport;
 pub mod tui;
+pub mod turn_actor;
+pub mod wal_journal;
 pub mod worktree;
 
 // Re-export key types for convenience.

@@ -1,0 +1,18 @@
+- id: PERF-024
+  github_issue: 2706
+  item_type: task
+  title: Conformant s4.4 measurement protocol for the load test - termination rule, drain_ms, tokenization block
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. NOT on origin/main: crates/aprender-test-lib/src/llm/band.rs and perf_gate/{bootstrap,metrics}.rs are absent, and main own perf_gate/mod.rs names the integration work as a separate ticket. PR #2717 CLOSED unmerged; branch feat/perf-024-conformant-client pushed; carried in open PR #2744 (stacked on #2742). PP cross-ref (master Appendix A): PP-27 and PP-28 (streaming with a dual witness; temperature, seed, ignore_eos and max_tokens on the wire; completion_tokens equal to n_predict), with PP-10 and PP-11 for drain and tokenization. Master section 5.1 and section 12 row 0b.'

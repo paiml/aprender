@@ -63,28 +63,43 @@ proof_obligations:
   property: Log-ratio is finite
   formal: '|r(x, y)| < inf when pi_theta(y_t | ...) > 0 and pi_ref(y_t | ...) > 0 for all tokens t'
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DPO.log_ratio_well_defined_and_zero_at_ref
+    status: proved
 - id: DL-MON-002
   type: monotonicity
   property: Loss decreases as preferred response probability increases
   formal: dL_DPO/d(log_ratio_w) < 0 — increasing preferred log-ratio decreases loss
   prose: true
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DPO.dpo_loss_strictly_decreasing_in_preferred
+    status: proved
 - id: DL-INV-003
   type: invariant
   property: Reference-policy gradient scales log-probability margin by -beta/2
   formal: "∀ theta, beta: (pi_theta = pi_ref ⇒ grad_theta(L_DPO) = -(beta / 2) · (grad_theta(log_pi_theta(y_w)) - grad_theta(log_pi_theta(y_l))))"
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DPO.dpo_gradient_at_reference_policy
+    status: proved
 - id: DL-BND-004
   type: bound
   property: DPO loss is non-negative
   formal: L_DPO >= 0 for all valid inputs (since -log(sigmoid(z)) >= 0 for all z)
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DPO.dpo_loss_nonneg
+    status: proved
 - id: DL-EQ-005
   type: equivalence
   property: DPO loss at reference policy equals log(2)
   formal: L_DPO(pi_ref; pi_ref) = -log(sigma(0)) = log(2) ≈ 0.6931
   tolerance: 1.0e-06
   applies_to: all
+  lean:
+    theorem: ProvableContracts.DPO.dpo_loss_at_reference_eq_log_two
+    status: proved
 kernel_structure:
   phases:
   - name: compute_log_probs
@@ -117,8 +132,8 @@ falsification_tests:
   if_fails: Gradient sign inverted; optimizing in wrong direction
 - id: FALSIFY-DPO-004
   rule: Numerical stability for extreme log-ratios
-  prediction: Loss is finite (no NaN/Inf) for log-ratios in [-100, 100]
-  test: 'proptest: generate extreme log-ratios near overflow boundaries; verify finite output'
+  prediction: Loss is finite (no NaN/Inf) for log-ratios in [-100, 100] and propagates non-finite logits without masking
+  test: 'cargo test -p aprender-train --lib -- falsify_dpo_loss_proptest_extreme_log_ratios && cargo test -p aprender-train --lib -- falsify_dpo_loss_nonneg_monotonic_and_log2'
   if_fails: Missing log-sum-exp trick in sigmoid computation; exp overflow for large arguments
 - id: FALSIFY-DPO-005
   rule: Symmetry under preference swap

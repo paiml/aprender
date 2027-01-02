@@ -1,0 +1,18 @@
+- id: PERF-012
+  github_issue: 2706
+  item_type: task
+  title: mini c=8/c=16 — measure or re-decide NOT_APPLICABLE
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-27 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'CORRECTED from planned 2026-08-29. Branch evidence/perf-012-mini is PUSHED (9aae2e13f, evidence/perf-012-mini/findings.md plus 8 raw band JSONs) and concludes mini serializes on arm64 too and its Metal path does not exist. NOT on origin/main and NO PR is open, so the finding is currently unreviewable and uncitable by the gate. PP cross-ref (master Appendix A): PP-16 and PP-24. The master decides mini as NA with decided_by rather than a permanent UNMEASURED; master section 12 row 5.'

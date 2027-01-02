@@ -925,10 +925,10 @@ pub enum RdfCommand {
     },
 }
 
-/// `pv shacl …` (aprender#8039).
+/// `pv shacl …` (aprender#8039, PVSHACL-002 Phase 0 CLI consolidation).
 #[derive(Subcommand, Clone, Debug)]
 pub enum ShaclCommand {
-    /// Judge RDF data by SHACL shapes, both Turtle or N-Triples. Exit 0 conforms, 1 does not, 2 unreadable input, 3 nothing judged
+    /// Judge RDF data by SHACL shapes, both Turtle or N-Triples. Exit 0 conforms, 1 does not, 2 unreadable input, 3 refused/nothing judged
     Validate {
         /// The shapes graph, `.ttl` or `.nt`
         #[arg(long, required = true)]
@@ -936,5 +936,47 @@ pub enum ShaclCommand {
         /// The data graph, `.ttl` or `.nt`
         #[arg(long, required = true)]
         data: PathBuf,
+        /// Output format: text, nt, ttl, or json (omit for legacy TSV output)
+        #[arg(long, value_enum)]
+        format: Option<ShapeFormat>,
+        /// Pure W3C SHACL conformance mode: exit 0 when 0 focus nodes or only warnings/info
+        #[arg(long, conflicts_with_all = ["require_focus", "strict_severity"])]
+        w3c: bool,
+        /// Consumer policy: fail closed (exit 3) when zero focus nodes match any shape
+        #[arg(long)]
+        require_focus: bool,
+        /// Consumer policy: treat Warning and Info results as non-conforming (exit 1)
+        #[arg(long)]
+        strict_severity: bool,
+    },
+    /// DX-3: Static closed-subset and W3C SHACL Appendix A safety check (alias of `pv shape-check`)
+    Check {
+        /// SHACL shapes file (`.ttl`, `.nt`, or `.yaml`)
+        #[arg(long)]
+        shapes: PathBuf,
+    },
+    /// DX-1: Print deterministic SHACL target summary and SPARQL BGP join plan (alias of `pv shape-explain`)
+    Explain {
+        /// SHACL shapes file (`.ttl` or `.nt`)
+        #[arg(long)]
+        shapes: PathBuf,
+        /// Optional RDF data graph (`.ttl` or `.nt`) for target counts and index selectivity
+        data: Option<PathBuf>,
+    },
+    /// DX-5: Run SHACL validation and emit deterministic JSON telemetry (alias of `pv shape-stats`)
+    Stats {
+        /// SHACL shapes file (`.ttl` or `.nt`)
+        #[arg(long)]
+        shapes: PathBuf,
+        /// RDF data graph (`.ttl` or `.nt`)
+        data: PathBuf,
+    },
+    /// One-way converter from legacy YAML contract/shape blocks to lossless W3C SHACL Turtle (`.ttl`)
+    Convert {
+        /// Input YAML file carrying `shape:` / `shapes:` declarations
+        input: PathBuf,
+        /// Write Turtle output to this path instead of stdout
+        #[arg(long, short)]
+        out: Option<PathBuf>,
     },
 }

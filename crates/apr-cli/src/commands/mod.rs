@@ -63,6 +63,8 @@ pub(crate) mod rm_gc_lint;
 pub(crate) mod data;
 pub(crate) mod diagnose;
 
+#[cfg(feature = "training")]
+pub(crate) mod dataset_canon;
 #[cfg(feature = "inference")]
 pub(crate) mod devices;
 pub(crate) mod dry_sampling_classifier;
@@ -87,6 +89,10 @@ pub(crate) mod finetune;
 pub(crate) mod finetune_base;
 #[cfg(feature = "training")]
 pub(crate) mod finetune_ckpt_format;
+#[cfg(feature = "training")]
+pub(crate) mod finetune_init;
+#[cfg(feature = "training")]
+pub(crate) mod finetune_preset;
 #[cfg(feature = "training")]
 pub(crate) mod finetune_qwen4;
 #[cfg(feature = "training")]

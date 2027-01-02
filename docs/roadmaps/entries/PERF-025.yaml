@@ -1,0 +1,18 @@
+- id: PERF-025
+  github_issue: 2706
+  item_type: task
+  title: apr test llm bench --band - give the s4.4 protocol a caller and perf_gate.sh real mode an input
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-29 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'Filed after the roadmap was last written; added by PERF-040 on 2026-08-29. This is the ticket the operator note calls the band CLI. On 50d2bc2bb a grep for ReceiptInput/BandInput/DerivedBand/perf_gate:: outside the module returns rc=1 - nothing calls the protocol or the receipt producer, and perf_gate.sh real mode is invoked nowhere (only --selftest, ci.yml:1011). Open PR #2744; abandoned branch feat/n1-band-cli contributed the shape only. PP cross-ref (master Appendix A): PP-4 and PP-7 (all three metrics per band; raw per-request samples retained). Master section 12 rows 0b and 7.'

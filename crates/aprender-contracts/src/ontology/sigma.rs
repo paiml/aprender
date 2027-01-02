@@ -61,6 +61,9 @@ pub struct Sigma {
     /// (`Purpose`, `Rules`, `Commands`, `Layout`) — `extract:llm-context` emits `llm:<role>Section` per match.
     #[serde(default)]
     pub llm_context_role_synonyms: BTreeMap<String, Vec<String>>,
+    /// PVSHACL-002 Phase 1: declared shape execution scopes (e.g. `pr`, `release`, `manual`).
+    #[serde(default)]
+    pub shape_scopes: Vec<String>,
     /// Which reader claims each Σ key. The anti-decoration rule: a key nobody reads is refused (exit 3).
     #[serde(default)]
     pub readers: BTreeMap<String, String>,
@@ -203,6 +206,8 @@ pub enum SigmaError {
     TargetClassForUndeclaredType { entity_type: String },
     /// An `implemented: true` entity type with neither a class nor an explicit `~` in `entity_type_target_class`.
     ImplementedTypeWithoutTargetClass { entity_type: String },
+    /// PVSHACL-002 Phase 1: `shape_scopes` contains an empty, invalid, or duplicate entry.
+    MalformedShapeScope { why: String },
 }
 
 /// The one entity-type name Σ refuses. A contract of type `t` is an instance of `<ONT_BASE>entity/<t>` and carries
@@ -264,6 +269,9 @@ impl fmt::Display for SigmaError {
                 f,
                 "implemented entity_type `{entity_type}` has neither a class nor an explicit `~` in entity_type_target_class"
             ),
+            Self::MalformedShapeScope { why } => {
+                write!(f, "shape_scopes is malformed: {why}")
+            }
         }
     }
 }
@@ -300,7 +308,7 @@ fn find_cycle<'a>(
 }
 
 /// The Σ keys that must be claimed by a reader when they are present and non-empty.
-pub const READABLE_KEYS: [&str; 12] = [
+pub const READABLE_KEYS: [&str; 13] = [
     "concepts",
     "roles",
     "symbols",
@@ -312,6 +320,7 @@ pub const READABLE_KEYS: [&str; 12] = [
     "subsumes",
     "entity_type_target_class",
     "llm_context_role_synonyms",
+    "shape_scopes",
     // The contract schema owns this one; Σ only carries it (see `Sigma::metadata`).
     "metadata",
 ];
@@ -334,7 +343,43 @@ impl Sigma {
         self.check_not_expressible()?;
         self.check_extractors()?;
         self.check_subsumes()?;
-        self.check_target_classes()
+        self.check_target_classes()?;
+        self.check_shape_scopes()
+    }
+
+    /// PVSHACL-002 Phase 1: `shape_scopes` entries must be non-empty ASCII identifiers with no duplicates.
+    fn check_shape_scopes(&self) -> Result<(), SigmaError> {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for scope in &self.shape_scopes {
+            let trimmed = scope.trim();
+            if trimmed.is_empty()
+                || trimmed != scope
+                || !trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+            {
+                return Err(SigmaError::MalformedShapeScope {
+                    why: format!("invalid scope name `{scope}`"),
+                });
+            }
+            if !seen.insert(trimmed) {
+                return Err(SigmaError::MalformedShapeScope {
+                    why: format!("duplicate scope `{scope}`"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Effective shape execution scopes: declared `shape_scopes` when present in Σ,
+    /// otherwise the canonical default `["pr", "release", "manual"]`.
+    #[must_use]
+    pub fn effective_shape_scopes(&self) -> Vec<String> {
+        if self.shape_scopes.is_empty() {
+            vec!["pr".to_owned(), "release".to_owned(), "manual".to_owned()]
+        } else {
+            self.shape_scopes.clone()
+        }
     }
 
     /// ONT-4d: every `subsumes` edge names declared concepts, and the hierarchy is acyclic (R-19). A cycle is
@@ -554,6 +599,9 @@ impl Sigma {
         }
         if !self.llm_context_role_synonyms.is_empty() {
             keys.insert("llm_context_role_synonyms");
+        }
+        if !self.shape_scopes.is_empty() {
+            keys.insert("shape_scopes");
         }
         if self.metadata.is_some() {
             keys.insert("metadata");

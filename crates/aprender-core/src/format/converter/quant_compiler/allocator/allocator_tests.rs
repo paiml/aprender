@@ -117,7 +117,7 @@ fn falsify_nq_001_zero_nope_dmin_guard() {
             {
                 assert!(
                     scheme.is_nope_safe(),
-                    "GlobalNoPE tensor {} got unsafe scheme {:?}",
+                    "GlobalNoPE tensor {} got disallowed scheme {:?}",
                     tensor.name,
                     scheme
                 );

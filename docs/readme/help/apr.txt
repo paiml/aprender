@@ -125,7 +125,7 @@ Commands:
                            (CRUX-B-05)
   showcase                 Qwen2.5-Coder showcase demo
   rosetta                  Rosetta Stone - Universal model format converter (PMAT-ROSETTA-001)
-  publish                  Publish model to HuggingFace Hub (APR-PUB-001)
+  publish                  Publish model to HuggingFace Hub (APR-PUB-001 / APR-PUBLISH-001)
   oracle                   Model Oracle: identify family, size, constraints, and contract compliance
   encrypt                  Encrypt model weights at rest using BLAKE3-derived keystream + MAC
   decrypt                  Decrypt model weights encrypted with `apr encrypt`
