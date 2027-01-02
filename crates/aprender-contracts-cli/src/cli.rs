@@ -950,6 +950,45 @@ pub enum ShaclCommand {
         /// Consumer policy: treat Warning and Info results as non-conforming (exit 1)
         #[arg(long)]
         strict_severity: bool,
+        /// Run SHACL-AF stratified inference before validation and evaluate `sh:expression` constraints
+        #[arg(long)]
+        af_infer: bool,
+        /// Use W3C SHACL-AF §4.2 single-pass inference instead of stratified fixpoint (requires `--af-infer`)
+        #[arg(long, requires = "af_infer")]
+        af_single_pass: bool,
+    },
+    /// Execute SHACL-AF rules (`--single-pass` or `--fixpoint`) to derive canonical N-Triples and a SHA-256 receipt
+    Infer {
+        /// The shapes/rules graph, `.ttl` or `.nt`
+        #[arg(long, required = true)]
+        shapes: PathBuf,
+        /// The base data graph, `.ttl` or `.nt`
+        #[arg(long, required = true)]
+        data: PathBuf,
+        /// W3C SHACL-AF §4.2 single-pass inference (1:1 comparable to Apache Jena 5.6.0 `shacl infer`)
+        #[arg(long, conflicts_with = "fixpoint")]
+        single_pass: bool,
+        /// SHACL 1.2 stratified fixpoint inference (default when neither mode flag is passed)
+        #[arg(long, conflicts_with = "single_pass")]
+        fixpoint: bool,
+        /// Write canonical derived N-Triples to this path instead of stdout
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+        /// Write canonical combined (base + derived) N-Triples to this path
+        #[arg(long)]
+        combined_out: Option<PathBuf>,
+        /// Write deterministic JSON `InferReceipt` (SHA-256 hashes, strata, iterations, steps) to this path
+        #[arg(long)]
+        receipt: Option<PathBuf>,
+        /// Maximum total AF evaluation steps (fail-closed exit 3 on exhaustion)
+        #[arg(long)]
+        max_steps: Option<usize>,
+        /// Maximum derived triples allowed (fail-closed exit 3 on exhaustion)
+        #[arg(long)]
+        max_derived: Option<usize>,
+        /// Maximum iterations per recursive stratum in fixpoint mode (fail-closed exit 3)
+        #[arg(long)]
+        max_iterations: Option<usize>,
     },
     /// DX-3: Static closed-subset and W3C SHACL Appendix A safety check (alias of `pv shape-check`)
     Check {

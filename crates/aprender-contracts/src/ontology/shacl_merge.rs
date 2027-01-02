@@ -18,6 +18,8 @@ use crate::ontology::path::PropertyPath;
 use crate::ontology::rdf::{
     escape_literal, BlankAllocator, Graph, Term, Triple, ONT_BASE, RDF_TYPE, XSD_STRING,
 };
+use crate::ontology::shacl_af::ast::AuthorityPolicy;
+use crate::ontology::shacl_af::compile_af_program;
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_meta::validate_meta_shacl;
 use crate::ontology::shacl_parse_rdf::{
@@ -112,6 +114,8 @@ pub struct ShapeCheckSummary {
     pub shapes_n: usize,
     pub components_n: usize,
     pub sparql_queries_n: usize,
+    pub af_rules_n: usize,
+    pub af_strata_n: usize,
 }
 
 /// Result of merging arbitrary in-memory Turtle sources via [`merge_turtle_sources`].
@@ -508,6 +512,16 @@ pub fn check_shapes_graph_dx3_and_meta(
             messages.push(format!("{} ({}): {failure}", q.owner, q.source_id));
         }
     }
+    let (af_rules_n, af_strata_n) =
+        match compile_af_program(shapes_idx, shape_graph, &AuthorityPolicy::default()) {
+            Ok(prog) => (prog.rules.len(), prog.strata_count),
+            Err(af_err) => {
+                let code = if af_err.exit_code() == 3 { 3 } else { 2 };
+                worst_code = worst_code.max(code);
+                messages.push(format!("shacl-af: {af_err}"));
+                (0, 0)
+            }
+        };
     if worst_code == 3 {
         return Err(ShapeMergeError::Refused(messages.join("; ")));
     }
@@ -523,6 +537,8 @@ pub fn check_shapes_graph_dx3_and_meta(
         shapes_n: shape_graph.shapes.len(),
         components_n: shape_graph.components.len(),
         sparql_queries_n: queries.len(),
+        af_rules_n,
+        af_strata_n,
     })
 }
 

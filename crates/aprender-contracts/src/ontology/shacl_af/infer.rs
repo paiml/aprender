@@ -58,6 +58,7 @@ pub struct InferReceipt {
 pub struct InferOutput {
     pub derived_triples: BTreeSet<Triple>,
     pub derived_ntriples: String,
+    pub combined_ntriples: String,
     pub receipt: InferReceipt,
 }
 
@@ -620,6 +621,7 @@ pub fn run_af_inference(
     Ok(InferOutput {
         derived_triples,
         derived_ntriples,
+        combined_ntriples,
         receipt,
     })
 }

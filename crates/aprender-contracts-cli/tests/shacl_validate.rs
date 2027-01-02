@@ -929,3 +929,448 @@ shape:
     );
     assert!(err.contains("collision"), "stderr={err}");
 }
+
+// ── PVSHACL-002 Phase 3 PR-4: `pv shacl infer`, `pv shacl validate --af-infer`, & `pv shacl check` AF ──
+
+fn sha256_hex_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+#[test]
+fn shacl_infer_single_pass_vs_fixpoint_and_sha256_receipt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shapes = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+
+ex:ReachShape a sh:NodeShape ;
+    sh:targetClass ex:Node ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:predicate derived:reach ;
+        sh:object [ sh:path ex:edge ] ;
+    ] ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:predicate derived:reach ;
+        sh:object [ sh:path ( derived:reach derived:reach ) ] ;
+    ] .
+"#;
+    let data = r#"
+@prefix ex: <http://example.org/> .
+ex:a a ex:Node ; ex:edge ex:b .
+ex:b a ex:Node ; ex:edge ex:c .
+ex:c a ex:Node ; ex:edge ex:d .
+ex:d a ex:Node .
+"#;
+    std::fs::write(dir.path().join("reach.ttl"), shapes).expect("write reach.ttl");
+    std::fs::write(dir.path().join("chain.ttl"), data).expect("write chain.ttl");
+
+    // 0. `pv shacl check` passes and reports AF rules/strata.
+    let (code, out, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "reach.ttl"]);
+    assert_eq!(code, 0, "stderr={err}\nstdout={out}");
+    assert!(out.contains("AF rule(s)"), "expected AF summary in {out}");
+
+    // 1. `--single-pass` derives only 1-hop pairs and writes matching SHA-256 receipt.
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "reach.ttl",
+            "--data",
+            "chain.ttl",
+            "--single-pass",
+            "--out",
+            "sp.nt",
+            "--combined-out",
+            "sp_combined.nt",
+            "--receipt",
+            "sp_receipt.json",
+        ],
+    );
+    assert_eq!(code, 0, "stderr={err}\nstdout={out}");
+    let sp_derived = std::fs::read_to_string(dir.path().join("sp.nt")).expect("read sp.nt");
+    let sp_combined =
+        std::fs::read_to_string(dir.path().join("sp_combined.nt")).expect("read sp_combined.nt");
+    let sp_receipt: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("sp_receipt.json")).expect("read sp_receipt.json"),
+    )
+    .expect("valid receipt json");
+    assert_eq!(sp_receipt["mode"], "single-pass");
+    assert_eq!(
+        sp_receipt["derived_ntriples_sha256"],
+        sha256_hex_bytes(sp_derived.as_bytes())
+    );
+    assert_eq!(
+        sp_receipt["combined_ntriples_sha256"],
+        sha256_hex_bytes(sp_combined.as_bytes())
+    );
+    let sp_count = sp_receipt["derived_triples_count"]
+        .as_u64()
+        .expect("sp count");
+    assert_eq!(
+        sp_count, 3,
+        "single-pass must derive 3 direct edges: {sp_derived}"
+    );
+    assert!(
+        !sp_derived.contains(
+            "<http://example.org/a> <https://paiml.com/ont/derived/reach> <http://example.org/d>"
+        ),
+        "single-pass must not derive 3-hop edge a->d"
+    );
+
+    // 2. `--fixpoint` derives full transitive closure (6 edges: a->b,a->c,a->d,b->c,b->d,c->d).
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "reach.ttl",
+            "--data",
+            "chain.ttl",
+            "--fixpoint",
+            "--out",
+            "fp1.nt",
+            "--combined-out",
+            "fp1_combined.nt",
+            "--receipt",
+            "fp1_receipt.json",
+        ],
+    );
+    assert_eq!(code, 0, "stderr={err}");
+    let fp1_derived = std::fs::read_to_string(dir.path().join("fp1.nt")).expect("read fp1.nt");
+    let fp1_combined =
+        std::fs::read_to_string(dir.path().join("fp1_combined.nt")).expect("read fp1_combined.nt");
+    let fp1_receipt: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("fp1_receipt.json"))
+            .expect("read fp1_receipt.json"),
+    )
+    .expect("valid receipt json");
+    assert_eq!(fp1_receipt["mode"], "fixpoint");
+    assert_eq!(fp1_receipt["derived_triples_count"].as_u64(), Some(6));
+    assert!(
+        fp1_derived.contains(
+            "<http://example.org/a> <https://paiml.com/ont/derived/reach> <http://example.org/d>"
+        ),
+        "fixpoint must derive transitive a->d: {fp1_derived}"
+    );
+    assert_eq!(
+        fp1_receipt["derived_ntriples_sha256"],
+        sha256_hex_bytes(fp1_derived.as_bytes())
+    );
+    assert_eq!(
+        fp1_receipt["combined_ntriples_sha256"],
+        sha256_hex_bytes(fp1_combined.as_bytes())
+    );
+
+    // 3. Running `--fixpoint` a second time (stdout mode) is bit-identical.
+    let (code, fp2_stdout, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "reach.ttl",
+            "--data",
+            "chain.ttl",
+            "--receipt",
+            "fp2_receipt.json",
+        ],
+    );
+    assert_eq!(code, 0, "stderr={err}");
+    assert_eq!(
+        fp2_stdout, fp1_derived,
+        "stdout N-Triples must be bit-identical"
+    );
+    let fp2_receipt: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("fp2_receipt.json"))
+            .expect("read fp2_receipt.json"),
+    )
+    .expect("valid receipt json");
+    assert_eq!(
+        fp2_receipt, fp1_receipt,
+        "receipt must be bit-identical across runs"
+    );
+}
+
+#[test]
+fn shacl_validate_af_infer_and_expression_constraints() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shapes = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:GateShape a sh:NodeShape ;
+    sh:targetClass ex:Artifact ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:condition [
+            sh:property [ sh:path ex:verified ; sh:hasValue true ] ;
+        ] ;
+        sh:subject sh:this ;
+        sh:predicate derived:ready ;
+        sh:object true ;
+    ] ;
+    sh:property [
+        sh:path derived:ready ;
+        sh:hasValue true ;
+    ] ;
+    sh:expression [
+        sh:exists [ sh:path derived:ready ] ;
+    ] .
+"#;
+    let ok_data = r#"
+@prefix ex: <http://example.org/> .
+ex:a1 a ex:Artifact ; ex:verified true .
+"#;
+    let bad_data = r#"
+@prefix ex: <http://example.org/> .
+ex:a2 a ex:Artifact ; ex:verified false .
+"#;
+    std::fs::write(dir.path().join("af_val.ttl"), shapes).expect("write af_val.ttl");
+    std::fs::write(dir.path().join("ok.ttl"), ok_data).expect("write ok.ttl");
+    std::fs::write(dir.path().join("bad.ttl"), bad_data).expect("write bad.ttl");
+
+    // 1. Without `--af-infer`, ok.ttl fails (missing derived:ready) -> exit 1.
+    let (code, _out, _err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "af_val.ttl",
+            "--data",
+            "ok.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(code, 1, "without --af-infer, derived:ready is absent");
+
+    // 2. With `--af-infer`, ok.ttl derives derived:ready true and conforms -> exit 0.
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "af_val.ttl",
+            "--data",
+            "ok.ttl",
+            "--af-infer",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(code, 0, "stderr={err}\nstdout={out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+    assert_eq!(doc["conforms"], true);
+
+    // 3. With `--af-infer --af-single-pass`, ok.ttl also conforms -> exit 0.
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "af_val.ttl",
+            "--data",
+            "ok.ttl",
+            "--af-infer",
+            "--af-single-pass",
+            "--format",
+            "text",
+        ],
+    );
+    assert_eq!(code, 0, "stderr={err}");
+
+    // 4. With `--af-infer`, bad.ttl violates both derived:ready and sh:expression -> exit 1.
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "af_val.ttl",
+            "--data",
+            "bad.ttl",
+            "--af-infer",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(code, 1, "stderr={err}\nstdout={out}");
+    assert!(
+        out.contains("ExpressionConstraintComponent"),
+        "expected sh:ExpressionConstraintComponent in report: {out}"
+    );
+}
+
+#[test]
+fn shacl_af_planted_defects_refused_with_exit_3() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = "@prefix ex: <http://example.org/> .\nex:x a ex:Item ; ex:edge ex:y .\nex:y a ex:Item ; ex:edge ex:z .\nex:z a ex:Item .\n";
+    std::fs::write(dir.path().join("data.ttl"), data).expect("write data.ttl");
+
+    // 1. Unstratifiable negative cycle via sh:condition + sh:not -> exit 3 on check, infer, validate.
+    let neg_cycle = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+
+ex:NegCycleShape a sh:NodeShape ;
+    sh:targetClass ex:Item ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:condition [
+            sh:not [
+                sh:property [ sh:path derived:flag ; sh:minCount 1 ] ;
+            ] ;
+        ] ;
+        sh:subject sh:this ;
+        sh:predicate derived:flag ;
+        sh:object true ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("neg_cycle.ttl"), neg_cycle).expect("write neg_cycle.ttl");
+    for args in [
+        &["shacl", "check", "--shapes", "neg_cycle.ttl"][..],
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "neg_cycle.ttl",
+            "--data",
+            "data.ttl",
+        ][..],
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "neg_cycle.ttl",
+            "--data",
+            "data.ttl",
+            "--af-infer",
+        ][..],
+    ] {
+        let (code, _out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 3,
+            "negative cycle must exit 3 for {args:?}; stderr={err}"
+        );
+    }
+
+    // 2. Anti-laundering authority violation (rule writing authoritative predicate) -> exit 3.
+    let auth_launder = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix ont: <https://ont.paiml.dev/v1alpha1/> .
+
+ex:LaunderShape a sh:NodeShape ;
+    sh:targetClass ex:Item ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:predicate ont:provedClaim ;
+        sh:object true ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("launder.ttl"), auth_launder).expect("write launder.ttl");
+    for args in [
+        &["shacl", "check", "--shapes", "launder.ttl"][..],
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "launder.ttl",
+            "--data",
+            "data.ttl",
+        ][..],
+    ] {
+        let (code, _out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 3,
+            "authority violation must exit 3 for {args:?}; stderr={err}"
+        );
+    }
+
+    // 3. Recursive sh:Function cycle -> `pv shacl check` exits 3.
+    let fn_cycle = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:DummyShape a sh:NodeShape ;
+    sh:targetClass ex:Item .
+
+ex:fnA a sh:Function ;
+    sh:bodyExpression [ ex:fnB ( sh:this ) ] .
+
+ex:fnB a sh:Function ;
+    sh:bodyExpression [ ex:fnA ( sh:this ) ] .
+"#;
+    std::fs::write(dir.path().join("fn_cycle.ttl"), fn_cycle).expect("write fn_cycle.ttl");
+    let (code, _out, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "fn_cycle.ttl"]);
+    assert_eq!(
+        code, 3,
+        "recursive sh:Function cycle must exit 3; stderr={err}"
+    );
+
+    // 4. Budget exhaustion (`--max-steps 1`) -> `pv shacl infer` exits 3.
+    let simple_rule = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+
+ex:BudgetShape a sh:NodeShape ;
+    sh:targetClass ex:Item ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:subject sh:this ;
+        sh:predicate derived:reach ;
+        sh:object [ sh:path ex:edge ] ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("budget.ttl"), simple_rule).expect("write budget.ttl");
+    let (code, _out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "budget.ttl",
+            "--data",
+            "data.ttl",
+            "--max-steps",
+            "1",
+        ],
+    );
+    assert_eq!(code, 3, "budget exhaustion must exit 3; stderr={err}");
+
+    // 5. `sh:entailment` and unknown `sh:bogusPred` remain refused (exit 3).
+    let entail = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+ex:S a sh:NodeShape ; sh:targetClass ex:Item ; sh:entailment ex:Rdfs .
+"#;
+    std::fs::write(dir.path().join("entail.ttl"), entail).expect("write entail.ttl");
+    let (code, _out, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "entail.ttl"]);
+    assert_eq!(
+        code, 3,
+        "sh:entailment must remain refused (exit 3); stderr={err}"
+    );
+}

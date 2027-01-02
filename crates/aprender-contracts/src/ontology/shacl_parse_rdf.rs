@@ -263,6 +263,41 @@ const KNOWN_SHACL_PREDICATES: &[&str] = &[
     "nodeValidator",
     "propertyValidator",
     "labelTemplate",
+    // W3C SHACL-AF (Advanced Features, Pillars 1–6)
+    "target",
+    "returnType",
+    "bodyExpression",
+    "resultAnnotation",
+    "annotationProperty",
+    "annotationVarName",
+    "annotationValue",
+    "nodes",
+    "filterShape",
+    "union",
+    "intersection",
+    "minus",
+    "distinct",
+    "count",
+    "min",
+    "max",
+    "sum",
+    "groupConcat",
+    "separator",
+    "orderBy",
+    "desc",
+    "limit",
+    "offset",
+    "exists",
+    "if",
+    "then",
+    "else",
+    "expression",
+    "rule",
+    "condition",
+    "subject",
+    "predicate",
+    "object",
+    "construct",
     // Validation report vocabulary (allowed when shapes & reports share a graph in tests)
     "conforms",
     "result",
@@ -340,6 +375,24 @@ pub fn parse_rdf_shapes(index: &TripleIndex) -> Res<RdfShapeGraph> {
                 .match_pattern(None, Some(&p), None)
                 .into_iter()
                 .map(|t| t.subject.clone()),
+        );
+    }
+    for local in ["target", "rule", "expression"] {
+        let p = sh(local);
+        pending.extend(
+            index
+                .match_pattern(None, Some(&p), None)
+                .into_iter()
+                .map(|t| t.subject.clone()),
+        );
+    }
+    for local in ["condition", "filterShape"] {
+        let p = sh(local);
+        pending.extend(
+            index
+                .match_pattern(None, Some(&p), None)
+                .into_iter()
+                .map(|t| t.object.clone()),
         );
     }
     let mut shapes = BTreeMap::new();
