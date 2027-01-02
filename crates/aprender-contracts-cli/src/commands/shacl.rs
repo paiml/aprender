@@ -10,14 +10,16 @@ use std::io::Write;
 use std::path::Path;
 
 use provable_contracts::lint::shapes_gate::target_class_map;
+use provable_contracts::ontology::index::TripleIndex;
 use provable_contracts::ontology::rdf::{BlankAllocator, Graph};
-use provable_contracts::ontology::shacl_af::ast::{AfError, AuthorityPolicy};
+use provable_contracts::ontology::shacl_af::ast::{AfDocument, AfError, AuthorityPolicy};
 use provable_contracts::ontology::shacl_af::eval::{
     eval_expression_constraints, resolve_all_focus_nodes, AfEvalBudget, AfEvalEnv, EffectiveIndex,
 };
 use provable_contracts::ontology::shacl_af::infer::{run_af_inference, InferMode, InferOutput};
 use provable_contracts::ontology::shacl_af::parse::parse_af_document;
-use provable_contracts::ontology::shacl_af::stratify::stratify_af_program;
+use provable_contracts::ontology::shacl_af::stratify::{stratify_af_program, StratifiedAfProgram};
+use provable_contracts::ontology::shacl_parse_rdf::RdfShapeGraph;
 use provable_contracts::ontology::shacl_rdf::shapes_from_graph;
 use provable_contracts::ontology::shacl_report::{
     default_violation_message, Severity as RdfSeverity, ValidationReport, ValidationResult,
@@ -78,6 +80,49 @@ fn map_af_err(err: AfError) -> RdfCliError {
     }
 }
 
+/// Run static SPARQL DX-3 checks and SHACL-AF parsing/stratification without short-circuiting,
+/// guaranteeing `Refused(3)` strictly dominates `Malformed(2)` across both checks.
+fn compile_static_sparql_and_af(
+    shapes_idx: &TripleIndex,
+    shape_graph: &RdfShapeGraph,
+) -> Result<(AfDocument, StratifiedAfProgram), RdfCliError> {
+    let sparql_err = extract_sparql_queries(shapes_idx, shape_graph)
+        .and_then(|queries| check_all_sparql_queries(&queries).map(|_| ()))
+        .err();
+    let af_res = parse_af_document(shapes_idx)
+        .and_then(|doc| {
+            let program = stratify_af_program(&doc, shape_graph, &AuthorityPolicy::default())?;
+            Ok((doc, program))
+        })
+        .map_err(map_af_err);
+
+    let mut worst_code: i32 = 0;
+    let mut messages = Vec::new();
+    if let Some(err) = sparql_err {
+        worst_code = worst_code.max(err.exit_code());
+        messages.push(err.to_string());
+    }
+    match af_res {
+        Ok(pair) if worst_code == 0 => Ok(pair),
+        Ok(_) => {
+            if worst_code == 3 {
+                Err(RdfCliError::Refused(messages.join("; ")))
+            } else {
+                Err(RdfCliError::Malformed(messages.join("; ")))
+            }
+        }
+        Err(af_err) => {
+            worst_code = worst_code.max(af_err.exit_code());
+            messages.push(af_err.to_string());
+            if worst_code == 3 {
+                Err(RdfCliError::Refused(messages.join("; ")))
+            } else {
+                Err(RdfCliError::Malformed(messages.join("; ")))
+            }
+        }
+    }
+}
+
 fn build_af_budget(
     max_steps: Option<usize>,
     max_derived: Option<usize>,
@@ -114,11 +159,7 @@ fn execute_infer(args: InferArgs<'_>) -> Result<InferOutput, RdfCliError> {
             args.shapes.display()
         )));
     }
-    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
-    let _ = check_all_sparql_queries(&queries)?;
-    let doc = parse_af_document(&shapes_idx).map_err(map_af_err)?;
-    let program =
-        stratify_af_program(&doc, &shape_graph, &AuthorityPolicy::default()).map_err(map_af_err)?;
+    let (doc, program) = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
     let mut budget = build_af_budget(args.max_steps, args.max_derived, args.max_iterations)?;
     let data_idx = load_rdf_index(args.data, &mut blanks)?;
     let mode = if args.single_pass {
@@ -205,12 +246,18 @@ pub fn run_validate(
     af_infer: bool,
     af_single_pass: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if format.is_none() && !w3c && !require_focus && !strict_severity && !af_infer {
+    if format.is_none()
+        && !w3c
+        && !require_focus
+        && !strict_severity
+        && !af_infer
+        && !af_single_pass
+    {
         return run(shapes, data);
     }
     let fmt = format.unwrap_or(ShapeFormat::Text);
     let (report, shape_count, focus_nodes_n) =
-        match eval_full(shapes, data, af_infer, af_single_pass) {
+        match eval_full(shapes, data, af_infer || af_single_pass, af_single_pass) {
             Ok(res) => res,
             Err(err) => {
                 eprintln!("error: {err}");
@@ -247,11 +294,7 @@ fn eval_full(
             shapes.display()
         )));
     }
-    let queries = extract_sparql_queries(&shapes_idx, &shape_graph)?;
-    let _ = check_all_sparql_queries(&queries)?;
-    let doc = parse_af_document(&shapes_idx).map_err(map_af_err)?;
-    let program =
-        stratify_af_program(&doc, &shape_graph, &AuthorityPolicy::default()).map_err(map_af_err)?;
+    let (doc, program) = compile_static_sparql_and_af(&shapes_idx, &shape_graph)?;
     let data_idx = load_rdf_index(data, &mut blanks)?;
 
     let mut budget = AfEvalBudget::default();
@@ -309,6 +352,8 @@ fn eval_full(
                         .into(),
                 )
             });
+            // ValidationReport::conforms() is dynamically `self.results.is_empty()` (no separate
+            // mutable conforms flag), so pushing expression violations updates conformance directly.
             report.results.push(ValidationResult {
                 focus_node: v.focus_node,
                 result_path: None,

@@ -1219,6 +1219,43 @@ ex:a2 a ex:Artifact ; ex:verified false .
         out.contains("ExpressionConstraintComponent"),
         "expected sh:ExpressionConstraintComponent in report: {out}"
     );
+
+    // 5. Expression-only shape (zero sh:property constraints) drives `conforms: false` + exit 1.
+    let expr_only_shapes = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:ExprOnlyShape a sh:NodeShape ;
+    sh:targetClass ex:Artifact ;
+    sh:expression [
+        sh:exists [ sh:path ex:nonexistent ] ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("expr_only.ttl"), expr_only_shapes)
+        .expect("write expr_only.ttl");
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "expr_only.ttl",
+            "--data",
+            "ok.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        code, 1,
+        "expression-only violation must exit 1; stderr={err}\nstdout={out}"
+    );
+    let expr_doc: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+    assert_eq!(expr_doc["conforms"], false);
+    assert!(
+        out.contains("ExpressionConstraintComponent"),
+        "expected ExpressionConstraintComponent in {out}"
+    );
 }
 
 #[test]
@@ -1373,4 +1410,66 @@ ex:S a sh:NodeShape ; sh:targetClass ex:Item ; sh:entailment ex:Rdfs .
         code, 3,
         "sh:entailment must remain refused (exit 3); stderr={err}"
     );
+
+    let bogus = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+ex:S a sh:NodeShape ; sh:targetClass ex:Item ; sh:bogusPred 1 .
+"#;
+    std::fs::write(dir.path().join("bogus.ttl"), bogus).expect("write bogus.ttl");
+    let (code, _out, err) = run_pv_in(dir.path(), &["shacl", "check", "--shapes", "bogus.ttl"]);
+    assert_eq!(
+        code, 3,
+        "unknown sh:bogusPred must remain refused (exit 3); stderr={err}"
+    );
+
+    // 6. Mixed Malformed(2) SPARQL + Refused(3) AF negative cycle: Refused(3) must dominate.
+    let mixed_err = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix derived: <https://paiml.com/ont/derived/> .
+
+ex:MixedShape a sh:NodeShape ;
+    sh:targetClass ex:Item ;
+    sh:sparql [
+        sh:select "SELECT $this WHERE { INVALID SYNTAX" ;
+    ] ;
+    sh:rule [
+        a sh:TripleRule ;
+        sh:condition [
+            sh:not [
+                sh:property [ sh:path derived:flag ; sh:minCount 1 ] ;
+            ] ;
+        ] ;
+        sh:subject sh:this ;
+        sh:predicate derived:flag ;
+        sh:object true ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("mixed_err.ttl"), mixed_err).expect("write mixed_err.ttl");
+    for args in [
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "mixed_err.ttl",
+            "--data",
+            "data.ttl",
+        ][..],
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "mixed_err.ttl",
+            "--data",
+            "data.ttl",
+            "--af-infer",
+        ][..],
+    ] {
+        let (code, _out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 3,
+            "Refused(3) AF cycle must dominate Malformed(2) SPARQL for {args:?}; stderr={err}"
+        );
+    }
 }
