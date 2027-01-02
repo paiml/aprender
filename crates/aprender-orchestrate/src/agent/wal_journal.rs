@@ -39,56 +39,68 @@ pub const MAX_CANONICAL_JSON_DEPTH: usize = 64;
 
 const WAL_HASH_DOMAIN: &[u8] = b"aprender.wal.v1\0";
 
-#[cfg(target_os = "linux")]
-const O_NOFOLLOW: i32 = 0x20000;
-#[cfg(target_os = "linux")]
-const O_NONBLOCK: i32 = 0x0800;
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-))]
-const O_NOFOLLOW: i32 = 0x0100;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-))]
-const O_NONBLOCK: i32 = 0x0004;
-
-#[cfg(all(
-    unix,
-    not(any(
+#[cfg(unix)]
+mod unix_open_flags {
+    // (O_NOFOLLOW, O_NONBLOCK, O_DIRECTORY)
+    #[cfg(all(
         target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "riscv32",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+        )
+    ))]
+    const FLAGS: (i32, i32, i32) = (0x20000, 0x0800, 0x10000);
+
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    const FLAGS: (i32, i32, i32) = (0x8000, 0x0800, 0x4000);
+
+    #[cfg(all(target_os = "linux", any(target_arch = "powerpc", target_arch = "powerpc64")))]
+    const FLAGS: (i32, i32, i32) = (0x10000, 0x0800, 0x4000);
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const FLAGS: (i32, i32, i32) = (0x0100, 0x0004, 0x0010_0000);
+
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    const FLAGS: (i32, i32, i32) = (0x0100, 0x0004, 0x0002_0000);
+
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "riscv32",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+            )
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd",
         target_os = "netbsd",
         target_os = "openbsd",
-        target_os = "dragonfly"
-    ))
-))]
-const O_NOFOLLOW: i32 = 0;
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly"
-    ))
-))]
-const O_NONBLOCK: i32 = 0;
+        target_os = "dragonfly",
+    )))]
+    compile_error!("unsupported unix target for O_NOFOLLOW/O_NONBLOCK/O_DIRECTORY");
+
+    pub(super) const O_NOFOLLOW: i32 = FLAGS.0;
+    pub(super) const O_NONBLOCK: i32 = FLAGS.1;
+    pub(super) const O_DIRECTORY: i32 = FLAGS.2;
+}
 
 /// Verified external cryptographic receipt (e.g. `apr-browser-mcp` Ed25519 receipt).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -588,6 +600,14 @@ fn is_symlink_loop_error(e: &std::io::Error) -> bool {
     if e.raw_os_error() == Some(62) {
         return true;
     }
+    #[cfg(target_os = "freebsd")]
+    if e.raw_os_error() == Some(31) {
+        return true;
+    }
+    #[cfg(target_os = "netbsd")]
+    if e.raw_os_error() == Some(79) {
+        return true;
+    }
     let _ = e;
     false
 }
@@ -627,9 +647,26 @@ fn open_nofollow_dir(dir: &Path) -> Result<File, JournalError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(O_NOFOLLOW);
+        opts.custom_flags(
+            unix_open_flags::O_NOFOLLOW
+                | unix_open_flags::O_NONBLOCK
+                | unix_open_flags::O_DIRECTORY,
+        );
     }
-    let file = opts.open(dir).map_err(|e| map_open_err(dir, e))?;
+    let file = opts.open(dir).map_err(|e| {
+        if e.kind() == ErrorKind::NotADirectory {
+            if let Ok(meta) = fs::symlink_metadata(dir) {
+                if meta.file_type().is_symlink() {
+                    return JournalError::UnsafePath(format!(
+                        "symlink forbidden: {}",
+                        dir.display()
+                    ));
+                }
+            }
+            return JournalError::UnsafePath(format!("not a directory: {}", dir.display()));
+        }
+        map_open_err(dir, e)
+    })?;
     let meta = file.metadata().map_err(|e| JournalError::Io(e.to_string()))?;
     if !meta.is_dir() {
         return Err(JournalError::UnsafePath(format!("not a directory: {}", dir.display())));
@@ -659,7 +696,7 @@ fn open_regular_file_nofollow(path: &Path, opts: &mut OpenOptions) -> Result<Fil
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(O_NOFOLLOW | O_NONBLOCK);
+        opts.mode(0o600).custom_flags(unix_open_flags::O_NOFOLLOW | unix_open_flags::O_NONBLOCK);
     }
     let file = opts.open(path).map_err(|e| map_open_err(path, e))?;
     verify_regular_handle(&file, path)?;
@@ -1125,7 +1162,11 @@ fn read_bounded_line<R: BufRead>(
 ) -> Result<LineRead, JournalError> {
     buf.clear();
     loop {
-        let avail = reader.fill_buf().map_err(|e| JournalError::Io(e.to_string()))?;
+        let avail = match reader.fill_buf() {
+            Ok(avail) => avail,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(JournalError::Io(e.to_string())),
+        };
         if avail.is_empty() {
             return Ok(if buf.is_empty() { LineRead::Eof } else { LineRead::UnterminatedTail });
         }

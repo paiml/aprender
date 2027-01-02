@@ -280,6 +280,20 @@ fn enforces_private_0700_0600_modes_and_rejects_symlinks() {
     assert!(matches!(recover_journal(&sym_j), Err(JournalError::UnsafePath(_))));
 }
 
+#[cfg(unix)]
+#[test]
+fn rejects_fifo_at_session_dir_without_blocking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fifo_path = dir.path().join("sess_fifo");
+    let status =
+        std::process::Command::new("mkfifo").arg(&fifo_path).status().expect("invoke mkfifo");
+    assert!(status.success(), "mkfifo failed");
+
+    let res = WalSessionJournal::open(dir.path(), "sess_fifo");
+    assert!(matches!(res, Err(JournalError::UnsafePath(_))));
+    drop(dir);
+}
+
 #[test]
 fn rejects_turn_end_with_unresolved_intent_in_writer_and_recovery() {
     let dir = tempfile::tempdir().expect("tempdir");
