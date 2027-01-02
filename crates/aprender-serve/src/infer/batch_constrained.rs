@@ -183,7 +183,7 @@ where
 }
 
 fn load_apr_chat_template(model_path: &std::path::Path) -> (String, Option<String>) {
-    if !model_path.extension().is_some_and(|e| e == "apr") {
+    if model_path.extension().is_none_or(|e| e != "apr") {
         return (String::new(), None);
     }
     match crate::apr::AprV2Model::load(model_path) {
