@@ -60,6 +60,16 @@ impl InstructPipeline {
         self.optimizer.lr()
     }
 
+    /// Actual optimizer step counter across whichever backend executed updates.
+    #[must_use]
+    pub fn optimizer_step(&self) -> usize {
+        #[cfg(feature = "cuda")]
+        if self.cuda_blocks.is_some() {
+            return self.nf4_lora_step as usize;
+        }
+        self.optimizer.step_count() as usize
+    }
+
     /// Set model path for checkpoint provenance.
     pub fn set_model_path(&mut self, path: &Path) {
         self.model_dir = Some(path.to_path_buf());

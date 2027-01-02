@@ -11,6 +11,13 @@
 //! - F-LOOP-008: Val split disjoint
 //! - F-LOOP-010: Early stopping respects patience
 
+pub use super::atomic_checkpoint::{
+    cleanup_orphan_checkpoints, commit_atomic_checkpoint, install_cooperative_stop_handler,
+    latest_valid_generation, prune_old_generations, verify_checkpoint_manifest,
+    CheckpointFileEntry, CheckpointManifest, CheckpointPhase, TrainerCheckpointState,
+    CHECKPOINT_MANIFEST_SCHEMA_VERSION, DEFAULT_RETAIN_GENERATIONS,
+    OPTIMIZER_STATE_FORMAT_ADAMW_STEP_ONLY,
+};
 #[allow(unused_imports)]
 use super::instruct_corpus::{
     format_chat_prompt, InstructChatTemplate, InstructSample, CHAT_TEMPLATE_NAME,
@@ -18,6 +25,8 @@ use super::instruct_corpus::{
 use super::instruct_pipeline::{InstructPipeline, LossWindow};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Training configuration for instruction trainer.
 #[derive(Debug, Clone)]
@@ -90,6 +99,8 @@ pub struct InstructTrainResult {
     pub best_val_loss: f32,
     /// Whether training stopped early
     pub stopped_early: bool,
+    /// Whether training was interrupted cleanly by a cooperative stop signal
+    pub interrupted: bool,
     /// Total wall-clock training time in milliseconds
     pub total_time_ms: u64,
 }
@@ -162,6 +173,14 @@ pub struct InstructTrainer {
     data_hash: String,
     /// Response tokens scored, pre-step-0 eval loss, and final epoch eval loss from `train()`
     telemetry: (Option<usize>, Option<f64>, Option<f64>),
+    /// Optional cooperative stop flag (set by SIGTERM/SIGINT handler or unit tests)
+    stop_flag: Option<Arc<AtomicBool>>,
+    /// Minimum number of valid committed generations retained on disk (`>= 2`)
+    retain_generations: usize,
+    /// Test-only hook invoked after each training step to deterministically inject signals
+    /// or inspect/perturb pipeline state.
+    #[cfg(test)]
+    step_hook: Option<Box<dyn FnMut(usize, usize, &mut InstructPipeline)>>,
 }
 
 impl InstructTrainer {
@@ -200,7 +219,19 @@ impl InstructTrainer {
         let rng_seed = config.seed;
         let data_hash = Self::compute_data_hash(&corpus);
         let telemetry = (None, None, None);
-        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, telemetry })
+        Ok(Self {
+            pipeline,
+            config,
+            train_data,
+            val_data,
+            rng_seed,
+            data_hash,
+            telemetry,
+            stop_flag: None,
+            retain_generations: DEFAULT_RETAIN_GENERATIONS,
+            #[cfg(test)]
+            step_hook: None,
+        })
     }
 
     /// Create a trainer that trains on all of `corpus` and validates on `heldout`
@@ -228,7 +259,58 @@ impl InstructTrainer {
         let rng_seed = config.seed;
         let data_hash = Self::compute_data_hash(&corpus);
         let (train_data, val_data, telemetry) = (corpus, heldout, (None, None, None));
-        Ok(Self { pipeline, config, train_data, val_data, rng_seed, data_hash, telemetry })
+        Ok(Self {
+            pipeline,
+            config,
+            train_data,
+            val_data,
+            rng_seed,
+            data_hash,
+            telemetry,
+            stop_flag: None,
+            retain_generations: DEFAULT_RETAIN_GENERATIONS,
+            #[cfg(test)]
+            step_hook: None,
+        })
+    }
+
+    /// Attach a cooperative stop flag checked at every step safe-point in [`Self::train`].
+    #[must_use]
+    pub fn with_stop_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.stop_flag = Some(flag);
+        self
+    }
+
+    /// Set or replace the cooperative stop flag on an existing trainer.
+    pub fn set_stop_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.stop_flag = Some(flag);
+    }
+
+    /// Configure how many valid committed generations to retain (clamped to `>= 2`).
+    #[must_use]
+    pub fn with_retain_generations(mut self, retain: usize) -> Self {
+        self.retain_generations = retain.max(DEFAULT_RETAIN_GENERATIONS);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_step_hook<F: FnMut(usize, usize) + 'static>(mut self, mut hook: F) -> Self {
+        self.step_hook = Some(Box::new(move |ep, st, _| hook(ep, st)));
+        self
+    }
+
+    #[cfg(test)]
+    fn with_pipeline_step_hook<F: FnMut(usize, usize, &mut InstructPipeline) + 'static>(
+        mut self,
+        hook: F,
+    ) -> Self {
+        self.step_hook = Some(Box::new(hook));
+        self
+    }
+
+    /// Check whether a cooperative stop has been requested.
+    fn is_stop_requested(&self) -> bool {
+        self.stop_flag.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 
     fn chat_template(&self) -> InstructChatTemplate {
@@ -241,13 +323,203 @@ impl InstructTrainer {
     fn save_periodic_checkpoint(
         &mut self,
         epoch: usize,
+        state: &TrainerCheckpointState,
         metrics: &InstructEpochMetrics,
     ) -> crate::Result<()> {
         if periodic_save_due(self.config.epochs, self.config.save_every, epoch) {
             let epoch_path = self.config.checkpoint_dir.join(format!("epoch-{epoch}"));
             self.save_checkpoint(&epoch_path, epoch, metrics)?;
+            let _ =
+                self.save_checkpoint_atomic(state, metrics.epoch_time_ms, metrics.samples_per_sec)?;
         }
         Ok(())
+    }
+
+    /// Run one epoch of training steps, checking the cooperative stop flag right after
+    /// tokenization and after every completed training step (covering pre-validation
+    /// without duplicate safe-point checks or hot-loop snapshot allocations).
+    ///
+    /// Returns `(epoch_loss_sum, epoch_tokens, interrupted)`.
+    fn run_epoch_steps(
+        &mut self,
+        epoch: usize,
+        train_prepared: &[PreparedSample],
+        scheduler: &mut crate::optim::WarmupCosineDecayLR,
+        loss_guard: &mut LossDivergenceGuard,
+        progress: &mut EpochProgress,
+        epoch_start: std::time::Instant,
+    ) -> crate::Result<(f32, usize, bool)> {
+        use crate::optim::LRScheduler;
+
+        let mut epoch_loss = 0.0f32;
+        let mut epoch_tokens = 0usize;
+        let n_steps = train_prepared.len();
+        let mut last_step_log = std::time::Instant::now();
+
+        if self.check_and_commit_stop(
+            |trainer| {
+                progress.snapshot(
+                    CheckpointPhase::Training,
+                    epoch,
+                    0,
+                    n_steps,
+                    scheduler.get_lr(),
+                    0.0,
+                    0,
+                    trainer.rng_seed,
+                    trainer.pipeline.optimizer_step(),
+                    true,
+                )
+            },
+            epoch_start,
+        )? {
+            return Ok((0.0, 0, true));
+        }
+
+        for (step, sample) in train_prepared.iter().enumerate() {
+            let lr = scheduler.get_lr();
+            self.pipeline.set_learning_rate(lr);
+
+            let result = self.pipeline.train_step(&sample.prompt_ids, &sample.response_ids)?;
+            loss_guard.check(epoch, step, result.loss, result.num_response_tokens)?;
+            epoch_loss += result.loss * result.num_response_tokens as f32;
+            epoch_tokens += result.num_response_tokens;
+            progress.global_step += 1;
+            scheduler.step();
+            let pos = (epoch, self.config.epochs, step, n_steps);
+            log_step(pos, result.loss, lr, &mut last_step_log);
+
+            #[cfg(test)]
+            if let Some(hook) = self.step_hook.as_mut() {
+                hook(epoch, step, &mut self.pipeline);
+            }
+
+            if self.check_and_commit_stop(
+                |trainer| {
+                    progress.snapshot(
+                        CheckpointPhase::Training,
+                        epoch,
+                        step + 1,
+                        n_steps,
+                        scheduler.get_lr(),
+                        epoch_loss,
+                        epoch_tokens,
+                        trainer.rng_seed,
+                        trainer.pipeline.optimizer_step(),
+                        true,
+                    )
+                },
+                epoch_start,
+            )? {
+                return Ok((epoch_loss, epoch_tokens, true));
+            }
+        }
+
+        Ok((epoch_loss, epoch_tokens, false))
+    }
+
+    /// Check cooperative stop flag; only when set, lazily construct the checkpoint
+    /// snapshot, commit it atomically, and return `Ok(true)`.
+    fn check_and_commit_stop(
+        &mut self,
+        build_state: impl FnOnce(&Self) -> TrainerCheckpointState,
+        epoch_start: std::time::Instant,
+    ) -> crate::Result<bool> {
+        if !self.is_stop_requested() {
+            return Ok(false);
+        }
+        let state = build_state(self);
+        let elapsed_ms = epoch_start.elapsed().as_millis() as u64;
+        let sps = samples_per_second(state.completed_steps_in_epoch, elapsed_ms);
+        let committed = self.save_checkpoint_atomic(&state, elapsed_ms, sps)?;
+        eprintln!(
+            "[training] Cooperative stop at epoch {} completed_steps={} (next offset {}); committed {}",
+            state.epoch + 1,
+            state.completed_steps_in_epoch,
+            state.dataloader_offset,
+            committed.display()
+        );
+        Ok(true)
+    }
+
+    /// Validate, update best/periodic checkpoints, and return epoch metrics + final eval loss.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_epoch_eval_and_checkpoint(
+        &mut self,
+        epoch: usize,
+        n_steps: usize,
+        epoch_loss: f32,
+        epoch_tokens: usize,
+        next_lr: f32,
+        epoch_start: std::time::Instant,
+        val_prompts: &[Vec<u32>],
+        val_responses: &[Vec<u32>],
+        progress: &mut EpochProgress,
+    ) -> crate::Result<(InstructEpochMetrics, Option<f64>)> {
+        let train_loss = if epoch_tokens > 0 { epoch_loss / epoch_tokens as f32 } else { 0.0 };
+
+        // PMAT-512: Emit per-epoch loss to stderr so canary parser can extract it.
+        // Format matches WGPU path (finetune.rs:678) for parser compatibility.
+        eprintln!(
+            "  Epoch {} complete: avg_loss={:.4} tokens={} samples={} lr={:.2e}",
+            epoch + 1,
+            train_loss,
+            epoch_tokens,
+            n_steps,
+            self.pipeline.learning_rate(),
+        );
+
+        let val_result = self.pipeline.evaluate(val_prompts, val_responses);
+        let valid_val_loss = (val_result.total_response_tokens > 0
+            && val_result.avg_loss.is_finite())
+        .then_some(val_result.avg_loss);
+        let eval_loss = valid_val_loss.map(f64::from);
+        LossDivergenceGuard::check_epoch(epoch, train_loss, val_result.avg_loss)?;
+
+        let epoch_time_ms = epoch_start.elapsed().as_millis() as u64;
+        let samples_per_sec = samples_per_second(n_steps, epoch_time_ms);
+
+        let metrics = InstructEpochMetrics {
+            epoch,
+            train_loss,
+            train_perplexity: train_loss.exp().min(1e6),
+            val_loss: val_result.avg_loss,
+            val_perplexity: val_result.perplexity,
+            learning_rate: self.pipeline.learning_rate(),
+            epoch_time_ms,
+            samples_per_sec,
+        };
+
+        progress.last_val_loss = valid_val_loss;
+        if let Some(vl) = valid_val_loss {
+            if vl < progress.best_val_loss {
+                progress.best_val_loss = vl;
+                progress.best_epoch = Some(epoch);
+                progress.patience_counter = 0;
+                let best_path = self.config.checkpoint_dir.join("best");
+                self.save_checkpoint(&best_path, epoch, &metrics)?;
+            } else {
+                progress.patience_counter += 1;
+            }
+        } else {
+            progress.patience_counter += 1;
+        }
+
+        let periodic_state = progress.snapshot(
+            CheckpointPhase::EpochComplete,
+            epoch,
+            n_steps,
+            n_steps,
+            next_lr,
+            epoch_loss,
+            epoch_tokens,
+            self.rng_seed,
+            self.pipeline.optimizer_step(),
+            false,
+        );
+        self.save_periodic_checkpoint(epoch, &periodic_state, &metrics)?;
+
+        Ok((metrics, eval_loss))
     }
 
     /// Run the full training loop.
@@ -256,11 +528,14 @@ impl InstructTrainer {
     /// Returns an error when `epochs` is 0, when training diverges, or when any
     /// checkpoint save fails. A failed save never reports success.
     pub fn train(&mut self) -> crate::Result<InstructTrainResult> {
-        use crate::optim::{LRScheduler, WarmupCosineDecayLR};
+        use crate::optim::WarmupCosineDecayLR;
 
         if self.config.epochs == 0 {
             return Err(crate::Error::ConfigError("GH-371: epochs must be > 0".to_string()));
         }
+
+        // Clean up any orphan .ckpt-gen-*.tmp.* checkpoint directories from dead processes.
+        let _ = cleanup_orphan_checkpoints(&self.config.checkpoint_dir)?;
 
         let total_start = std::time::Instant::now();
         let base_lr = self.pipeline.learning_rate();
@@ -273,39 +548,26 @@ impl InstructTrainer {
         let mut epoch_metrics = Vec::new();
         let mut total_scored = 0usize;
         let mut final_loss = None;
-        let mut best_val_loss = f32::INFINITY;
-        let mut best_epoch = 0usize;
-        let mut patience_counter = 0usize;
+        let mut progress = EpochProgress::default();
         let mut stopped_early = false;
+        let mut interrupted = false;
         let mut loss_guard = LossDivergenceGuard::default();
 
         // Pre-tokenize validation data (frozen across epochs)
-        // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
         let val_prepared = self.prepare_samples(&self.val_data)?;
-
-        // KAIZEN-046: Pre-collect validation token IDs once (was: re-cloned every epoch).
         let val_prompts: Vec<Vec<u32>> =
             val_prepared.iter().map(|s| s.prompt_ids.clone()).collect();
         let val_responses: Vec<Vec<u32>> =
             val_prepared.iter().map(|s| s.response_ids.clone()).collect();
-        let eval_loss = |r: &super::instruct_pipeline::InstructBatchResult| {
-            (r.total_response_tokens > 0 && r.avg_loss.is_finite()).then(|| f64::from(r.avg_loss))
-        };
-        let init_loss = eval_loss(&self.pipeline.evaluate(&val_prompts, &val_responses));
+        let init_eval = self.pipeline.evaluate(&val_prompts, &val_responses);
+        let init_loss = (init_eval.total_response_tokens > 0 && init_eval.avg_loss.is_finite())
+            .then(|| f64::from(init_eval.avg_loss));
 
         for epoch in 0..self.config.epochs {
             let epoch_start = std::time::Instant::now();
-
-            // Shuffle training data
             self.shuffle_train(epoch as u64);
 
-            // Pre-tokenize training data for this epoch (after shuffle)
-            // KAIZEN-046: Removed unnecessary .clone() — both borrows are immutable.
             let train_prepared = self.prepare_samples(&self.train_data)?;
-
-            // ── Train ──
-            let mut epoch_loss = 0.0f32;
-            let mut epoch_tokens = 0usize;
             let n_steps = train_prepared.len();
             if epoch == 0 {
                 let tpl = [CHAT_TEMPLATE_NAME, "qwen4_exp"][self.chat_template() as usize];
@@ -315,79 +577,35 @@ impl InstructTrainer {
                 eprintln!("{scope}");
             }
 
-            // Per-step progress so a slow CPU epoch does not look like a frozen
-            // hang. Low-noise: emit on every 10th step, on the final step, and
-            // at least once every ~10s. Pure stderr logging — the training math
-            // (loss/token accumulation, scheduler) is unchanged.
-            let mut last_step_log = std::time::Instant::now();
-
-            for (step, sample) in train_prepared.iter().enumerate() {
-                let lr = scheduler.get_lr();
-                self.pipeline.set_learning_rate(lr);
-
-                let result = self.pipeline.train_step(&sample.prompt_ids, &sample.response_ids)?;
-                loss_guard.check(epoch, step, result.loss, result.num_response_tokens)?;
-                epoch_loss += result.loss * result.num_response_tokens as f32;
-                epoch_tokens += result.num_response_tokens;
-                scheduler.step();
-                let pos = (epoch, self.config.epochs, step, n_steps);
-                log_step(pos, result.loss, lr, &mut last_step_log);
-            }
-
-            let train_loss = if epoch_tokens > 0 { epoch_loss / epoch_tokens as f32 } else { 0.0 };
-            total_scored += epoch_tokens;
-
-            // PMAT-512: Emit per-epoch loss to stderr so canary parser can extract it.
-            // Format matches WGPU path (finetune.rs:678) for parser compatibility.
-            eprintln!(
-                "  Epoch {} complete: avg_loss={:.4} tokens={} samples={} lr={:.2e}",
-                epoch + 1,
-                train_loss,
-                epoch_tokens,
-                train_prepared.len(),
-                self.pipeline.learning_rate(),
-            );
-
-            // ── Validate ──
-            // KAIZEN-046: val_prompts/val_responses hoisted outside epoch loop.
-            let val_result = self.pipeline.evaluate(&val_prompts, &val_responses);
-            final_loss = eval_loss(&val_result);
-            LossDivergenceGuard::check_epoch(epoch, train_loss, val_result.avg_loss)?;
-
-            let epoch_time_ms = epoch_start.elapsed().as_millis() as u64;
-            let samples_per_sec = samples_per_second(train_prepared.len(), epoch_time_ms);
-
-            let metrics = InstructEpochMetrics {
+            let (epoch_loss, epoch_tokens, step_interrupted) = self.run_epoch_steps(
                 epoch,
-                train_loss,
-                train_perplexity: train_loss.exp().min(1e6),
-                val_loss: val_result.avg_loss,
-                val_perplexity: val_result.perplexity,
-                learning_rate: self.pipeline.learning_rate(),
-                epoch_time_ms,
-                samples_per_sec,
-            };
-
-            // ── Checkpointing ──
-            if val_result.avg_loss < best_val_loss {
-                best_val_loss = val_result.avg_loss;
-                best_epoch = epoch;
-                patience_counter = 0;
-
-                // Save best checkpoint
-                let best_path = self.config.checkpoint_dir.join("best");
-                self.save_checkpoint(&best_path, epoch, &metrics)?;
-            } else {
-                patience_counter += 1;
+                &train_prepared,
+                &mut scheduler,
+                &mut loss_guard,
+                &mut progress,
+                epoch_start,
+            )?;
+            total_scored += epoch_tokens;
+            if step_interrupted {
+                interrupted = true;
+                break;
             }
 
-            // Periodic checkpoint
-            self.save_periodic_checkpoint(epoch, &metrics)?;
-
+            let (metrics, epoch_eval) = self.finish_epoch_eval_and_checkpoint(
+                epoch,
+                n_steps,
+                epoch_loss,
+                epoch_tokens,
+                crate::optim::LRScheduler::get_lr(&scheduler),
+                epoch_start,
+                &val_prompts,
+                &val_responses,
+                &mut progress,
+            )?;
+            final_loss = epoch_eval;
             epoch_metrics.push(metrics);
 
-            // ── Early stopping ──
-            if patience_counter >= self.config.early_stopping_patience {
+            if progress.patience_counter >= self.config.early_stopping_patience {
                 stopped_early = true;
                 break;
             }
@@ -395,8 +613,8 @@ impl InstructTrainer {
 
         print_training_summary(
             &epoch_metrics,
-            best_val_loss,
-            best_epoch,
+            progress.best_val_loss,
+            progress.best_epoch.unwrap_or(0),
             stopped_early,
             total_start.elapsed().as_secs(),
         );
@@ -410,9 +628,10 @@ impl InstructTrainer {
         self.telemetry = ((total_scored > 0).then_some(total_scored), init_loss, final_loss);
         Ok(InstructTrainResult {
             epoch_metrics,
-            best_epoch,
-            best_val_loss,
+            best_epoch: progress.best_epoch.unwrap_or(0),
+            best_val_loss: progress.best_val_loss,
             stopped_early,
+            interrupted,
             total_time_ms: total_start.elapsed().as_millis() as u64,
         })
     }
@@ -520,51 +739,17 @@ impl InstructTrainer {
         &self.pipeline
     }
 
-    /// Save a checkpoint with LoRA adapter weights and training metadata.
-    ///
-    /// Creates a directory at `path` containing:
-    /// - `metadata.json`: training metrics for this checkpoint
-    /// - `model.safetensors`: LoRA adapter weights (Q/V projections per layer)
-    pub fn save_checkpoint(
+    /// Serialize LoRA adapter weights into deterministic SafeTensors bytes.
+    fn serialize_adapter_safetensors(
         &mut self,
-        path: &std::path::Path,
         epoch: usize,
-        metrics: &InstructEpochMetrics,
-    ) -> crate::Result<()> {
-        contract_pre_save_checkpoint!();
+        val_loss: Option<f32>,
+    ) -> crate::Result<Vec<u8>> {
         // Sync GPU LoRA weights to CPU before saving
         #[cfg(feature = "cuda")]
         self.pipeline.sync_lora_to_cpu();
 
-        std::fs::create_dir_all(path).map_err(|e| {
-            crate::Error::Io(format!("Failed to create checkpoint dir {}: {e}", path.display()))
-        })?;
-
-        // Save metadata.json
-        let metadata = serde_json::json!({
-            "task": "instruct",
-            "epoch": epoch,
-            "train_loss": metrics.train_loss,
-            "val_loss": metrics.val_loss,
-            "train_perplexity": metrics.train_perplexity,
-            "val_perplexity": metrics.val_perplexity,
-            "learning_rate": metrics.learning_rate,
-            "epoch_time_ms": metrics.epoch_time_ms,
-            "samples_per_sec": metrics.samples_per_sec,
-            "lora_rank": self.pipeline.config.lora_rank,
-            "lora_alpha": self.pipeline.config.lora_alpha,
-            "lora_dropout": self.pipeline.config.lora_dropout,
-            "data_hash": self.data_hash,
-        });
-
-        let meta_json = serde_json::to_string_pretty(&metadata).map_err(|e| {
-            crate::Error::Serialization(format!("Failed to serialize metadata: {e}"))
-        })?;
-        std::fs::write(path.join("metadata.json"), meta_json)?;
-
-        // Save LoRA adapter weights as SafeTensors
         let mut tensor_data: Vec<(String, Vec<u8>, Vec<usize>)> = Vec::new();
-
         let num_layers = self.pipeline.model.config().num_hidden_layers.max(1);
         let per_layer = (self.pipeline.lora_layers.len() / num_layers).max(1);
         for (idx, lora) in self.pipeline.lora_layers.iter().enumerate() {
@@ -604,13 +789,165 @@ impl InstructTrainer {
 
         let mut st_metadata = std::collections::BTreeMap::new();
         st_metadata.insert("epoch".to_string(), epoch.to_string());
-        st_metadata.insert("val_loss".to_string(), format!("{:.6}", metrics.val_loss));
+        if let Some(vl) = val_loss {
+            st_metadata.insert("val_loss".to_string(), format!("{vl:.6}"));
+        }
 
-        let safetensor_bytes = serialize_with_ordered_metadata(views, &st_metadata)?;
+        serialize_with_ordered_metadata(views, &st_metadata)
+    }
+
+    /// Save a checkpoint with LoRA adapter weights and training metadata.
+    ///
+    /// Creates a directory at `path` containing:
+    /// - `metadata.json`: training metrics for this checkpoint
+    /// - `model.safetensors`: LoRA adapter weights (Q/V projections per layer)
+    pub fn save_checkpoint(
+        &mut self,
+        path: &std::path::Path,
+        epoch: usize,
+        metrics: &InstructEpochMetrics,
+    ) -> crate::Result<()> {
+        contract_pre_save_checkpoint!();
+        let metadata = serde_json::json!({
+            "task": "instruct",
+            "epoch": epoch,
+            "train_loss": metrics.train_loss,
+            "val_loss": metrics.val_loss,
+            "train_perplexity": metrics.train_perplexity,
+            "val_perplexity": metrics.val_perplexity,
+            "learning_rate": metrics.learning_rate,
+            "epoch_time_ms": metrics.epoch_time_ms,
+            "samples_per_sec": metrics.samples_per_sec,
+            "lora_rank": self.pipeline.config.lora_rank,
+            "lora_alpha": self.pipeline.config.lora_alpha,
+            "lora_dropout": self.pipeline.config.lora_dropout,
+            "data_hash": self.data_hash,
+        });
+        let meta_json = serde_json::to_vec_pretty(&metadata).map_err(|e| {
+            crate::Error::Serialization(format!("Failed to serialize metadata: {e}"))
+        })?;
+        let safetensor_bytes = self.serialize_adapter_safetensors(epoch, Some(metrics.val_loss))?;
+
+        std::fs::create_dir_all(path).map_err(|e| {
+            crate::Error::Io(format!("Failed to create checkpoint dir {}: {e}", path.display()))
+        })?;
+        std::fs::write(path.join("metadata.json"), meta_json)?;
         std::fs::write(path.join("model.safetensors"), safetensor_bytes)?;
 
         contract_post_save_checkpoint!(());
         Ok(())
+    }
+
+    /// Atomically commit a versioned generation checkpoint (`<checkpoint_dir>/gen-<N>`)
+    /// with `fsync`, SHA-256 `manifest.json`, atomic directory rename, and retention of
+    /// `>= 2` valid committed generations.
+    ///
+    /// Never fabricates zeroed loss or unit perplexity when `state.train_loss` or
+    /// `state.val_loss` is `None`.
+    ///
+    /// # Errors
+    /// Returns an error if serialization, file writes, `fsync`, or atomic rename fails.
+    pub fn save_checkpoint_atomic(
+        &mut self,
+        state: &TrainerCheckpointState,
+        epoch_time_ms: u64,
+        samples_per_sec: f32,
+    ) -> crate::Result<PathBuf> {
+        contract_pre_save_checkpoint!();
+        let metadata = serde_json::json!({
+            "task": "instruct",
+            "phase": state.phase,
+            "epoch": state.epoch,
+            "completed_steps_in_epoch": state.completed_steps_in_epoch,
+            "dataloader_offset": state.dataloader_offset,
+            "global_step": state.global_step,
+            "train_loss": state.train_loss,
+            "val_loss": state.val_loss,
+            "train_perplexity": state.train_loss.map(|l| l.exp().min(1e6)),
+            "val_perplexity": state.val_loss.map(|l| l.exp().min(1e6)),
+            "learning_rate": state.learning_rate,
+            "epoch_time_ms": epoch_time_ms,
+            "samples_per_sec": samples_per_sec,
+            "interrupted": state.interrupted,
+            "lora_rank": self.pipeline.config.lora_rank,
+            "lora_alpha": self.pipeline.config.lora_alpha,
+            "lora_dropout": self.pipeline.config.lora_dropout,
+            "data_hash": self.data_hash,
+        });
+        let meta_json = serde_json::to_vec_pretty(&metadata).map_err(|e| {
+            crate::Error::Serialization(format!("Failed to serialize metadata: {e}"))
+        })?;
+        let safetensor_bytes = self.serialize_adapter_safetensors(state.epoch, state.val_loss)?;
+        let committed = commit_atomic_checkpoint(
+            &self.config.checkpoint_dir,
+            &meta_json,
+            &safetensor_bytes,
+            state,
+            self.retain_generations,
+        )?;
+        contract_post_save_checkpoint!(());
+        Ok(committed)
+    }
+}
+
+/// Mutable training loop progress tracked across epochs for resumable checkpoints.
+struct EpochProgress {
+    global_step: usize,
+    best_epoch: Option<usize>,
+    best_val_loss: f32,
+    last_val_loss: Option<f32>,
+    patience_counter: usize,
+}
+
+impl Default for EpochProgress {
+    fn default() -> Self {
+        Self {
+            global_step: 0,
+            best_epoch: None,
+            best_val_loss: f32::INFINITY,
+            last_val_loss: None,
+            patience_counter: 0,
+        }
+    }
+}
+
+impl EpochProgress {
+    #[allow(clippy::too_many_arguments)]
+    fn snapshot(
+        &self,
+        phase: CheckpointPhase,
+        epoch: usize,
+        completed_steps_in_epoch: usize,
+        steps_per_epoch: usize,
+        learning_rate: f32,
+        epoch_loss: f32,
+        epoch_tokens: usize,
+        rng_seed: u64,
+        optimizer_step: usize,
+        interrupted: bool,
+    ) -> TrainerCheckpointState {
+        let train_loss = (epoch_tokens > 0).then(|| epoch_loss / epoch_tokens as f32);
+        let best_val_loss = self.best_val_loss.is_finite().then_some(self.best_val_loss);
+        TrainerCheckpointState {
+            phase,
+            epoch,
+            completed_steps_in_epoch,
+            dataloader_offset: completed_steps_in_epoch,
+            global_step: self.global_step,
+            steps_per_epoch,
+            rng_seed,
+            learning_rate,
+            best_epoch: self.best_epoch,
+            best_val_loss,
+            patience_counter: self.patience_counter,
+            epoch_loss,
+            epoch_tokens,
+            train_loss,
+            val_loss: self.last_val_loss,
+            optimizer_state_format: OPTIMIZER_STATE_FORMAT_ADAMW_STEP_ONLY.to_string(),
+            optimizer_step,
+            interrupted,
+        }
     }
 }
 
@@ -912,7 +1249,7 @@ mod tests {
         config: InstructTrainingConfig,
     ) -> InstructTrainer {
         let instruct_config =
-            InstructConfig { lora_rank: 4, max_seq_len: 32, ..InstructConfig::default() };
+            InstructConfig { lora_rank: 4, max_seq_len: 128, ..InstructConfig::default() };
         let pipeline =
             InstructPipeline::new(&TransformerConfig::tiny(), instruct_config).expect("pipeline");
         InstructTrainer::new(pipeline, corpus, config).expect("trainer")
@@ -1026,5 +1363,494 @@ mod tests {
         assert_eq!(t.train().expect("train").epoch_metrics[0].val_loss, 0.0);
         let (scored, init, fin) = t.telemetry();
         assert!(scored.is_some_and(|n| n > 0) && init.is_none() && fin.is_none());
+    }
+
+    fn sample_state(epoch: usize, seed: u64, interrupted: bool) -> TrainerCheckpointState {
+        TrainerCheckpointState {
+            phase: if interrupted {
+                CheckpointPhase::Training
+            } else {
+                CheckpointPhase::EpochComplete
+            },
+            epoch,
+            completed_steps_in_epoch: 1,
+            dataloader_offset: 1,
+            global_step: epoch + 1,
+            steps_per_epoch: 8,
+            rng_seed: seed,
+            learning_rate: 1e-4,
+            best_epoch: Some(epoch),
+            best_val_loss: Some(2.0 - epoch as f32 * 0.1),
+            patience_counter: 0,
+            epoch_loss: 1.5,
+            epoch_tokens: 1,
+            train_loss: Some(1.5),
+            val_loss: Some(2.0 - epoch as f32 * 0.1),
+            optimizer_state_format: OPTIMIZER_STATE_FORMAT_ADAMW_STEP_ONLY.to_string(),
+            optimizer_step: epoch + 1,
+            interrupted,
+        }
+    }
+
+    /// Pillar 1 & 4 fault-injection: flipping `stop_flag` mid-epoch stops at the
+    /// step safe-point, returns `result.interrupted == true`, commits a valid
+    /// `gen-<N>` with verified SHA-256 `manifest.json`, and records exact
+    /// `epoch`, `completed_steps_in_epoch`, `dataloader_offset`, `global_step`,
+    /// `optimizer_step`, and `rng_seed` without fabricating `val_loss`.
+    #[test]
+    fn sigterm_cooperative_stop_mid_epoch_commits_verified_atomic_checkpoint() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let hook_flag = Arc::clone(&stop_flag);
+
+        let config = InstructTrainingConfig {
+            epochs: 3,
+            save_every: 1,
+            seed: 1337,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = tiny_trainer(make_corpus(10), config)
+            .with_stop_flag(Arc::clone(&stop_flag))
+            .with_step_hook(move |epoch, step| {
+                if epoch == 0 && step == 2 {
+                    hook_flag.store(true, Ordering::Release);
+                }
+            });
+
+        let result = trainer.train().expect("cooperative interrupt should return Ok");
+        assert!(result.interrupted, "expected result.interrupted == true");
+        assert!(
+            result.epoch_metrics.is_empty(),
+            "trainer should stop mid-epoch 0 before completing epoch 0"
+        );
+
+        let latest = latest_valid_generation(tmp.path())
+            .expect("scan generations")
+            .expect("committed generation must exist");
+        assert_eq!(latest.file_name().and_then(|n| n.to_str()), Some("gen-1"));
+
+        let manifest = verify_checkpoint_manifest(&latest).expect("manifest must verify");
+        assert_eq!(manifest.schema_version, CHECKPOINT_MANIFEST_SCHEMA_VERSION);
+        assert_eq!(manifest.generation, 1);
+        assert!(manifest.files.contains_key("metadata.json"));
+        assert!(manifest.files.contains_key("model.safetensors"));
+        assert!(manifest.files.contains_key("trainer_state.json"));
+
+        let state_raw =
+            std::fs::read(latest.join("trainer_state.json")).expect("read trainer_state.json");
+        let state: TrainerCheckpointState =
+            serde_json::from_slice(&state_raw).expect("parse trainer_state.json");
+        assert_eq!(state.phase, CheckpointPhase::Training);
+        assert_eq!(state.epoch, 0);
+        assert_eq!(state.completed_steps_in_epoch, 3);
+        assert_eq!(state.dataloader_offset, 3);
+        assert_eq!(state.global_step, 3);
+        assert_eq!(state.optimizer_step, 3);
+        assert_eq!(state.optimizer_state_format, OPTIMIZER_STATE_FORMAT_ADAMW_STEP_ONLY);
+        assert_eq!(state.rng_seed, 1337);
+        assert_eq!(state.best_epoch, None);
+        assert_eq!(state.best_val_loss, None);
+        assert_eq!(state.val_loss, None);
+        assert!(state.interrupted);
+        assert!(state.learning_rate > 0.0);
+
+        // No orphan temp directories left behind.
+        let orphans: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(orphans.is_empty(), "no .tmp. dirs may remain: {orphans:?}");
+    }
+
+    /// Pillar 4 fault-injection: startup removes dead-PID `.ckpt-gen-*.tmp.*`
+    /// directories while preserving committed `gen-1` and unrelated `foo.tmp.dir`.
+    #[test]
+    fn startup_orphan_cleanup_removes_tmp_and_preserves_committed_generation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = InstructTrainingConfig {
+            epochs: 1,
+            seed: 42,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = tiny_trainer(make_corpus(10), config);
+
+        let gen1 = trainer
+            .save_checkpoint_atomic(&sample_state(0, 42, false), 10, 100.0)
+            .expect("commit gen-1");
+        assert_eq!(gen1.file_name().and_then(|n| n.to_str()), Some("gen-1"));
+
+        // Plant orphan checkpoint temp dir(s) AND an unrelated foo.tmp.dir.
+        #[cfg(target_os = "linux")]
+        let orphan = {
+            let dir = tmp.path().join(".ckpt-gen-99.tmp.99999999.0");
+            std::fs::create_dir_all(&dir).expect("create orphan dir");
+            std::fs::write(dir.join("partial.bin"), b"incomplete").expect("write orphan payload");
+            dir
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (own_orphan, foreign_orphan) = {
+            let own = tmp.path().join(format!(".ckpt-gen-99.tmp.{}.0", std::process::id()));
+            std::fs::create_dir_all(&own).expect("create own orphan dir");
+            std::fs::write(own.join("partial.bin"), b"incomplete")
+                .expect("write own orphan payload");
+            let foreign = tmp.path().join(".ckpt-gen-98.tmp.99999999.0");
+            std::fs::create_dir_all(&foreign).expect("create foreign orphan dir");
+            std::fs::write(foreign.join("partial.bin"), b"incomplete")
+                .expect("write foreign orphan payload");
+            (own, foreign)
+        };
+
+        let unrelated = tmp.path().join("foo.tmp.dir");
+        std::fs::create_dir_all(&unrelated).expect("create unrelated dir");
+        std::fs::write(unrelated.join("keep.txt"), b"keep").expect("write unrelated file");
+
+        // Arm stop_flag so train() runs startup cleanup and exits cleanly before step 0.
+        let stop_flag = Arc::new(AtomicBool::new(true));
+        trainer.set_stop_flag(stop_flag);
+        let result = trainer.train().expect("train with immediate cooperative stop");
+        assert!(result.interrupted);
+
+        #[cfg(target_os = "linux")]
+        assert!(!orphan.exists(), "startup must remove dead-PID .ckpt-gen-99.tmp.99999999.0");
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(!own_orphan.exists(), "startup must remove own-PID orphan dir on non-Linux");
+            assert!(
+                foreign_orphan.exists(),
+                "startup must preserve foreign-PID orphan dir fail-closed on non-Linux"
+            );
+        }
+        assert!(unrelated.exists(), "startup must NOT delete unrelated foo.tmp.dir");
+        assert!(gen1.exists(), "committed gen-1 must remain intact");
+        verify_checkpoint_manifest(&gen1).expect("committed gen-1 must still pass manifest check");
+    }
+
+    /// Pillar 4 fault-injection: flipping 1 byte of `model.safetensors` causes
+    /// `verify_checkpoint_manifest` to fail loudly.
+    #[test]
+    fn verify_checkpoint_manifest_fails_loudly_on_single_byte_corruption() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = InstructTrainingConfig {
+            epochs: 1,
+            seed: 7,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = tiny_trainer(make_corpus(10), config);
+        let gen1 = trainer
+            .save_checkpoint_atomic(&sample_state(0, 7, true), 10, 100.0)
+            .expect("commit gen-1");
+        verify_checkpoint_manifest(&gen1).expect("uncorrupted manifest must verify");
+
+        // Flip 1 byte in model.safetensors.
+        let weights_path = gen1.join("model.safetensors");
+        let mut bytes = std::fs::read(&weights_path).expect("read weights");
+        assert!(!bytes.is_empty());
+        bytes[0] ^= 0xFF;
+        std::fs::write(&weights_path, &bytes).expect("write corrupted weights");
+
+        let err = verify_checkpoint_manifest(&gen1)
+            .expect_err("corrupted safetensors must fail manifest verification")
+            .to_string();
+        assert!(err.contains("SHA-256 mismatch"), "unexpected error: {err}");
+    }
+
+    /// Pillar 4 fault-injection: committing 4 generations retains the latest `>= 2`
+    /// valid generations and prunes older ones only after the new generation commits.
+    #[test]
+    fn generation_retention_keeps_latest_two_and_prunes_older() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = InstructTrainingConfig {
+            epochs: 1,
+            seed: 9,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = tiny_trainer(make_corpus(10), config).with_retain_generations(2);
+
+        for g in 0..4usize {
+            trainer
+                .save_checkpoint_atomic(&sample_state(g, 9, false), 10, 100.0)
+                .expect("commit generation");
+        }
+
+        assert!(!tmp.path().join("gen-1").exists(), "gen-1 should be pruned");
+        assert!(!tmp.path().join("gen-2").exists(), "gen-2 should be pruned");
+        assert!(tmp.path().join("gen-3").exists(), "gen-3 must be retained");
+        assert!(tmp.path().join("gen-4").exists(), "gen-4 must be retained");
+
+        let m3 = verify_checkpoint_manifest(&tmp.path().join("gen-3")).expect("gen-3 valid");
+        let m4 = verify_checkpoint_manifest(&tmp.path().join("gen-4")).expect("gen-4 valid");
+        assert_eq!(m3.generation, 3);
+        assert_eq!(m4.generation, 4);
+
+        let latest = latest_valid_generation(tmp.path())
+            .expect("scan generations")
+            .expect("latest generation must exist");
+        assert_eq!(latest, tmp.path().join("gen-4"));
+    }
+
+    /// Pillar 4 fault-injection: a corrupt latest generation must fall back to the
+    /// previous valid generation and must NOT cause pruning below 2 valid generations.
+    #[test]
+    fn corrupt_latest_generation_falls_back_and_prevents_over_pruning() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = InstructTrainingConfig {
+            epochs: 1,
+            seed: 11,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = tiny_trainer(make_corpus(10), config).with_retain_generations(3);
+
+        for g in 0..3usize {
+            trainer
+                .save_checkpoint_atomic(&sample_state(g, 11, false), 10, 100.0)
+                .expect("commit generation");
+        }
+
+        // Corrupt gen-3 weights.
+        let gen3_weights = tmp.path().join("gen-3").join("model.safetensors");
+        let mut bytes = std::fs::read(&gen3_weights).expect("read gen-3 weights");
+        bytes[0] ^= 0xAA;
+        std::fs::write(&gen3_weights, &bytes).expect("corrupt gen-3 weights");
+
+        let latest = latest_valid_generation(tmp.path())
+            .expect("scan generations")
+            .expect("gen-2 must be found as latest valid");
+        assert_eq!(latest, tmp.path().join("gen-2"));
+
+        let pruned = prune_old_generations(tmp.path(), 2).expect("prune");
+        assert_eq!(pruned, 0, "must not prune gen-1 when gen-3 is corrupt");
+        assert!(tmp.path().join("gen-1").exists(), "gen-1 must remain as 2nd valid generation");
+        assert!(tmp.path().join("gen-2").exists(), "gen-2 must remain as 1st valid generation");
+    }
+
+    /// Pillar 4 contract: `with_retain_generations(< 2)` is clamped to `>= 2`.
+    #[test]
+    fn retain_generations_below_two_is_clamped_to_two() {
+        for requested in [0usize, 1] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let config = InstructTrainingConfig {
+                epochs: 1,
+                seed: 13,
+                checkpoint_dir: tmp.path().to_path_buf(),
+                ..Default::default()
+            };
+            let mut trainer =
+                tiny_trainer(make_corpus(10), config).with_retain_generations(requested);
+
+            for g in 0..3usize {
+                trainer
+                    .save_checkpoint_atomic(&sample_state(g, 13, false), 10, 100.0)
+                    .expect("commit generation");
+            }
+
+            assert!(!tmp.path().join("gen-1").exists(), "gen-1 pruned (requested={requested})");
+            assert!(tmp.path().join("gen-2").exists(), "gen-2 retained (requested={requested})");
+            assert!(tmp.path().join("gen-3").exists(), "gen-3 retained (requested={requested})");
+        }
+    }
+
+    /// Pillar 1: `install_cooperative_stop_handler` registers cleanly, is idempotent
+    /// on repeated calls from this module, and resets the shared stop flag to `false`.
+    #[test]
+    fn install_cooperative_stop_handler_is_idempotent_and_resets_flag() {
+        let flag1 = install_cooperative_stop_handler().expect("first install must succeed");
+        assert!(!flag1.load(Ordering::Acquire));
+
+        flag1.store(true, Ordering::Release);
+        assert!(flag1.load(Ordering::Acquire));
+
+        let flag2 = install_cooperative_stop_handler().expect("repeated install must succeed");
+        assert!(Arc::ptr_eq(&flag1, &flag2), "must reuse the same wired stop flag");
+        assert!(!flag2.load(Ordering::Acquire), "re-install must reset flag to false");
+    }
+
+    /// Multi-epoch regression test: when epoch 1 validation loss regresses vs epoch 0
+    /// and a cooperative interrupt occurs in epoch 2, `trainer_state.json` and
+    /// `metadata.json` must record epoch 1's `val_loss` (NOT `best_val_loss` from epoch 0),
+    /// with distinct `CheckpointPhase::EpochComplete` vs `CheckpointPhase::Training`.
+    #[test]
+    fn multi_epoch_interrupt_preserves_last_val_loss_distinct_from_best_val_loss() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let hook_flag = Arc::clone(&stop_flag);
+
+        let config = InstructTrainingConfig {
+            epochs: 4,
+            save_every: 1,
+            seed: 77,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = tiny_trainer(make_corpus(10), config)
+            .with_retain_generations(4)
+            .with_stop_flag(Arc::clone(&stop_flag));
+        let last_step_idx = trainer.train_size() - 1;
+        trainer = trainer.with_pipeline_step_hook(move |epoch, step, pipeline| {
+            // After epoch 1's final training step (just before epoch 1 validation),
+            // perturb LoRA weights so epoch 1 validation loss strictly regresses vs epoch 0.
+            if epoch == 1 && step == last_step_idx {
+                for lora in &mut pipeline.lora_layers {
+                    let a_len = lora.lora_a().data().len();
+                    let b_len = lora.lora_b().data().len();
+                    *lora.lora_a_mut() = crate::Tensor::from_vec(vec![2.0; a_len], true);
+                    *lora.lora_b_mut() = crate::Tensor::from_vec(vec![2.0; b_len], true);
+                }
+            }
+            if epoch == 2 && step == 0 {
+                hook_flag.store(true, Ordering::Release);
+            }
+        });
+
+        let result = trainer.train().expect("multi-epoch interrupted train should succeed");
+        assert!(result.interrupted);
+        assert_eq!(
+            result.epoch_metrics.len(),
+            2,
+            "epochs 0 and 1 should complete before epoch 2 interrupt"
+        );
+
+        let val_ep0 = result.epoch_metrics[0].val_loss;
+        let val_ep1 = result.epoch_metrics[1].val_loss;
+        assert!(
+            val_ep1 > val_ep0,
+            "epoch 1 val_loss ({val_ep1}) must strictly regress vs epoch 0 ({val_ep0})"
+        );
+        assert_eq!(result.best_epoch, 0);
+        assert!((result.best_val_loss - val_ep0).abs() < 1e-6);
+
+        // Periodic checkpoint gen-2 (end of epoch 1) must have phase EpochComplete.
+        let gen2 = tmp.path().join("gen-2");
+        verify_checkpoint_manifest(&gen2).expect("gen-2 manifest valid");
+        let state2: TrainerCheckpointState =
+            serde_json::from_slice(&std::fs::read(gen2.join("trainer_state.json")).unwrap())
+                .unwrap();
+        assert_eq!(state2.phase, CheckpointPhase::EpochComplete);
+        assert!(!state2.interrupted);
+        assert_eq!(state2.val_loss, Some(val_ep1));
+        assert_eq!(state2.best_val_loss, Some(val_ep0));
+
+        // Interrupted checkpoint gen-3 (mid-epoch 2) must have phase Training and
+        // record epoch 1's val_loss (NOT best_val_loss from epoch 0).
+        let gen3 = latest_valid_generation(tmp.path()).expect("scan").expect("latest generation");
+        assert_eq!(gen3.file_name().and_then(|n| n.to_str()), Some("gen-3"));
+        let state3: TrainerCheckpointState =
+            serde_json::from_slice(&std::fs::read(gen3.join("trainer_state.json")).unwrap())
+                .unwrap();
+        assert_eq!(state3.phase, CheckpointPhase::Training);
+        assert!(state3.interrupted);
+        assert_eq!(state3.epoch, 2);
+        assert_eq!(
+            state3.val_loss,
+            Some(val_ep1),
+            "val_loss must be epoch 1's latest loss, not best_val_loss"
+        );
+        assert_eq!(state3.best_val_loss, Some(val_ep0));
+        assert_eq!(state3.best_epoch, Some(0));
+
+        let meta3: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(gen3.join("metadata.json")).unwrap()).unwrap();
+        let meta_val = meta3["val_loss"].as_f64().expect("metadata val_loss") as f32;
+        assert!(
+            (meta_val - val_ep1).abs() < 1e-5,
+            "metadata.json val_loss={meta_val} != {val_ep1}"
+        );
+        assert_eq!(meta3["phase"], "training");
+    }
+
+    /// Zero-token validation must NEVER fabricate `val_loss: Some(0.0)` or
+    /// `best_val_loss: Some(0.0)` in `trainer_state.json` or `metadata.json`.
+    #[test]
+    fn zero_token_validation_leaves_checkpoint_val_loss_and_best_none() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg = InstructConfig { lora_rank: 4, max_seq_len: 128, ..InstructConfig::default() };
+        let pipe = InstructPipeline::new(&TransformerConfig::tiny(), cfg).expect("pipeline");
+        let mut heldout = make_corpus(1);
+        heldout[0].instruction = "x".repeat(128);
+        let tcfg = InstructTrainingConfig {
+            epochs: 1,
+            save_every: 1,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer =
+            InstructTrainer::with_heldout(pipe, make_corpus(1), heldout, tcfg).expect("trainer");
+        let result = trainer.train().expect("train");
+        assert!(!result.interrupted);
+
+        let latest =
+            latest_valid_generation(tmp.path()).expect("scan").expect("periodic gen-1 must exist");
+        let state: TrainerCheckpointState =
+            serde_json::from_slice(&std::fs::read(latest.join("trainer_state.json")).unwrap())
+                .unwrap();
+        assert_eq!(state.phase, CheckpointPhase::EpochComplete);
+        assert_eq!(state.val_loss, None, "zero-token val must not fabricate 0.0 val_loss");
+        assert_eq!(
+            state.best_val_loss, None,
+            "zero-token val must not fabricate 0.0 best_val_loss"
+        );
+        assert_eq!(state.best_epoch, None);
+
+        let meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(latest.join("metadata.json")).unwrap()).unwrap();
+        assert!(meta["val_loss"].is_null(), "metadata.json val_loss must be null");
+        assert!(meta["val_perplexity"].is_null(), "metadata.json val_perplexity must be null");
+        assert!(
+            !tmp.path().join("best").exists(),
+            "best checkpoint must not be written on 0-token val"
+        );
+    }
+
+    /// `optimizer_step` must reflect actual optimizer updates from the pipeline, NOT
+    /// blindly mirror `global_step` when a sample with zero response tokens skips updates.
+    #[test]
+    fn optimizer_step_tracks_actual_updates_when_step_skips_optimizer() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let hook_flag = Arc::clone(&stop_flag);
+
+        let cfg = InstructConfig { lora_rank: 4, max_seq_len: 128, ..InstructConfig::default() };
+        let pipe = InstructPipeline::new(&TransformerConfig::tiny(), cfg).expect("pipeline");
+
+        let mut train_samples = make_corpus(2);
+        // Make one sample have a prompt longer than max_seq_len so train_step scores 0 tokens
+        // and skips the optimizer update.
+        train_samples[0].instruction = "x".repeat(128);
+        let heldout = make_corpus(1);
+
+        let tcfg = InstructTrainingConfig {
+            epochs: 2,
+            save_every: 1,
+            seed: 5,
+            checkpoint_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let mut trainer = InstructTrainer::with_heldout(pipe, train_samples, heldout, tcfg)
+            .expect("trainer")
+            .with_stop_flag(Arc::clone(&stop_flag))
+            .with_step_hook(move |epoch, step| {
+                if epoch == 0 && step == 1 {
+                    hook_flag.store(true, Ordering::Release);
+                }
+            });
+
+        let result = trainer.train().expect("train");
+        assert!(result.interrupted);
+
+        let latest =
+            latest_valid_generation(tmp.path()).expect("scan").expect("committed generation");
+        let state: TrainerCheckpointState =
+            serde_json::from_slice(&std::fs::read(latest.join("trainer_state.json")).unwrap())
+                .unwrap();
+        assert_eq!(state.global_step, 2, "two dataloader steps ran");
+        assert_eq!(
+            state.optimizer_step, 1,
+            "only one step actually updated the optimizer (the zero-token step skipped)"
+        );
     }
 }
