@@ -158,7 +158,7 @@ impl Framebuffer {
             }
 
             // Handle remaining pixels
-            for chunk in row[offset..].chunks_exact_mut(4) {
+            for chunk in row[offset..].as_chunks_mut::<4>().0 {
                 chunk[0] = r;
                 chunk[1] = g;
                 chunk[2] = b;
@@ -187,7 +187,7 @@ impl Framebuffer {
             let row_start = (row_y as usize) * self.stride + (x1 as usize) * 4;
             let row = &mut self.pixels[row_start..row_start + rect_width * 4];
 
-            for chunk in row.chunks_exact_mut(4) {
+            for chunk in row.as_chunks_mut::<4>().0 {
                 chunk[0] = r;
                 chunk[1] = g;
                 chunk[2] = b;
@@ -321,7 +321,7 @@ impl Framebuffer {
             let row = &mut self.pixels[row_start..row_start + row_pixels];
 
             // Process RGB channels, preserve alpha
-            for chunk in row.chunks_exact_mut(4) {
+            for chunk in row.as_chunks_mut::<4>().0 {
                 chunk[0] = (f32::from(chunk[0]) * factor).clamp(0.0, 255.0) as u8;
                 chunk[1] = (f32::from(chunk[1]) * factor).clamp(0.0, 255.0) as u8;
                 chunk[2] = (f32::from(chunk[2]) * factor).clamp(0.0, 255.0) as u8;
@@ -339,7 +339,7 @@ impl Framebuffer {
 
         for y in 0..self.height {
             if let Some(row) = self.row(y) {
-                for chunk in row.chunks_exact(4) {
+                for chunk in row.as_chunks::<4>().0 {
                     // ITU-R BT.709 luminance formula
                     let lum = 0.2126 * f32::from(chunk[0])
                         + 0.7152 * f32::from(chunk[1])
@@ -532,7 +532,7 @@ mod tests {
 
         // Modify a row
         if let Some(row) = fb.row_mut(2) {
-            for chunk in row.chunks_exact_mut(4) {
+            for chunk in row.as_chunks_mut::<4>().0 {
                 chunk[0] = 255; // Set red
             }
         }

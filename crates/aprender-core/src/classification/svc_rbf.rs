@@ -264,7 +264,7 @@ impl DualProblem<'_> {
                 b_cnt += 1;
             }
         }
-        (b_cnt > 0).then(|| b_sum / b_cnt as f32)
+        (b_cnt > 0).then_some(b_sum / b_cnt as f32)
     }
 }
 

@@ -228,7 +228,7 @@ fn squared_distance(a: &[f32], b: &[f32]) -> f32 {
 fn mean_of(values: impl Iterator<Item = f32>) -> Option<f32> {
     let mut count = 0_usize;
     let sum: f32 = values.inspect(|_| count += 1).sum();
-    (count > 0).then(|| sum / count as f32)
+    (count > 0).then_some(sum / count as f32)
 }
 
 /// Computes the mean distance from a point to other points in the same cluster.

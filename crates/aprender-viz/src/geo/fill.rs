@@ -64,7 +64,7 @@ pub fn fill_polygon_even_odd(
     for py in pixel_range(ymin, ymax, fb.height()) {
         let sy = f64::from(py) + 0.5;
         let xs = crossings(rings, sy)?;
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             fill_span(fb, py, pair[0], pair[1], color);
         }
     }

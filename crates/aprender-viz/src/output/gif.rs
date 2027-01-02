@@ -114,17 +114,18 @@ fn start(index: u64, fps: u32) -> u64 {
 
 /// Split RGBA `pixels` into a sorted palette and one palette index per pixel.
 fn index_colors(frame: usize, pixels: &[u8]) -> Result<(Vec<[u8; 3]>, Vec<u8>)> {
-    if pixels.chunks_exact(4).any(|p| p[3] != 255) {
+    if pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
         return Err(Error::GifNotOpaque { frame });
     }
-    let colors: BTreeSet<[u8; 3]> = pixels.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
+    let colors: BTreeSet<[u8; 3]> =
+        pixels.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect();
     if colors.len() > MAX_COLORS {
         return Err(Error::GifTooManyColors { frame, colors: colors.len() });
     }
     let palette: Vec<[u8; 3]> = colors.into_iter().collect();
     let lookup: HashMap<[u8; 3], u8> =
         palette.iter().enumerate().map(|(i, c)| (*c, i as u8)).collect();
-    let indices = pixels.chunks_exact(4).map(|p| lookup[&[p[0], p[1], p[2]]]).collect();
+    let indices = pixels.as_chunks::<4>().0.iter().map(|p| lookup[&[p[0], p[1], p[2]]]).collect();
     Ok((palette, indices))
 }
 

@@ -94,7 +94,9 @@ fn lm_head_is_zero(tensors: &F32Tensors, f16_raw: &RawF16Tensors) -> bool {
     if let Some((raw, _, _)) = f16_raw.get("lm_head.weight") {
         // Both +0.0 and -0.0 (sign bit 15) are degenerate, as the F32 path's `x == 0.0`.
         let zero_units = raw
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter(|c| matches!(u16::from_le_bytes([c[0], c[1]]), 0 | 0x8000))
             .count();
         return raw.is_empty() || zero_units * 1000 >= (raw.len() / 2) * 999;

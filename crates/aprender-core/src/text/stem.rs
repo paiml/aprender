@@ -184,7 +184,7 @@ impl PorterStemmer {
         !Self::is_vowel(last)
             && Self::is_vowel(middle)
             && !Self::is_vowel(first)
-            && !matches!(last, 'w' | 'x' | 'y')
+            && !matches!(last, 'w'..='y')
     }
 
     /// Replace suffix if conditions are met.

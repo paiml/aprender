@@ -76,8 +76,8 @@ impl Registry {
     #[must_use]
     pub fn code_names(&self) -> BTreeSet<String> {
         self.code
-            .iter()
-            .flat_map(|(_, c)| c.paths.iter().chain(&c.modules))
+            .values()
+            .flat_map(|c| c.paths.iter().chain(&c.modules))
             .map(|c| format!("code:{c}"))
             .collect()
     }

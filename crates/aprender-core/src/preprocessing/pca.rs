@@ -293,8 +293,8 @@ const COVARIANCE_PARALLEL_MIN_OPS: usize = 256 * 1024;
 /// Adds `sample[i] * sample[j]` to `sums_row[j]` for all samples and `j >= i`.
 fn add_cross_products(sums_row: &mut [f64], i: usize, samples: &[f64], n_features: usize) {
     let mut j = i;
-    let mut groups = sums_row[i..].chunks_exact_mut(COVARIANCE_LANES);
-    for group in &mut groups {
+    let (groups, remainder) = sums_row[i..].as_chunks_mut::<COVARIANCE_LANES>();
+    for group in groups {
         let mut sums = [0.0_f64; COVARIANCE_LANES];
         sums.copy_from_slice(group);
         for sample in samples.chunks_exact(n_features) {
@@ -310,7 +310,7 @@ fn add_cross_products(sums_row: &mut [f64], i: usize, samples: &[f64], n_feature
         group.copy_from_slice(&sums);
         j += COVARIANCE_LANES;
     }
-    for sum in groups.into_remainder() {
+    for sum in remainder {
         for sample in samples.chunks_exact(n_features) {
             *sum += sample[i] * sample[j];
         }

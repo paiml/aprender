@@ -264,12 +264,12 @@ fn dequant_gguf_chunk_to_f32(name: &str, dtype: u32, src: &[u8], dst: &mut [f32]
     use crate::format::gguf::dequant::f16_to_f32;
     let mut sum = 0.0f64;
     if dtype == 8 {
-        for (b, blk) in src.chunks_exact(34).enumerate() {
+        for (b, blk) in src.as_chunks::<34>().0.iter().enumerate() {
             let d = { let v = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]])); if v.is_finite() { v } else { 0.0 } };
             for j in 0..32 { let v = d * f32::from(blk[2 + j] as i8); dst[b * 32 + j] = v; sum += f64::from(v); }
         }
     } else {
-        for (i, pair) in src.chunks_exact(2).enumerate() {
+        for (i, pair) in src.as_chunks::<2>().0.iter().enumerate() {
             let bits = u16::from_le_bytes([pair[0], pair[1]]);
             let v = if dtype == 1 { f16_to_f32(bits) } else { f32::from_bits(u32::from(bits) << 16) };
             if !v.is_finite() { return Err(AprenderError::FormatError { message: format!("Tensor '{name}' contains non-finite half value") }); }
@@ -319,7 +319,7 @@ fn stream_gguf_to_f32_writer(name: &str, dtype: u32, raw: &[u8], start: usize, n
         total_sum += for_each_zipped_chunk(in_slab, &mut slab[..out_bytes], chunk_blks * blk_in, chunk_blks * blk_elems * 4, |in_c, out_c| {
             let mut buf = vec![0.0f32; out_c.len() / 4];
             let s = dequant_gguf_chunk_to_f32(name, dtype, in_c, &mut buf)?;
-            for (dst, &v) in out_c.chunks_exact_mut(4).zip(&buf) { dst.copy_from_slice(&v.to_le_bytes()); } Ok(s)
+            for (dst, &v) in out_c.as_chunks_mut::<4>().0.iter_mut().zip(&buf) { dst.copy_from_slice(&v.to_le_bytes()); } Ok(s)
         })?;
         out.write_all(&slab[..out_bytes]).map_err(io_err)?;
     }
