@@ -830,3 +830,9 @@ models:
       kind: test_witnessed
       test: crates/aprender-train/src/train/loss/mod.rs::falsify_dpo_loss_nonneg_monotonic_and_log2
       evidence: FALSIFY-DPO-001..005 (contracts/dpo-loss-v1.yaml), proves DPO loss non-negativity, strict monotonicity in preferred log-ratio, reference-policy gradient -(beta/2), reference-policy value log(2), and log-ratio well-definedness over ℝ
+  - module: ProvableContracts/Theorems/Training/KdLossForwardKl.lean
+    model_of: entrenar_distill::kd_step::kd_loss
+    relation:
+      kind: test_witnessed
+      test: crates/aprender-train-distill/src/kd_step.rs::pmat_868_kd_loss_soft_term_is_forward_kl
+      evidence: F-KD-FORWARD-KL-001..006 (contracts/kd-loss-forward-kl-v1.yaml), verifies forward KL(teacher || student) direction, T² scaling, Gibbs non-negativity, zero-iff equality, exact HasDerivAt antiderivative consistency with kd_logit_gradient, alpha=1 pure-CE collapse, and logit shift invariance
