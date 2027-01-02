@@ -244,6 +244,20 @@ fn network_policy_validation_defaults_to_none_and_checks_opt_ins() {
     assert!(DockerNetworkPolicy::Named("agent_net-1.0".into()).validate().is_ok());
     assert!(DockerNetworkPolicy::Named("-bad".into()).validate().is_err());
     assert!(DockerNetworkPolicy::Named("bad net".into()).validate().is_err());
+    for reserved in ["host", "HOST", "default", "none"] {
+        assert!(matches!(
+            DockerNetworkPolicy::Named(reserved.into()).validate(),
+            Err(TransportError::PolicyDenied(_))
+        ));
+        assert!(matches!(
+            DockerNetworkPolicy::HostMcpBridge {
+                network_name: reserved.into(),
+                allowed_ports: vec![3000],
+            }
+            .validate(),
+            Err(TransportError::PolicyDenied(_))
+        ));
+    }
 
     let valid_bridge = DockerNetworkPolicy::HostMcpBridge {
         network_name: "mcp-bridge".into(),
@@ -276,6 +290,9 @@ fn image_ref_and_host_mount_validation_reject_injection() {
 
     assert!(validate_host_mount_path_str("/home/user/workspace").is_ok());
     assert!(validate_host_mount_path_str("/tmp/bad,dst=/etc").is_err());
+    assert!(validate_host_mount_path_str("/tmp/bad\"quote").is_err());
+    assert!(validate_host_mount_path_str("/tmp/bad\x07bell").is_err());
+    assert!(validate_host_mount_path_str("/tmp/bad\x7fdel").is_err());
     assert!(validate_host_mount_path_str("/tmp/bad\npath").is_err());
     assert!(validate_host_mount_path_str("/tmp/bad\0path").is_err());
 }
@@ -290,11 +307,12 @@ fn build_run_args_includes_all_hardening_flags_and_zero_shell() {
     assert_eq!(args[1], "-d");
     assert!(args.contains(&"--init".to_string()));
     assert!(args.contains(&"--read-only".to_string()));
-    assert!(args.windows(2).any(|w| w == ["--tmpfs", "/tmp:rw,noexec,nosuid,size=64m"]));
+    assert!(args.windows(2).any(|w| w == ["--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m"]));
     assert!(args.contains(&"--cap-drop=ALL".to_string()));
     assert!(args.contains(&"--security-opt=no-new-privileges:true".to_string()));
     assert!(args.contains(&"--pids-limit=256".to_string()));
     assert!(args.contains(&"--memory=1024m".to_string()));
+    assert!(args.contains(&"--memory-swap=1024m".to_string()));
     assert!(args.windows(2).any(|w| w == ["--user", "1000:1000"]));
     assert!(args.contains(&"--network=none".to_string()));
     assert!(args
@@ -706,4 +724,86 @@ async fn file_tracker_integrates_cleanly_over_docker_transport() {
     ));
 
     transport.close().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn intermediate_host_directory_symlink_is_blocked_before_docker_cp() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    symlink(outside.path(), dir.path().join("escape_dir")).unwrap();
+
+    let runner = Arc::new(FakeDockerRunner::new());
+    let cfg = DockerTransportConfig::new("debian:bookworm-slim", dir.path(), "sess-symdir");
+    let transport = DockerTransport::start_with_runner(cfg, runner.clone()).await.unwrap();
+    let calls_before = runner.invocations().len();
+
+    let escaped = WorkspacePath::parse("escape_dir/secret.txt").unwrap();
+    assert!(matches!(
+        transport.read_file(&escaped, 1024).await,
+        Err(TransportError::SymlinkBlocked(_))
+    ));
+    assert!(matches!(transport.stat_file(&escaped).await, Err(TransportError::SymlinkBlocked(_))));
+    assert!(matches!(
+        transport.write_file(&escaped, b"pwn", true).await,
+        Err(TransportError::SymlinkBlocked(_))
+    ));
+    // Blocked on the host before any `docker cp` invocation occurred.
+    assert_eq!(runner.invocations().len(), calls_before);
+}
+
+#[tokio::test]
+async fn write_file_preserves_mode_and_blocks_readonly_overwrite() {
+    let dir = TempDir::new().unwrap();
+    let runner = Arc::new(FakeDockerRunner::new());
+    let cfg = DockerTransportConfig::new("debian:bookworm-slim", dir.path(), "sess-mode");
+    let transport = DockerTransport::start_with_runner(cfg, runner.clone()).await.unwrap();
+
+    let exec_path = WorkspacePath::parse("bin/run.sh").unwrap();
+    runner.set_entry(
+        transport.container_id(),
+        "bin/run.sh",
+        FakeFsEntry::File { content: b"#!/bin/sh\n".to_vec(), mode: 0o755 },
+    );
+    transport.write_file(&exec_path, b"#!/bin/sh\necho hi\n", false).await.unwrap();
+    let tar_calls: Vec<_> = runner
+        .invocations()
+        .into_iter()
+        .filter(|inv| inv.args.first().map(String::as_str) == Some("cp") && inv.stdin.is_some())
+        .collect();
+    let decoded = decode_ustar_single_file(
+        tar_calls.last().unwrap().stdin.as_deref().unwrap(),
+        &exec_path,
+        MAX_READ_BYTES,
+    )
+    .unwrap();
+    assert_eq!(decoded.mode, 0o755);
+
+    let ro_path = WorkspacePath::parse("locked.txt").unwrap();
+    runner.set_entry(
+        transport.container_id(),
+        "locked.txt",
+        FakeFsEntry::File { content: b"immutable".to_vec(), mode: 0o444 },
+    );
+    assert!(matches!(
+        transport.write_file(&ro_path, b"overwrite", false).await,
+        Err(TransportError::PermissionDenied(_))
+    ));
+}
+
+#[test]
+fn ustar_strict_magic_and_octal_parsing() {
+    // GNU oldgnu magic ("ustar  \0") must not interpret bytes 345..369 as ustar prefix.
+    let mut header = [0u8; 512];
+    header[..8].copy_from_slice(b"file.txt");
+    header[257..265].copy_from_slice(b"ustar  \0");
+    header[345..357].copy_from_slice(b"12345678901\0");
+    assert_eq!(extract_ustar_full_name(&header).unwrap(), "file.txt");
+
+    // Strict octal parser rejects leading '+' and non-octal digits.
+    assert!(parse_octal_field(b"+000644\0", "mode").is_err());
+    assert!(parse_octal_field(b"000899\0", "mode").is_err());
+    assert_eq!(parse_octal_field(b" 000644 \0", "mode").unwrap(), 0o644);
 }

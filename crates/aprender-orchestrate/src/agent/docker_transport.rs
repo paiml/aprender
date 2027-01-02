@@ -5,9 +5,10 @@
 //! shell interpolation) and pure-Rust POSIX ustar tar streaming for `docker cp`.
 //!
 //! Security properties:
-//! - Container hardening: `--init`, `--read-only`, bounded `--tmpfs /tmp:rw,noexec,nosuid`,
+//! - Container hardening: `--init`, `--read-only`, bounded `--tmpfs /tmp:rw,noexec,nosuid,nodev`,
 //!   `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--pids-limit`, `--memory`,
-//!   explicit non-root `--user <uid>:<gid>`, and `--network=none` by default.
+//!   `--memory-swap` (disables swap amplification), explicit non-root `--user <uid>:<gid>`,
+//!   and `--network=none` by default.
 //! - Zero shell interpolation: all `docker` subcommands use fixed argument vectors,
 //!   `env_clear()` + explicit safe `PATH`, and `kill_on_drop(true)`.
 //! - Hardened ustar tar I/O: verifies header checksums, enforces [`WorkspacePath`]
@@ -30,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
@@ -153,6 +154,10 @@ pub enum DockerNetworkPolicy {
     #[default]
     None,
     /// Explicit opt-in bridge allowing host MCP endpoints on validated ports.
+    ///
+    /// Note: `allowed_ports` is recorded in the `aprender.agent.mcp_ports` label
+    /// as metadata for external firewall/proxy enforcement; Docker labels alone
+    /// do not filter egress traffic.
     HostMcpBridge {
         /// Validated Docker network name (e.g. `"bridge"` or a dedicated bridge).
         network_name: String,
@@ -163,14 +168,25 @@ pub enum DockerNetworkPolicy {
     Named(String),
 }
 
+fn validate_non_privileged_network_name(name: &str) -> Result<(), TransportError> {
+    validate_identifier("network name", name)?;
+    let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), "host" | "default" | "none") || lower.starts_with("container:") {
+        return Err(TransportError::PolicyDenied(format!(
+            "privileged or reserved Docker network mode rejected: '{name}'"
+        )));
+    }
+    Ok(())
+}
+
 impl DockerNetworkPolicy {
     /// Validate network policy fields.
     pub fn validate(&self) -> Result<(), TransportError> {
         match self {
             Self::None => Ok(()),
-            Self::Named(name) => validate_identifier("network name", name),
+            Self::Named(name) => validate_non_privileged_network_name(name),
             Self::HostMcpBridge { network_name, allowed_ports } => {
-                validate_identifier("network name", network_name)?;
+                validate_non_privileged_network_name(network_name)?;
                 if allowed_ports.is_empty() {
                     return Err(TransportError::InvalidRequest(
                         "HostMcpBridge requires at least one allowed port".to_string(),
@@ -376,14 +392,50 @@ pub fn canonicalize_host_workspace(path: &Path) -> Result<(PathBuf, String), Tra
 }
 
 /// Reject host mount paths that would break `--mount type=bind,src=...,dst=...`.
+///
+/// Rejects commas, double quotes (CSV quoting metacharacter in Docker's mount
+/// parser), and all ASCII control characters (`0x00..=0x1f`, `0x7f`).
 pub fn validate_host_mount_path_str(path: &str) -> Result<(), TransportError> {
     if path.is_empty() {
         return Err(TransportError::InvalidPath("host workspace path must not be empty".into()));
     }
-    if path.bytes().any(|b| matches!(b, b',' | b'\n' | b'\r' | 0)) {
+    if path.bytes().any(|b| b == b',' || b == b'"' || b < 0x20 || b == 0x7f) {
         return Err(TransportError::InvalidPath(format!(
             "host workspace path contains forbidden mount delimiter or control byte: '{path}'"
         )));
+    }
+    Ok(())
+}
+
+/// Walk each prefix component of `rel` under `host_root` and reject any symlink.
+///
+/// Prevents intermediate directory symlink escapes (e.g. `/workspace/sub -> /etc`)
+/// which `docker cp` would otherwise traverse even without `-L`. Missing host
+/// components stop the walk without error so non-existent files report `NotFound`
+/// (and in-memory runner tests without host files continue to work).
+fn verify_no_host_symlink_components(
+    host_root: &Path,
+    rel: &WorkspacePath,
+) -> Result<(), TransportError> {
+    let mut cur = host_root.to_path_buf();
+    for segment in rel.as_str().split('/') {
+        cur.push(segment);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(TransportError::SymlinkBlocked(format!(
+                        "symlink component rejected in workspace path '{rel}'"
+                    )));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(TransportError::PermissionDenied(rel.to_string()));
+            }
+            Err(e) => {
+                return Err(TransportError::Io(format!("{}: {e}", cur.display())));
+            }
+        }
     }
     Ok(())
 }
@@ -402,11 +454,12 @@ pub fn build_run_args(
         "--init".to_string(),
         "--read-only".to_string(),
         "--tmpfs".to_string(),
-        format!("/tmp:rw,noexec,nosuid,size={}m", config.tmpfs_size_mb),
+        format!("/tmp:rw,noexec,nosuid,nodev,size={}m", config.tmpfs_size_mb),
         "--cap-drop=ALL".to_string(),
         "--security-opt=no-new-privileges:true".to_string(),
         format!("--pids-limit={}", config.pids_limit),
         format!("--memory={}m", config.memory_mb),
+        format!("--memory-swap={}m", config.memory_mb),
         "--user".to_string(),
         config.user.as_flag_value(),
     ];
@@ -540,6 +593,19 @@ pub fn encode_ustar_file(
     content: &[u8],
     mode: u32,
 ) -> Result<Vec<u8>, TransportError> {
+    encode_ustar_file_with_meta(entry_path, content, mode, 0, 0, 0)
+}
+
+/// Encode a single regular file into a POSIX ustar tar archive with explicit
+/// ownership (`uid`/`gid`) and modification timestamp (`mtime_secs`).
+pub fn encode_ustar_file_with_meta(
+    entry_path: &WorkspacePath,
+    content: &[u8],
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    mtime_secs: u64,
+) -> Result<Vec<u8>, TransportError> {
     if content.len() > MAX_READ_BYTES {
         return Err(TransportError::SizeLimitExceeded {
             path: entry_path.to_string(),
@@ -552,10 +618,10 @@ pub fn encode_ustar_file(
 
     header[..name.len()].copy_from_slice(name.as_bytes());
     write_octal_field(&mut header[100..108], u64::from(mode & 0o7777))?;
-    write_octal_field(&mut header[108..116], 0)?;
-    write_octal_field(&mut header[116..124], 0)?;
+    write_octal_field(&mut header[108..116], u64::from(uid))?;
+    write_octal_field(&mut header[116..124], u64::from(gid))?;
     write_octal_field(&mut header[124..136], content.len() as u64)?;
-    write_octal_field(&mut header[136..148], 0)?;
+    write_octal_field(&mut header[136..148], mtime_secs)?;
     header[148..156].fill(b' ');
     header[156] = b'0';
     header[257..263].copy_from_slice(b"ustar\0");
@@ -672,7 +738,10 @@ fn split_ustar_path(path: &str) -> Result<(&str, &str), TransportError> {
 }
 
 fn write_octal_field(slot: &mut [u8], value: u64) -> Result<(), TransportError> {
-    let digits = slot.len().saturating_sub(1);
+    if slot.len() < 2 {
+        return Err(TransportError::InvalidRequest("tar octal field too small".to_string()));
+    }
+    let digits = slot.len() - 1;
     let formatted = format!("{value:0width$o}", width = digits);
     if formatted.len() > digits {
         return Err(TransportError::InvalidRequest(format!(
@@ -688,9 +757,12 @@ fn parse_octal_field(field: &[u8], label: &str) -> Result<u64, TransportError> {
     let trimmed = field.split(|&b| b == 0).next().unwrap_or(&[]);
     let s = std::str::from_utf8(trimmed)
         .map_err(|_| TransportError::Io(format!("non-UTF8 tar {label} field")))?
-        .trim();
+        .trim_matches(' ');
     if s.is_empty() {
         return Ok(0);
+    }
+    if !s.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return Err(TransportError::Io(format!("invalid octal tar {label} field: '{s}'")));
     }
     u64::from_str_radix(s, 8)
         .map_err(|_| TransportError::Io(format!("invalid octal tar {label} field: '{s}'")))
@@ -744,7 +816,7 @@ fn extract_ustar_full_name(header: &[u8]) -> Result<String, TransportError> {
     let name = std::str::from_utf8(name_bytes)
         .map_err(|_| TransportError::InvalidPath("non-UTF8 tar entry name".to_string()))?;
 
-    let is_ustar = &header[257..262] == b"ustar";
+    let is_ustar = &header[257..263] == b"ustar\0";
     if is_ustar {
         let prefix_bytes = header[345..500].split(|&b| b == 0).next().unwrap_or(&[]);
         let prefix = std::str::from_utf8(prefix_bytes)
@@ -785,8 +857,8 @@ const fn round_up_tar_block(len: usize) -> usize {
 }
 
 const fn tar_stream_cap(max_file_bytes: usize) -> usize {
-    // 512-byte header + padded payload + 1024-byte EOF + 512-byte slack for oversize detection.
-    TAR_BLOCK_SIZE + round_up_tar_block(max_file_bytes) + 3 * TAR_BLOCK_SIZE
+    // 512-byte header + padded payload + 10 KiB (20-block) standard tar record padding slack.
+    TAR_BLOCK_SIZE + round_up_tar_block(max_file_bytes) + 20 * TAR_BLOCK_SIZE
 }
 
 /// Request passed to [`DockerCliRunner::run`].
@@ -903,6 +975,11 @@ impl DockerCliRunner for SystemDockerCliRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        for key in ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "HOME", "XDG_RUNTIME_DIR"] {
+            if let Ok(val) = std::env::var(key) {
+                cmd.env(key, val);
+            }
+        }
 
         let started = Instant::now();
         let mut child = cmd.spawn().map_err(|e| match e.kind() {
@@ -943,11 +1020,17 @@ impl DockerCliRunner for SystemDockerCliRunner {
             Ok(wait_res) => {
                 let status = wait_res
                     .map_err(|e| TransportError::Io(format!("wait on docker failed: {e}")))?;
-                if let Some(task) = stdin_task {
-                    let _ = task.await;
+                let grace = Some(Duration::from_millis(POST_KILL_DRAIN_MS));
+                if let Some(mut task) = stdin_task {
+                    if tokio::time::timeout(Duration::from_millis(POST_KILL_DRAIN_MS), &mut task)
+                        .await
+                        .is_err()
+                    {
+                        task.abort();
+                    }
                 }
-                let (stdout, stdout_truncated) = collect_pipe_task(stdout_task, None).await;
-                let (stderr, stderr_truncated) = collect_pipe_task(stderr_task, None).await;
+                let (stdout, stdout_truncated) = collect_pipe_task(stdout_task, grace).await;
+                let (stderr, stderr_truncated) = collect_pipe_task(stderr_task, grace).await;
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 Ok(DockerCliOutput {
                     exit_code: status.code(),
@@ -1076,6 +1159,7 @@ impl DockerTransport {
         path: &WorkspacePath,
         effective_limit: usize,
     ) -> Result<DecodedTarFile, TransportError> {
+        verify_no_host_symlink_components(&self.workspace_root, path)?;
         let args = build_cp_from_args(&self.container_id, path)?;
         let out = self
             .runner
@@ -1136,13 +1220,35 @@ impl Transport for DockerTransport {
             });
         }
 
-        // Verify target state: rejects symlinks/non-regular files and enforces create_if_missing.
-        let existing = self.stat_file(path).await?;
-        if existing.is_none() && !create_if_missing {
-            return Err(TransportError::NotFound(path.to_string()));
-        }
+        // Verify target state: rejects host/container symlinks, non-regular files,
+        // readonly overwrites, and enforces create_if_missing while preserving mode.
+        verify_no_host_symlink_components(&self.workspace_root, path)?;
+        let existing_mode = match self.cp_from_tar(path, self.config.max_file_bytes).await {
+            Ok(decoded) => {
+                if decoded.readonly {
+                    return Err(TransportError::PermissionDenied(path.to_string()));
+                }
+                Some(decoded.mode)
+            }
+            Err(TransportError::NotFound(_)) => {
+                if !create_if_missing {
+                    return Err(TransportError::NotFound(path.to_string()));
+                }
+                None
+            }
+            Err(err) => return Err(err),
+        };
 
-        let tar_bytes = encode_ustar_file(path, content, 0o644)?;
+        let mode = existing_mode.unwrap_or(0o644);
+        let mtime = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let tar_bytes = encode_ustar_file_with_meta(
+            path,
+            content,
+            mode,
+            self.config.user.uid,
+            self.config.user.gid,
+            mtime,
+        )?;
         let args = build_cp_to_args(&self.container_id, None)?;
         let out = self
             .runner
@@ -1215,7 +1321,7 @@ impl Transport for DockerTransport {
             return Ok(());
         }
         let args = build_rm_args(&self.container_id)?;
-        let out = self
+        let out = match self
             .runner
             .run(DockerCliInvocation {
                 binary: self.config.docker_binary.clone(),
@@ -1225,12 +1331,21 @@ impl Transport for DockerTransport {
                 max_stdout_bytes: 4096,
                 max_stderr_bytes: DEFAULT_MAX_STDERR_BYTES,
             })
-            .await?;
+            .await
+        {
+            Ok(out) => out,
+            Err(err) => {
+                self.closed.store(false, Ordering::Release);
+                return Err(err);
+            }
+        };
 
         if out.timed_out {
+            self.closed.store(false, Ordering::Release);
             return Err(TransportError::Timeout { duration_ms: out.duration_ms });
         }
         if out.exit_code != Some(0) && !is_missing_container_stderr(&out.stderr) {
+            self.closed.store(false, Ordering::Release);
             return Err(map_docker_failure("docker rm -f", &out.stderr));
         }
         Ok(())
@@ -1272,20 +1387,37 @@ pub async fn reap_orphaned_containers(
     if list_out.exit_code != Some(0) {
         return Err(map_docker_failure("docker ps", &list_out.stderr));
     }
+    if list_out.stdout_truncated {
+        return Err(TransportError::Io(
+            "docker ps output truncated; refusing to reap partial container IDs".to_string(),
+        ));
+    }
 
     let stdout_str = String::from_utf8(list_out.stdout)
         .map_err(|_| TransportError::Io("docker ps returned non-UTF8 output".to_string()))?;
 
-    let mut reaped = Vec::new();
-    for line in stdout_str.lines() {
-        let cid = line.trim();
-        if cid.is_empty() {
-            continue;
-        }
-        reap_single_container(runner, docker_binary, cid, timeout).await?;
-        reaped.push(cid.to_string());
-    }
+    reap_container_ids(runner, docker_binary, &stdout_str, timeout).await
+}
 
+async fn reap_container_ids(
+    runner: &dyn DockerCliRunner,
+    docker_binary: &str,
+    stdout_str: &str,
+    timeout: Duration,
+) -> Result<Vec<String>, TransportError> {
+    let mut reaped = Vec::new();
+    let mut first_err: Option<TransportError> = None;
+    for cid in stdout_str.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        match reap_single_container(runner, docker_binary, cid, timeout).await {
+            Ok(()) => reaped.push(cid.to_string()),
+            Err(err) => {
+                first_err.get_or_insert(err);
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
+    }
     Ok(reaped)
 }
 
@@ -1347,7 +1479,7 @@ fn map_docker_cp_failure(path: &WorkspacePath, stderr: &[u8]) -> TransportError 
     let lower = msg.to_ascii_lowercase();
     if lower.contains("could not find the file")
         || lower.contains("no such file or directory")
-        || lower.contains("not found")
+        || lower.contains("cannot stat")
     {
         TransportError::NotFound(path.to_string())
     } else if lower.contains("permission denied") {
