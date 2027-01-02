@@ -784,3 +784,76 @@ fn shacl_check_enforces_meta_shacl_and_preserves_refused_dominance() {
         "Refused(3) must dominate Malformed(2) regex/meta-shacl defects; stderr={err}"
     );
 }
+
+// ── PVSHACL-002 Phase 1 PR-2: `--format sarif` & `pv shacl stats` constraint_counters ──
+
+#[test]
+fn shacl_validate_sarif_and_stats_constraint_counters() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shapes = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:ItemShape a sh:NodeShape ;
+    sh:targetClass ex:Item ;
+    sh:property [
+        sh:path ex:label ;
+        sh:minCount 1 ;
+        sh:datatype xsd:string ;
+    ] .
+"#;
+    let ok_data = "<http://example.org/i1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Item> .\n<http://example.org/i1> <http://example.org/label> \"ok\" .\n";
+    let bad_data = "<http://example.org/i2> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Item> .\n";
+    std::fs::write(dir.path().join("s.ttl"), shapes).expect("write s.ttl");
+    std::fs::write(dir.path().join("ok.nt"), ok_data).expect("write ok.nt");
+    std::fs::write(dir.path().join("bad.nt"), bad_data).expect("write bad.nt");
+
+    // 1. Conforming SARIF -> exit 0, version 2.1.0, empty results.
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl", "validate", "--shapes", "s.ttl", "--data", "ok.nt", "--format", "sarif",
+        ],
+    );
+    assert_eq!(code, 0, "stderr={err}\nstdout={out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("valid sarif json");
+    assert_eq!(doc["version"], "2.1.0");
+    assert_eq!(doc["runs"][0]["tool"]["driver"]["name"], "pv");
+    assert!(doc["runs"][0]["results"]
+        .as_array()
+        .is_some_and(Vec::is_empty));
+
+    // 2. Violating SARIF -> exit 1, level == "error".
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl", "validate", "--shapes", "s.ttl", "--data", "bad.nt", "--format", "sarif",
+        ],
+    );
+    assert_eq!(code, 1, "stderr={err}\nstdout={out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("valid sarif json");
+    assert_eq!(doc["version"], "2.1.0");
+    let results = doc["runs"][0]["results"].as_array().expect("results array");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["level"], "error");
+
+    // 3. `pv shacl stats` JSON carries `constraint_counters`.
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "stats", "--shapes", "s.ttl", "ok.nt"],
+    );
+    assert_eq!(code, 0, "stderr={err}\nstdout={out}");
+    let stats_doc: serde_json::Value = serde_json::from_str(&out).expect("valid stats json");
+    let counters = stats_doc["constraint_counters"]
+        .as_array()
+        .expect("constraint_counters array");
+    assert!(
+        counters.iter().any(|c| {
+            c["component"] == "sh:MinCountConstraintComponent"
+                && c["evaluated"].as_u64() == Some(1)
+                && c["value_nodes"].as_u64() == Some(1)
+        }),
+        "expected MinCount counter in {out}"
+    );
+}

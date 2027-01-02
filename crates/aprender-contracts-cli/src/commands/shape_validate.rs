@@ -140,6 +140,7 @@ fn emit_report(
         ShapeFormat::Nt => print!("{}", report.to_ntriples()),
         ShapeFormat::Ttl => print!("{}", report.to_turtle()),
         ShapeFormat::Json => println!("{}", report.to_json()),
+        ShapeFormat::Sarif => println!("{}", report.to_sarif()),
     }
 }
 
