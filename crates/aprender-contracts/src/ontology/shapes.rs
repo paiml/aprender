@@ -420,6 +420,27 @@ pub fn parse_shapes_str(stem: &str, text: &str) -> Result<Vec<NodeShape>, String
     parse_shapes(stem, &doc).map_err(|e| e.to_string())
 }
 
+/// Parse `shape:` / `shapes:` blocks from any YAML mapping (either a standalone shape file or a
+/// full contract YAML carrying `metadata:` / other top-level sections), resolving `entity.type`
+/// target classes through `targets` and preserving `ShapeError::Unsupported` vs `Malformed`.
+pub fn parse_shapes_yaml_doc(
+    stem: &str,
+    text: &str,
+    targets: &TargetMap,
+) -> Result<Vec<NodeShape>, ShapeError> {
+    let doc: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| ShapeError::Malformed {
+        shape: stem.to_string(),
+        what: e.to_string(),
+    })?;
+    if !doc.is_mapping() {
+        return Err(ShapeError::Malformed {
+            shape: stem.to_string(),
+            what: "expected a YAML mapping".into(),
+        });
+    }
+    parse_shapes_with(stem, &doc, targets)
+}
+
 /// Every shape a contract declares: its `shape:` block (id = the stem) and each entry of its `shapes:` list
 /// (id = the entry's own `id`, required, so a contract may hold several shapes that are armed one by one —
 /// ONT-4c1's `ladder-measured` and `ladder-green`). An entry without `id`, or an `id` that repeats within the
@@ -599,7 +620,7 @@ fn parse_node_shape(
                 shape: id.to_string(),
                 what: format!("properties[{i}] is not a mapping"),
             })?;
-            properties.push(parse_property(id, pm, depth)?);
+            properties.push(parse_property(id, i, pm, depth)?);
         }
     }
     for (i, q) in properties
@@ -710,7 +731,7 @@ fn parse_node_value_constraints(
     if let Some(v) = map.get("message") {
         pm.insert(serde_yaml::Value::String("message".into()), v.clone());
     }
-    let mut prop = parse_property_body(id, String::new(), String::new(), &pm, depth)?;
+    let mut prop = parse_property_body(id, 0, String::new(), String::new(), &pm, depth)?;
     prop.path.clear();
     Ok(Some(prop))
 }
@@ -752,7 +773,8 @@ impl Qualified {
     /// Does `self` demand everything `other` does: the same inner constraints and counts no looser?
     #[must_use]
     pub fn at_least_as_strict_as(&self, other: &Qualified) -> bool {
-        turtle_node(&self.shape, "_:q") == turtle_node(&other.shape, "_:q")
+        turtle_node(&self.shape, "_:q", &mut TurtleDedup::default())
+            == turtle_node(&other.shape, "_:q", &mut TurtleDedup::default())
             && other.min.is_none_or(|a| self.min.is_some_and(|b| b >= a))
             && other.max.is_none_or(|a| self.max.is_some_and(|b| b <= a))
     }
@@ -981,22 +1003,36 @@ fn allow_empty_of(
 
 fn parse_property(
     shape: &str,
+    prop_idx: usize,
     pm: &serde_yaml::Mapping,
     depth: usize,
 ) -> Result<PropertyShape, ShapeError> {
     check_property_keys(shape, pm)?;
     let (label, path) = parse_path(shape, pm)?;
-    parse_property_body(shape, label, path, pm, depth)
+    parse_property_body(shape, prop_idx, label, path, pm, depth)
 }
 
 fn parse_property_logic(
     shape: &str,
+    prop_idx: usize,
+    label: &str,
     pm: &serde_yaml::Mapping,
     depth: usize,
 ) -> Result<Logic, ShapeError> {
+    let safe_label: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let branch_stem = format!("{shape}/prop/{prop_idx}/{safe_label}");
     let not = match pm.get("not") {
         None => Vec::new(),
-        Some(v) => vec![parse_branch(format!("{shape}/not"), v, depth)?],
+        Some(v) => vec![parse_branch(format!("{branch_stem}/not"), v, depth)?],
     };
     let disjoint = match pm.get("disjoint") {
         None => Vec::new(),
@@ -1019,9 +1055,9 @@ fn parse_property_logic(
         ),
     };
     Ok(Logic {
-        and: parse_branch_list(shape, pm, "and", depth)?,
-        or: parse_branch_list(shape, pm, "or", depth)?,
-        xone: parse_branch_list(shape, pm, "xone", depth)?,
+        and: parse_branch_list(&branch_stem, pm, "and", depth)?,
+        or: parse_branch_list(&branch_stem, pm, "or", depth)?,
+        xone: parse_branch_list(&branch_stem, pm, "xone", depth)?,
         not,
         node: Vec::new(),
         disjoint,
@@ -1033,6 +1069,7 @@ fn parse_property_logic(
 
 fn parse_property_body(
     shape: &str,
+    prop_idx: usize,
     label: String,
     path: String,
     pm: &serde_yaml::Mapping,
@@ -1070,7 +1107,7 @@ fn parse_property_body(
         shape,
         pm.get("severity").and_then(serde_yaml::Value::as_str),
     )?;
-    let logic = parse_property_logic(shape, pm, depth)?;
+    let logic = parse_property_logic(shape, prop_idx, &label, pm, depth)?;
     Ok(PropertyShape {
         path: path.clone(),
         min_count: count("minCount")?,
@@ -2272,68 +2309,200 @@ pub fn short(iri: &str) -> String {
     iri.to_string()
 }
 
+fn turtle_escape(text: &str) -> String {
+    crate::ontology::rdf::escape_literal(text)
+}
+
+fn turtle_iri(iri: &str) -> String {
+    format!("<{}>", crate::ontology::rdf::escape_iri_ref(iri))
+}
+
+fn shape_iri(id: &str) -> String {
+    let encoded: Vec<String> = id
+        .split('/')
+        .map(|seg| match seg {
+            "." => "%2E".to_string(),
+            ".." => "%2E%2E".to_string(),
+            other => crate::ontology::rdf::percent_encode(other),
+        })
+        .collect();
+    format!(
+        "<{}shape/{}>",
+        crate::ontology::rdf::ONT_BASE,
+        encoded.join("/")
+    )
+}
+
+#[derive(Default)]
+struct TurtleDedup {
+    blocks: BTreeSet<String>,
+    subjects: BTreeSet<String>,
+}
+
+fn emit_logic_lines(
+    logic: &crate::ontology::shapes_logic::Logic,
+    emit_severity: bool,
+    emit_message: bool,
+    line: &mut dyn FnMut(String),
+) {
+    for group in &logic.and {
+        if !group.is_empty() {
+            let list: Vec<String> = group.iter().map(|n| shape_iri(&n.id)).collect();
+            line(format!("sh:and ( {} )", list.join(" ")));
+        }
+    }
+    for group in &logic.or {
+        if !group.is_empty() {
+            let list: Vec<String> = group.iter().map(|n| shape_iri(&n.id)).collect();
+            line(format!("sh:or ( {} )", list.join(" ")));
+        }
+    }
+    for group in &logic.xone {
+        if !group.is_empty() {
+            let list: Vec<String> = group.iter().map(|n| shape_iri(&n.id)).collect();
+            line(format!("sh:xone ( {} )", list.join(" ")));
+        }
+    }
+    for n in &logic.not {
+        line(format!("sh:not {}", shape_iri(&n.id)));
+    }
+    for n in &logic.node {
+        line(format!("sh:node {}", shape_iri(&n.id)));
+    }
+    for d in &logic.disjoint {
+        line(format!("sh:disjoint {}", turtle_iri(d)));
+    }
+    if emit_severity {
+        match logic.severity {
+            Some(Severity::Warning) => line("sh:severity sh:Warning".to_string()),
+            Some(Severity::Info) => line("sh:severity sh:Info".to_string()),
+            Some(Severity::Violation) | None => {}
+        }
+    }
+    if emit_message {
+        if let Some(msg) = &logic.message {
+            line(format!("sh:message \"{}\"", turtle_escape(msg)));
+        }
+    }
+}
+
+fn logic_children(logic: &crate::ontology::shapes_logic::Logic) -> Vec<&NodeShape> {
+    let mut out = Vec::new();
+    for g in &logic.and {
+        out.extend(g.iter());
+    }
+    for g in &logic.or {
+        out.extend(g.iter());
+    }
+    for g in &logic.xone {
+        out.extend(g.iter());
+    }
+    out.extend(logic.not.iter());
+    out.extend(logic.node.iter());
+    out
+}
+
 /// The shapes as SHACL Turtle, for the oracle and for anyone running a real processor (§3.6). Deterministic.
 #[must_use]
 pub fn to_turtle(shapes: &[NodeShape]) -> String {
     let mut out = String::from(
         "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n@prefix ont: <https://ont.paiml.dev/v1alpha1/> .\n\n",
     );
+    let mut dedup = TurtleDedup::default();
     for s in shapes {
-        out.push_str(&turtle_node(
-            s,
-            &format!("<{}shape/{}>", crate::ontology::rdf::ONT_BASE, s.id),
-        ));
+        out.push_str(&turtle_node(s, &shape_iri(&s.id), &mut dedup));
     }
     out
 }
 
-fn turtle_node(s: &NodeShape, subject: &str) -> String {
-    let mut o = format!("{subject} a sh:NodeShape ;\n");
-    if let Some(p) = &s.target_subjects_of {
-        o.push_str(&format!("    sh:targetSubjectsOf <{p}> ;\n"));
+fn emit_closed_lines(s: &NodeShape, o: &mut String) {
+    if !s.closed {
+        return;
     }
-    if !s.target_class.is_empty() {
-        o.push_str(&format!("    sh:targetClass <{}> ;\n", s.target_class));
+    o.push_str("    sh:closed true ;\n");
+    let mut ignored: Vec<&str> = Vec::new();
+    // #4837: YAML `closed: true` (`!s.logic.strict`) always ignores `rdf:type`; emit it explicitly
+    // in `sh:ignoredProperties` so W3C SHACL processors match `check_closed` semantics losslessly.
+    if !s.logic.strict {
+        ignored.push(RDF_TYPE);
     }
-    if s.closed {
-        o.push_str("    sh:closed true ;\n");
-        if !s.ignored_properties.is_empty() {
-            let list: Vec<String> = s
-                .ignored_properties
-                .iter()
-                .map(|p| format!("<{p}>"))
-                .collect();
-            o.push_str(&format!(
-                "    sh:ignoredProperties ( {} ) ;\n",
-                list.join(" ")
-            ));
+    for p in &s.ignored_properties {
+        if !ignored.contains(&p.as_str()) {
+            ignored.push(p.as_str());
         }
     }
-    for p in &s.properties {
-        o.push_str(&turtle_property(p));
-    }
-    let named = |n: &NodeShape| format!("<{}shape/{}>", crate::ontology::rdf::ONT_BASE, n.id);
-    if !s.or.is_empty() {
-        let list: Vec<String> = s.or.iter().map(named).collect();
-        o.push_str(&format!("    sh:or ( {} ) ;\n", list.join(" ")));
-    }
-    if let Some(n) = &s.not {
-        o.push_str(&format!("    sh:not {} ;\n", named(n)));
-    }
-    o.push_str(".\n\n");
-    for branch in s.or.iter().chain(s.not.as_deref()) {
-        o.push_str(&turtle_node(branch, &named(branch)));
-    }
-    let qualified = s.properties.iter().filter_map(|p| p.qualified.as_ref());
-    for inner in qualified.map(|q| &*q.shape) {
-        o.push_str(&turtle_node(inner, &named(inner)));
-    }
-    for inner in s.properties.iter().filter_map(|p| p.node.as_deref()) {
-        o.push_str(&turtle_node(
-            inner,
-            &format!("<{}shape/{}>", crate::ontology::rdf::ONT_BASE, inner.id),
+    if !ignored.is_empty() {
+        let list: Vec<String> = ignored.into_iter().map(turtle_iri).collect();
+        o.push_str(&format!(
+            "    sh:ignoredProperties ( {} ) ;\n",
+            list.join(" ")
         ));
     }
+}
+
+fn emit_child_nodes(s: &NodeShape, dedup: &mut TurtleDedup, o: &mut String) {
+    let mut children: Vec<&NodeShape> = s.or.iter().chain(s.not.as_deref()).collect();
+    children.extend(logic_children(&s.logic));
+    for p in &s.properties {
+        children.extend(p.qualified.as_ref().map(|q| &*q.shape));
+        children.extend(p.node.as_deref());
+        children.extend(logic_children(&p.logic));
+    }
+    for child in children {
+        o.push_str(&turtle_node(child, &shape_iri(&child.id), dedup));
+    }
+}
+
+fn turtle_node(s: &NodeShape, subject: &str, dedup: &mut TurtleDedup) -> String {
+    let mut body = String::new();
+    if let Some(p) = &s.target_subjects_of {
+        body.push_str(&format!("    sh:targetSubjectsOf {} ;\n", turtle_iri(p)));
+    }
+    if !s.target_class.is_empty() {
+        body.push_str(&format!(
+            "    sh:targetClass {} ;\n",
+            turtle_iri(&s.target_class)
+        ));
+    }
+    emit_closed_lines(s, &mut body);
+    if let Some(why) = &s.allow_empty {
+        body.push_str(&format!(
+            "    ont:allowEmpty \"{}\" ;\n",
+            turtle_escape(why)
+        ));
+    }
+    for p in &s.properties {
+        body.push_str(&turtle_property(p));
+    }
+    if !s.or.is_empty() {
+        let list: Vec<String> = s.or.iter().map(|n| shape_iri(&n.id)).collect();
+        body.push_str(&format!("    sh:or ( {} ) ;\n", list.join(" ")));
+    }
+    if let Some(n) = &s.not {
+        body.push_str(&format!("    sh:not {} ;\n", shape_iri(&n.id)));
+    }
+    let has_node_val = s.properties.iter().any(|p| p.path.is_empty());
+    let emit_sev = !has_node_val
+        || !s
+            .properties
+            .iter()
+            .any(|p| p.path.is_empty() && Some(p.severity) == s.logic.severity);
+    let emit_msg = !has_node_val
+        || !s
+            .properties
+            .iter()
+            .any(|p| p.path.is_empty() && p.logic.message == s.logic.message);
+    emit_logic_lines(&s.logic, emit_sev, emit_msg, &mut |l| {
+        body.push_str(&format!("    {l} ;\n"));
+    });
+    let block = format!("{subject} a sh:NodeShape ;\n{body}.\n\n");
+    if dedup.blocks.contains(&block) || (body.is_empty() && dedup.subjects.contains(subject)) {
+        return String::new();
+    }
+    dedup.blocks.insert(block.clone());
+    dedup.subjects.insert(subject.to_string());
+    let mut o = block;
+    emit_child_nodes(s, dedup, &mut o);
     o
 }
 
@@ -2342,13 +2511,10 @@ fn turtle_node(s: &NodeShape, subject: &str) -> String {
 fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some((src, _)) = &p.pattern {
-        lines.push(format!(
-            "sh:pattern \"{}\"",
-            src.replace('\\', "\\\\").replace('"', "\\\"")
-        ));
+        lines.push(format!("sh:pattern \"{}\"", turtle_escape(src)));
     }
     if let Some(f) = &p.flags {
-        lines.push(format!("sh:flags \"{f}\""));
+        lines.push(format!("sh:flags \"{}\"", turtle_escape(f)));
     }
     if let Some(n) = p.min_length {
         lines.push(format!("sh:minLength {n}"));
@@ -2366,32 +2532,82 @@ fn turtle_string_and_pair_lines(p: &PropertyShape) -> Vec<String> {
             value, datatype, ..
         }) = bound
         {
-            lines.push(format!("sh:{facet} \"{value}\"^^<{datatype}>"));
+            lines.push(format!(
+                "sh:{facet} \"{}\"^^{}",
+                turtle_escape(value),
+                turtle_iri(datatype)
+            ));
         }
     }
     if let Some(o) = &p.less_than {
-        lines.push(format!("sh:lessThan <{o}>"));
+        lines.push(format!("sh:lessThan {}", turtle_iri(o)));
     }
     if let Some(o) = &p.less_than_or_equals {
-        lines.push(format!("sh:lessThanOrEquals <{o}>"));
+        lines.push(format!("sh:lessThanOrEquals {}", turtle_iri(o)));
     }
     lines
 }
 
 fn turtle_literal(v: &InEntry) -> String {
-    let text = v
-        .lexical
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r");
+    const RDF_LANG_STRING_IRI: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString";
+    let text = turtle_escape(&v.lexical);
     if let Some(tag) = &v.lang {
-        format!("\"{text}\"@{tag}")
-    } else if v.datatype == XSD_STRING_IRI {
+        if crate::ontology::rdf::is_valid_lang_tag(tag) {
+            return format!("\"{text}\"@{tag}");
+        }
+        if !v.datatype.is_empty()
+            && v.datatype != XSD_STRING_IRI
+            && v.datatype != RDF_LANG_STRING_IRI
+        {
+            return format!("\"{text}\"^^{}", turtle_iri(&v.datatype));
+        }
+        return format!("\"{text}\"");
+    }
+    if v.datatype == XSD_STRING_IRI || v.datatype.is_empty() {
         format!("\"{text}\"")
     } else {
-        format!("\"{text}\"^^<{}>", v.datatype)
+        format!("\"{text}\"^^{}", turtle_iri(&v.datatype))
     }
+}
+
+fn turtle_in_entry(v: &InEntry, strict: bool) -> String {
+    let term = if strict || v.datatype.is_empty() {
+        v.strict_term()
+    } else {
+        v.term()
+    };
+    if let Term::Iri(i) = term {
+        turtle_iri(&i)
+    } else {
+        turtle_literal(v)
+    }
+}
+
+fn emit_property_tail(p: &PropertyShape, line: &mut dyn FnMut(String)) {
+    for l in turtle_string_and_pair_lines(p) {
+        line(l);
+    }
+    match p.severity {
+        Severity::Warning => line("sh:severity sh:Warning".to_string()),
+        Severity::Info => line("sh:severity sh:Info".to_string()),
+        Severity::Violation => {}
+    }
+    if let Some(res) = &p.resolves {
+        line(format!("ont:resolves \"{}\"", turtle_escape(res)));
+    }
+    if let Some(q) = &p.qualified {
+        line(format!("sh:qualifiedValueShape {}", shape_iri(&q.shape.id)));
+        if let Some(n) = q.min {
+            line(format!("sh:qualifiedMinCount {n}"));
+        }
+        if let Some(n) = q.max {
+            line(format!("sh:qualifiedMaxCount {n}"));
+        }
+    }
+    if let Some(inner) = &p.node {
+        line(format!("sh:node {}", shape_iri(&inner.id)));
+    }
+    emit_logic_lines(&p.logic, false, true, line);
 }
 
 /// One `sh:property [ … ] ;` block (or direct `sh:NodeShape` constraints when `p.path` is empty).
@@ -2405,9 +2621,11 @@ fn turtle_property(p: &PropertyShape) -> String {
     };
     let mut line = |s: String| o.push_str(&format!("{indent}{s} ;\n"));
     if !p.path.is_empty() {
-        match p.path.split_once(' ') {
-            None => line(format!("sh:path <{}>", p.path)),
-            Some(_) => line(format!("sh:path ( <{}> )", p.path.replace(' ', "> <"))),
+        if p.path.contains(' ') {
+            let items: Vec<String> = p.path.split_whitespace().map(turtle_iri).collect();
+            line(format!("sh:path ( {} )", items.join(" ")));
+        } else {
+            line(format!("sh:path {}", turtle_iri(&p.path)));
         }
     }
     if let Some(n) = p.min_count {
@@ -2417,56 +2635,31 @@ fn turtle_property(p: &PropertyShape) -> String {
         line(format!("sh:maxCount {n}"));
     }
     if let Some(d) = &p.datatype {
-        line(format!("sh:datatype <{d}>"));
+        line(format!("sh:datatype {}", turtle_iri(d)));
     }
     if let Some(c) = &p.class {
-        line(format!("sh:class <{c}>"));
+        line(format!("sh:class {}", turtle_iri(c)));
     }
     if let Some(k) = p.node_kind {
         line(format!("sh:nodeKind sh:{}", k.sh_name()));
     }
     if let Some(list) = &p.r#in {
-        // Typed, because `sh:in` is term equality: an untyped `"true"` is an xsd:string and would not match
-        // the xsd:boolean the extractor writes — the difference `make oracle` measures.
-        let items: Vec<String> = list.iter().map(turtle_literal).collect();
+        let items: Vec<String> = list
+            .iter()
+            .map(|v| turtle_in_entry(v, p.logic.strict))
+            .collect();
         line(format!("sh:in ( {} )", items.join(" ")));
     }
     if let Some(o) = &p.equals {
-        line(format!("sh:equals <{o}>"));
+        line(format!("sh:equals {}", turtle_iri(o)));
     }
     if let Some(v) = &p.has_value {
-        line(if let Term::Iri(i) = v.term() {
-            format!("sh:hasValue <{i}>")
-        } else {
-            format!("sh:hasValue {}", turtle_literal(v))
-        });
-    }
-    for l in turtle_string_and_pair_lines(p) {
-        line(l);
-    }
-    if p.severity == Severity::Warning {
-        line("sh:severity sh:Warning".to_string());
-    }
-    if let Some(q) = &p.qualified {
         line(format!(
-            "sh:qualifiedValueShape <{}shape/{}>",
-            crate::ontology::rdf::ONT_BASE,
-            q.shape.id
-        ));
-        if let Some(n) = q.min {
-            line(format!("sh:qualifiedMinCount {n}"));
-        }
-        if let Some(n) = q.max {
-            line(format!("sh:qualifiedMaxCount {n}"));
-        }
-    }
-    if let Some(inner) = &p.node {
-        line(format!(
-            "sh:node <{}shape/{}>",
-            crate::ontology::rdf::ONT_BASE,
-            inner.id
+            "sh:hasValue {}",
+            turtle_in_entry(v, p.logic.strict)
         ));
     }
+    emit_property_tail(p, &mut line);
     if !p.path.is_empty() {
         o.push_str("    ] ;\n");
     }
