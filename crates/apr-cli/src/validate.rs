@@ -9,10 +9,12 @@ fn extract_extended_model_paths(command: &ExtendedCommands) -> Vec<PathBuf> {
         // === ACTION COMMANDS (gated) ===
         // GH-876: Probar is a subcommand container; extract file from the
         // active subcommand variant.
-        ExtendedCommands::Test { command: probar_sub } => match probar_sub {
+        ExtendedCommands::Test {
+            command: probar_sub,
+        } => match probar_sub {
             TestSubcommand::Tensor { file, .. } => {
                 vec![file.to_path_buf()]
-            },
+            }
             // `llm bench` measures an HTTP endpoint, not a local model file,
             // `llm ttft-verdict` reads receipt directories (#4954) and
             // `llm shape-check` reads a perf041 witness JSON, not a model.
@@ -34,7 +36,9 @@ fn extract_extended_model_paths(command: &ExtendedCommands) -> Vec<PathBuf> {
         | ExtendedCommands::Eval { file, .. }
         | ExtendedCommands::Profile { file, .. } => vec![file.to_path_buf()],
 
-        ExtendedCommands::Cbtop { model_path, .. } => model_path.iter().map(|p| p.to_path_buf()).collect(),
+        ExtendedCommands::Cbtop { model_path, .. } => {
+            model_path.iter().map(|p| p.to_path_buf()).collect()
+        }
 
         // Rosetta action subcommands
         ExtendedCommands::Tools(ToolCommands::Rosetta { action }) => match action {
@@ -94,8 +98,14 @@ fn extract_model_paths(command: &Commands) -> Vec<PathBuf> {
 
         Commands::Quantize { file, .. } => vec![file.to_path_buf()],
         Commands::ModelOps(ModelOpsCommands::Prune { file, .. }) => vec![file.to_path_buf()],
-        Commands::ModelOps(ModelOpsCommands::Distill { teacher, .. }) => {
-            teacher.iter().map(|p| p.to_path_buf()).collect()
+        Commands::ModelOps(ModelOpsCommands::Distill {
+            action, teacher, ..
+        }) => {
+            if action.is_some() {
+                vec![]
+            } else {
+                teacher.iter().map(|p| p.to_path_buf()).collect()
+            }
         }
         #[cfg(feature = "training")]
         Commands::ModelOps(ModelOpsCommands::Finetune { file, .. }) => {
@@ -500,12 +510,9 @@ fn dispatch_profile(
     ollama: bool,
     no_gpu: bool,
     compare: Option<&Path>,
-    #[cfg(feature = "inference")]
-    web: bool,
-    #[cfg(feature = "inference")]
-    port: u16,
-    #[cfg(feature = "inference")]
-    compare_llamacpp: bool,
+    #[cfg(feature = "inference")] web: bool,
+    #[cfg(feature = "inference")] port: u16,
+    #[cfg(feature = "inference")] compare_llamacpp: bool,
     json: bool,
 ) -> Result<(), CliError> {
     // GH-2391: the CI assertions are `throughput >= min` / `p99 <= max`. A NaN
@@ -560,7 +567,14 @@ fn dispatch_profile(
         // F-PROFILE-011: Cross-format performance comparison
         #[cfg(feature = "inference")]
         {
-            profile::run_cross_format_comparison(file, compare_path, warmup, measure, tokens, no_gpu)
+            profile::run_cross_format_comparison(
+                file,
+                compare_path,
+                warmup,
+                measure,
+                tokens,
+                no_gpu,
+            )
         }
         #[cfg(not(feature = "inference"))]
         {

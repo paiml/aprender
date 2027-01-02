@@ -37,6 +37,12 @@ pub(crate) const FINETUNE_RECIPE_CARRIES: [&str; 31] = [
     "quantize_nf4",
 ];
 
+#[derive(Subcommand, Debug, Clone)]
+pub enum DistillAction {
+    /// Extract teacher completions into an ordinal-sorted JSONL corpus with resume and SPDX receipt
+    Extract(crate::commands::distill_extract::DistillExtractArgs),
+}
+
 #[derive(Subcommand, Debug)]
 pub enum ModelOpsCommands {
     /// Fine-tune model with LoRA/QLoRA (GH-244)
@@ -227,7 +233,11 @@ pub enum ModelOpsCommands {
         calibration: Option<InputFile>,
     },
     /// Knowledge distillation (teacher -> student) (GH-247, ALB-011)
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Distill {
+        /// Optional distill subcommand (e.g. `extract`)
+        #[command(subcommand)]
+        action: Option<DistillAction>,
         /// Teacher model file (positional, for file-based mode)
         #[arg(value_name = "TEACHER")]
         teacher: Option<ModelPath>,
