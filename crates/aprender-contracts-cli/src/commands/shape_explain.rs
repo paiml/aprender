@@ -5,12 +5,15 @@ use std::path::Path;
 
 use provable_contracts::ontology::index::TripleIndex;
 use provable_contracts::ontology::rdf::{BlankAllocator, Term};
-use provable_contracts::ontology::shacl_targets::resolve_targets;
+use provable_contracts::ontology::shacl_af::ast::CustomTarget;
+use provable_contracts::ontology::shacl_af::eval::{
+    resolve_all_focus_nodes, AfEvalBudget, AfEvalEnv, EffectiveIndex,
+};
 use provable_contracts::ontology::sparql::parse::{Expr, ParsedQuery, Pattern, Predicate};
 use provable_contracts::ontology::sparql::plan::{explain_query, plan_bgp};
 
 use super::shacl_cli::{
-    compile_static_sparql_and_af, load_rdf_index, load_rdf_shapes, RdfCliError,
+    compile_static_sparql_and_af, load_rdf_index, load_rdf_shapes, map_af_err, RdfCliError,
 };
 
 pub fn run(shapes: &Path, data: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
@@ -48,20 +51,13 @@ fn explain(shapes: &Path, data: Option<&Path>) -> Result<String, RdfCliError> {
     if let Some(ref d) = data_idx {
         let _ = writeln!(out, "DATA_TRIPLES: {}", d.len());
     }
-    for (id, shape) in &shape_graph.shapes {
-        if shape.deactivated || shape.targets.is_empty() {
-            continue;
-        }
-        match &data_idx {
-            Some(d) => {
-                let n = resolve_targets(d, &shape.targets).len();
-                let _ = writeln!(out, "TARGET {id}: focus_nodes={n}");
-            }
-            None => {
-                let _ = writeln!(out, "TARGET {id}: static");
-            }
-        }
-    }
+    append_target_lines(
+        &shape_graph,
+        &shapes_idx,
+        &compiled.doc,
+        data_idx.as_ref(),
+        &mut out,
+    )?;
 
     if queries.is_empty() {
         let _ = writeln!(out, "(no SHACL-SPARQL queries)");
@@ -76,6 +72,55 @@ fn explain(shapes: &Path, data: Option<&Path>) -> Result<String, RdfCliError> {
         }
     }
     Ok(out)
+}
+
+fn shape_has_custom_target(
+    doc: &provable_contracts::ontology::shacl_af::ast::AfDocument,
+    id: &Term,
+) -> bool {
+    doc.targets.iter().any(|ct| match ct {
+        CustomTarget::NodeExprTarget { owning_shape, .. }
+        | CustomTarget::SparqlTarget { owning_shape, .. }
+        | CustomTarget::SparqlTargetType { owning_shape, .. } => owning_shape == id,
+    })
+}
+
+fn append_target_lines(
+    shape_graph: &provable_contracts::ontology::shacl_parse_rdf::RdfShapeGraph,
+    shapes_idx: &TripleIndex,
+    doc: &provable_contracts::ontology::shacl_af::ast::AfDocument,
+    data_idx: Option<&TripleIndex>,
+    out: &mut String,
+) -> Result<(), RdfCliError> {
+    use std::fmt::Write as _;
+    let mut af_budget = AfEvalBudget::default();
+    for (id, shape) in &shape_graph.shapes {
+        if shape.deactivated {
+            continue;
+        }
+        let has_custom = shape_has_custom_target(doc, id);
+        if shape.targets.is_empty() && !has_custom {
+            continue;
+        }
+        if let Some(d) = data_idx {
+            let eff = EffectiveIndex::new(d);
+            let env = AfEvalEnv {
+                eff: &eff,
+                shapes_idx,
+                shapes: shape_graph,
+                doc,
+            };
+            let n = resolve_all_focus_nodes(&env, id, &mut af_budget)
+                .map_err(map_af_err)?
+                .len();
+            let _ = writeln!(out, "TARGET {id}: focus_nodes={n}");
+        } else if has_custom && shape.targets.is_empty() {
+            let _ = writeln!(out, "TARGET {id}: static (custom sh:target)");
+        } else {
+            let _ = writeln!(out, "TARGET {id}: static");
+        }
+    }
+    Ok(())
 }
 
 fn collect_exists_bodies<'a>(expr: &'a Expr, out: &mut Vec<&'a [Pattern]>) {

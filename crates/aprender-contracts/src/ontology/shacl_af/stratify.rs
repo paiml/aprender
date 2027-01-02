@@ -1074,7 +1074,14 @@ fn collect_target_read_predicates(
                 col.visit(expr, Polarity::Positive);
                 preds.extend(col.reads.into_iter().map(|(p, _)| p));
             }
-            CustomTarget::SparqlTargetType { .. } => {}
+            CustomTarget::SparqlTargetType { id, .. } => {
+                return Err(AfError::new(
+                    AfRefusalKind::UnsupportedAfConstruct,
+                    format!(
+                        "sh:SPARQLTargetType custom target {id} is not supported (fail closed)"
+                    ),
+                ));
+            }
         }
     }
     Ok(preds)

@@ -383,8 +383,13 @@ pub fn node_conforms_to_shape(
     let targeted_shapes = TripleIndex::from_graph(&sg);
     let data_idx = env.eff.to_triple_index();
     let report = validate_shacl_core_sparql_only(&data_idx, &targeted_shapes).map_err(|e| {
+        let kind = if e.exit_code() == 3 {
+            AfRefusalKind::UnsupportedAfConstruct
+        } else {
+            AfRefusalKind::MalformedAfDeclaration
+        };
         AfError::new(
-            AfRefusalKind::MalformedAfDeclaration,
+            kind,
             format!("shape conformance check failed on {shape_id}: {e}"),
         )
     })?;
@@ -823,6 +828,16 @@ pub fn resolve_custom_targets(
                         focus.insert(t.clone());
                     }
                 }
+            }
+            CustomTarget::SparqlTargetType {
+                id, owning_shape, ..
+            } if owning_shape == shape_id => {
+                return Err(AfError::new(
+                    AfRefusalKind::UnsupportedAfConstruct,
+                    format!(
+                        "sh:SPARQLTargetType custom target {id} is not supported (fail closed)"
+                    ),
+                ));
             }
             _ => {}
         }

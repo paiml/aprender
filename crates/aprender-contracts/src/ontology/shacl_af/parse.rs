@@ -192,6 +192,7 @@ struct NodeExprParser<'a> {
     idx: &'a TripleIndex,
     visiting: BTreeSet<Term>,
     nodes_visited: usize,
+    consumed: Option<&'a mut BTreeSet<(Term, String)>>,
 }
 
 impl<'a> NodeExprParser<'a> {
@@ -200,6 +201,26 @@ impl<'a> NodeExprParser<'a> {
             idx,
             visiting: BTreeSet::new(),
             nodes_visited: 0,
+            consumed: None,
+        }
+    }
+
+    fn with_consumed(idx: &'a TripleIndex, consumed: &'a mut BTreeSet<(Term, String)>) -> Self {
+        Self {
+            idx,
+            visiting: BTreeSet::new(),
+            nodes_visited: 0,
+            consumed: Some(consumed),
+        }
+    }
+
+    fn mark_node_af_predicates(&mut self, node: &Term, outgoing: &[&crate::ontology::rdf::Triple]) {
+        if let Some(ref mut set) = self.consumed {
+            for t in outgoing {
+                if crate::ontology::shacl_parse_rdf::is_af_predicate(&t.predicate) {
+                    set.insert((node.clone(), t.predicate.clone()));
+                }
+            }
         }
     }
 
@@ -246,12 +267,15 @@ impl<'a> NodeExprParser<'a> {
         depth: usize,
     ) -> Result<NodeExpr, AfError> {
         if let Some(expr) = self.try_parse_path_filter_set(node, depth)? {
+            self.mark_node_af_predicates(node, outgoing);
             return Ok(expr);
         }
         if let Some(expr) = self.try_parse_agg_and_slice(node, depth)? {
+            self.mark_node_af_predicates(node, outgoing);
             return Ok(expr);
         }
         if let Some(expr) = self.try_parse_if_or_call(node, outgoing, depth)? {
+            self.mark_node_af_predicates(node, outgoing);
             return Ok(expr);
         }
         Ok(NodeExpr::Constant(node.clone()))
@@ -432,9 +456,29 @@ pub fn parse_node_expr(idx: &TripleIndex, node: &Term) -> Result<NodeExpr, AfErr
     NodeExprParser::new(idx).parse(node, 0)
 }
 
-fn parse_annotations(idx: &TripleIndex, owner: &Term) -> Result<Vec<ResultAnnotation>, AfError> {
+fn parse_node_expr_tracking(
+    idx: &TripleIndex,
+    node: &Term,
+    consumed: &mut BTreeSet<(Term, String)>,
+) -> Result<NodeExpr, AfError> {
+    NodeExprParser::with_consumed(idx, consumed).parse(node, 0)
+}
+
+fn mark_af(consumed: &mut BTreeSet<(Term, String)>, subject: &Term, local: &str) {
+    consumed.insert((subject.clone(), sh_iri(local)));
+}
+
+fn parse_annotations(
+    idx: &TripleIndex,
+    owner: &Term,
+    consumed: &mut BTreeSet<(Term, String)>,
+) -> Result<Vec<ResultAnnotation>, AfError> {
     let mut out = Vec::new();
     for ann in idx.objects_of(owner, &sh("resultAnnotation")) {
+        mark_af(consumed, owner, "resultAnnotation");
+        mark_af(consumed, ann, "annotationProperty");
+        mark_af(consumed, ann, "annotationVarName");
+        mark_af(consumed, ann, "annotationValue");
         let prop_objs = idx.objects_of(ann, &sh("annotationProperty"));
         let prop_iri = match prop_objs.as_slice() {
             [only] => only.as_iri().map(str::to_owned).ok_or_else(|| {
@@ -471,7 +515,10 @@ fn parse_annotations(idx: &TripleIndex, owner: &Term) -> Result<Vec<ResultAnnota
     Ok(out)
 }
 
-fn parse_functions(idx: &TripleIndex) -> Result<BTreeMap<Term, ShaclFunction>, AfError> {
+fn parse_functions(
+    idx: &TripleIndex,
+    consumed: &mut BTreeSet<(Term, String)>,
+) -> Result<BTreeMap<Term, ShaclFunction>, AfError> {
     let mut func_ids: BTreeSet<Term> = BTreeSet::new();
     let rdf_type = Term::iri(RDF_TYPE);
     for class_local in ["Function", "SPARQLFunction"] {
@@ -499,8 +546,12 @@ fn parse_functions(idx: &TripleIndex) -> Result<BTreeMap<Term, ShaclFunction>, A
         }
         let return_type =
             one_opt(idx, &fid, "returnType")?.and_then(|t| t.as_iri().map(str::to_owned));
+        if return_type.is_some() {
+            mark_af(consumed, &fid, "returnType");
+        }
         let body = if let Some(expr_node) = one_opt(idx, &fid, "bodyExpression")? {
-            FunctionBody::BodyExpr(parse_node_expr(idx, expr_node)?)
+            mark_af(consumed, &fid, "bodyExpression");
+            FunctionBody::BodyExpr(parse_node_expr_tracking(idx, expr_node, consumed)?)
         } else if let Some(sel_t) = one_opt(idx, &fid, "select")? {
             FunctionBody::SparqlSelect {
                 select: req_str_lit(sel_t, "select")?,
@@ -530,13 +581,17 @@ fn parse_functions(idx: &TripleIndex) -> Result<BTreeMap<Term, ShaclFunction>, A
     Ok(out)
 }
 
-fn parse_targets(idx: &TripleIndex) -> Result<Vec<CustomTarget>, AfError> {
+fn parse_targets(
+    idx: &TripleIndex,
+    consumed: &mut BTreeSet<(Term, String)>,
+) -> Result<Vec<CustomTarget>, AfError> {
     let mut out = Vec::new();
     let rdf_type = Term::iri(RDF_TYPE);
     let sparql_target_cls = sh("SPARQLTarget");
     for triple in idx.match_pattern(None, Some(&sh("target")), None) {
         let shape = triple.subject.clone();
         let target_node = triple.object.clone();
+        mark_af(consumed, &shape, "target");
         let types = idx.objects_of(&target_node, &rdf_type);
         if types.iter().any(|t| **t == sparql_target_cls)
             || one_opt(idx, &target_node, "select")?.is_some()
@@ -571,7 +626,7 @@ fn parse_targets(idx: &TripleIndex) -> Result<Vec<CustomTarget>, AfError> {
                 params,
             });
         } else {
-            let expr = parse_node_expr(idx, &target_node)?;
+            let expr = parse_node_expr_tracking(idx, &target_node, consumed)?;
             out.push(CustomTarget::NodeExprTarget {
                 id: target_node,
                 owning_shape: shape,
@@ -582,18 +637,22 @@ fn parse_targets(idx: &TripleIndex) -> Result<Vec<CustomTarget>, AfError> {
     Ok(out)
 }
 
-fn parse_expr_constraints(idx: &TripleIndex) -> Result<Vec<ExpressionConstraint>, AfError> {
+fn parse_expr_constraints(
+    idx: &TripleIndex,
+    consumed: &mut BTreeSet<(Term, String)>,
+) -> Result<Vec<ExpressionConstraint>, AfError> {
     let mut out = Vec::new();
     for triple in idx.match_pattern(None, Some(&sh("expression")), None) {
         let shape_id = triple.subject.clone();
-        let expr = parse_node_expr(idx, &triple.object)?;
+        mark_af(consumed, &shape_id, "expression");
+        let expr = parse_node_expr_tracking(idx, &triple.object, consumed)?;
         let mut messages = Vec::new();
         for m in idx.objects_of(&shape_id, &sh("message")) {
             if let Some((v, XSD_STRING | RDF_LANG_STRING)) = m.as_literal() {
                 messages.push(v.to_owned());
             }
         }
-        let annotations = parse_annotations(idx, &shape_id)?;
+        let annotations = parse_annotations(idx, &shape_id, consumed)?;
         out.push(ExpressionConstraint {
             shape_id,
             expr,
@@ -604,7 +663,10 @@ fn parse_expr_constraints(idx: &TripleIndex) -> Result<Vec<ExpressionConstraint>
     Ok(out)
 }
 
-fn parse_rules(idx: &TripleIndex) -> Result<Vec<AfRule>, AfError> {
+fn parse_rules(
+    idx: &TripleIndex,
+    consumed: &mut BTreeSet<(Term, String)>,
+) -> Result<Vec<AfRule>, AfError> {
     let mut out = Vec::new();
     let rdf_type = Term::iri(RDF_TYPE);
     let triple_rule_cls = sh("TripleRule");
@@ -612,6 +674,7 @@ fn parse_rules(idx: &TripleIndex) -> Result<Vec<AfRule>, AfError> {
     for triple in idx.match_pattern(None, Some(&sh("rule")), None) {
         let owning_shape = triple.subject.clone();
         let rule_id = triple.object.clone();
+        mark_af(consumed, &owning_shape, "rule");
         let order_micros = opt_order_micros(idx, &rule_id)?;
         let deactivated = opt_deactivated(idx, &rule_id)?;
         let conditions: Vec<Term> = idx
@@ -619,6 +682,9 @@ fn parse_rules(idx: &TripleIndex) -> Result<Vec<AfRule>, AfError> {
             .into_iter()
             .cloned()
             .collect();
+        if !conditions.is_empty() {
+            mark_af(consumed, &rule_id, "condition");
+        }
         let types = idx.objects_of(&rule_id, &rdf_type);
         let has_construct = one_opt(idx, &rule_id, "construct")?.is_some();
         let has_spo = one_opt(idx, &rule_id, "subject")?.is_some()
@@ -626,6 +692,7 @@ fn parse_rules(idx: &TripleIndex) -> Result<Vec<AfRule>, AfError> {
             || one_opt(idx, &rule_id, "object")?.is_some();
 
         let body = if types.iter().any(|t| **t == sparql_rule_cls) || has_construct {
+            mark_af(consumed, &rule_id, "construct");
             let construct_t = one_opt(idx, &rule_id, "construct")?.ok_or_else(|| {
                 AfError::new(
                     AfRefusalKind::MalformedAfDeclaration,
@@ -637,6 +704,9 @@ fn parse_rules(idx: &TripleIndex) -> Result<Vec<AfRule>, AfError> {
                 prefixes: collect_prefixes(idx, &rule_id),
             }
         } else if types.iter().any(|t| **t == triple_rule_cls) || has_spo {
+            mark_af(consumed, &rule_id, "subject");
+            mark_af(consumed, &rule_id, "predicate");
+            mark_af(consumed, &rule_id, "object");
             let s_t = one_opt(idx, &rule_id, "subject")?.ok_or_else(|| {
                 AfError::new(
                     AfRefusalKind::MalformedAfDeclaration,
@@ -656,9 +726,9 @@ fn parse_rules(idx: &TripleIndex) -> Result<Vec<AfRule>, AfError> {
                 )
             })?;
             RuleBody::TripleRule {
-                subject: Box::new(parse_node_expr(idx, s_t)?),
-                predicate: Box::new(parse_node_expr(idx, p_t)?),
-                object: Box::new(parse_node_expr(idx, o_t)?),
+                subject: Box::new(parse_node_expr_tracking(idx, s_t, consumed)?),
+                predicate: Box::new(parse_node_expr_tracking(idx, p_t, consumed)?),
+                object: Box::new(parse_node_expr_tracking(idx, o_t, consumed)?),
             }
         } else {
             return Err(AfError::new(
@@ -683,12 +753,13 @@ fn parse_rules(idx: &TripleIndex) -> Result<Vec<AfRule>, AfError> {
 ///
 /// # Errors
 /// Returns [`AfError`] on cycles, depth/node budget violations, missing `sh:annotationProperty`,
-/// or malformed declarations.
+/// orphaned/misplaced AF predicates, or malformed declarations.
 pub fn parse_af_document(idx: &TripleIndex) -> Result<AfDocument, AfError> {
-    let targets = parse_targets(idx)?;
-    let functions = parse_functions(idx)?;
-    let expr_constraints = parse_expr_constraints(idx)?;
-    let rules = parse_rules(idx)?;
+    let mut consumed: BTreeSet<(Term, String)> = BTreeSet::new();
+    let targets = parse_targets(idx, &mut consumed)?;
+    let functions = parse_functions(idx, &mut consumed)?;
+    let expr_constraints = parse_expr_constraints(idx, &mut consumed)?;
+    let rules = parse_rules(idx, &mut consumed)?;
 
     // Also validate every sh:resultAnnotation anywhere in the shapes graph (e.g. on sh:sparql constraints).
     let mut annotations: BTreeMap<Term, Vec<ResultAnnotation>> = BTreeMap::new();
@@ -697,8 +768,23 @@ pub fn parse_af_document(idx: &TripleIndex) -> Result<AfDocument, AfError> {
         owners.insert(t.subject.clone());
     }
     for owner in owners {
-        let parsed = parse_annotations(idx, &owner)?;
+        let parsed = parse_annotations(idx, &owner, &mut consumed)?;
         annotations.insert(owner, parsed);
+    }
+
+    // Refuse any SHACL-AF predicate triple not consumed by a valid AF declaration (fail closed).
+    for t in idx.triples() {
+        if crate::ontology::shacl_parse_rdf::is_af_predicate(&t.predicate)
+            && !consumed.contains(&(t.subject.clone(), t.predicate.clone()))
+        {
+            return Err(AfError::new(
+                AfRefusalKind::UnsupportedAfConstruct,
+                format!(
+                    "orphaned or misplaced SHACL-AF predicate `{}` on {}",
+                    t.predicate, t.subject
+                ),
+            ));
+        }
     }
 
     Ok(AfDocument {

@@ -45,6 +45,8 @@ pub enum AfRefusalKind {
     ForbiddenSparqlConstruct,
     /// Shared evaluation step, derived-triple, iteration, or string-size budget exhausted (F6/F16).
     BudgetExhausted,
+    /// Unsupported, unimplemented, or misplaced/orphaned SHACL-AF construct (fail closed, exit 3).
+    UnsupportedAfConstruct,
     /// Malformed SHACL-AF declaration in the shapes graph.
     MalformedAfDeclaration,
 }

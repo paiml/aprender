@@ -316,6 +316,13 @@ const KNOWN_SHACL_AF_PREDICATES: &[&str] = &[
     "construct",
 ];
 
+/// Return `true` when `pred` is an IRI in the closed W3C SHACL-AF predicate set.
+#[must_use]
+pub fn is_af_predicate(pred: &str) -> bool {
+    pred.strip_prefix(SH_NS)
+        .is_some_and(|local| KNOWN_SHACL_AF_PREDICATES.contains(&local))
+}
+
 /// Return the first SHACL-AF predicate present in `index`, if any.
 ///
 /// Used by Core-only evaluators (such as `shacl_bridge::validate_rdf_shapes`) to fail closed

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use provable_contracts::ontology::rdf::BlankAllocator;
 use provable_contracts::ontology::shacl_sparql_eval::validate_shacl_full;
-use provable_contracts::ontology::stats::collect_stats;
+use provable_contracts::ontology::stats::collect_stats_with_shapes_index;
 
 use super::shacl_cli::{
     compile_static_sparql_and_af, count_all_focus_nodes, load_rdf_index, load_rdf_shapes,
@@ -57,6 +57,7 @@ fn compute_stats(shapes: &Path, data: &Path) -> Result<(String, bool), RdfCliErr
             "nothing judged; empty data graph and no focus nodes".into(),
         ));
     }
-    let stats = collect_stats(&data_idx, &shape_graph, &report, elapsed_us);
+    let stats =
+        collect_stats_with_shapes_index(&data_idx, &shapes_idx, &shape_graph, &report, elapsed_us);
     Ok((stats.to_json(), stats.conforms))
 }

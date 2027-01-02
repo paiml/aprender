@@ -507,3 +507,30 @@ fn fail_closed_budgets_refuse_step_string_and_derived_triple_overflows() {
     assert_eq!(RDF_TYPE, "http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
     assert_eq!(XSD_BOOLEAN, "http://www.w3.org/2001/XMLSchema#boolean");
 }
+
+#[test]
+fn validate_sparql_and_bridge_refuse_af_predicates() {
+    use provable_contracts::ontology::shacl_bridge::validate_rdf_shapes;
+    use provable_contracts::ontology::shacl_core_eval::CoreEvalError;
+    use provable_contracts::ontology::shacl_sparql_eval::{validate_sparql, SparqlLimits};
+
+    let af_shapes = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ;
+            sh:targetClass ex:C ;
+            sh:expression [ sh:exists [ sh:path ex:p ] ] .
+        "#,
+    );
+    let data = parse_ttl("@prefix ex: <https://example.org/ex#> . ex:a a ex:C .");
+    let parsed = parse_rdf_shapes(&af_shapes).expect("parse_rdf_shapes accepts AF predicates");
+
+    let sp_err = validate_sparql(&data, &af_shapes, &parsed, SparqlLimits::default())
+        .expect_err("validate_sparql must refuse AF predicates with exit 3");
+    assert_eq!(sp_err.exit_code(), 3);
+
+    let br_err = validate_rdf_shapes(&data, &af_shapes)
+        .expect_err("shacl_bridge::validate_rdf_shapes must refuse AF predicates");
+    assert!(matches!(br_err, CoreEvalError::Unsupported(_)));
+}

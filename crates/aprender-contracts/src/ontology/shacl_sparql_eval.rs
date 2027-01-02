@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ontology::index::TripleIndex;
 use crate::ontology::path::{eval_path, PathError, PropertyPath};
 use crate::ontology::rdf::{Term, XSD_BOOLEAN, XSD_STRING};
-use crate::ontology::shacl_af::ast::{AfError, AuthorityPolicy};
+use crate::ontology::shacl_af::ast::{AfDocument, AfError, AfRefusalKind, AuthorityPolicy};
 use crate::ontology::shacl_af::eval::{
-    eval_expression_constraints, resolve_custom_targets, AfEvalBudget, AfEvalEnv, EffectiveIndex,
+    eval_node_expr, resolve_custom_targets, AfEvalBudget, AfEvalEnv, EffectiveIndex,
 };
 use crate::ontology::shacl_af::parse::parse_af_document;
 use crate::ontology::shacl_af::stratify::stratify_af_program;
@@ -17,12 +17,10 @@ use crate::ontology::shacl_core_eval::{
 };
 use crate::ontology::shacl_known::SH_NS;
 use crate::ontology::shacl_parse_rdf::{
-    parse_rdf_shapes, ComponentParam, CoreConstraint, CustomComponent, NodeKind, RdfShape,
-    RdfShapeGraph, RdfShapeParseError, SparqlConstraintSpec,
+    first_af_predicate, parse_rdf_shapes, ComponentParam, CoreConstraint, CustomComponent,
+    NodeKind, RdfShape, RdfShapeGraph, RdfShapeParseError, SparqlConstraintSpec,
 };
-use crate::ontology::shacl_report::{
-    sanitize_message, Severity, ValidationReport, ValidationResult,
-};
+use crate::ontology::shacl_report::{sanitize_message, ValidationReport, ValidationResult};
 use crate::ontology::shacl_targets::resolve_targets;
 use crate::ontology::sparql::check::{EXIT_MALFORMED, EXIT_REFUSED};
 use crate::ontology::sparql::eval::{
@@ -131,6 +129,12 @@ pub fn validate_sparql(
     shapes: &RdfShapeGraph,
     limits: SparqlLimits,
 ) -> Res<ValidationReport> {
+    if let Some((subj, pred)) = first_af_predicate(shapes_index) {
+        return Err(ShaclSparqlError::Refused {
+            exit_code: EXIT_REFUSED,
+            detail: format!("SHACL-AF predicate `{pred}` on {subj} requires validate_shacl_full"),
+        });
+    }
     let mut ev = SparqlEvaluator {
         data,
         shapes_index,
@@ -833,6 +837,8 @@ pub(crate) fn validate_shacl_core_sparql_only(
         depth: 0,
         remaining_steps: limits.max_steps,
         limits,
+        af_doc: None,
+        eff: None,
     };
     let mut first_malformed: Option<ShaclFullError> = None;
     if let Err(err) = ev.precheck_all() {
@@ -860,7 +866,7 @@ fn compile_af_for_validation(
     shapes: &TripleIndex,
     parsed: &RdfShapeGraph,
     first_malformed: &mut Option<ShaclFullError>,
-) -> Result<Option<crate::ontology::shacl_af::ast::AfDocument>, ShaclFullError> {
+) -> Result<Option<AfDocument>, ShaclFullError> {
     match parse_af_document(shapes).and_then(|doc| {
         let _ = stratify_af_program(&doc, parsed, &AuthorityPolicy::default())?;
         Ok(doc)
@@ -879,9 +885,9 @@ fn collect_shape_focus_nodes(
     shapes: &TripleIndex,
     parsed: &RdfShapeGraph,
     shape: &CoreShape,
-    af_doc: Option<&crate::ontology::shacl_af::ast::AfDocument>,
+    af_doc: Option<&AfDocument>,
     eff: &EffectiveIndex<'_>,
-    af_budget: &mut AfEvalBudget,
+    remaining_steps: &mut usize,
     first_malformed: &mut Option<ShaclFullError>,
 ) -> Result<BTreeSet<Term>, ShaclFullError> {
     let mut focus_nodes: BTreeSet<Term> = if shape.targets.is_empty() {
@@ -897,67 +903,24 @@ fn collect_shape_focus_nodes(
                 shapes: parsed,
                 doc,
             };
-            match resolve_custom_targets(&af_env, &shape.id, af_budget) {
+            let mut step_budget = AfEvalBudget {
+                max_steps: *remaining_steps,
+                ..AfEvalBudget::default()
+            };
+            match resolve_custom_targets(&af_env, &shape.id, &mut step_budget) {
                 Ok(custom) => focus_nodes.extend(custom),
                 Err(err) => record_full_err(first_malformed, err.into())?,
             }
+            *remaining_steps = remaining_steps.saturating_sub(step_budget.steps_used);
         }
     }
     Ok(focus_nodes)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn append_af_expression_violations(
-    shapes: &TripleIndex,
-    parsed: &RdfShapeGraph,
-    doc: &crate::ontology::shacl_af::ast::AfDocument,
-    eff: &EffectiveIndex<'_>,
-    af_budget: &mut AfEvalBudget,
-    report: &mut ValidationReport,
-    first_malformed: &mut Option<ShaclFullError>,
-) -> Result<(), ShaclFullError> {
-    if doc.expr_constraints.is_empty() {
-        return Ok(());
-    }
-    let af_env = AfEvalEnv {
-        eff,
-        shapes_idx: shapes,
-        shapes: parsed,
-        doc,
-    };
-    match eval_expression_constraints(&af_env, af_budget) {
-        Ok(expr_violations) => {
-            for v in expr_violations {
-                let severity = parsed
-                    .shapes
-                    .get(&v.shape_id)
-                    .map_or(Severity::Violation, |s| s.severity);
-                let message = v.messages.into_iter().next().or_else(|| {
-                    Some(
-                        "SHACL-AF sh:expression constraint did not evaluate to true^^xsd:boolean"
-                            .into(),
-                    )
-                });
-                report.results.push(ValidationResult {
-                    focus_node: v.focus_node,
-                    result_path: None,
-                    value: None,
-                    source_shape: v.shape_id,
-                    source_constraint_component: SH_EXPRESSION_CONSTRAINT_COMPONENT.to_owned(),
-                    severity,
-                    message,
-                });
-            }
-        }
-        Err(err) => record_full_err(first_malformed, err.into())?,
-    }
-    Ok(())
-}
-
 /// Evaluate W3C SHACL 1.0 Core + SHACL-SPARQL + SHACL-AF (static stratification, Pillar 1 custom
-/// `sh:target`, and Pillar 5 `sh:expression`) in one unified recursive evaluator with explicit
-/// global resource limits (`max_steps` is shared across all focus nodes, paths, SPARQL rules, and
-/// AF expressions).
+/// `sh:target`, and Pillar 5 `sh:expression` on top-level, nested, property, and logical shapes)
+/// in one unified recursive evaluator with explicit global resource limits (`max_steps` is shared
+/// across all focus nodes, paths, SPARQL rules, custom targets, and AF expressions).
 ///
 /// # Errors
 /// Returns [`ShaclFullError`] with exit-lattice code `2` (malformed/budget) or `3` (refused).
@@ -973,6 +936,9 @@ pub fn validate_shacl_full_with_limits(
         .map(|s| (s.id.clone(), to_core_shape(shapes, &parsed, s)))
         .collect();
     let core_refs: BTreeMap<&Term, &CoreShape> = core_shapes.iter().collect();
+    let mut first_malformed: Option<ShaclFullError> = None;
+    let af_doc = compile_af_for_validation(shapes, &parsed, &mut first_malformed)?;
+    let eff = EffectiveIndex::new(data);
     let mut ev = UnifiedEvaluator {
         data,
         shapes_index: shapes,
@@ -986,17 +952,12 @@ pub fn validate_shacl_full_with_limits(
         depth: 0,
         remaining_steps: limits.max_steps,
         limits,
+        af_doc: af_doc.as_ref(),
+        eff: Some(&eff),
     };
-    let mut first_malformed: Option<ShaclFullError> = None;
     if let Err(err) = ev.precheck_all() {
         record_full_err(&mut first_malformed, err)?;
     }
-    let af_doc = compile_af_for_validation(shapes, &parsed, &mut first_malformed)?;
-    let eff = EffectiveIndex::new(data);
-    let mut af_budget = AfEvalBudget {
-        max_steps: limits.max_steps,
-        ..AfEvalBudget::default()
-    };
 
     let mut report = ValidationReport::default();
     for s in core_shapes.values().filter(|s| !s.deactivated) {
@@ -1007,7 +968,7 @@ pub fn validate_shacl_full_with_limits(
             s,
             af_doc.as_ref(),
             &eff,
-            &mut af_budget,
+            &mut ev.remaining_steps,
             &mut first_malformed,
         )?;
         for focus in focus_nodes {
@@ -1015,18 +976,6 @@ pub fn validate_shacl_full_with_limits(
                 record_full_err(&mut first_malformed, err)?;
             }
         }
-    }
-
-    if let Some(ref doc) = af_doc {
-        append_af_expression_violations(
-            shapes,
-            &parsed,
-            doc,
-            &eff,
-            &mut af_budget,
-            &mut report,
-            &mut first_malformed,
-        )?;
     }
 
     if let Some(err) = first_malformed {
@@ -1049,6 +998,8 @@ struct UnifiedEvaluator<'a> {
     depth: usize,
     remaining_steps: usize,
     limits: SparqlLimits,
+    af_doc: Option<&'a AfDocument>,
+    eff: Option<&'a EffectiveIndex<'a>>,
 }
 
 impl<'a> UnifiedEvaluator<'a> {
@@ -1252,11 +1203,88 @@ impl<'a> UnifiedEvaluator<'a> {
         if let Some(rdf_shape) = self.parsed.shapes.get(&core.id) {
             self.eval_shape_sparql(rdf_shape, focus, out, &mut first_malformed)?;
         }
+        self.eval_shape_expressions(core, focus, &rp, &values, out, &mut first_malformed)?;
 
         match first_malformed {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    fn eval_shape_expressions(
+        &mut self,
+        core: &CoreShape,
+        focus: &Term,
+        rp: &Option<Term>,
+        values: &[Term],
+        out: &mut Results,
+        first_malformed: &mut Option<ShaclFullError>,
+    ) -> Result<(), ShaclFullError> {
+        let (Some(doc), Some(eff)) = (self.af_doc, self.eff) else {
+            let sh_expr = Term::iri(format!("{SH_NS}expression"));
+            if !self.shapes_index.objects_of(&core.id, &sh_expr).is_empty() {
+                return Err(ShaclFullError::Af(AfError::new(
+                    AfRefusalKind::UnsupportedAfConstruct,
+                    format!(
+                        "sh:expression on condition/filter shape {} is not supported in core conformance check (fail closed)",
+                        core.id
+                    ),
+                )));
+            }
+            return Ok(());
+        };
+        let af_env = AfEvalEnv {
+            eff,
+            shapes_idx: self.shapes_index,
+            shapes: self.parsed,
+            doc,
+        };
+        for ec in doc
+            .expr_constraints
+            .iter()
+            .filter(|ec| ec.shape_id == core.id)
+        {
+            for vn in values {
+                let mut step_budget = AfEvalBudget {
+                    max_steps: self.remaining_steps,
+                    ..AfEvalBudget::default()
+                };
+                let eval_res = eval_node_expr(&af_env, &ec.expr, vn, &mut step_budget);
+                self.remaining_steps = self.remaining_steps.saturating_sub(step_budget.steps_used);
+                match eval_res {
+                    Ok(res) => {
+                        let conforms = matches!(
+                            res.as_slice(),
+                            [only] if only.as_literal() == Some(("true", XSD_BOOLEAN))
+                        );
+                        if !conforms {
+                            let message = ec.messages.first().cloned().or_else(|| {
+                                Some(
+                                    "SHACL-AF sh:expression constraint did not evaluate to true^^xsd:boolean"
+                                        .into(),
+                                )
+                            });
+                            out.push(ValidationResult {
+                                focus_node: focus.clone(),
+                                result_path: rp.clone(),
+                                value: if core.path.is_some() {
+                                    Some(vn.clone())
+                                } else {
+                                    None
+                                },
+                                source_shape: core.id.clone(),
+                                source_constraint_component: SH_EXPRESSION_CONSTRAINT_COMPONENT
+                                    .to_owned(),
+                                severity: core.severity,
+                                message,
+                            });
+                        }
+                    }
+                    Err(err) => record_full_err(first_malformed, err.into())?,
+                }
+            }
+        }
+        Ok(())
     }
 
     fn eval_recursive_constraint(

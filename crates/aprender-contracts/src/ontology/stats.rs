@@ -287,6 +287,64 @@ pub fn collect_stats(
     report: &ValidationReport,
     elapsed_us: u64,
 ) -> ValidationStats {
+    collect_stats_impl(data, None, shapes, report, elapsed_us)
+}
+
+/// Collect deterministic DX-5 validation telemetry including Pillar 1 custom `sh:target` focus nodes.
+#[must_use]
+pub fn collect_stats_with_shapes_index(
+    data: &TripleIndex,
+    shapes_idx: &TripleIndex,
+    shapes: &RdfShapeGraph,
+    report: &ValidationReport,
+    elapsed_us: u64,
+) -> ValidationStats {
+    collect_stats_impl(data, Some(shapes_idx), shapes, report, elapsed_us)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_stats_focus_nodes(
+    data: &TripleIndex,
+    shapes_idx: Option<&TripleIndex>,
+    shapes: &RdfShapeGraph,
+    af_doc: Option<&crate::ontology::shacl_af::ast::AfDocument>,
+    eff: &crate::ontology::shacl_af::eval::EffectiveIndex<'_>,
+    af_budget: &mut crate::ontology::shacl_af::eval::AfEvalBudget,
+    id: &Term,
+    shape: &crate::ontology::shacl_parse_rdf::RdfShape,
+) -> Option<Vec<Term>> {
+    let mut focus_set: BTreeSet<Term> = if shape.targets.is_empty() {
+        BTreeSet::new()
+    } else {
+        resolve_targets(data, &shape.targets).into_iter().collect()
+    };
+    if let (Some(sidx), Some(doc)) = (shapes_idx, af_doc) {
+        let env = crate::ontology::shacl_af::eval::AfEvalEnv {
+            eff,
+            shapes_idx: sidx,
+            shapes,
+            doc,
+        };
+        if let Ok(custom) =
+            crate::ontology::shacl_af::eval::resolve_custom_targets(&env, id, af_budget)
+        {
+            focus_set.extend(custom);
+        }
+    }
+    if focus_set.is_empty() && shape.targets.is_empty() {
+        None
+    } else {
+        Some(focus_set.into_iter().collect())
+    }
+}
+
+fn collect_stats_impl(
+    data: &TripleIndex,
+    shapes_idx: Option<&TripleIndex>,
+    shapes: &RdfShapeGraph,
+    report: &ValidationReport,
+    elapsed_us: u64,
+) -> ValidationStats {
     let unique_predicates = data
         .triples()
         .iter()
@@ -298,11 +356,30 @@ pub fn collect_stats(
     let mut evaluations_by_component = BTreeMap::new();
     let mut counter_ctx = CounterCtx::new(data, shapes);
 
+    let af_doc = shapes_idx.and_then(|sidx| {
+        crate::ontology::shacl_af::parse::parse_af_document(sidx)
+            .ok()
+            .filter(|d| !d.targets.is_empty())
+    });
+    let eff = crate::ontology::shacl_af::eval::EffectiveIndex::new(data);
+    let mut af_budget = crate::ontology::shacl_af::eval::AfEvalBudget::default();
+
     for (id, shape) in &shapes.shapes {
-        if shape.deactivated || shape.targets.is_empty() {
+        if shape.deactivated {
             continue;
         }
-        let focus_nodes = resolve_targets(data, &shape.targets);
+        let Some(focus_nodes) = resolve_stats_focus_nodes(
+            data,
+            shapes_idx,
+            shapes,
+            af_doc.as_ref(),
+            &eff,
+            &mut af_budget,
+            id,
+            shape,
+        ) else {
+            continue;
+        };
         let n = focus_nodes.len();
         focus_nodes_by_shape.insert(id.to_string(), n);
         let mut visited = BTreeSet::new();

@@ -1713,4 +1713,192 @@ ex:p1 a ex:Pair ; ex:a 5 ; ex:b 3 , 2 .
         2,
         "both sh:lessThan violations (5 !< 3 and 5 !< 2) must be preserved without dedup: {out}"
     );
+
+    // 5. Nested `sh:node` -> `sh:expression`, `sh:property` + `sh:expression`, and `sh:not` -> `sh:expression`.
+    let nested_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:ParentNodeExpr a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:node ex:ChildExpr .
+
+ex:ChildExpr a sh:NodeShape ;
+    sh:expression [ sh:exists [ sh:path ex:missing ] ] .
+"#;
+    std::fs::write(dir.path().join("nested_expr.ttl"), nested_expr).expect("write nested_expr.ttl");
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "nested_expr.ttl",
+            "--data",
+            "widget.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        code, 1,
+        "nested sh:node -> sh:expression must fail (exit 1); stderr={err}\nstdout={out}"
+    );
+
+    let prop_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:PropExprParent a sh:NodeShape ;
+    sh:targetClass ex:Pair ;
+    sh:property [
+        sh:path ex:a ;
+        sh:expression [ sh:exists [ sh:path ex:missing ] ] ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("prop_expr.ttl"), prop_expr).expect("write prop_expr.ttl");
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "prop_expr.ttl",
+            "--data",
+            "mult_data.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        code, 1,
+        "sh:property + sh:expression must fail (exit 1); stderr={err}\nstdout={out}"
+    );
+
+    let not_expr = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:NotExprShape a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:not [
+        sh:expression [ sh:exists [ sh:path ex:missing ] ] ;
+    ] .
+"#;
+    std::fs::write(dir.path().join("not_expr.ttl"), not_expr).expect("write not_expr.ttl");
+    let (code, out, err) = run_pv_in(
+        dir.path(),
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "not_expr.ttl",
+            "--data",
+            "widget.ttl",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        code, 0,
+        "sh:not over failing sh:expression must conform (exit 0); stderr={err}\nstdout={out}"
+    );
+
+    // 6. `sh:SPARQLTargetType` custom target MUST fail closed with exit 3.
+    let target_type = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:TargetTypeShape a sh:NodeShape ;
+    sh:target [ a ex:MyTargetType ; ex:cls ex:Widget ] ;
+    sh:property [ sh:path ex:requiredProp ; sh:minCount 1 ] .
+"#;
+    std::fs::write(dir.path().join("tt.ttl"), target_type).expect("write tt.ttl");
+    for args in [
+        &["shacl", "check", "--shapes", "tt.ttl"][..],
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "tt.ttl",
+            "--data",
+            "widget.ttl",
+            "--format",
+            "json",
+        ][..],
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "tt.ttl",
+            "--data",
+            "widget.ttl",
+        ][..],
+    ] {
+        let (code, _out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 3,
+            "sh:SPARQLTargetType must fail closed (exit 3) for {args:?}; stderr={err}"
+        );
+    }
+
+    // 7. Orphaned / misplaced AF predicate (e.g. `sh:exists` directly on a NodeShape) MUST exit 3.
+    let orphan_af = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+
+ex:OrphanAf a sh:NodeShape ;
+    sh:targetClass ex:Widget ;
+    sh:exists [ sh:path ex:requiredProp ] .
+"#;
+    std::fs::write(dir.path().join("orphan.ttl"), orphan_af).expect("write orphan.ttl");
+    for args in [
+        &["shacl", "check", "--shapes", "orphan.ttl"][..],
+        &[
+            "shacl",
+            "validate",
+            "--shapes",
+            "orphan.ttl",
+            "--data",
+            "widget.ttl",
+            "--format",
+            "json",
+        ][..],
+        &[
+            "shacl",
+            "infer",
+            "--shapes",
+            "orphan.ttl",
+            "--data",
+            "widget.ttl",
+        ][..],
+    ] {
+        let (code, _out, err) = run_pv_in(dir.path(), args);
+        assert_eq!(
+            code, 3,
+            "orphaned AF predicate must fail closed (exit 3) for {args:?}; stderr={err}"
+        );
+    }
+
+    // 8. `pv shacl explain` and `pv shacl stats` surface Pillar 1 custom `sh:target` focus counts.
+    let (code, explain_out, err) = run_pv_in(
+        dir.path(),
+        &["shacl", "explain", "--shapes", "ct.ttl", "widget.ttl"],
+    );
+    assert_eq!(code, 0, "stderr={err}\nstdout={explain_out}");
+    assert!(
+        explain_out.contains("focus_nodes=1"),
+        "pv shacl explain must report custom sh:target focus count: {explain_out}"
+    );
+    let (code, stats_out, _err) = run_pv_in(
+        dir.path(),
+        &["shacl", "stats", "--shapes", "ct.ttl", "widget.ttl"],
+    );
+    assert_eq!(code, 1, "expected violation on widget.ttl: {stats_out}");
+    let stats_doc: serde_json::Value = serde_json::from_str(&stats_out).expect("valid stats json");
+    assert_eq!(
+        stats_doc["focus_nodes_by_shape"]["<http://example.org/CustomTargetShape>"].as_u64(),
+        Some(1),
+        "pv shacl stats must populate focus_nodes_by_shape for custom sh:target: {stats_out}"
+    );
 }
