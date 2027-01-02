@@ -185,6 +185,9 @@ fn is_other_process_alive(pid: u32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
+        if !Path::new("/proc/self").exists() {
+            return true;
+        }
         Path::new("/proc").join(pid.to_string()).exists()
     }
     #[cfg(not(target_os = "linux"))]
@@ -531,6 +534,12 @@ fn verify_manifest_generation(
     manifest_path: &Path,
     manifest_gen: u64,
 ) -> crate::Result<()> {
+    if manifest_gen == 0 {
+        return Err(crate::Error::Validation(format!(
+            "Checkpoint manifest {} has invalid generation 0 (must be >= 1)",
+            manifest_path.display()
+        )));
+    }
     let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) else {
         return Ok(());
     };
@@ -856,15 +865,37 @@ mod tests {
         let symlink_orphan = tmp.path().join(".ckpt-gen-2.tmp.99999999.0");
         symlink(&target_dir, &symlink_orphan).expect("create symlinked orphan");
 
-        // Genuine dead-PID orphan dir should still be cleaned up.
-        let dead_orphan = tmp.path().join(".ckpt-gen-3.tmp.99999999.1");
-        std::fs::create_dir_all(&dead_orphan).expect("create dead orphan");
+        // On Linux, a dead foreign PID is removed; on non-Linux, foreign PIDs fail closed
+        // (preserved) while same-process orphans are removed.
+        #[cfg(target_os = "linux")]
+        {
+            let dead_orphan = tmp.path().join(".ckpt-gen-3.tmp.99999999.1");
+            std::fs::create_dir_all(&dead_orphan).expect("create dead orphan");
 
-        let removed = cleanup_orphan_checkpoints(tmp.path()).expect("cleanup");
-        assert_eq!(removed, 1, "only the genuine dead-PID orphan dir may be removed");
-        assert!(live_tmp.exists(), "live-PID temp dir must be preserved");
-        assert!(symlink_orphan.symlink_metadata().is_ok(), "symlinked orphan must be skipped");
-        assert!(target_dir.join("keep.txt").exists(), "symlink target must remain untouched");
-        assert!(!dead_orphan.exists(), "dead-PID orphan must be removed");
+            let removed = cleanup_orphan_checkpoints(tmp.path()).expect("cleanup");
+            assert_eq!(removed, 1, "only the genuine dead-PID orphan dir may be removed");
+            assert!(live_tmp.exists(), "live-PID temp dir must be preserved");
+            assert!(symlink_orphan.symlink_metadata().is_ok(), "symlinked orphan must be skipped");
+            assert!(target_dir.join("keep.txt").exists(), "symlink target must remain untouched");
+            assert!(!dead_orphan.exists(), "dead-PID orphan must be removed");
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let foreign_orphan = tmp.path().join(".ckpt-gen-3.tmp.99999999.1");
+            std::fs::create_dir_all(&foreign_orphan).expect("create foreign orphan");
+            let own_orphan = tmp.path().join(format!(".ckpt-gen-4.tmp.{}.1", std::process::id()));
+            std::fs::create_dir_all(&own_orphan).expect("create own-PID orphan");
+
+            let removed = cleanup_orphan_checkpoints(tmp.path()).expect("cleanup");
+            assert_eq!(removed, 1, "only the same-process orphan dir may be removed on non-Linux");
+            assert!(live_tmp.exists(), "live-PID temp dir must be preserved");
+            assert!(symlink_orphan.symlink_metadata().is_ok(), "symlinked orphan must be skipped");
+            assert!(target_dir.join("keep.txt").exists(), "symlink target must remain untouched");
+            assert!(
+                foreign_orphan.exists(),
+                "foreign-PID orphan must be preserved fail-closed on non-Linux"
+            );
+            assert!(!own_orphan.exists(), "own-PID orphan must be removed");
+        }
     }
 }

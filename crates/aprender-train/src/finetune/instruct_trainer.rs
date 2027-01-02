@@ -1482,10 +1482,26 @@ mod tests {
             .expect("commit gen-1");
         assert_eq!(gen1.file_name().and_then(|n| n.to_str()), Some("gen-1"));
 
-        // Plant a dead-PID orphan checkpoint temp dir AND an unrelated foo.tmp.dir.
-        let orphan = tmp.path().join(".ckpt-gen-99.tmp.99999999.0");
-        std::fs::create_dir_all(&orphan).expect("create orphan dir");
-        std::fs::write(orphan.join("partial.bin"), b"incomplete").expect("write orphan payload");
+        // Plant orphan checkpoint temp dir(s) AND an unrelated foo.tmp.dir.
+        #[cfg(target_os = "linux")]
+        let orphan = {
+            let dir = tmp.path().join(".ckpt-gen-99.tmp.99999999.0");
+            std::fs::create_dir_all(&dir).expect("create orphan dir");
+            std::fs::write(dir.join("partial.bin"), b"incomplete").expect("write orphan payload");
+            dir
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (own_orphan, foreign_orphan) = {
+            let own = tmp.path().join(format!(".ckpt-gen-99.tmp.{}.0", std::process::id()));
+            std::fs::create_dir_all(&own).expect("create own orphan dir");
+            std::fs::write(own.join("partial.bin"), b"incomplete")
+                .expect("write own orphan payload");
+            let foreign = tmp.path().join(".ckpt-gen-98.tmp.99999999.0");
+            std::fs::create_dir_all(&foreign).expect("create foreign orphan dir");
+            std::fs::write(foreign.join("partial.bin"), b"incomplete")
+                .expect("write foreign orphan payload");
+            (own, foreign)
+        };
 
         let unrelated = tmp.path().join("foo.tmp.dir");
         std::fs::create_dir_all(&unrelated).expect("create unrelated dir");
@@ -1497,7 +1513,16 @@ mod tests {
         let result = trainer.train().expect("train with immediate cooperative stop");
         assert!(result.interrupted);
 
+        #[cfg(target_os = "linux")]
         assert!(!orphan.exists(), "startup must remove dead-PID .ckpt-gen-99.tmp.99999999.0");
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert!(!own_orphan.exists(), "startup must remove own-PID orphan dir on non-Linux");
+            assert!(
+                foreign_orphan.exists(),
+                "startup must preserve foreign-PID orphan dir fail-closed on non-Linux"
+            );
+        }
         assert!(unrelated.exists(), "startup must NOT delete unrelated foo.tmp.dir");
         assert!(gen1.exists(), "committed gen-1 must remain intact");
         verify_checkpoint_manifest(&gen1).expect("committed gen-1 must still pass manifest check");
