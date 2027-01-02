@@ -1055,6 +1055,12 @@ float rounding is not covered, except where an entry says that the values may be
 - Test: `falsify_bdw_001_window_is_the_near_keys`.
 - Not proved: the attention scores.
 
+**`ProvableContracts.Theorems.Serving.ServeCancellation`** (`contracts/apr-serve-cancellation-v1.yaml`)
+- Proved: top-of-loop `CancelToken` budget bounds (`ASC-INV-001`, `ASC-INV-002`, zero decode work when pre-cancelled, `polls ≤ tokens + 1`), `CancelOnDrop` armed-drop cancellation and disarmed normal-completion invariance (`ASC-INV-003`, `ASC-INV-005`), single-abandonment streaming sink exit (`ASC-INV-004`), dedicated-thread Q4K scheduler cancellation (`ASC-INV-006`), and two-phase `StreamSettlementGate` / `settle` invariants preserving `retired_count ≤ 1` and `queue_in_flight ≤ queue_capacity` (`ASC-INV-007`).
+- Code: `settle` and `StreamSettlementGate` in `crates/aprender-serve/src/api/stream_gate.rs`, `CancelToken` / `CancelOnDrop` in `crates/aprender-serve/src/generate/cancel.rs`, and `streaming_token_sink` in `crates/aprender-serve/src/api/openai_handlers.rs`.
+- Test: `crates/aprender-serve/src/api/stream_gate_tests.rs::seeded_adversarial_fault_replay_preserves_all_invariants` (`FALSIFY-SERVE-CANCEL-001..013`).
+- Not proved: async tokio task scheduling, HTTP socket framing, and CUDA kernel launch synchronization (covered by runtime falsifiers `FALSIFY-SERVE-CANCEL-004..011`).
+
 **`ProvableContracts.Theorems.Serving.SharedPageUpdate`** (`contracts/paged-kv-update-cow-v1.yaml`)
 - Proved: `update_tokens` changes the token count of one sequence and nothing that another sequence
   sees; the count read back is the count set; it fails only if too few pages are free.

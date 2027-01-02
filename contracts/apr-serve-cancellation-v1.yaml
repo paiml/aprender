@@ -320,6 +320,9 @@ proof_obligations:
   applies_to: Model::generate, OwnedQuantizedModel::generate_with_cache, Session::generate
     over api/apr_q4k_forward.rs::AprQ4kForward
   discharged_by: FALSIFY-SERVE-CANCEL-001, FALSIFY-SERVE-CANCEL-003, FALSIFY-SERVE-CANCEL-009
+  lean:
+    theorem: ProvableContracts.Theorems.Serving.ServeCancellation.uncancelled_decode_reaches_budget
+    status: proved
   notes: >-
     The converse half. Without it a falsifier could pass because generation is
     broken and emits nothing, which is indistinguishable from "cancellation
@@ -333,6 +336,9 @@ proof_obligations:
     GpuGenerateConfig, apr_transformer GenerateConfig or AprQ4kRequest
   discharged_by: FALSIFY-SERVE-CANCEL-001, FALSIFY-SERVE-CANCEL-002, FALSIFY-SERVE-CANCEL-003,
     FALSIFY-SERVE-CANCEL-009, FALSIFY-SERVE-CANCEL-010
+  lean:
+    theorem: ProvableContracts.Theorems.Serving.ServeCancellation.cancelled_decode_bounded_within_one_step
+    status: proved
   notes: >-
     Bounds the wasted work at one token. The poll must be at the TOP of the loop
     body: at the bottom it costs one extra forward pass per cancelled request,
@@ -344,6 +350,9 @@ proof_obligations:
     tokens_generated < cfg.max_tokens
   applies_to: every route mounted on create_router
   discharged_by: FALSIFY-SERVE-CANCEL-004, FALSIFY-SERVE-CANCEL-005
+  lean:
+    theorem: ProvableContracts.Theorems.Serving.ServeCancellation.dropped_future_cancels_armed_guard
+    status: proved
   notes: >-
     Requires all three of: the token in the request extensions, the CancelOnDrop
     guard in the layer's future, and the handler running in its own task.
@@ -357,6 +366,9 @@ proof_obligations:
     Qwen3-MoE), which all hand their decode loop the same
     openai_handlers::streaming_token_sink
   discharged_by: FALSIFY-SERVE-CANCEL-008
+  lean:
+    theorem: ProvableContracts.Theorems.Serving.ServeCancellation.abandoned_stream_stops_after_one_failed_send
+    status: proved
   notes: >-
     aprender#2375(1) deliberately removed the guard's coverage of streaming
     responses — a streaming handler COMPLETES while its decode loop is still
@@ -374,6 +386,9 @@ proof_obligations:
     response(handler_with_never_token, r)
   applies_to: POST /generate and every other route on create_router
   discharged_by: FALSIFY-SERVE-CANCEL-006
+  lean:
+    theorem: ProvableContracts.Theorems.Serving.ServeCancellation.completed_request_response_unchanged
+    status: proved
   notes: >-
     The layer interposes a task, and the guard used to fire on normal completion
     too. Neither may alter a successful response — and since aprender#2375(1),
@@ -389,6 +404,9 @@ proof_obligations:
   applies_to: api/apr_q4k_scheduler.rs::generate_q4k (Session over AprQ4kForward), and every AprQ4kRequest submission
     site (api/cuda_chat_backend.rs, api/gpu_completions_handler.rs, api/batch.rs)
   discharged_by: FALSIFY-SERVE-CANCEL-009, FALSIFY-SERVE-CANCEL-010, FALSIFY-SERVE-CANCEL-011
+  lean:
+    theorem: ProvableContracts.Theorems.Serving.ServeCancellation.scheduler_thread_token_cancels_q4k_loop
+    status: proved
   notes: >-
     aprender#2465(1). Off-loading a loop is not stopping it: the response future's
     drop cannot reach another thread, and a scheduler that accumulates its output
@@ -405,6 +423,9 @@ proof_obligations:
   formal: "∀ g: ((step_in_flight(g) ∨ phase(g) ≠ Active ⇒ request_stop(g) preserves retired_count(g)) ∧ (phase(g) = Active ∧ ¬step_in_flight(g) ⇒ request_stop(g) → Retired ∧ retired_count'(g) = retired_count(g) + 1) ∧ (phase(g) = Retired ⇒ on_step_complete(g) = IgnoreStale) ∧ (retire_kv ≡ received_ticket = active_ticket ∧ phase(g) ≠ Retired ∧ (cancelled ∨ (queue_has_room ∧ (final_chunk ∨ eos ∨ remaining = 0)))) ∧ retired_count(g) ≤ 1 ∧ queue_in_flight(g) ≤ queue_capacity(g))"
   applies_to: api/stream_gate.rs::settle, api/stream_gate.rs::StreamSettlementGate (Phase 1 verified primitive; serving-loop integration tracked in aprender#9981 follow-up)
   discharged_by: FALSIFY-SERVE-CANCEL-012, FALSIFY-SERVE-CANCEL-013
+  lean:
+    theorem: ProvableContracts.Theorems.Serving.ServeCancellation.two_phase_stream_settlement_invariants
+    status: proved
   notes: >-
     aprender#9981 Slice 2 (Phase 1 primitive). Decouples logical cancellation (Phase 1)
     from physical KV teardown (Phase 2) via checked monotonic StreamTicket fencing,

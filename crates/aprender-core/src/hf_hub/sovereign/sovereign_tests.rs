@@ -55,6 +55,22 @@ fn valid_model_manifest() -> PublishManifest {
                 receipt_blake3: VALID_BLAKE3.to_string(),
             }],
         },
+        dual_format_parity: Some(DualFormatParityReceipt {
+            checkpoint_sha256: VALID_SHA256.to_string(),
+            converter_version: "aprender-0.85.0".to_string(),
+            tokenizer_sha256: VALID_SHA256.to_string(),
+            config_sha256: VALID_SHA256.to_string(),
+            apr_rel_path: PathBuf::from("model.apr"),
+            gguf_rel_path: PathBuf::from("model-q4_k_m.gguf"),
+            max_logit_abs_diff: 0.01,
+            max_allowed_logit_diff: 0.05,
+            top1_agreement: 0.995,
+            min_top1_agreement: 0.98,
+            nan_or_inf_count: 0,
+            apr_eval_receipt_blake3: VALID_SHA256.to_string(),
+            gguf_eval_receipt_blake3: VALID_BLAKE3.to_string(),
+        }),
+        spdx_provenance: None,
     }
 }
 
@@ -271,6 +287,7 @@ fn ledger_and_leaderboard_packers_emit_valid_json_and_reject_empty_quants() {
     manifest
         .artifacts
         .retain(|a| a.format != ArtifactFormat::GgufQuant);
+    manifest.dual_format_parity = None;
     assert!(matches!(
         LeaderboardSubmissionPacker::pack_local_llm_quant_manifest(&manifest),
         Err(PublishError::InvalidManifest(_))

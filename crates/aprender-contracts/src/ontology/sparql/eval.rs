@@ -254,11 +254,53 @@ pub fn eval_select(idx: &TripleIndex, q: &Query, pre: &Row, max: usize) -> Res<V
     eval_select_with_modifiers(idx, q, pre, &SolutionModifiers::default(), max)
 }
 
+/// Evaluate a SPARQL `SELECT` query deducting executed steps from a shared `remaining` budget.
+pub(crate) fn eval_select_budgeted(
+    idx: &TripleIndex,
+    q: &Query,
+    pre: &Row,
+    remaining: &mut usize,
+) -> Res<Vec<Row>> {
+    eval_algebra::eval_select_with_modifiers_budgeted(
+        idx,
+        q,
+        pre,
+        &SolutionModifiers::default(),
+        remaining,
+    )
+}
+
 /// Evaluate a SPARQL `ASK` query with initial `prebound` variable bindings.
 pub fn eval_ask(idx: &TripleIndex, q: &AskQuery, pre: &Row, max: usize) -> Res<bool> {
-    Ok(!EvalCtx::with_prebound(idx, pre, max)
-        .eval_patterns(&q.body, vec![pre.clone()])?
-        .is_empty())
+    let mut remaining = max;
+    eval_ask_budgeted(idx, q, pre, &mut remaining)
+}
+
+/// Evaluate a SPARQL `ASK` query deducting executed steps from a shared `remaining` budget.
+pub(crate) fn eval_ask_budgeted(
+    idx: &TripleIndex,
+    q: &AskQuery,
+    pre: &Row,
+    remaining: &mut usize,
+) -> Res<bool> {
+    if *remaining == 0 {
+        return Err(EvalError::BudgetExhausted);
+    }
+    let mut ctx = EvalCtx::with_prebound(idx, pre, *remaining);
+    match ctx.eval_patterns(&q.body, vec![pre.clone()]) {
+        Ok(rows) => {
+            *remaining = remaining.saturating_sub(ctx.steps.max(1));
+            Ok(!rows.is_empty())
+        }
+        Err(EvalError::BudgetExhausted) => {
+            *remaining = 0;
+            Err(EvalError::BudgetExhausted)
+        }
+        Err(err) => {
+            *remaining = remaining.saturating_sub(ctx.steps.max(1));
+            Err(err)
+        }
+    }
 }
 
 #[cfg(test)]

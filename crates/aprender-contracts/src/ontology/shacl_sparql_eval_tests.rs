@@ -426,7 +426,7 @@ fn validate_shacl_full_combines_core_and_sparql_deterministically() {
 }
 
 #[test]
-fn sh_node_traverses_sparql_violations_and_unsafe_service_and_logical_refuses() {
+fn sh_node_and_logical_evaluate_sparql_recursively_and_refuse_unsafe_service() {
     let shapes = parse_ttl(
         r#"
         ex:OuterShape a sh:NodeShape ;
@@ -450,11 +450,18 @@ fn sh_node_traverses_sparql_violations_and_unsafe_service_and_logical_refuses() 
     );
     let rep = validate_shacl_full(&data, &shapes).expect("eval");
     assert!(!rep.conforms());
+    // W3C SHACL 1.0 §4.7.1: sh:node reports NodeConstraintComponent on the outer property shape,
+    // without leaking the inner SPARQLConstraintComponent result.
     assert!(rep.results.iter().any(|r| {
-        r.focus_node == ex("i1")
-            && r.source_shape == ex("InnerShape")
-            && r.source_constraint_component == SH_SPARQL_CONSTRAINT_COMPONENT
+        r.focus_node == ex("w1")
+            && r.result_path == Some(ex("inner"))
+            && r.value == Some(ex("i1"))
+            && r.source_constraint_component == "http://www.w3.org/ns/shacl#NodeConstraintComponent"
     }));
+    assert!(!rep
+        .results
+        .iter()
+        .any(|r| r.source_constraint_component == SH_SPARQL_CONSTRAINT_COMPONENT));
 
     // Unsafe SERVICE inside sh:node target must fail closed even on empty data graph.
     let unsafe_node = parse_ttl(
@@ -473,7 +480,7 @@ fn sh_node_traverses_sparql_violations_and_unsafe_service_and_logical_refuses() 
         validate_shacl_full(&empty, &unsafe_node).expect_err("must refuse SERVICE in sh:node");
     assert_eq!(err.exit_code(), EXIT_REFUSED);
 
-    // Logical operator (sh:and) referencing a SPARQL shape fails closed (no silent fail-open).
+    // Logical operator (sh:and) referencing a SPARQL shape now evaluates natively.
     let logical_sparql = parse_ttl(
         r#"
         ex:AndOuter a sh:NodeShape ;
@@ -483,8 +490,16 @@ fn sh_node_traverses_sparql_violations_and_unsafe_service_and_logical_refuses() 
             sh:sparql [ sh:select "SELECT $this WHERE { $this <http://example.org/p> ?v }" ] .
         "#,
     );
-    let lerr = validate_shacl_full(&empty, &logical_sparql).expect_err("must refuse sh:and SPARQL");
-    assert_eq!(lerr.exit_code(), EXIT_REFUSED);
+    let ok_rep = validate_shacl_full(&empty, &logical_sparql).expect("conforms on empty data");
+    assert!(ok_rep.conforms());
+    let bad_data = parse_ttl(r#"ex:x ex:p "violates" ."#);
+    let bad_rep = validate_shacl_full(&bad_data, &logical_sparql).expect("violates sh:and");
+    assert!(!bad_rep.conforms());
+    assert!(bad_rep
+        .results
+        .iter()
+        .any(|r| r.source_constraint_component
+            == "http://www.w3.org/ns/shacl#AndConstraintComponent"));
 }
 
 #[test]

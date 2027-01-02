@@ -1,5 +1,6 @@
 //! Pre-publish Jidoka receipt gates mirroring `PV-PUB-001`, `PV-PUB-003`, and `PV-PUB-005`.
 
+use super::hardening::validate_dual_format_parity;
 use super::manifest::{
     is_valid_hex_digest, ArtifactFormat, HubRepoKind, LicensePolicy, PublishManifest,
     PUBLISH_MANIFEST_SCHEMA,
@@ -175,6 +176,7 @@ pub fn validate_manifest(manifest: &PublishManifest) -> Result<PublishCheck, Pub
     validate_pv_pub_005_license(manifest)?;
     validate_manifest_identifiers(manifest)?;
     validate_pv_pub_003(manifest)?;
+    validate_dual_format_parity(manifest)?;
     validate_artifact_and_metric_fields(manifest)?;
     validate_metric_digests(manifest)?;
     let check = check_from_manifest(manifest);
@@ -191,7 +193,10 @@ fn is_bundle_meta_json(root: &Path, path: &Path) -> bool {
         && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
             matches!(
                 n,
-                "provenance.receipt.json" | "publish-manifest.json" | "publish-ledger.json"
+                "provenance.receipt.json"
+                    | "publish-manifest.json"
+                    | "publish-ledger.json"
+                    | "download-back.receipt.json"
             )
         })
 }

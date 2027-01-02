@@ -9,7 +9,9 @@ use provable_contracts::ontology::index::TripleIndex;
 use provable_contracts::ontology::path::PropertyPath;
 use provable_contracts::ontology::rdf::{BlankAllocator, Term, XSD_STRING};
 use provable_contracts::ontology::shacl_known::SH_NS;
-use provable_contracts::ontology::shacl_parse_rdf::{parse_rdf_shapes, RdfShapeGraph};
+use provable_contracts::ontology::shacl_parse_rdf::{
+    parse_rdf_shapes, RdfShapeGraph, RdfShapeParseError,
+};
 use provable_contracts::ontology::sparql::check::check_sparql_source;
 use provable_contracts::ontology::sparql::parse::ParsedQuery;
 use provable_contracts::ontology::sparql::prebind::{
@@ -72,7 +74,12 @@ pub fn load_rdf_shapes(
     blanks: &mut BlankAllocator,
 ) -> Result<(TripleIndex, RdfShapeGraph), RdfCliError> {
     let idx = load_rdf_index(path, blanks)?;
-    let parsed = parse_rdf_shapes(&idx).map_err(|e| RdfCliError::Malformed(e.to_string()))?;
+    let parsed = parse_rdf_shapes(&idx).map_err(|e| match e {
+        RdfShapeParseError::Unsupported(_) => RdfCliError::Refused(e.to_string()),
+        RdfShapeParseError::Malformed(_)
+        | RdfShapeParseError::Path(_)
+        | RdfShapeParseError::List(_) => RdfCliError::Malformed(e.to_string()),
+    })?;
     Ok((idx, parsed))
 }
 
