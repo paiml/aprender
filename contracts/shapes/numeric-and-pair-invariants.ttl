@@ -1,0 +1,49 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ont: <https://ont.paiml.dev/v1alpha1/> .
+@prefix shape: <https://ont.paiml.dev/v1alpha1/shape/> .
+
+# PVSHACL-002 Phase 2 — Native numeric bounds and property-pair invariants (sh:disjoint, sh:equals, sh:minInclusive).
+
+shape:ContractRelationDisjointShape a sh:NodeShape ;
+    sh:targetClass ont:Contract ;
+    sh:property [
+        sh:path ont:depends_on ;
+        sh:disjoint ont:refines ;
+        sh:message "A contract must not simultaneously declare depends_on and refines to the exact same target" ;
+    ] .
+
+shape:CsvRowsNonNegativeShape a sh:NodeShape ;
+    sh:targetSubjectsOf <https://ont.paiml.dev/v1alpha1/csv/rows> ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/csv/rows> ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:message "csv/rows must be a non-negative integer" ;
+    ] .
+
+shape:ModelTensorCountPositiveShape a sh:NodeShape ;
+    sh:targetSubjectsOf <https://ont.paiml.dev/v1alpha1/model/tensorCount> ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/model/tensorCount> ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1 ;
+        sh:message "model/tensorCount must be a positive integer (>= 1)" ;
+    ] .
+
+shape:IssueNumberPositiveShape a sh:NodeShape ;
+    sh:targetSubjectsOf <https://ont.paiml.dev/v1alpha1/issue/number> ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/issue/number> ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1 ;
+        sh:message "issue/number must be a positive integer (>= 1)" ;
+    ] .
+
+shape:ReceiptShaParityShape a sh:NodeShape ;
+    sh:targetSubjectsOf <https://ont.paiml.dev/v1alpha1/actualSha256> ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/actualSha256> ;
+        sh:equals <https://ont.paiml.dev/v1alpha1/declaredSha256> ;
+        sh:message "actualSha256 must equal declaredSha256 on every verified receipt" ;
+    ] .

@@ -1,0 +1,55 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ont: <https://ont.paiml.dev/v1alpha1/> .
+@prefix shape: <https://ont.paiml.dev/v1alpha1/shape/> .
+@prefix comp: <https://ont.paiml.dev/v1alpha1/component/> .
+
+# PVSHACL-002 Phase 2 — Reusable sh:ConstraintComponent library for PAIML contracts & receipts.
+
+comp:Sha256HexComponent a sh:ConstraintComponent ;
+    sh:parameter [
+        sh:path comp:requireSha256Hex ;
+        sh:datatype xsd:boolean ;
+    ] ;
+    sh:propertyValidator [
+        a sh:SPARQLSelectValidator ;
+        sh:message "Value must be a 64-character lowercase hexadecimal SHA-256 digest" ;
+        sh:select """
+            SELECT $this ?value
+            WHERE {
+                $this $PATH ?value .
+                FILTER ($requireSha256Hex && (!isLiteral(?value) || !REGEX(STR(?value), "^[0-9a-f]{64}$")))
+            }
+        """ ;
+    ] .
+
+comp:NonEmptyTrimmedStringComponent a sh:ConstraintComponent ;
+    sh:parameter [
+        sh:path comp:requireNonEmptyTrimmed ;
+        sh:datatype xsd:boolean ;
+    ] ;
+    sh:propertyValidator [
+        a sh:SPARQLSelectValidator ;
+        sh:message "String value must be non-empty without leading or trailing whitespace" ;
+        sh:select """
+            SELECT $this ?value
+            WHERE {
+                $this $PATH ?value .
+                FILTER ($requireNonEmptyTrimmed && (!isLiteral(?value) || !REGEX(STR(?value), "^[^\\\\s](.*[^\\\\s])?$")))
+            }
+        """ ;
+    ] .
+
+shape:ModelSha256ComponentShape a sh:NodeShape ;
+    sh:targetSubjectsOf <https://ont.paiml.dev/v1alpha1/model/sha256> ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/model/sha256> ;
+        comp:requireSha256Hex true ;
+    ] .
+
+shape:ContractIdTrimmedComponentShape a sh:NodeShape ;
+    sh:targetClass ont:Contract ;
+    sh:property [
+        sh:path ont:id ;
+        comp:requireNonEmptyTrimmed true ;
+    ] .

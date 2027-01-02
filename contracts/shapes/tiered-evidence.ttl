@@ -1,0 +1,48 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ont: <https://ont.paiml.dev/v1alpha1/> .
+@prefix shape: <https://ont.paiml.dev/v1alpha1/shape/> .
+
+# PVSHACL-002 Phase 2 — Tiered evidence shapes exercising sh:closed, sh:xone,
+# sh:qualifiedValueShape, sh:targetSubjectsOf, and sh:targetObjectsOf.
+
+shape:ParityComparatorClosedShape a sh:NodeShape ;
+    sh:targetClass <https://ont.paiml.dev/v1alpha1/parity/Comparator> ;
+    sh:closed true ;
+    sh:ignoredProperties ( rdf:type ) ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/parity/kind> ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:xone (
+            [ sh:hasValue "self" ]
+            [ sh:hasValue "oracle" ]
+        ) ;
+        sh:message "parity/Comparator must declare parity/kind as exclusively \"self\" or \"oracle\"" ;
+    ] ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/parity/reason> ;
+        sh:minCount 1 ;
+        sh:datatype xsd:string ;
+        sh:minLength 1 ;
+        sh:message "parity/Comparator must include a non-empty parity/reason" ;
+    ] .
+
+shape:DependsOnTargetIsContractShape a sh:NodeShape ;
+    sh:targetObjectsOf ont:depends_on ;
+    sh:nodeKind sh:IRI ;
+    sh:message "Every target of ont:depends_on must be an IRI" .
+
+shape:ContractIdentityQualifiedShape a sh:NodeShape ;
+    sh:targetSubjectsOf ont:depends_on ;
+    sh:property [
+        sh:path ont:id ;
+        sh:qualifiedValueShape [
+            sh:datatype xsd:string ;
+            sh:minLength 1 ;
+        ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:message "Every contract with depends_on edges must carry at least one non-empty string ont:id" ;
+    ] .
