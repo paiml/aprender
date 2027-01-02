@@ -949,7 +949,7 @@ impl ClassifyTrainer {
         // ── HuggingFace-compatible metadata (config.json, adapter_config.json, tokenizer.json) ──
 
         // config.json: HF model architecture config
-        let model_config = &self.pipeline.model.config;
+        let model_config = self.pipeline.model_config();
         let hf_config = serde_json::json!({
             "architectures": ["Qwen2ForSequenceClassification"],
             "model_type": "qwen2",
@@ -1092,11 +1092,11 @@ impl ClassifyTrainer {
         );
         writer.set_metadata(
             "hidden_size".to_string(),
-            serde_json::json!(self.pipeline.model.config.hidden_size),
+            serde_json::json!(self.pipeline.model_config().hidden_size),
         );
         writer.set_metadata(
             "num_layers".to_string(),
-            serde_json::json!(self.pipeline.model.config.num_hidden_layers),
+            serde_json::json!(self.pipeline.model_config().num_hidden_layers),
         );
 
         // ── Provenance chain (F-CKPT-017) ───────────────────────────────
@@ -1159,14 +1159,14 @@ impl ClassifyTrainer {
 
         // ── Shape validation (F-CKPT-008) ────────────────────────────────
         let expected_weight_len =
-            self.pipeline.config.num_classes * self.pipeline.model.config.hidden_size;
+            self.pipeline.config.num_classes * self.pipeline.model_config().hidden_size;
         if weight_slice.len() != expected_weight_len {
             return Err(crate::Error::Serialization(format!(
                 "F-CKPT-008: classifier.weight shape mismatch: \
                  expected {} ({}×{}), got {}",
                 expected_weight_len,
                 self.pipeline.config.num_classes,
-                self.pipeline.model.config.hidden_size,
+                self.pipeline.model_config().hidden_size,
                 weight_slice.len(),
             )));
         }
@@ -1222,7 +1222,7 @@ impl ClassifyTrainer {
         );
         writer.set_metadata(
             "hidden_size".to_string(),
-            serde_json::json!(self.pipeline.model.config.hidden_size),
+            serde_json::json!(self.pipeline.model_config().hidden_size),
         );
         writer.set_metadata("data_hash".to_string(), serde_json::json!(self.data_hash));
         writer.set_metadata(
@@ -1305,7 +1305,7 @@ impl ClassifyTrainer {
 
         // ── Shape-config validation (F-CKPT-014) ────────────────────────
         let expected_weight =
-            self.pipeline.config.num_classes * self.pipeline.model.config.hidden_size;
+            self.pipeline.config.num_classes * self.pipeline.model_config().hidden_size;
         reader
             .validate_tensor_shape("classifier.weight", expected_weight)
             .map_err(crate::Error::Serialization)?;

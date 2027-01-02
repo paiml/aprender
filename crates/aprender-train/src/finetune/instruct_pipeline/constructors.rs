@@ -34,7 +34,7 @@ impl InstructPipeline {
 
         #[allow(unused_mut)]
         let mut pipeline = Self {
-            model,
+            base_storage: BaseWeightStorage::cpu(model),
             lora_layers,
             config: instruct_config,
             optimizer,
@@ -123,6 +123,33 @@ impl InstructPipeline {
             .exists()
             .then(|| Self::load_bpe_tokenizer(&tok_path, model_config.vocab_size))
             .transpose()?;
+        let tokenizer = Some(early_tok.ok_or_else(|| {
+            crate::Error::ConfigError(format!("No tokenizer.json in '{}'", model_dir.display()))
+        })?);
+
+        // #10234: True streaming layer-by-layer NF4 load on CUDA without materializing
+        // full FP32 transformer layers in host RAM.
+        #[cfg(feature = "cuda")]
+        if instruct_config.quantize_nf4 && crate::autograd::cuda_training::cuda_training_available()
+        {
+            let reader = crate::transformer::weights::StreamingSafetensorsReader::open(
+                model_dir,
+                model_config,
+            )?;
+            if let Some(pipeline) = Self::from_streaming_source(
+                &reader,
+                Some(model_dir),
+                model_config,
+                instruct_config.clone(),
+                tokenizer.clone(),
+                Some(model_dir.to_path_buf()),
+            )? {
+                return Ok(pipeline);
+            }
+        }
+
+        // Honest CPU fallback: fail fast if full FP32 host load exceeds memory budget (#10234).
+        check_cpu_fp32_memory_budget(model_config)?;
         let model = Transformer::from_safetensors(model_dir, model_config)?;
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
@@ -136,13 +163,9 @@ impl InstructPipeline {
 
         let optimizer = AdamW::default_params(instruct_config.learning_rate);
 
-        let tokenizer = Some(early_tok.ok_or_else(|| {
-            crate::Error::ConfigError(format!("No tokenizer.json in '{}'", model_dir.display()))
-        })?);
-
         #[allow(unused_mut)]
         let mut pipeline = Self {
-            model,
+            base_storage: BaseWeightStorage::cpu(model),
             lora_layers,
             config: instruct_config,
             optimizer,
@@ -199,6 +222,33 @@ impl InstructPipeline {
         instruct_config: InstructConfig,
     ) -> crate::Result<Self> {
         check_instruct_lora_targets(model_config, &instruct_config)?;
+
+        // #10234: True streaming layer-by-layer NF4 load for uncompressed APR v2 on CUDA.
+        // Compressed/encrypted APR fails closed with UnsupportedOperation.
+        #[cfg(feature = "cuda")]
+        if instruct_config.quantize_nf4 && crate::autograd::cuda_training::cuda_training_available()
+        {
+            let reader =
+                crate::transformer::weights::StreamingAprReader::open(apr_path, model_config)?;
+            let tokenizer = Self::resolve_apr_tokenizer(
+                apr_path,
+                model_config,
+                reader.extract_embedded_tokenizer(),
+            )?;
+            if let Some(pipeline) = Self::from_streaming_source(
+                &reader,
+                None,
+                model_config,
+                instruct_config.clone(),
+                Some(tokenizer),
+                Some(apr_path.to_path_buf()),
+            )? {
+                return Ok(pipeline);
+            }
+        }
+
+        // Honest CPU fallback: fail fast if full FP32 host load exceeds memory budget (#10234).
+        check_cpu_fp32_memory_budget(model_config)?;
         let model = Transformer::from_apr(apr_path, model_config)?;
         let mut lora_layers = Self::build_lora_layers(&model, model_config, &instruct_config);
 
@@ -210,66 +260,15 @@ impl InstructPipeline {
 
         let optimizer = AdamW::default_params(instruct_config.learning_rate);
 
-        // Tokenizer resolution: APR is an embedded format — extract from metadata first.
-        // Fallback 1: Sibling {stem}.tokenizer.json next to the .apr file
-        // Fallback 2: Error — training requires a BPE tokenizer.
-        let tokenizer = {
-            // PRIMARY: Extract embedded tokenizer from APR metadata
-            let embedded = Self::extract_embedded_tokenizer(apr_path);
-
-            if let Some(tok) = embedded {
-                let extra = if tok.vocab_size() != model_config.vocab_size {
-                    format!(", model_vocab_size={}", model_config.vocab_size)
-                } else {
-                    String::new()
-                };
-                eprintln!(
-                    concat!(
-                        "[tokenizer] Loaded embedded BPE tokenizer from APR metadata ",
-                        "(vocab_size={}{})"
-                    ),
-                    tok.vocab_size(),
-                    extra,
-                );
-                Some(tok)
-            } else {
-                // FALLBACK: Sibling tokenizer.json file
-                let sibling = apr_path.file_stem().and_then(|stem| {
-                    apr_path
-                        .parent()
-                        .map(|p| p.join(format!("{}.tokenizer.json", stem.to_str().unwrap_or(""))))
-                });
-
-                match sibling {
-                    Some(ref path) if path.exists() => {
-                        let tok = Self::load_bpe_tokenizer(path, model_config.vocab_size)?;
-                        eprintln!(
-                            "[tokenizer] Loaded BPE tokenizer from sibling {} (vocab_size={})",
-                            path.display(),
-                            tok.vocab_size(),
-                        );
-                        Some(tok)
-                    }
-                    _ => {
-                        return Err(crate::Error::ConfigError(format!(
-                            "No tokenizer found for '{}'. APR metadata has no embedded \
-                             tokenizer, and no sibling '{}.tokenizer.json' found. \
-                             Re-import with `apr import` to embed the tokenizer, or \
-                             place a tokenizer.json file next to the .apr file.",
-                            apr_path.display(),
-                            apr_path.file_stem().unwrap_or_default().to_str().unwrap_or(""),
-                        )));
-                    }
-                }
-            }
-        };
-        if let Some(ref tok) = tokenizer {
-            Self::validate_tokenizer_vocab(tok, model_config.vocab_size)?;
-        }
+        let tokenizer = Some(Self::resolve_apr_tokenizer(
+            apr_path,
+            model_config,
+            Self::extract_embedded_tokenizer(apr_path),
+        )?);
 
         #[allow(unused_mut)]
         let mut pipeline = Self {
-            model,
+            base_storage: BaseWeightStorage::cpu(model),
             lora_layers,
             config: instruct_config,
             optimizer,
@@ -306,6 +305,163 @@ impl InstructPipeline {
         }
 
         Ok(pipeline)
+    }
+
+    /// Resolve BPE tokenizer for an `.apr` file from embedded metadata or sibling file.
+    fn resolve_apr_tokenizer(
+        apr_path: &Path,
+        model_config: &TransformerConfig,
+        embedded: Option<HfTokenizer>,
+    ) -> crate::Result<HfTokenizer> {
+        let tok = if let Some(tok) = embedded {
+            let extra = if tok.vocab_size() != model_config.vocab_size {
+                format!(", model_vocab_size={}", model_config.vocab_size)
+            } else {
+                String::new()
+            };
+            eprintln!(
+                concat!(
+                    "[tokenizer] Loaded embedded BPE tokenizer from APR metadata ",
+                    "(vocab_size={}{})"
+                ),
+                tok.vocab_size(),
+                extra,
+            );
+            tok
+        } else {
+            let sibling = apr_path.file_stem().and_then(|stem| {
+                apr_path
+                    .parent()
+                    .map(|p| p.join(format!("{}.tokenizer.json", stem.to_str().unwrap_or(""))))
+            });
+            match sibling {
+                Some(ref path) if path.exists() => {
+                    let tok = Self::load_bpe_tokenizer(path, model_config.vocab_size)?;
+                    eprintln!(
+                        "[tokenizer] Loaded BPE tokenizer from sibling {} (vocab_size={})",
+                        path.display(),
+                        tok.vocab_size(),
+                    );
+                    tok
+                }
+                _ => {
+                    return Err(crate::Error::ConfigError(format!(
+                        "No tokenizer found for '{}'. APR metadata has no embedded \
+                         tokenizer, and no sibling '{}.tokenizer.json' found. \
+                         Re-import with `apr import` to embed the tokenizer, or \
+                         place a tokenizer.json file next to the .apr file.",
+                        apr_path.display(),
+                        apr_path.file_stem().unwrap_or_default().to_str().unwrap_or(""),
+                    )));
+                }
+            }
+        };
+        Self::validate_tokenizer_vocab(&tok, model_config.vocab_size)?;
+        Ok(tok)
+    }
+
+    /// Build adapter-only LoRA layers (zero host FP32 `base_weight` allocation, `#10234`).
+    #[allow(dead_code)]
+    pub(crate) fn build_adapter_only_lora_layers(
+        model_config: &TransformerConfig,
+        config: &InstructConfig,
+    ) -> Vec<LoRALayer> {
+        if config.lora_rank == 0 {
+            return Vec::new();
+        }
+        let mut lora_layers = Vec::new();
+        for _ in 0..model_config.num_hidden_layers {
+            for module in
+                LoraModule::ALL.into_iter().filter(|m| config.lora_target_modules.contains(m))
+            {
+                let (d_out, d_in) = module.dims(model_config);
+                let seed = lora_layers.len() as u64 + 1;
+                lora_layers.push(
+                    LoRALayer::new_adapter_only(d_out, d_in, config.lora_rank, config.lora_alpha)
+                        .with_dropout(config.lora_dropout)
+                        .with_dropout_seed(seed)
+                        .with_target(module),
+                );
+            }
+        }
+        lora_layers
+    }
+
+    /// Stream global + layer-by-layer NF4 weights directly to GPU (`#10234`).
+    /// Returns `Ok(None)` if CUDA/VRAM guard declines so caller can fall back (with budget check).
+    #[cfg(feature = "cuda")]
+    fn from_streaming_source<S: crate::transformer::weights::StreamingWeightSource>(
+        source: &S,
+        adapter_dir: Option<&Path>,
+        model_config: &TransformerConfig,
+        instruct_config: InstructConfig,
+        tokenizer: Option<HfTokenizer>,
+        model_dir: Option<PathBuf>,
+    ) -> crate::Result<Option<Self>> {
+        let mut lora_layers = Self::build_adapter_only_lora_layers(model_config, &instruct_config);
+        if let Some(dir) = adapter_dir {
+            Self::load_trained_adapter(dir, &mut lora_layers, model_config.num_hidden_layers)?;
+        }
+        for lora in &mut lora_layers {
+            for param in lora.trainable_params() {
+                param.set_requires_grad(true);
+            }
+        }
+
+        let Some((vram_guard, trainer, blocks, shared_scratch)) =
+            Self::try_init_cuda_streaming(source, model_config, &instruct_config, &lora_layers)?
+        else {
+            return Ok(None);
+        };
+
+        let (embed_tokens, norm, lm_head) = source.load_global_tensors(model_config)?;
+        let base_storage = BaseWeightStorage::CudaNf4Base {
+            config: model_config.clone(),
+            embed_tokens,
+            norm,
+            lm_head,
+            source_path: model_dir.clone(),
+        };
+
+        let gpu_training = Self::try_init_gpu_training(
+            &base_storage,
+            model_config,
+            instruct_config.max_seq_len,
+            Some(&trainer),
+            Some(&blocks),
+        );
+        let (grad_ws, opt_states) = Self::try_init_nf4_lora_training(
+            Some(&trainer),
+            Some(&blocks),
+            model_config,
+            &instruct_config,
+        );
+        let lora_fused_clip = grad_ws.as_ref().and_then(|ws| {
+            super::super::fused_lora_clip::init_lora_fused_clip(ws, trainer.context())
+        });
+
+        let optimizer = AdamW::default_params(instruct_config.learning_rate);
+        Ok(Some(Self {
+            base_storage,
+            lora_layers,
+            config: instruct_config,
+            optimizer,
+            tokenizer,
+            model_dir,
+            profiler: StepProfiler::disabled(),
+            cuda_trainer: Some(trainer),
+            cuda_blocks: Some(blocks),
+            shared_scratch,
+            cuda_nan_count: 0,
+            gpu_training,
+            cuda_lora_grad_workspace: grad_ws,
+            lora_fused_clip,
+            cuda_lora_optimizer_states: opt_states,
+            nf4_lora_step: 0,
+            vram_guard: Some(vram_guard),
+            #[cfg(feature = "gpu")]
+            wgpu_training: None,
+        }))
     }
 
     /// Extract BPE tokenizer from APR file's embedded metadata.
@@ -372,10 +528,7 @@ impl InstructPipeline {
                     LoraModule::UpProj => &layer.ffn.w_up,
                     LoraModule::DownProj => &layer.ffn.w_down,
                 };
-                let base = Tensor::from_vec(
-                    weight.data().as_slice().expect("contiguous projection weight").to_vec(),
-                    false,
-                );
+                let base = weight.detach();
                 let seed = lora_layers.len() as u64 + 1;
                 lora_layers.push(
                     LoRALayer::new(base, d_out, d_in, config.lora_rank, config.lora_alpha)

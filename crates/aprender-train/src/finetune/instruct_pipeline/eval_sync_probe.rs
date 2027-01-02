@@ -213,13 +213,24 @@ fn falsify_cuda_eval_gpu_forward_001() {
         p.evaluate(std::slice::from_ref(&prompt), std::slice::from_ref(&response)).avg_loss;
     let gpu_ms = t0.elapsed().as_millis();
 
-    // Forced CPU fallback: remove the blocks, evaluate, restore.
-    let blocks = p.cuda_blocks.take();
+    // CPU oracle: separate non-NF4 CpuBase pipeline (GPU NF4 uses CudaNf4Base per #10234).
+    let cpu_instruct_config = InstructConfig {
+        lora_rank: 8,
+        lora_alpha: 16.0,
+        learning_rate: 2e-5,
+        epochs: 1,
+        max_seq_len: 128,
+        gradient_clip_norm: None,
+        quantize_nf4: false,
+        lora_target_modules: LoraModule::default_targets(),
+        lora_dropout: 0.0,
+    };
+    let mut cpu_p = InstructPipeline::from_apr(&model_path, &model_config, cpu_instruct_config)
+        .expect("cpu pipeline from_apr");
     let t1 = std::time::Instant::now();
     let cpu_loss =
-        p.evaluate(std::slice::from_ref(&prompt), std::slice::from_ref(&response)).avg_loss;
+        cpu_p.evaluate(std::slice::from_ref(&prompt), std::slice::from_ref(&response)).avg_loss;
     let cpu_ms = t1.elapsed().as_millis();
-    p.cuda_blocks = blocks;
 
     let delta = (gpu_loss - cpu_loss).abs();
     eprintln!(
@@ -281,6 +292,7 @@ fn diag_cpu_eval_loss_bisect() {
     };
     let mut p =
         InstructPipeline::from_apr(&model_path, &model_config, instruct_config).expect("pipeline");
+    let cpu_model = Transformer::from_apr(&model_path, &model_config).expect("cpu ref model");
 
     let ce = |logits: &[f32], ids: &[u32], prompt_len: usize| -> f32 {
         let seq = ids.len();
@@ -299,11 +311,11 @@ fn diag_cpu_eval_loss_bisect() {
     for (name, pr, rs) in [("A(long)", &pa, &ra), ("B(short)", &pb, &rb)] {
         let ids: Vec<u32> = pr.iter().chain(rs.iter()).copied().collect();
         let lf = {
-            let lg = p.model.forward(&ids);
+            let lg = cpu_model.forward(&ids);
             ce(lg.data().as_slice().expect("c"), &ids, pr.len())
         };
         let ll = {
-            let lg = p.model.forward_with_lora(&ids, &p.lora_layers);
+            let lg = cpu_model.forward_with_lora(&ids, &p.lora_layers);
             ce(lg.data().as_slice().expect("c"), &ids, pr.len())
         };
         let lg_gpu = p.forward_logits_gpu(&ids).map(|l| ce(&l, &ids, pr.len()));

@@ -325,8 +325,6 @@ impl AprReader {
     /// # Errors
     /// Returns error if tensor not found or dtype not supported
     pub fn read_tensor_as_f32(&self, name: &str) -> Result<Vec<f32>, String> {
-        use crate::format::gguf::dequant::{dequantize_q4_k_matrix, dequantize_q6_k_matrix};
-
         let (desc, bytes) = self.get_tensor_bytes(name)?;
         let element_count: usize = desc.shape.iter().product();
         if bytes.is_empty() && element_count > 0 {
@@ -339,7 +337,26 @@ impl AprReader {
             return self.read_tensor_as_f32(embed);
         }
 
-        match desc.dtype.as_str() {
+        Self::dequantize_bytes_as_f32(name, &desc.dtype, &desc.shape, bytes)
+    }
+
+    /// Dequantize raw APR tensor bytes into `Vec<f32>` for a known dtype and shape.
+    ///
+    /// Shared between full-buffer [`AprReader::read_tensor_as_f32`] and bounded
+    /// `pread` streaming loaders (`#10234`) so both support identical dtypes.
+    ///
+    /// # Errors
+    /// Returns an error if the dtype is unsupported or the byte buffer is malformed.
+    pub fn dequantize_bytes_as_f32(
+        name: &str,
+        dtype: &str,
+        shape: &[usize],
+        bytes: &[u8],
+    ) -> Result<Vec<f32>, String> {
+        use crate::format::gguf::dequant::{dequantize_q4_k_matrix, dequantize_q6_k_matrix};
+
+        let element_count: usize = shape.iter().product();
+        match dtype {
             "F32" => Ok(bytes
                 .as_chunks::<4>()
                 .0
@@ -372,9 +389,9 @@ impl AprReader {
                     .collect())
             }
             "Q4" | "AprQ4" => Ok(Self::dequantize_q4_inline(bytes, element_count)),
-            "Q4K" => dequantize_q4_k_matrix(bytes, &desc.shape, element_count)
+            "Q4K" => dequantize_q4_k_matrix(bytes, shape, element_count)
                 .map_err(|e| format!("Tensor '{name}' Q4K dequant failed: {e}")),
-            "Q6K" => dequantize_q6_k_matrix(bytes, &desc.shape, element_count)
+            "Q6K" => dequantize_q6_k_matrix(bytes, shape, element_count)
                 .map_err(|e| format!("Tensor '{name}' Q6K dequant failed: {e}")),
             other => Err(format!(
                 "Tensor '{name}' not found or unsupported dtype: {other}"

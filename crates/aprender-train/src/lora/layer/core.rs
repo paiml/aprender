@@ -131,6 +131,37 @@ impl LoRALayer {
         }
     }
 
+    /// Create an adapter-only LoRA layer without allocating a host FP32 `base_weight`
+    /// tensor (`#10234`). Used when frozen base weights are streamed directly to GPU NF4
+    /// (`BaseWeightStorage::CudaNf4Base`). CPU `forward`/`merge`/`unmerge` fail loudly.
+    pub fn new_adapter_only(d_out: usize, d_in: usize, rank: usize, alpha: f32) -> Self {
+        assert!(rank > 0, "LoRA rank must be > 0");
+        let lora_a_data: Vec<f32> = (0..rank * d_in)
+            .map(|i| {
+                let x = (i as f32 * 0.1).sin();
+                x * 0.01
+            })
+            .collect();
+        let lora_a = Tensor::from_vec(lora_a_data, true);
+        let lora_b = Tensor::zeros(d_out * rank, true);
+        let scale = alpha / rank as f32;
+        Self {
+            base_weight: Tensor::zeros(0, false),
+            lora_a,
+            lora_b,
+            d_out,
+            d_in,
+            rank,
+            scale,
+            merged: false,
+            dropout: 0.0,
+            training: Cell::new(false),
+            dropout_seed: 0,
+            dropout_step: Cell::new(0),
+            target: None,
+        }
+    }
+
     /// Tag this adapter with the projection it was built for.
     #[must_use]
     pub(crate) fn with_target(
@@ -272,6 +303,10 @@ impl LoRALayer {
     /// # Returns
     /// Output tensor `[d_out]`
     pub fn forward(&self, x: &Tensor) -> Tensor {
+        assert!(
+            self.has_base_weight(),
+            "LoRALayer base_weight is absent (adapter-only / CudaNf4Base); CPU forward requires host base weights"
+        );
         assert_eq!(x.len(), self.d_in, "Input size must match d_in");
 
         // Base forward: W @ x [d_out, d_in] @ [d_in, 1] -> [d_out, 1]
@@ -317,6 +352,10 @@ impl LoRALayer {
         if self.merged {
             return; // Already merged
         }
+        assert!(
+            self.has_base_weight(),
+            "LoRALayer base_weight is absent (adapter-only / CudaNf4Base); CPU merge requires host base weights"
+        );
 
         // Compute B @ A [d_out, r] @ [r, d_in] -> [d_out, d_in]
         let ba = matmul(&self.lora_b, &self.lora_a, self.d_out, self.rank, self.d_in);
@@ -337,6 +376,10 @@ impl LoRALayer {
         if !self.merged {
             return; // Not merged
         }
+        assert!(
+            self.has_base_weight(),
+            "LoRALayer base_weight is absent (adapter-only / CudaNf4Base); CPU unmerge requires host base weights"
+        );
 
         // Compute B @ A
         let ba = matmul(&self.lora_b, &self.lora_a, self.d_out, self.rank, self.d_in);
@@ -352,6 +395,21 @@ impl LoRALayer {
     /// Get reference to base weight matrix
     pub fn base_weight(&self) -> &Tensor {
         &self.base_weight
+    }
+
+    /// Whether the host `base_weight` tensor is populated (`d_out * d_in` elements).
+    #[must_use]
+    pub fn has_base_weight(&self) -> bool {
+        self.base_weight.len() == self.d_out * self.d_in
+    }
+
+    /// Release the host FP32 `base_weight` tensor once frozen weights have been uploaded
+    /// to GPU (e.g. NF4 QLoRA). No-op if the adapter is currently merged into `base_weight`.
+    pub fn release_base_weight(&mut self) {
+        if self.merged || self.base_weight.is_empty() {
+            return;
+        }
+        self.base_weight = Tensor::zeros(0, false);
     }
 
     /// Get reference to LoRA A matrix

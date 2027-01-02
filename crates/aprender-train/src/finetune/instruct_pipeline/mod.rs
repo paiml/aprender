@@ -43,7 +43,10 @@ mod tests_cov3;
 mod tests_cov3b;
 #[cfg(test)]
 mod tests_response_only;
+#[cfg(test)]
+mod tests_streaming_nf4;
 
+use super::base_weight_storage::{check_cpu_fp32_memory_budget, BaseWeightStorage};
 use crate::lora::LoRALayer;
 use crate::optim::{clip_grad_norm_refs, AdamW, Optimizer};
 use crate::tokenizer::HfTokenizer;
@@ -195,8 +198,8 @@ pub(super) struct InstructGpuTrainingState {
 }
 
 pub struct InstructPipeline {
-    /// Base transformer model
-    pub model: Transformer,
+    /// Explicit host base-weight storage (`CpuBase` or `CudaNf4Base`, `#10234`).
+    pub base_storage: BaseWeightStorage,
     /// LoRA adapters applied to Q/V attention projections. Read via `lora_layers()`;
     /// written only inside aprender-train, so no outside caller can install a set.
     pub(crate) lora_layers: Vec<LoRALayer>,

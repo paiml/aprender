@@ -358,7 +358,7 @@ fn qwen4_finetune_merge_serve_preserves_padded_lm_head_and_fails_closed() {
 
     let pipeline = InstructPipeline::from_apr(&q4_apr, &cfg, InstructConfig::default())
         .expect("qwen4_exp InstructPipeline::from_apr must preserve padded lm_head");
-    assert_eq!(pipeline.model.config.vocab_size, vocab);
+    assert_eq!(pipeline.model_config().vocab_size, vocab);
 
     // Stage B: LoRA adapter merge preserves BF16 padded lm_head.weight & fails closed on truncation/OOB.
     let merge_dir = dir.path().join("st_merge");

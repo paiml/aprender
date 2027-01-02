@@ -30,6 +30,11 @@ impl Embedding {
         }
     }
 
+    /// Construct directly from a pre-validated weight tensor (`#10234`, zero extra alloc).
+    pub(crate) fn from_weight(weight: Tensor, vocab_size: usize, hidden_size: usize) -> Self {
+        Self { weight, vocab_size, hidden_size }
+    }
+
     /// Create from parameters
     ///
     /// # Contract (PMAT-326)

@@ -58,12 +58,13 @@ pub use cuda_block::{
 pub use cuda_block::{CudaBlock, CudaTransformerBlock};
 #[cfg(feature = "cuda")]
 pub(crate) use cuda_block::{CudaBlockScratch, CudaLoraGradWorkspace, GpuLoraOptimizerState};
-pub use embedding::LearnedPositionEmbedding;
+pub use embedding::{Embedding, LearnedPositionEmbedding};
 pub use encoder::EncoderModel;
 pub use encoder_block::EncoderBlock;
 pub use feedforward::EncoderFeedForward;
 pub use model::Transformer;
 pub use norm::LayerNorm;
+pub use norm::RMSNorm;
 pub use ple::{FrozenNgramTable, PleLayer};
 #[cfg(not(target_arch = "wasm32"))]
 pub use qwen4_fixture::build_seeded_qwen4_pipeline;
@@ -72,6 +73,9 @@ pub use qwen4_fixture::{
     qwen4_fixture_vram_budget_bytes, qwen4_fixture_weight_checksum, QWEN4_FIXTURE_DEFAULT_SEED,
 };
 pub use weights::{load_safetensors_weights, validate_weights, Architecture};
+pub use weights::{
+    StreamingAprReader, StreamingLayerScratch, StreamingSafetensorsReader, StreamingWeightSource,
+};
 #[cfg(feature = "gpu")]
 pub use wgpu_block::WgpuForwardPass;
 pub mod deltanet;

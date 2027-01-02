@@ -20,6 +20,11 @@ impl RMSNorm {
         Self { weight: Tensor::ones(hidden_size, true), eps }
     }
 
+    /// Construct directly from a pre-validated weight tensor (`#10234`, zero extra alloc).
+    pub(crate) fn from_weight(weight: Tensor, eps: f32) -> Self {
+        Self { weight, eps }
+    }
+
     /// Create from parameters
     ///
     /// # Contract (PMAT-332 norm)

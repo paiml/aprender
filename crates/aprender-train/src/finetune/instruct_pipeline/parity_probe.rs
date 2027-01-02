@@ -78,7 +78,7 @@ fn parity_probe_layer_bisect() {
     let response_ids = p.tokenize("4");
     let full_ids: Vec<u32> = prompt_ids.iter().chain(response_ids.iter()).copied().collect();
     let seq_len = full_ids.len();
-    let hidden = p.model.config().hidden_size;
+    let hidden = p.model_config().hidden_size;
 
     // GPU forward populates layer_inputs + blocks_output.
     p.forward_logits_gpu(&full_ids).expect("GPU forward");
@@ -101,7 +101,7 @@ fn parity_probe_layer_bisect() {
     // GPU-vs-GPU cross-check: run pipeline block 0 standalone on the same
     // embed and compare against the pipeline forward's layer_inputs[1].
     {
-        let embed = p.model.embed_tokens.forward(&full_ids);
+        let embed = p.base_storage.embed_tokens().forward(&full_ids);
         let x = embed.data().as_slice().expect("contiguous").to_vec();
         let trainer = p.cuda_trainer.as_ref().expect("trainer");
         let stream = trainer.stream();
@@ -123,9 +123,10 @@ fn parity_probe_layer_bisect() {
     // NF4-matched CPU oracle: requantize the CPU model's projection weights
     // with the same NF4 round-trip the GPU blocks use, so the replay isolates
     // STRUCTURAL divergence from quantization noise.
+    let mut cpu_model = Transformer::from_apr(&model_path, &model_config).expect("cpu ref model");
     {
         use trueno_gpu::kernels::{dequantize_nf4, quantize_nf4};
-        let cfg = p.model.config().clone();
+        let cfg = cpu_model.config().clone();
         let q_dim = cfg.q_dim();
         let kv_dim = cfg.num_kv_heads * cfg.head_dim();
         let inter = cfg.intermediate_size;
@@ -134,7 +135,7 @@ fn parity_probe_layer_bisect() {
             let s = d.as_slice().expect("contiguous weight");
             Tensor::from_vec(dequantize_nf4(&quantize_nf4(s, rows, cols)), false)
         };
-        for layer in &mut p.model.layers {
+        for layer in &mut cpu_model.layers {
             layer.self_attn.w_q = requant(&layer.self_attn.w_q, q_dim, hidden);
             layer.self_attn.w_k = requant(&layer.self_attn.w_k, kv_dim, hidden);
             layer.self_attn.w_v = requant(&layer.self_attn.w_v, kv_dim, hidden);
@@ -146,16 +147,16 @@ fn parity_probe_layer_bisect() {
     }
 
     // CPU replay: full-precision (truth) and NF4-matched.
-    let embed = p.model.embed_tokens.forward(&full_ids);
+    let embed = cpu_model.embed_tokens.forward(&full_ids);
     let mut h_nf4 = embed.data().as_slice().expect("contiguous").to_vec();
 
-    let num_layers = p.model.layers.len();
+    let num_layers = cpu_model.layers.len();
     for i in 0..num_layers {
         let d_nf4 = rel_l2(&gpu_layer_inputs[i], &h_nf4);
         eprintln!("[layer-bisect] L{i:02} input:  relL2(gpu,cpu_nf4)={d_nf4:.4}");
 
         let t = Tensor::from_vec(h_nf4.clone(), false);
-        let out = p.model.layers[i].forward(&t, seq_len);
+        let out = cpu_model.layers[i].forward(&t, seq_len);
         h_nf4 = out.data().as_slice().expect("contiguous").to_vec();
     }
 
@@ -229,7 +230,7 @@ fn falsify_cuda_nf4_train_loss_parity_001() {
     let full_ids: Vec<u32> = prompt_ids.iter().chain(response_ids.iter()).copied().collect();
     let seq_len = full_ids.len();
     let prompt_len = prompt_ids.len();
-    let vocab_size = p.model.config().vocab_size;
+    let vocab_size = p.model_config().vocab_size;
     let loss_start = prompt_len.saturating_sub(1);
     let loss_end = seq_len - 1;
     eprintln!(
@@ -238,7 +239,8 @@ fn falsify_cuda_nf4_train_loss_parity_001() {
 
     // ── (c) pure-CPU oracle: CPU forward + CPU CE ─────────────────────
     // LoRA B matrices are zero-init, so the base model's loss is the truth.
-    let logits = p.model.forward(&full_ids);
+    let mut cpu_model = Transformer::from_apr(&model_path, &model_config).expect("cpu ref model");
+    let logits = cpu_model.forward(&full_ids);
     let logits_cpu = logits.data().as_slice().expect("contiguous logits").to_vec();
     let (loss_cpu, _) = InstructPipeline::compute_causal_lm_loss(
         &logits_cpu,
@@ -288,18 +290,17 @@ fn falsify_cuda_nf4_train_loss_parity_001() {
     // ── mechanism experiment: CPU forward WITHOUT Q/K/V biases ────────
     // If dropping the biases from the CPU oracle reproduces the GPU loss,
     // the missing-bias hypothesis explains the full magnitude of the defect.
-    let saved: Vec<(Option<Tensor>, Option<Tensor>, Option<Tensor>)> = p
-        .model
+    let saved: Vec<(Option<Tensor>, Option<Tensor>, Option<Tensor>)> = cpu_model
         .layers
         .iter_mut()
         .map(|l| (l.self_attn.b_q.take(), l.self_attn.b_k.take(), l.self_attn.b_v.take()))
         .collect();
-    let logits_nb = p.model.forward(&full_ids);
+    let logits_nb = cpu_model.forward(&full_ids);
     let logits_nb = logits_nb.data().as_slice().expect("contiguous logits").to_vec();
     let (loss_cpu_nobias, _) = InstructPipeline::compute_causal_lm_loss(
         &logits_nb, &full_ids, loss_start, loss_end, vocab_size,
     );
-    for (l, (bq, bk, bv)) in p.model.layers.iter_mut().zip(saved) {
+    for (l, (bq, bk, bv)) in cpu_model.layers.iter_mut().zip(saved) {
         l.self_attn.b_q = bq;
         l.self_attn.b_k = bk;
         l.self_attn.b_v = bv;
@@ -314,7 +315,7 @@ fn falsify_cuda_nf4_train_loss_parity_001() {
     // masking, reductions) from irreducible quantization noise.
     {
         use trueno_gpu::kernels::{dequantize_nf4, quantize_nf4};
-        let cfg = p.model.config().clone();
+        let cfg = cpu_model.config().clone();
         let hidden = cfg.hidden_size;
         let q_dim = cfg.q_dim();
         let kv_dim = cfg.num_kv_heads * cfg.head_dim();
@@ -324,7 +325,7 @@ fn falsify_cuda_nf4_train_loss_parity_001() {
             let s = d.as_slice().expect("contiguous weight");
             Tensor::from_vec(dequantize_nf4(&quantize_nf4(s, rows, cols)), false)
         };
-        for layer in &mut p.model.layers {
+        for layer in &mut cpu_model.layers {
             layer.self_attn.w_q = requant(&layer.self_attn.w_q, q_dim, hidden);
             layer.self_attn.w_k = requant(&layer.self_attn.w_k, kv_dim, hidden);
             layer.self_attn.w_v = requant(&layer.self_attn.w_v, kv_dim, hidden);
@@ -334,7 +335,7 @@ fn falsify_cuda_nf4_train_loss_parity_001() {
             layer.ffn.w_down = requant(&layer.ffn.w_down, hidden, inter);
         }
     }
-    let logits_nf4 = p.model.forward(&full_ids);
+    let logits_nf4 = cpu_model.forward(&full_ids);
     let logits_nf4 = logits_nf4.data().as_slice().expect("contiguous logits").to_vec();
     let (loss_cpu_nf4, _) = InstructPipeline::compute_causal_lm_loss(
         &logits_nf4,

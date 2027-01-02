@@ -1,7 +1,7 @@
 #[cfg(feature = "cuda")]
 use super::{
-    CudaTrainer, InstructConfig, InstructGpuTrainingState, InstructPipeline, LoRALayer,
-    Transformer, TransformerConfig, VramGuard,
+    BaseWeightStorage, CudaTrainer, InstructConfig, InstructGpuTrainingState, InstructPipeline,
+    LoRALayer, Transformer, TransformerConfig, VramGuard,
 };
 
 #[cfg(feature = "cuda")]
@@ -41,8 +41,11 @@ impl InstructPipeline {
             }
         }
 
+        let Ok(cpu_model) = self.base_storage.cpu_model() else {
+            return;
+        };
         let (trainer, blocks, scratch) =
-            Self::try_init_cuda(&self.model, model_config, &self.config, &self.lora_layers);
+            Self::try_init_cuda(cpu_model, model_config, &self.config, &self.lora_layers);
 
         if trainer.is_none() {
             // CUDA init failed — release the guard
@@ -56,7 +59,7 @@ impl InstructPipeline {
 
         // GPU training state (layer input snapshots for backward)
         self.gpu_training = Self::try_init_gpu_training(
-            &self.model,
+            &self.base_storage,
             model_config,
             self.config.max_seq_len,
             self.cuda_trainer.as_ref(),
@@ -76,6 +79,15 @@ impl InstructPipeline {
             }
             self.cuda_lora_grad_workspace = grad_ws;
             self.cuda_lora_optimizer_states = opt_states;
+
+            if self.cuda_blocks.is_some()
+                && self.gpu_training.is_some()
+                && self.cuda_lora_grad_workspace.is_some()
+                && self.cuda_lora_optimizer_states.is_some()
+            {
+                let source_path = self.model_dir.clone();
+                self.transition_to_cuda_nf4_base(source_path);
+            }
         }
 
         // GPU-SHARE-002: Update actual VRAM usage after all allocations
@@ -304,9 +316,138 @@ impl InstructPipeline {
         (Some(trainer), Some(blocks), shared_scratch)
     }
 
+    /// Stream transformer layers one at a time directly from `source` into GPU NF4
+    /// blocks using reusable host scratch buffers (`#10234`).
+    pub(super) fn try_init_cuda_streaming<S: crate::transformer::weights::StreamingWeightSource>(
+        source: &S,
+        model_config: &TransformerConfig,
+        config: &InstructConfig,
+        lora_layers: &[LoRALayer],
+    ) -> crate::Result<Option<(VramGuard, CudaTrainer, Vec<CudaBlock>, Option<CudaBlockScratch>)>>
+    {
+        if !cuda_training_available() {
+            return Ok(None);
+        }
+        let budget_mb = Self::estimate_vram_mb(model_config, config);
+        let mut vram_guard = match VramGuard::acquire(budget_mb, "instruct-qlora") {
+            Ok(g) => {
+                eprintln!(
+                    "[GPU-SHARE] VRAM reserved: {budget_mb} MB for instruct-qlora (gpu: {})",
+                    g.gpu_uuid()
+                );
+                g
+            }
+            Err(e) => {
+                eprintln!("[GPU-SHARE] VRAM guard denied: {e} — falling back to CPU");
+                return Ok(None);
+            }
+        };
+
+        let trainer = match CudaTrainer::new() {
+            Ok(t) => {
+                eprintln!(
+                    "[CUDA] Initialized streaming NF4: {} ({:.1} GB)",
+                    t.device_name(),
+                    t.total_memory() as f64 / 1e9
+                );
+                t
+            }
+            Err(e) => {
+                eprintln!("[CUDA] Failed to create trainer: {e} — using CPU");
+                return Ok(None);
+            }
+        };
+
+        if !prewarm_cuda_kernels(model_config, config) {
+            return Ok(None);
+        }
+
+        let ctx = Arc::clone(trainer.context());
+        let max_seq_len = config.max_seq_len;
+        let num_layers = model_config.num_hidden_layers;
+        let per_layer = if num_layers == 0 { 0 } else { lora_layers.len() / num_layers };
+        let lora_scale =
+            if config.lora_rank > 0 { config.lora_alpha / config.lora_rank as f32 } else { 1.0 };
+        let lora_rank = config.lora_rank;
+
+        let mut scratch = crate::transformer::weights::StreamingLayerScratch::new();
+        let mut blocks = Vec::with_capacity(num_layers);
+
+        for i in 0..num_layers {
+            source.read_layer_into(i, model_config, &mut scratch)?;
+            let layer_loras = lora_layers.get(i * per_layer..(i + 1) * per_layer).unwrap_or(&[]);
+            let (qa, qb) = gpu_lora(layer_loras, super::LoraModule::QProj, 1.0);
+            let (va, vb) = gpu_lora(layer_loras, super::LoraModule::VProj, 1.0);
+            let q_lora = (!qa.is_empty()).then_some((qa.as_slice(), qb.as_slice()));
+            let v_lora = (!va.is_empty()).then_some((va.as_slice(), vb.as_slice()));
+
+            let block = crate::transformer::CudaNf4TransformerBlock::new(
+                model_config,
+                i,
+                Arc::clone(&ctx),
+                &scratch.input_norm,
+                &scratch.post_attn_norm,
+                &scratch.w_q,
+                &scratch.w_k,
+                &scratch.w_v,
+                &scratch.w_o,
+                &scratch.w_gate,
+                &scratch.w_up,
+                &scratch.w_down,
+                max_seq_len,
+                q_lora,
+                v_lora,
+                lora_scale,
+                lora_rank,
+                scratch.q_norm.as_deref(),
+                scratch.k_norm.as_deref(),
+                scratch.b_q.as_deref(),
+                scratch.b_k.as_deref(),
+                scratch.b_v.as_deref(),
+            )
+            .map(CudaBlock::Nf4)
+            .and_then(|mut b| {
+                upload_extra_lora_weights(&mut b, layer_loras, lora_scale).map(|()| b)
+            });
+
+            match block {
+                Ok(b) => blocks.push(b),
+                Err(e) => {
+                    eprintln!(
+                        "[CUDA] Failed to stream layer {i} to GPU: {e} — falling back to CPU"
+                    );
+                    return Ok(None);
+                }
+            }
+        }
+        drop(scratch);
+
+        eprintln!(
+            "[CUDA] Streamed {} transformer layers directly to NF4 GPU VRAM (max_seq_len={})",
+            blocks.len(),
+            max_seq_len
+        );
+
+        if std::env::var("FP16_GEMM").as_deref() == Ok("1") {
+            super::super::gpu_backward_fallback::init_fp16_weights(&mut blocks, trainer.stream());
+        }
+
+        let shared_scratch =
+            match CudaBlockScratch::new(model_config, max_seq_len, &ctx, config.lora_rank) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("[CUDA] Failed to allocate shared scratch: {e} — using CPU");
+                    return Ok(None);
+                }
+            };
+
+        let _ = vram_guard.update_actual(budget_mb);
+        Ok(Some((vram_guard, trainer, blocks, shared_scratch)))
+    }
+
     /// Initialize GPU training state for NF4 QLoRA backward pass.
     pub(super) fn try_init_gpu_training(
-        model: &Transformer,
+        base_storage: &BaseWeightStorage,
         model_config: &TransformerConfig,
         max_seq_len: usize,
         cuda_trainer: Option<&CudaTrainer>,
@@ -332,7 +473,7 @@ impl InstructPipeline {
         }
 
         // Upload final RMSNorm weight
-        let norm_data = model.norm.weight.data();
+        let norm_data = base_storage.norm().weight.data();
         let norm_slice = norm_data.as_slice().expect("contiguous final norm weight");
         let final_norm_weight = match trainer.upload(norm_slice) {
             Ok(buf) => buf,
@@ -350,7 +491,7 @@ impl InstructPipeline {
 
         // Upload embeddings for GPU lm_head (KAIZEN-068). PMAT-420: skip on <=16GB.
         let vocab_size = model_config.vocab_size;
-        let embed_data = model.embed_tokens.weight.data();
+        let embed_data = base_storage.embed_tokens().weight.data();
         let embed_slice = embed_data.as_slice().expect("contiguous embed");
         let embed_bytes = vocab_size * hidden_size * 4; // entrenar#317: single layout
         let vram_available_mb = trainer.free_memory_mb().unwrap_or(0);
@@ -425,7 +566,7 @@ impl InstructPipeline {
     }
 
     /// Initialize NF4 LoRA training state: gradient workspace + per-layer optimizer states.
-    fn try_init_nf4_lora_training(
+    pub(super) fn try_init_nf4_lora_training(
         cuda_trainer: Option<&CudaTrainer>,
         cuda_blocks: Option<&Vec<CudaBlock>>,
         model_config: &TransformerConfig,

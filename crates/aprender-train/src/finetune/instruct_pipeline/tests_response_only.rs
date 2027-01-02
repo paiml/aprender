@@ -157,7 +157,7 @@ fn qwen4_response_only_loss_masks_prompt_and_scores_thinking_and_response() {
     let (pi, ri) = (pipe.tokenize(&p), pipe.tokenize(&r));
     assert_eq!(pipe.train_step(&pi, &ri).expect("step").num_response_tokens, ri.len());
     let full: Vec<u32> = pi.iter().chain(&ri).copied().collect();
-    let v = pipe.model.config().vocab_size;
+    let v = pipe.model_config().vocab_size;
     let w = super::training::cpu_loss_window(pi.len(), ri.len(), 512);
     let f = InstructPipeline::compute_causal_lm_loss;
     let (_, g) = f(&vec![0.1_f32; full.len() * v], &full, w.loss_start, w.loss_end, v);

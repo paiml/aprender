@@ -232,7 +232,7 @@ impl InstructTrainer {
     }
 
     fn chat_template(&self) -> InstructChatTemplate {
-        let c = self.pipeline.model.config();
+        let c = self.pipeline.model_config();
         let (mt, arch) = (c.hf_model_type.as_deref(), c.hf_architecture.as_deref());
         InstructChatTemplate::from_model_metadata(mt, arch)
     }
@@ -565,7 +565,7 @@ impl InstructTrainer {
         // Save LoRA adapter weights as SafeTensors
         let mut tensor_data: Vec<(String, Vec<u8>, Vec<usize>)> = Vec::new();
 
-        let num_layers = self.pipeline.model.config().num_hidden_layers.max(1);
+        let num_layers = self.pipeline.model_config().num_hidden_layers.max(1);
         let per_layer = (self.pipeline.lora_layers.len() / num_layers).max(1);
         for (idx, lora) in self.pipeline.lora_layers.iter().enumerate() {
             let layer = idx / per_layer;

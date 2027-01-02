@@ -18,10 +18,7 @@ impl ClassifyPipeline {
             // Q projection LoRA
             if lora_config.should_apply("q_proj", None) {
                 let q_dim = model_config.num_attention_heads * head_dim;
-                let q_weight = Tensor::from_vec(
-                    attn.w_q.data().as_slice().expect("contiguous w_q").to_vec(),
-                    false,
-                );
+                let q_weight = attn.w_q.detach();
                 lora_layers.push(LoRALayer::new(
                     q_weight,
                     q_dim,
@@ -34,10 +31,7 @@ impl ClassifyPipeline {
             // V projection LoRA
             if lora_config.should_apply("v_proj", None) {
                 let v_dim = model_config.num_kv_heads * head_dim;
-                let v_weight = Tensor::from_vec(
-                    attn.w_v.data().as_slice().expect("contiguous w_v").to_vec(),
-                    false,
-                );
+                let v_weight = attn.w_v.detach();
                 lora_layers.push(LoRALayer::new(
                     v_weight,
                     v_dim,
@@ -48,6 +42,40 @@ impl ClassifyPipeline {
             }
         }
 
+        lora_layers
+    }
+
+    /// Build adapter-only Q/V LoRA layers (zero host FP32 `base_weight`, `#10234`).
+    #[allow(dead_code)]
+    fn build_adapter_only_lora_layers(
+        model_config: &TransformerConfig,
+        classify_config: &ClassifyConfig,
+    ) -> Vec<LoRALayer> {
+        let lora_config = LoRAConfig::new(classify_config.lora_rank, classify_config.lora_alpha)
+            .target_qv_projections();
+        let mut lora_layers = Vec::new();
+        let hidden = model_config.hidden_size;
+        let head_dim = model_config.head_dim();
+        for _ in 0..model_config.num_hidden_layers {
+            if lora_config.should_apply("q_proj", None) {
+                let q_dim = model_config.num_attention_heads * head_dim;
+                lora_layers.push(LoRALayer::new_adapter_only(
+                    q_dim,
+                    hidden,
+                    classify_config.lora_rank,
+                    classify_config.lora_alpha,
+                ));
+            }
+            if lora_config.should_apply("v_proj", None) {
+                let v_dim = model_config.num_kv_heads * head_dim;
+                lora_layers.push(LoRALayer::new_adapter_only(
+                    v_dim,
+                    hidden,
+                    classify_config.lora_rank,
+                    classify_config.lora_alpha,
+                ));
+            }
+        }
         lora_layers
     }
 
@@ -409,9 +437,119 @@ impl ClassifyPipeline {
     /// - **Precondition**: CUDA trainer and blocks are initialized (`Some`)
     /// - **Postcondition**: All buffers allocated; optimizer states zero-initialized
     /// - **Invariant**: Returns `None` on any failure (graceful fallback to CPU training)
+    /// Stream transformer layers one at a time directly into GPU NF4 blocks (`#10234`).
+    #[cfg(feature = "cuda")]
+    fn try_init_cuda_streaming<S: crate::transformer::weights::StreamingWeightSource>(
+        source: &S,
+        model_config: &TransformerConfig,
+        classify_config: &ClassifyConfig,
+        lora_layers: &[LoRALayer],
+    ) -> crate::Result<Option<(CudaTrainer, Vec<CudaBlock>, Option<CudaBlockScratch>, VramGuard)>>
+    {
+        if !cuda_training_available() {
+            return Ok(None);
+        }
+        let Some(mut vram_guard) = Self::acquire_vram_guard(model_config, classify_config) else {
+            return Ok(None);
+        };
+        let trainer = match CudaTrainer::new() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("[CUDA] Failed to create trainer: {e} — using CPU");
+                return Ok(None);
+            }
+        };
+        if !Self::pre_warm_all_kernels(model_config, classify_config) {
+            return Ok(None);
+        }
+        let ctx = Arc::clone(trainer.context());
+        let max_seq_len = classify_config.max_seq_len;
+        let num_layers = model_config.num_hidden_layers;
+        let lora_scale = classify_config.lora_alpha / classify_config.lora_rank.max(1) as f32;
+        let lora_rank = classify_config.lora_rank;
+
+        let mut scratch = crate::transformer::weights::StreamingLayerScratch::new();
+        let mut blocks = Vec::with_capacity(num_layers);
+
+        for i in 0..num_layers {
+            source.read_layer_into(i, model_config, &mut scratch)?;
+            let q_lora_idx = i * 2;
+            let v_lora_idx = i * 2 + 1;
+            let q_a_data;
+            let q_b_data;
+            let q_lora = if q_lora_idx < lora_layers.len() {
+                q_a_data = lora_layers[q_lora_idx].lora_a().data();
+                q_b_data = lora_layers[q_lora_idx].lora_b().data();
+                Some((
+                    q_a_data.as_slice().expect("contiguous q_a"),
+                    q_b_data.as_slice().expect("contiguous q_b"),
+                ))
+            } else {
+                None
+            };
+            let v_a_data;
+            let v_b_data;
+            let v_lora = if v_lora_idx < lora_layers.len() {
+                v_a_data = lora_layers[v_lora_idx].lora_a().data();
+                v_b_data = lora_layers[v_lora_idx].lora_b().data();
+                Some((
+                    v_a_data.as_slice().expect("contiguous v_a"),
+                    v_b_data.as_slice().expect("contiguous v_b"),
+                ))
+            } else {
+                None
+            };
+            match crate::transformer::CudaNf4TransformerBlock::new(
+                model_config,
+                i,
+                Arc::clone(&ctx),
+                &scratch.input_norm,
+                &scratch.post_attn_norm,
+                &scratch.w_q,
+                &scratch.w_k,
+                &scratch.w_v,
+                &scratch.w_o,
+                &scratch.w_gate,
+                &scratch.w_up,
+                &scratch.w_down,
+                max_seq_len,
+                q_lora,
+                v_lora,
+                lora_scale,
+                lora_rank,
+                scratch.q_norm.as_deref(),
+                scratch.k_norm.as_deref(),
+                scratch.b_q.as_deref(),
+                scratch.b_k.as_deref(),
+                scratch.b_v.as_deref(),
+            )
+            .map(CudaBlock::Nf4)
+            {
+                Ok(b) => blocks.push(b),
+                Err(e) => {
+                    eprintln!("[CUDA] Failed to stream classify layer {i}: {e} — using CPU");
+                    return Ok(None);
+                }
+            }
+        }
+        drop(scratch);
+
+        let shared_scratch = match CudaBlockScratch::new(model_config, max_seq_len, &ctx, lora_rank)
+        {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("[CUDA] Failed to allocate classify shared scratch: {e} — using CPU");
+                return Ok(None);
+            }
+        };
+        let budget_mb = Self::estimate_vram_mb(model_config, classify_config);
+        let _ = vram_guard.update_actual(budget_mb);
+        Ok(Some((trainer, blocks, shared_scratch, vram_guard)))
+    }
+
     #[cfg(feature = "cuda")]
     fn try_init_gpu_training(
-        model: &Transformer,
+        base_storage: &BaseWeightStorage,
         model_config: &TransformerConfig,
         max_seq_len: usize,
         cuda_trainer: Option<&CudaTrainer>,
@@ -469,7 +607,7 @@ impl ClassifyPipeline {
         }
 
         // Upload final RMSNorm weight
-        let norm_data = model.norm.weight.data();
+        let norm_data = base_storage.norm().weight.data();
         let norm_slice = norm_data.as_slice().expect("contiguous final norm weight");
         let final_norm_weight = match trainer.upload(norm_slice) {
             Ok(buf) => buf,
@@ -656,7 +794,7 @@ impl ClassifyPipeline {
     #[cfg(feature = "cuda")]
     #[allow(unsafe_code)]
     fn forward_hidden_cuda_training(
-        model: &Transformer,
+        base_storage: &BaseWeightStorage,
         token_ids: &[u32],
         trainer: &CudaTrainer,
         cuda_blocks: &mut [CudaBlock],
@@ -664,10 +802,10 @@ impl ClassifyPipeline {
         shared_scratch: &mut Option<CudaBlockScratch>,
     ) -> Option<Tensor> {
         let seq_len = token_ids.len();
-        let hidden_size = model.config.hidden_size;
+        let hidden_size = base_storage.config().hidden_size;
 
         // Step 1: Embed on CPU
-        let hidden = model.embed_tokens.forward(token_ids);
+        let hidden = base_storage.embed_tokens().forward(token_ids);
         let hidden_data = hidden.data();
         let hidden_slice = hidden_data.as_slice().expect("contiguous hidden");
 
@@ -732,7 +870,7 @@ impl ClassifyPipeline {
 
         // Apply final RMSNorm on CPU
         let result_tensor = Tensor::from_vec(result_data, false);
-        Some(model.norm.forward_batched(&result_tensor, seq_len, hidden_size))
+        Some(base_storage.norm().forward_batched(&result_tensor, seq_len, hidden_size))
     }
 
     /// Run backward pass through all GPU transformer blocks (F-CUDA-014).
@@ -755,7 +893,7 @@ impl ClassifyPipeline {
     fn backward_gpu_blocks(&mut self, grad_logits: &[f32], seq_len: usize) -> Option<()> {
         let grad_ws = self.cuda_grad_workspace.as_mut()?;
         let trainer = self.cuda_trainer.as_ref()?;
-        let hidden_size = self.model.config.hidden_size;
+        let hidden_size = self.base_storage.config().hidden_size;
         let num_classes = self.config.num_classes;
 
         // Step 1: Classifier backward on CPU (trivial: hidden_size * num_classes mults)
@@ -905,7 +1043,7 @@ impl ClassifyPipeline {
         use crate::transformer::cuda_block::cuda_add_inplace;
 
         let trainer = self.cuda_trainer.as_ref()?;
-        let hidden_size = self.model.config.hidden_size;
+        let hidden_size = self.base_storage.config().hidden_size;
         let num_classes = self.config.num_classes;
 
         // Step 1: Classifier backward on CPU (trivial: hidden_size * num_classes mults)
@@ -1141,9 +1279,12 @@ impl ClassifyPipeline {
             None => return,
         };
 
+        let Ok(cpu_model) = self.base_storage.cpu_model_mut() else {
+            return;
+        };
         for (layer_idx, block) in blocks.iter().enumerate() {
             if let Ok(weights) = block.download_weights() {
-                let layer = &mut self.model.layers[layer_idx];
+                let layer = &mut cpu_model.layers[layer_idx];
 
                 // Update attention weights
                 layer.self_attn.w_q = Tensor::from_vec(weights.w_q, false);
@@ -1244,19 +1385,24 @@ impl ClassifyPipeline {
         // wgpu fallback (batched FFN matmuls on GPU, attention on CPU)
         #[cfg(feature = "gpu")]
         if let Some(ref wgpu_pass) = self.wgpu_forward_pass {
-            match wgpu_pass.forward_hidden(&self.model, token_ids) {
-                Ok(tensor) => return tensor,
-                Err(e) => {
-                    eprintln!("[wgpu] Forward pass failed, falling back to CPU: {e}");
+            if let Ok(cpu_model) = self.base_storage.cpu_model() {
+                match wgpu_pass.forward_hidden(cpu_model, token_ids) {
+                    Ok(tensor) => return tensor,
+                    Err(e) => {
+                        eprintln!("[wgpu] Forward pass failed, falling back to CPU: {e}");
+                    }
                 }
             }
         }
 
         // CPU fallback — KAIZEN-011: use LoRA-aware forward when adapters exist
+        let cpu_model = self.base_storage.cpu_model().expect(
+            "CPU forward_hidden is unavailable in CudaNf4Base mode (frozen layers reside in GPU NF4 VRAM)",
+        );
         if self.lora_layers.is_empty() {
-            self.model.forward_hidden(token_ids)
+            cpu_model.forward_hidden(token_ids)
         } else {
-            self.model.forward_hidden_with_lora(token_ids, &self.lora_layers)
+            cpu_model.forward_hidden_with_lora(token_ids, &self.lora_layers)
         }
     }
 
@@ -1273,7 +1419,7 @@ impl ClassifyPipeline {
             };
             let mut training = self.gpu_training.take();
             let result = Self::forward_hidden_cuda_training(
-                &self.model,
+                &self.base_storage,
                 token_ids,
                 trainer,
                 blocks,
@@ -1294,7 +1440,7 @@ impl ClassifyPipeline {
             _ => return None,
         };
         match Self::forward_hidden_cuda_impl(
-            &self.model,
+            &self.base_storage,
             token_ids,
             trainer,
             blocks,
@@ -1327,17 +1473,17 @@ impl ClassifyPipeline {
     /// Returns `None` on any GPU error, signaling caller to use CPU fallback.
     #[cfg(feature = "cuda")]
     fn forward_hidden_cuda_impl(
-        model: &Transformer,
+        base_storage: &BaseWeightStorage,
         token_ids: &[u32],
         trainer: &CudaTrainer,
         cuda_blocks: &mut [CudaBlock],
         shared_scratch: &mut Option<CudaBlockScratch>,
     ) -> Option<Tensor> {
         let seq_len = token_ids.len();
-        let hidden_size = model.config.hidden_size;
+        let hidden_size = base_storage.config().hidden_size;
 
         // Step 1: Embed on CPU
-        let hidden = model.embed_tokens.forward(token_ids);
+        let hidden = base_storage.embed_tokens().forward(token_ids);
         let hidden_data = hidden.data();
         let hidden_slice = hidden_data.as_slice().expect("contiguous hidden");
 
@@ -1376,7 +1522,7 @@ impl ClassifyPipeline {
 
         // Step 5: Apply final RMSNorm on CPU
         let result_tensor = Tensor::from_vec(result_data, false);
-        Some(model.norm.forward_batched(&result_tensor, seq_len, hidden_size))
+        Some(base_storage.norm().forward_batched(&result_tensor, seq_len, hidden_size))
     }
 
     /// Check if this pipeline is using CUDA acceleration.

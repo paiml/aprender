@@ -227,12 +227,18 @@ impl MultiAdapterPipeline {
                 "MultiAdapterPipeline: LoRA target modules must be q_proj, v_proj".into(),
             ));
         }
-        let model_config = &self.base_pipeline.model.config;
-        let lora_layers = InstructPipeline::build_lora_layers(
-            &self.base_pipeline.model,
-            model_config,
-            &config.instruct_config,
-        );
+        let model_config = self.base_pipeline.model_config();
+        let lora_layers = match self.base_pipeline.cpu_model() {
+            Ok(cpu_model) => InstructPipeline::build_lora_layers(
+                cpu_model,
+                model_config,
+                &config.instruct_config,
+            ),
+            Err(_) => InstructPipeline::build_adapter_only_lora_layers(
+                model_config,
+                &config.instruct_config,
+            ),
+        };
 
         let slot = AdapterSlot {
             lora_layers,

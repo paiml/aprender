@@ -541,7 +541,7 @@ fn from_pretrained_preserves_padded_lm_head_g6() {
     cfg.tie_word_embeddings = false;
     let p = InstructPipeline::from_pretrained(dir.path(), &cfg, InstructConfig::default())
         .expect("padded lm_head 8 >= tokenizer 4 must load");
-    assert_eq!(p.model.config.vocab_size, 8);
+    assert_eq!(p.model_config().vocab_size, 8);
 }
 
 #[test]

@@ -20,6 +20,7 @@ impl InstructPipeline {
     /// # Errors
     /// Returns error if no tokenizer is loaded.
     pub fn generate(&self, prompt: &str, config: &GenerateConfig) -> crate::Result<String> {
+        let cpu_model = self.base_storage.cpu_model()?;
         for lora in &self.lora_layers {
             lora.eval();
         }
@@ -31,7 +32,7 @@ impl InstructPipeline {
         let prompt_len = token_ids.len();
         let eos_token = tokenizer.eos_id().unwrap_or(151643); // Qwen2 default EOS
 
-        let vocab_size = self.model.config().vocab_size;
+        let vocab_size = cpu_model.config().vocab_size;
 
         for _ in 0..config.max_new_tokens {
             // Truncate to max_seq_len if needed
@@ -40,12 +41,12 @@ impl InstructPipeline {
             }
 
             // Forward pass with LoRA
-            let hidden = self.model.forward_hidden_with_lora(&token_ids, &self.lora_layers);
+            let hidden = cpu_model.forward_hidden_with_lora(&token_ids, &self.lora_layers);
             let seq_len = token_ids.len();
-            let hidden_size = self.model.config().hidden_size;
+            let hidden_size = cpu_model.config().hidden_size;
 
             // Apply lm_head to get logits
-            let lm_weight = self.model.lm_head_weight();
+            let lm_weight = cpu_model.lm_head_weight();
             let logits =
                 crate::autograd::matmul_nt(&hidden, lm_weight, seq_len, hidden_size, vocab_size);
 

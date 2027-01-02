@@ -14,6 +14,7 @@
 //!
 //! See `aprender/contracts/classification-finetune-v1.yaml`
 
+use super::base_weight_storage::{check_cpu_fp32_memory_budget, BaseWeightStorage};
 use super::classification::{
     load_multi_label_corpus, load_safety_corpus, ClassificationHead, MultiLabelSafetySample,
     SafetySample, TokenizedSample,
@@ -438,8 +439,8 @@ struct GpuTrainingState {
 /// When `gpu_training` is set, the backward pass also runs on GPU with full-finetune
 /// of all transformer weights (F-CUDA-014).
 pub struct ClassifyPipeline {
-    /// Base transformer model (weights frozen)
-    pub model: Transformer,
+    /// Explicit host base-weight storage (`CpuBase` or `CudaNf4Base`, `#10234`).
+    pub base_storage: BaseWeightStorage,
     /// Classification head (trainable)
     pub classifier: ClassificationHead,
     /// LoRA adapters applied to attention projections
@@ -518,15 +519,22 @@ impl ClassifyPipeline {
 
         let optimizer = AdamW::default_params(classify_config.learning_rate);
 
+        #[allow(unused_mut)]
+        let mut base_storage = BaseWeightStorage::cpu(model);
+
         // ── CUDA initialization (F-CUDA-001..006, GPU-SHARE-002) ─────────
         #[cfg(feature = "cuda")]
-        let (cuda_trainer, cuda_blocks, shared_scratch, vram_guard) =
-            Self::try_init_cuda(&model, model_config, &classify_config, &lora_layers);
+        let (cuda_trainer, cuda_blocks, shared_scratch, vram_guard) = Self::try_init_cuda(
+            base_storage.cpu_model().expect("just constructed CpuBase"),
+            model_config,
+            &classify_config,
+            &lora_layers,
+        );
 
         // ── GPU training state (F-CUDA-014) ────────────────────────────
         #[cfg(feature = "cuda")]
         let gpu_training = Self::try_init_gpu_training(
-            &model,
+            &base_storage,
             model_config,
             classify_config.max_seq_len,
             cuda_trainer.as_ref(),
@@ -559,6 +567,19 @@ impl ClassifyPipeline {
                 (None, None, None)
             };
 
+        #[cfg(feature = "cuda")]
+        if classify_config.quantize_nf4
+            && cuda_blocks.is_some()
+            && gpu_training.is_some()
+            && cuda_lora_grad_workspace.is_some()
+            && cuda_lora_optimizer_states.is_some()
+        {
+            base_storage = base_storage.into_cuda_nf4_base(None);
+            for lora in &mut lora_layers {
+                lora.release_base_weight();
+            }
+        }
+
         // ── wgpu initialization (when CUDA unavailable) ──────────────────
         #[cfg(feature = "gpu")]
         let wgpu_forward_pass = {
@@ -569,9 +590,9 @@ impl ClassifyPipeline {
 
             if has_cuda {
                 None // CUDA takes priority
-            } else {
+            } else if let Ok(cpu_model) = base_storage.cpu_model() {
                 // KAIZEN-015: Pre-upload FFN weights to GPU (zero H2D per forward pass)
-                match crate::transformer::WgpuForwardPass::with_resident_weights(&model) {
+                match crate::transformer::WgpuForwardPass::with_resident_weights(cpu_model) {
                     Ok(pass) => {
                         eprintln!("[wgpu] GPU forward pass initialized (resident weights)");
                         Some(pass)
@@ -590,11 +611,13 @@ impl ClassifyPipeline {
                         }
                     }
                 }
+            } else {
+                None
             }
         };
 
         Self {
-            model,
+            base_storage,
             classifier,
             lora_layers,
             config: classify_config,
@@ -647,17 +670,6 @@ impl ClassifyPipeline {
     ) -> crate::Result<Self> {
         let model_dir = model_dir.as_ref();
 
-        let model = Transformer::from_safetensors(model_dir, model_config)?;
-        let classifier =
-            ClassificationHead::new(model_config.hidden_size, classify_config.num_classes);
-        let mut lora_layers = Self::build_lora_layers(&model, model_config, &classify_config);
-
-        for lora in &mut lora_layers {
-            for param in lora.trainable_params() {
-                param.set_requires_grad(true);
-            }
-        }
-
         // CONTRACT: Training requires a BPE tokenizer — byte-fallback is not acceptable.
         let tokenizer_path = model_dir.join("tokenizer.json");
         let tokenizer = if tokenizer_path.exists() {
@@ -672,17 +684,55 @@ impl ClassifyPipeline {
             )));
         };
 
+        // #10234: True streaming layer-by-layer NF4 load on CUDA without materializing
+        // full FP32 transformer layers in host RAM.
+        #[cfg(feature = "cuda")]
+        if classify_config.quantize_nf4 && cuda_training_available() {
+            let reader = crate::transformer::weights::StreamingSafetensorsReader::open(
+                model_dir,
+                model_config,
+            )?;
+            if let Some(pipeline) = Self::from_streaming_source(
+                &reader,
+                model_config,
+                classify_config.clone(),
+                tokenizer.clone(),
+                Some(model_dir.to_path_buf()),
+            )? {
+                return Ok(pipeline);
+            }
+        }
+
+        // Honest CPU fallback: fail fast if full FP32 host load exceeds memory budget (#10234).
+        check_cpu_fp32_memory_budget(model_config)?;
+        let model = Transformer::from_safetensors(model_dir, model_config)?;
+        let classifier =
+            ClassificationHead::new(model_config.hidden_size, classify_config.num_classes);
+        let mut lora_layers = Self::build_lora_layers(&model, model_config, &classify_config);
+
+        for lora in &mut lora_layers {
+            for param in lora.trainable_params() {
+                param.set_requires_grad(true);
+            }
+        }
+
         let optimizer = AdamW::default_params(classify_config.learning_rate);
+        #[allow(unused_mut)]
+        let mut base_storage = BaseWeightStorage::cpu(model);
 
         // ── CUDA initialization (F-CUDA-001..006, GPU-SHARE-002) ─────────
         #[cfg(feature = "cuda")]
-        let (cuda_trainer, cuda_blocks, shared_scratch, vram_guard) =
-            Self::try_init_cuda(&model, model_config, &classify_config, &lora_layers);
+        let (cuda_trainer, cuda_blocks, shared_scratch, vram_guard) = Self::try_init_cuda(
+            base_storage.cpu_model().expect("just constructed CpuBase"),
+            model_config,
+            &classify_config,
+            &lora_layers,
+        );
 
         // ── GPU training state (F-CUDA-014) ────────────────────────────
         #[cfg(feature = "cuda")]
         let gpu_training = Self::try_init_gpu_training(
-            &model,
+            &base_storage,
             model_config,
             classify_config.max_seq_len,
             cuda_trainer.as_ref(),
@@ -715,6 +765,19 @@ impl ClassifyPipeline {
                 (None, None, None)
             };
 
+        #[cfg(feature = "cuda")]
+        if classify_config.quantize_nf4
+            && cuda_blocks.is_some()
+            && gpu_training.is_some()
+            && cuda_lora_grad_workspace.is_some()
+            && cuda_lora_optimizer_states.is_some()
+        {
+            base_storage = base_storage.into_cuda_nf4_base(Some(model_dir.to_path_buf()));
+            for lora in &mut lora_layers {
+                lora.release_base_weight();
+            }
+        }
+
         // ── wgpu initialization (when CUDA unavailable) ──────────────────
         #[cfg(feature = "gpu")]
         let wgpu_forward_pass = {
@@ -725,9 +788,9 @@ impl ClassifyPipeline {
 
             if has_cuda {
                 None
-            } else {
+            } else if let Ok(cpu_model) = base_storage.cpu_model() {
                 // KAIZEN-015: Pre-upload FFN weights to GPU
-                match crate::transformer::WgpuForwardPass::with_resident_weights(&model) {
+                match crate::transformer::WgpuForwardPass::with_resident_weights(cpu_model) {
                     Ok(pass) => {
                         eprintln!(
                             "[wgpu] Batched forward pass initialized ({} layers, resident weights)",
@@ -749,11 +812,13 @@ impl ClassifyPipeline {
                         }
                     }
                 }
+            } else {
+                None
             }
         };
 
         Ok(Self {
-            model,
+            base_storage,
             classifier,
             lora_layers,
             config: classify_config,
@@ -800,17 +865,6 @@ impl ClassifyPipeline {
         model_config: &TransformerConfig,
         classify_config: ClassifyConfig,
     ) -> crate::Result<Self> {
-        let model = Transformer::from_apr(apr_path, model_config)?;
-        let classifier =
-            ClassificationHead::new(model_config.hidden_size, classify_config.num_classes);
-        let mut lora_layers = Self::build_lora_layers(&model, model_config, &classify_config);
-
-        for lora in &mut lora_layers {
-            for param in lora.trainable_params() {
-                param.set_requires_grad(true);
-            }
-        }
-
         // CONTRACT: Training requires a BPE tokenizer — byte-fallback is not acceptable.
         let tokenizer = {
             let sibling = apr_path.file_stem().and_then(|stem| {
@@ -842,15 +896,50 @@ impl ClassifyPipeline {
             }
         };
 
+        // #10234: True streaming layer-by-layer NF4 load for uncompressed APR v2 on CUDA.
+        #[cfg(feature = "cuda")]
+        if classify_config.quantize_nf4 && cuda_training_available() {
+            let reader =
+                crate::transformer::weights::StreamingAprReader::open(apr_path, model_config)?;
+            if let Some(pipeline) = Self::from_streaming_source(
+                &reader,
+                model_config,
+                classify_config.clone(),
+                tokenizer.clone(),
+                Some(apr_path.to_path_buf()),
+            )? {
+                return Ok(pipeline);
+            }
+        }
+
+        // Honest CPU fallback: fail fast if full FP32 host load exceeds memory budget (#10234).
+        check_cpu_fp32_memory_budget(model_config)?;
+        let model = Transformer::from_apr(apr_path, model_config)?;
+        let classifier =
+            ClassificationHead::new(model_config.hidden_size, classify_config.num_classes);
+        let mut lora_layers = Self::build_lora_layers(&model, model_config, &classify_config);
+
+        for lora in &mut lora_layers {
+            for param in lora.trainable_params() {
+                param.set_requires_grad(true);
+            }
+        }
+
         let optimizer = AdamW::default_params(classify_config.learning_rate);
+        #[allow(unused_mut)]
+        let mut base_storage = BaseWeightStorage::cpu(model);
 
         #[cfg(feature = "cuda")]
-        let (cuda_trainer, cuda_blocks, shared_scratch, vram_guard) =
-            Self::try_init_cuda(&model, model_config, &classify_config, &lora_layers);
+        let (cuda_trainer, cuda_blocks, shared_scratch, vram_guard) = Self::try_init_cuda(
+            base_storage.cpu_model().expect("just constructed CpuBase"),
+            model_config,
+            &classify_config,
+            &lora_layers,
+        );
 
         #[cfg(feature = "cuda")]
         let gpu_training = Self::try_init_gpu_training(
-            &model,
+            &base_storage,
             model_config,
             classify_config.max_seq_len,
             cuda_trainer.as_ref(),
@@ -881,6 +970,19 @@ impl ClassifyPipeline {
                 (None, None, None)
             };
 
+        #[cfg(feature = "cuda")]
+        if classify_config.quantize_nf4
+            && cuda_blocks.is_some()
+            && gpu_training.is_some()
+            && cuda_lora_grad_workspace.is_some()
+            && cuda_lora_optimizer_states.is_some()
+        {
+            base_storage = base_storage.into_cuda_nf4_base(Some(apr_path.to_path_buf()));
+            for lora in &mut lora_layers {
+                lora.release_base_weight();
+            }
+        }
+
         // ── wgpu initialization ──────────────────────────────────────────
         #[cfg(feature = "gpu")]
         let wgpu_forward_pass = {
@@ -891,20 +993,22 @@ impl ClassifyPipeline {
 
             if has_cuda {
                 None
-            } else {
+            } else if let Ok(cpu_model) = base_storage.cpu_model() {
                 // KAIZEN-015: Pre-upload FFN weights to GPU
-                crate::transformer::WgpuForwardPass::with_resident_weights(&model)
+                crate::transformer::WgpuForwardPass::with_resident_weights(cpu_model)
                     .or_else(|e| {
                         eprintln!("[wgpu] Resident init failed: {e}, trying default");
                         crate::transformer::WgpuForwardPass::new_default(model_config)
                     })
                     .map_err(|e| eprintln!("[wgpu] GPU init failed: {e}"))
                     .ok()
+            } else {
+                None
             }
         };
 
         Ok(Self {
-            model,
+            base_storage,
             classifier,
             lora_layers,
             config: classify_config,
@@ -936,6 +1040,128 @@ impl ClassifyPipeline {
             #[cfg(feature = "cuda")]
             vram_guard,
         })
+    }
+
+    /// Borrow the explicit base-weight storage (`CpuBase` or `CudaNf4Base`, `#10234`).
+    #[must_use]
+    pub fn base_storage(&self) -> &BaseWeightStorage {
+        &self.base_storage
+    }
+
+    /// Borrow the model configuration (works in both `CpuBase` and `CudaNf4Base` modes).
+    #[must_use]
+    pub fn model_config(&self) -> &TransformerConfig {
+        self.base_storage.config()
+    }
+
+    /// Borrow the CPU [`Transformer`], or fail closed with [`crate::Error::UnsupportedOperation`]
+    /// when frozen layers are GPU NF4-only (`CudaNf4Base`).
+    ///
+    /// # Errors
+    /// Returns [`crate::Error::UnsupportedOperation`] in `CudaNf4Base` mode.
+    pub fn cpu_model(&self) -> crate::Result<&Transformer> {
+        self.base_storage.cpu_model()
+    }
+
+    /// Mutably borrow the CPU [`Transformer`], or fail closed with
+    /// [`crate::Error::UnsupportedOperation`] in `CudaNf4Base` mode.
+    ///
+    /// # Errors
+    /// Returns [`crate::Error::UnsupportedOperation`] in `CudaNf4Base` mode.
+    pub fn cpu_model_mut(&mut self) -> crate::Result<&mut Transformer> {
+        self.base_storage.cpu_model_mut()
+    }
+
+    /// Returns `true` when frozen transformer layers are GPU NF4-only (`CudaNf4Base`).
+    #[must_use]
+    pub fn is_cuda_nf4_base(&self) -> bool {
+        self.base_storage.is_cuda_nf4()
+    }
+
+    /// Transition `base_storage` from `CpuBase` to `CudaNf4Base` (keeps `classifier` intact).
+    #[allow(dead_code)]
+    pub(crate) fn transition_to_cuda_nf4_base(&mut self, source_path: Option<PathBuf>) {
+        let placeholder = BaseWeightStorage::CudaNf4Base {
+            config: self.base_storage.config().clone(),
+            embed_tokens: crate::transformer::Embedding::new(0, 0),
+            norm: crate::transformer::RMSNorm::new(0, 1e-6),
+            lm_head: None,
+            source_path: None,
+        };
+        let prev = std::mem::replace(&mut self.base_storage, placeholder);
+        self.base_storage = prev.into_cuda_nf4_base(source_path);
+        for lora in &mut self.lora_layers {
+            lora.release_base_weight();
+        }
+    }
+
+    /// Stream global + layer-by-layer NF4 weights directly to GPU for `ClassifyPipeline` (`#10234`).
+    #[cfg(feature = "cuda")]
+    fn from_streaming_source<S: crate::transformer::weights::StreamingWeightSource>(
+        source: &S,
+        model_config: &TransformerConfig,
+        classify_config: ClassifyConfig,
+        tokenizer: Option<HfTokenizer>,
+        model_dir: Option<PathBuf>,
+    ) -> crate::Result<Option<Self>> {
+        let classifier =
+            ClassificationHead::new(model_config.hidden_size, classify_config.num_classes);
+        let mut lora_layers = Self::build_adapter_only_lora_layers(model_config, &classify_config);
+        for lora in &mut lora_layers {
+            for param in lora.trainable_params() {
+                param.set_requires_grad(true);
+            }
+        }
+        let Some((cuda_trainer, cuda_blocks, shared_scratch, vram_guard)) =
+            Self::try_init_cuda_streaming(source, model_config, &classify_config, &lora_layers)?
+        else {
+            return Ok(None);
+        };
+        let (embed_tokens, norm, lm_head) = source.load_global_tensors(model_config)?;
+        let base_storage = BaseWeightStorage::CudaNf4Base {
+            config: model_config.clone(),
+            embed_tokens,
+            norm,
+            lm_head,
+            source_path: model_dir.clone(),
+        };
+        let gpu_training = Self::try_init_gpu_training(
+            &base_storage,
+            model_config,
+            classify_config.max_seq_len,
+            Some(&cuda_trainer),
+            Some(&cuda_blocks),
+        );
+        let (cuda_lora_grad_workspace, cuda_lora_optimizer_states, cuda_lora_grad_accum) =
+            Self::try_init_nf4_lora_training(
+                Some(&cuda_trainer),
+                Some(&cuda_blocks),
+                model_config,
+                &classify_config,
+            );
+        let optimizer = AdamW::default_params(classify_config.learning_rate);
+        Ok(Some(Self {
+            base_storage,
+            classifier,
+            lora_layers,
+            config: classify_config,
+            optimizer,
+            tokenizer,
+            model_dir,
+            cuda_trainer: Some(cuda_trainer),
+            cuda_blocks: Some(cuda_blocks),
+            shared_scratch,
+            cuda_nan_count: 0,
+            gpu_training,
+            cuda_grad_workspace: None,
+            cuda_lora_grad_workspace,
+            cuda_lora_optimizer_states,
+            cuda_lora_grad_accum,
+            nf4_lora_step: 0,
+            #[cfg(feature = "gpu")]
+            wgpu_forward_pass: None,
+            vram_guard: Some(vram_guard),
+        }))
     }
 
     /// Tokenize input text using BPE tokenizer.
@@ -1085,11 +1311,12 @@ impl ClassifyPipeline {
         let lora_ref =
             if self.lora_layers.is_empty() { None } else { Some(self.lora_layers.as_slice()) };
 
+        let cpu_model = self.base_storage.cpu_model().ok()?;
         let hiddens = self
             .wgpu_forward_pass
             .as_ref()
             .expect("checked is_none above")
-            .forward_hidden_batch(&self.model, &batch_token_ids, lora_ref)
+            .forward_hidden_batch(cpu_model, &batch_token_ids, lora_ref)
             .map_err(|e| {
                 eprintln!("[wgpu] Batched forward failed, falling back to per-sample: {e}");
             })

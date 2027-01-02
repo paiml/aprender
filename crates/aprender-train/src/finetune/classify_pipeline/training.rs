@@ -269,11 +269,12 @@ impl ClassifyPipeline {
         let lora_ref =
             if self.lora_layers.is_empty() { None } else { Some(self.lora_layers.as_slice()) };
 
+        let cpu_model = self.base_storage.cpu_model().ok()?;
         let hiddens = self
             .wgpu_forward_pass
             .as_ref()
             .expect("checked is_none above")
-            .forward_hidden_batch(&self.model, &batch_token_ids, lora_ref)
+            .forward_hidden_batch(cpu_model, &batch_token_ids, lora_ref)
             .map_err(|e| {
                 eprintln!("[wgpu] Batched forward failed, falling back to per-sample: {e}");
             })
@@ -920,8 +921,8 @@ impl ClassifyPipeline {
         };
         format!(
             "ClassifyPipeline:\n  Model: {} hidden, {} layers\n  Device: {}\n  Tokenizer: {}\n  LoRA: rank={}, alpha={:.1}, {} adapters\n  Classifier: {}->{} ({} params)\n  Total trainable: {} params",
-            self.model.config.hidden_size,
-            self.model.config.num_hidden_layers,
+            self.base_storage.config().hidden_size,
+            self.base_storage.config().num_hidden_layers,
             device_info,
             tokenizer_info,
             self.config.lora_rank,

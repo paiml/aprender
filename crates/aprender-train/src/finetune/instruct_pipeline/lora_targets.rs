@@ -308,8 +308,11 @@ mod tests {
             lora_target_modules: LoraModule::ALL.to_vec(),
             ..InstructConfig::default()
         };
-        pipeline.lora_layers =
-            InstructPipeline::build_lora_layers(&pipeline.model, &model_config, &all);
+        pipeline.lora_layers = InstructPipeline::build_lora_layers(
+            pipeline.cpu_model().expect("cpu model"),
+            &model_config,
+            &all,
+        );
 
         let Err(err) = pipeline.train_step(&[0, 1, 2], &[3, 4, 5]) else {
             panic!("a hand-assigned all-linear adapter set must be refused, not trained");
