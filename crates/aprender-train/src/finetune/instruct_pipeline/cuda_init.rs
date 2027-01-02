@@ -504,7 +504,9 @@ fn gpu_lora(ls: &[LoRALayer], t: super::LoraModule, s: f32) -> (Vec<f32>, Vec<f3
     let a = transpose_2d(l.lora_a().data().as_slice().expect("a"), l.rank(), l.d_in());
     let mut b = transpose_2d(l.lora_b().data().as_slice().expect("b"), l.d_out(), l.rank());
     if (s - 1.0).abs() > 1e-7 {
-        b.iter_mut().for_each(|v| *v *= s);
+        for v in &mut b {
+            *v *= s;
+        }
     }
     (a, b)
 }

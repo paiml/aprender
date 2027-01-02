@@ -93,9 +93,9 @@ impl Qwen4DecodeGraphRunner {
     }
     fn enqueue_kernels(&mut self, stream: &CudaStream, b: &Qwen4MoeGraphBuffers, ple_active: bool) -> Result<(), GpuError> {
         let (mut px, mut pg, mut pu, mut pids, mut pmid) = (b.x.as_ptr(), b.gate_exps.as_ptr(), b.up_exps.as_ptr(), b.top_ids.as_ptr(), b.hidden_mid.as_ptr());
-        let mut a1: [*mut c_void; 5] = [(&mut px as *mut u64).cast(), (&mut pg as *mut u64).cast(), (&mut pu as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pmid as *mut u64).cast()];
+        let mut a1: [*mut c_void; 5] = [(&raw mut px).cast(), (&raw mut pg).cast(), (&raw mut pu).cast(), (&raw mut pids).cast(), (&raw mut pmid).cast()];
         let (mut pd, mut pw, mut psh, mut psd, mut psg, mut pout) = (b.down_exps.as_ptr(), b.top_weights.as_ptr(), b.shexp_hidden.as_ptr(), b.down_shexp.as_ptr(), b.shexp_gate.as_ptr(), b.out.as_ptr());
-        let mut a2: [*mut c_void; 8] = [(&mut pmid as *mut u64).cast(), (&mut pd as *mut u64).cast(), (&mut pids as *mut u64).cast(), (&mut pw as *mut u64).cast(), (&mut psh as *mut u64).cast(), (&mut psd as *mut u64).cast(), (&mut psg as *mut u64).cast(), (&mut pout as *mut u64).cast()];
+        let mut a2: [*mut c_void; 8] = [(&raw mut pmid).cast(), (&raw mut pd).cast(), (&raw mut pids).cast(), (&raw mut pw).cast(), (&raw mut psh).cast(), (&raw mut psd).cast(), (&raw mut psg).cast(), (&raw mut pout).cast()];
         let (c1, c2) = (LaunchConfig { grid: self.k_gate_up.grid(), block: self.k_gate_up.block(), shared_mem: 0 }, LaunchConfig { grid: self.k_down_shared.grid(), block: self.k_down_shared.block(), shared_mem: 0 });
         // SAFETY: Buffers are device-allocated with matching shapes; modules are pre-loaded.
         unsafe { stream.launch_kernel(&mut self.m_gate_up, self.k_gate_up.name(), &c1, &mut a1)?; stream.launch_kernel(&mut self.m_down_shared, self.k_down_shared.name(), &c2, &mut a2)?; }

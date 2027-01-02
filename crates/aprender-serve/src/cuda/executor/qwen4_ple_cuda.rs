@@ -20,6 +20,7 @@ impl PleCudaState {
         let (mut pk, mut pq, mut pv, mut po, mut s) = (key.as_ptr(), qry.as_ptr(), val.as_ptr(), gv_out.as_ptr(), seq);
         let mut args: [*mut c_void; 5] = [(&raw mut pk).cast(), (&raw mut pq).cast(), (&raw mut pv).cast(), (&raw mut po).cast(), (&raw mut s).cast()];
         let (name, m) = (self.gate_val.name(), &mut self.m_gate_val);
+        // SAFETY: Buffer lengths were validated by check_ple_gate_val_lens; stream syncs unconditionally.
         run_launch_then_sync(|| unsafe { stream.launch_kernel(m, name, &cfg, &mut args) }, || stream.synchronize(), GpuError::InvalidLaunchConfig)
     }
 }

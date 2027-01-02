@@ -19,6 +19,7 @@ pub fn run_per_stream_rms(k: &mut Qwen4B2FastKernels, stream: &CudaStream, x: &G
     let (mut px, mut pw, mut po) = (x.as_ptr(), w.as_ptr(), out.as_ptr());
     let mut args: [*mut c_void; 3] = [(&raw mut px).cast(), (&raw mut pw).cast(), (&raw mut po).cast()];
     let (sp, m) = (k.plan().per_stream_rms, &mut k.per_stream_rms);
+    // SAFETY: Buffer lengths were validated by check_per_stream_rms_lens; stream syncs unconditionally.
     run_launch_then_sync(|| unsafe { stream.launch_kernel(m, sp.name, &spec_cfg(sp), &mut args) }, || stream.synchronize(), GpuError::InvalidLaunchConfig)
 }
 /// Launch `qwen4_hc_post_down` (`SiLU(di[0..lr]/c)` -> `low`, `2*sigmoid(di[lr..lr+c]/c)` -> `inj`).
@@ -28,6 +29,7 @@ pub fn run_hc_post_down(k: &mut Qwen4B2FastKernels, stream: &CudaStream, di: &Gp
     let (mut pdi, mut plow, mut pinj) = (di.as_ptr(), low.as_ptr(), inj.as_ptr());
     let mut args: [*mut c_void; 3] = [(&raw mut pdi).cast(), (&raw mut plow).cast(), (&raw mut pinj).cast()];
     let (sp, m) = (k.plan().hc_post_down, &mut k.hc_post_down);
+    // SAFETY: Buffer lengths were validated by check_hc_post_down_lens; stream syncs unconditionally.
     run_launch_then_sync(|| unsafe { stream.launch_kernel(m, sp.name, &spec_cfg(sp), &mut args) }, || stream.synchronize(), GpuError::InvalidLaunchConfig)
 }
 /// Launch `qwen4_hc_stream_mix_sum` (`out[j] = (1/c) * sum_s sigmoid(mix[s*h+j]) * xn[s*h+j]`).
@@ -37,6 +39,7 @@ pub fn run_hc_stream_mix_sum(k: &mut Qwen4B2FastKernels, stream: &CudaStream, mi
     let (mut pm, mut pxn, mut po) = (mix.as_ptr(), xn.as_ptr(), out.as_ptr());
     let mut args: [*mut c_void; 3] = [(&raw mut pm).cast(), (&raw mut pxn).cast(), (&raw mut po).cast()];
     let (sp, m) = (k.plan().hc_stream_mix, &mut k.hc_stream_mix);
+    // SAFETY: Buffer lengths were validated by check_hc_stream_mix_lens; stream syncs unconditionally.
     run_launch_then_sync(|| unsafe { stream.launch_kernel(m, sp.name, &spec_cfg(sp), &mut args) }, || stream.synchronize(), GpuError::InvalidLaunchConfig)
 }
 /// Launch B=2 Q8_0 GEMV, automatically selecting `1warp` (`n_out <= 128`) vs `4warp` (`n_out > 128`).
@@ -48,6 +51,7 @@ pub fn run_q8_gemv2(k: &mut Qwen4B2FastKernels, stream: &CudaStream, k_dim: u32,
     let (mut kd, mut nd) = (k_dim, n_out);
     let mut args: [*mut c_void; 7] = [(&raw mut pw).cast(), (&raw mut px0).cast(), (&raw mut px1).cast(), (&raw mut py0).cast(), (&raw mut py1).cast(), (&raw mut kd).cast(), (&raw mut nd).cast()];
     let m = if n_out <= QWEN4_B2_SMALL_N_MAX { &mut k.q8_gemv2_small_n } else { &mut k.q8_gemv2 };
+    // SAFETY: Buffer lengths and launch dimensions were validated by plan_q8_gemv2_launch; stream syncs unconditionally.
     run_launch_then_sync(|| unsafe { stream.launch_kernel(m, sp.name, &spec_cfg(sp), &mut args) }, || stream.synchronize(), GpuError::InvalidLaunchConfig)
 }
 #[cfg(test)]

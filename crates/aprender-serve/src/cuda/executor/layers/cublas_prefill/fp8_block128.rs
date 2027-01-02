@@ -7,8 +7,8 @@ impl CudaExecutor {
         self.stream.synchronize()?;
         let [mu, nu, ku] = d.map(|v| v as usize);
         let (mut ah, mut wh) = (vec![0.0f32; mu * ku], vec![0.0f32; nu * ku]);
-        // SAFETY: non-owning device views; ManuallyDrop prevents cuMemFree on Drop.
         let dv = |ptr, n| {
+            // SAFETY: non-owning device views; ManuallyDrop prevents cuMemFree on Drop.
             std::mem::ManuallyDrop::new(unsafe { GpuBuffer::<f32>::from_raw_parts(ptr, n) })
         };
         dv(p[1], mu * ku).copy_to_host(&mut ah)?;

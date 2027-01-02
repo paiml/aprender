@@ -42,6 +42,7 @@ pub fn run_gdn_decode2(k: &mut Qwen4B2FastKernels, stream: &CudaStream, b: &mut 
     let (mut pdt, mut pa, mut pst, mut po0, mut po1) = (b.dt_bias.as_ptr(), b.ssm_a.as_ptr(), b.state.as_ptr(), b.o0.as_ptr(), b.o1.as_ptr());
     let mut args: [*mut c_void; 15] = [(&raw mut pq0).cast(), (&raw mut pk0).cast(), (&raw mut pv0).cast(), (&raw mut pa0).cast(), (&raw mut pb0).cast(), (&raw mut pq1).cast(), (&raw mut pk1).cast(), (&raw mut pv1).cast(), (&raw mut pa1).cast(), (&raw mut pb1).cast(), (&raw mut pdt).cast(), (&raw mut pa).cast(), (&raw mut pst).cast(), (&raw mut po0).cast(), (&raw mut po1).cast()];
     let (sp, m) = (k.plan().gdn_decode2, &mut k.gdn_decode2);
+    // SAFETY: Buffer lengths were validated by check_gdn_b2_lens; stream syncs unconditionally.
     run_launch_then_sync(|| unsafe { stream.launch_kernel(m, sp.name, &spec_cfg(sp), &mut args) }, || stream.synchronize(), GpuError::InvalidLaunchConfig)
 }
 /// Launch fused B=2 MoE (`shexp_gate_up2` + `moe_gate_up2` + `moe_down_shared2`) with unconditional sync.
@@ -61,6 +62,7 @@ pub fn run_moe_b2_fused(k: &mut Qwen4B2FastKernels, stream: &CudaStream, b: &mut
     let mut a_sh: [*mut c_void; 8] = [(&raw mut psg).cast(), (&raw mut psu).cast(), (&raw mut px0).cast(), (&raw mut px1).cast(), (&raw mut psh0).cast(), (&raw mut psh1).cast(), (&raw mut h_dim).cast(), (&raw mut nf_dim).cast()];
     let mut a_gu: [*mut c_void; 7] = [(&raw mut px0).cast(), (&raw mut px1).cast(), (&raw mut pge).cast(), (&raw mut pue).cast(), (&raw mut pids).cast(), (&raw mut ph0).cast(), (&raw mut ph1).cast()];
     let mut a_dn: [*mut c_void; 11] = [(&raw mut ph0).cast(), (&raw mut ph1).cast(), (&raw mut pde).cast(), (&raw mut pids).cast(), (&raw mut pwts).cast(), (&raw mut psh0).cast(), (&raw mut psh1).cast(), (&raw mut psd).cast(), (&raw mut psgate).cast(), (&raw mut po0).cast(), (&raw mut po1).cast()];
+    // SAFETY: All MoE buffer lengths and routing IDs were validated above; stream syncs unconditionally below.
     let launch_res = unsafe {
         stream.launch_kernel(&mut k.shexp_gate_up2, plan.shexp_gate_up2.name, &spec_cfg(plan.shexp_gate_up2), &mut a_sh)
             .and_then(|()| stream.launch_kernel(&mut k.moe_gate_up2, plan.moe_gate_up2.name, &spec_cfg(plan.moe_gate_up2), &mut a_gu))
