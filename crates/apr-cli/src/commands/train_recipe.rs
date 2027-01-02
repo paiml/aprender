@@ -9,6 +9,9 @@
 //! This module is the schema and its validator only. The recipe is lowered
 //! onto the existing `apr finetune` arguments by `finetune::run_from_recipe`.
 
+use super::data_sources::{
+    open_and_hash_regular_nofollow, validate_raw_sources, DataSourceSpec, RawDataSource,
+};
 use super::finetune_preset;
 use super::train_recipe_lora::{RawLoraFields, RecipeLora};
 use crate::error::{CliError, Result};
@@ -76,6 +79,8 @@ struct RawRecipe {
 struct RawData {
     train: Option<String>,
     sha256: Option<String>,
+    #[serde(default)]
+    sources: Option<Vec<RawDataSource>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -161,6 +166,8 @@ pub(crate) struct TrainRecipe {
     pub(crate) train: PathBuf,
     /// Optional pin: the sha256 the training file must have.
     pub(crate) data_sha256_pin: Option<String>,
+    /// Composable training data sources (mutually exclusive with `data.train`).
+    pub(crate) data_sources: Vec<DataSourceSpec>,
     pub(crate) heldout: PathBuf,
     /// Optional pin: the sha256 the heldout eval file must have.
     pub(crate) eval_sha256_pin: Option<String>,
@@ -345,35 +352,71 @@ fn check_method(raw: &RawRecipe, bad: &mut Vec<String>) -> Option<RecipeMethod> 
     method
 }
 
-/// The training file and its optional pinned hash.
-fn check_data(raw: &RawRecipe, bad: &mut Vec<String>) -> (String, Option<String>) {
-    let (train, pin) = match raw.data.as_ref() {
-        Some(d) => (
-            required(
+/// The training file (or composable `data.sources`) and its optional pinned hash.
+fn check_data(
+    raw: &RawRecipe,
+    base_dir: &Path,
+    bad: &mut Vec<String>,
+) -> (String, Option<String>, Vec<DataSourceSpec>) {
+    let Some(d) = raw.data.as_ref() else {
+        bad.push("field `data` is required (block with `train` or `sources`)".to_string());
+        return (String::new(), None, Vec::new());
+    };
+
+    match (d.train.as_ref(), d.sources.as_ref()) {
+        (Some(_), Some(_)) => {
+            bad.push(
+                "field `data`: specify either `data.train` or `data.sources`, not both".to_string(),
+            );
+            (String::new(), None, Vec::new())
+        }
+        (None, None) => {
+            bad.push(
+                "field `data.train` is required (the training data file; or specify non-empty `data.sources`)"
+                    .to_string(),
+            );
+            (String::new(), None, Vec::new())
+        }
+        (None, Some(raw_sources)) => {
+            if d.sha256.is_some() {
+                bad.push(
+                    "field `data.sha256` is only valid with `data.train` \
+                     (pin `sha256` on each entry in `data.sources`)"
+                        .to_string(),
+                );
+            }
+            if raw_sources.is_empty() {
+                bad.push("field `data.sources` must not be empty".to_string());
+                return (String::new(), None, Vec::new());
+            }
+            let specs = validate_raw_sources(raw_sources, base_dir, bad);
+            (String::new(), None, specs)
+        }
+        (Some(_), None) => {
+            let train = required(
                 d.train.as_ref(),
                 "data.train",
                 "the training data file",
                 bad,
-            ),
-            d.sha256.clone(),
-        ),
-        None => {
-            bad.push("field `data` is required (block with `train`)".to_string());
-            (String::new(), None)
-        }
-    };
-    if let Some(p) = pin.as_deref() {
-        if !is_sha256(p) {
-            bad.push("field `data.sha256` must be 64 lower-case hex characters".to_string());
+            );
+            let pin = d.sha256.clone();
+            if let Some(p) = pin.as_deref() {
+                if !is_sha256(p) {
+                    bad.push(
+                        "field `data.sha256` must be 64 lower-case hex characters".to_string(),
+                    );
+                }
+            }
+            (train, pin, Vec::new())
         }
     }
-    (train, pin)
 }
 
 /// The held-out eval file, optional benchmark name, and optional sha256 pin.
 fn check_eval(
     raw: &RawRecipe,
     train: &str,
+    data_sources: &[DataSourceSpec],
     base_dir: &Path,
     bad: &mut Vec<String>,
 ) -> (String, Option<String>, Option<String>) {
@@ -397,11 +440,20 @@ fn check_eval(
             (String::new(), None, None)
         }
     };
-    if !heldout.is_empty()
-        && !train.is_empty()
-        && lexical_normalize(&base_dir.join(&heldout)) == lexical_normalize(&base_dir.join(train))
-    {
-        bad.push("field `eval.heldout` must not be the training file `data.train`".to_string());
+    if !heldout.is_empty() {
+        let norm_heldout = lexical_normalize(&base_dir.join(&heldout));
+        if !train.is_empty() && norm_heldout == lexical_normalize(&base_dir.join(train)) {
+            bad.push("field `eval.heldout` must not be the training file `data.train`".to_string());
+        }
+        for (idx, src) in data_sources.iter().enumerate() {
+            if let Some(src_path) = &src.path {
+                if norm_heldout == lexical_normalize(src_path) {
+                    bad.push(format!(
+                        "field `eval.heldout` must not be the training source `data.sources[{idx}]`"
+                    ));
+                }
+            }
+        }
     }
     if benchmark.as_deref().is_some_and(|b| b.trim().is_empty()) {
         bad.push("field `eval.benchmark` is empty (omit it or name a benchmark)".to_string());
@@ -626,8 +678,9 @@ impl TrainRecipe {
         }
         let method = check_method(&raw, &mut bad);
 
-        let (train, pin) = check_data(&raw, &mut bad);
-        let (heldout, benchmark, eval_pin) = check_eval(&raw, &train, base_dir, &mut bad);
+        let (train, pin, data_sources) = check_data(&raw, base_dir, &mut bad);
+        let (heldout, benchmark, eval_pin) =
+            check_eval(&raw, &train, &data_sources, base_dir, &mut bad);
         let seed = check_seed(raw.seed, &mut bad);
         let teacher = check_teacher(raw.teacher.as_ref(), method, base_dir, &mut bad);
         check_training(&mut raw.training, method, &mut bad);
@@ -649,8 +702,13 @@ impl TrainRecipe {
             base: base_dir.join(base),
             model_size: raw.model_size.map(|m| m.trim().to_string()),
             method,
-            train: base_dir.join(train),
+            train: if train.is_empty() {
+                PathBuf::new()
+            } else {
+                base_dir.join(train)
+            },
             data_sha256_pin: pin,
+            data_sources,
             heldout: base_dir.join(heldout),
             eval_sha256_pin: eval_pin,
             benchmark,
@@ -669,23 +727,7 @@ impl TrainRecipe {
         })
     }
 
-    /// Check the files a real run reads are there, and that the training data
-    /// still has its pinned hash. Runs before any model is loaded.
-    pub(crate) fn require_inputs(&self) -> Result<()> {
-        let mut bad = Vec::new();
-        let mut files = vec![
-            ("base", &self.base),
-            ("data.train", &self.train),
-            ("eval.heldout", &self.heldout),
-        ];
-        if let Some(t) = &self.teacher {
-            files.push(("teacher.model", &t.model));
-        }
-        for (field, path) in files {
-            if !path.is_file() {
-                bad.push(format!("field `{field}`: no such file {}", path.display()));
-            }
-        }
+    fn require_single_train_input(&self, bad: &mut Vec<String>) {
         if same_file(&self.train, &self.heldout) {
             bad.push(
                 "field `eval.heldout` must not be the training file `data.train` \
@@ -700,6 +742,60 @@ impl TrainRecipe {
                     self.train.display()
                 ));
             }
+        }
+    }
+
+    fn require_data_source_inputs(&self, bad: &mut Vec<String>) {
+        for (idx, src) in self.data_sources.iter().enumerate() {
+            let resolved = match src.resolve_file_path() {
+                Ok(p) => p,
+                Err(e) => {
+                    bad.push(format!("field `data.sources[{idx}]`: {e}"));
+                    continue;
+                }
+            };
+            if same_file(&resolved, &self.heldout) {
+                bad.push(format!(
+                    "field `eval.heldout` must not be the training source `data.sources[{idx}]` \
+                     (they are one file on disk)"
+                ));
+            }
+            match open_and_hash_regular_nofollow(&resolved) {
+                Ok((_f, _bytes, actual)) => {
+                    if let Some(pin) = &src.sha256 {
+                        if *pin != actual {
+                            bad.push(format!(
+                                "field `data.sources[{idx}].sha256` pins {pin} but {} hashes to {actual}",
+                                resolved.display()
+                            ));
+                        }
+                    }
+                }
+                Err(e) => bad.push(format!("field `data.sources[{idx}]`: {e}")),
+            }
+        }
+    }
+
+    /// Check the files a real run reads are there, and that the training data
+    /// still has its pinned hash. Runs before any model is loaded.
+    pub(crate) fn require_inputs(&self) -> Result<()> {
+        let mut bad = Vec::new();
+        let mut files = vec![("base", &self.base), ("eval.heldout", &self.heldout)];
+        if self.data_sources.is_empty() {
+            files.push(("data.train", &self.train));
+        }
+        if let Some(t) = &self.teacher {
+            files.push(("teacher.model", &t.model));
+        }
+        for (field, path) in files {
+            if !path.is_file() {
+                bad.push(format!("field `{field}`: no such file {}", path.display()));
+            }
+        }
+        if self.data_sources.is_empty() {
+            self.require_single_train_input(&mut bad);
+        } else {
+            self.require_data_source_inputs(&mut bad);
         }
         if let (Some(pin), Some(actual)) = (&self.eval_sha256_pin, sha256_file(&self.heldout)) {
             if *pin != actual {

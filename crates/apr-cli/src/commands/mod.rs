@@ -61,6 +61,8 @@ pub mod modelfile;
 pub(crate) mod rm_gc_lint;
 
 pub(crate) mod data;
+#[cfg(feature = "training")]
+pub(crate) mod data_sources;
 pub(crate) mod diagnose;
 
 #[cfg(feature = "training")]
