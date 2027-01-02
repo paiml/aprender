@@ -44,25 +44,31 @@ pub struct CanonicalPublishReceipt {
 }
 
 impl CanonicalPublishReceipt {
-    /// Deterministic canonical byte serialization (any field or whitespace mutation breaks sig).
+    /// Deterministic length-prefixed canonical byte serialization
+    /// (delimiter-injection immune; any field or whitespace mutation breaks sig).
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        format!(
-            "v={}\nissuer_key_id={}\nprofile={}\naction={}\ncourse_id={}\nlesson_id={}\nitem_id={}\ncontent_sha256={}\nenvelope_digest={}\niat={}\nexp={}\nnonce128={}\n",
-            self.v,
-            self.issuer_key_id,
-            self.profile,
-            self.action,
-            self.course_id,
-            self.lesson_id,
-            self.item_id,
-            self.content_sha256,
-            self.envelope_digest,
-            self.iat,
-            self.exp,
-            self.nonce128
-        )
-        .into_bytes()
+        let mut out = Vec::new();
+        out.extend_from_slice(b"apr-browser-daemon:publish-receipt:v1\0");
+        out.extend_from_slice(&self.v.to_le_bytes());
+        for field in [
+            self.issuer_key_id.as_str(),
+            self.profile.as_str(),
+            self.action.as_str(),
+            self.course_id.as_str(),
+            self.lesson_id.as_str(),
+            self.item_id.as_str(),
+            self.content_sha256.as_str(),
+            self.envelope_digest.as_str(),
+        ] {
+            out.extend_from_slice(&(field.len() as u64).to_le_bytes());
+            out.extend_from_slice(field.as_bytes());
+        }
+        out.extend_from_slice(&self.iat.to_le_bytes());
+        out.extend_from_slice(&self.exp.to_le_bytes());
+        out.extend_from_slice(&(self.nonce128.len() as u64).to_le_bytes());
+        out.extend_from_slice(self.nonce128.as_bytes());
+        out
     }
 }
 

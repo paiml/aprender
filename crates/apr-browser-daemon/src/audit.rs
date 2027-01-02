@@ -33,8 +33,13 @@ impl AuditEntry {
         prev_hash: &str,
     ) -> String {
         let mut hasher = Sha256::new();
-        let payload = format!("v1|{seq}|{ts_unix}|{profile}|{action}|{prev_hash}");
-        hasher.update(payload.as_bytes());
+        hasher.update(b"apr-browser-daemon:audit-entry:v1");
+        hasher.update(seq.to_le_bytes());
+        hasher.update(ts_unix.to_le_bytes());
+        for field in [profile, action, prev_hash] {
+            hasher.update((field.len() as u64).to_le_bytes());
+            hasher.update(field.as_bytes());
+        }
         let bytes = hasher.finalize();
         let mut hex = String::with_capacity(64);
         for b in bytes {
