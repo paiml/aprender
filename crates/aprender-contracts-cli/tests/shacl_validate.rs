@@ -857,3 +857,75 @@ ex:ItemShape a sh:NodeShape ;
         "expected MinCount counter in {out}"
     );
 }
+
+// ── PVSHACL-002 Phase 2 PR-1: unified `pv extract` native `shapes/*.ttl` merger ──
+
+#[test]
+fn extract_merges_native_ttl_shapes_checks_drift_and_refuses_collisions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let contracts = dir.path().join("contracts");
+    let shapes_dir = contracts.join("shapes");
+    std::fs::create_dir_all(&shapes_dir).expect("mkdir contracts/shapes");
+
+    let contract_yaml = r#"
+metadata:
+  version: "1.0.0"
+  description: "cli extract merger test"
+  kind: schema
+shape:
+  targetClass: Contract
+  properties:
+    - path: id
+      minCount: 1
+"#;
+    std::fs::write(contracts.join("cli-base-v1.yaml"), contract_yaml).expect("write yaml");
+
+    let native_ttl = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ont: <https://ont.paiml.dev/v1alpha1/> .
+
+<https://ont.paiml.dev/v1alpha1/shape/cli-native-extra> a sh:NodeShape ;
+    sh:targetClass ont:Contract ;
+    sh:property [
+        sh:path <https://ont.paiml.dev/v1alpha1/version> ;
+        sh:minCount 1 ;
+    ] .
+"#;
+    std::fs::write(shapes_dir.join("01-extra.ttl"), native_ttl).expect("write native ttl");
+
+    // 1. `pv extract contracts` merges YAML + native .ttl into canonical shapes.ttl.
+    let (code, out, err) = run_pv_in(dir.path(), &["extract", "contracts"]);
+    assert_eq!(code, 0, "stderr={err}\nstdout={out}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("extract json");
+    assert_eq!(
+        report["shapes_n"], 2,
+        "expected 1 YAML + 1 native shape: {out}"
+    );
+    let merged_ttl =
+        std::fs::read_to_string(contracts.join("shapes.ttl")).expect("read shapes.ttl");
+    assert!(
+        merged_ttl.contains("cli-native-extra") && merged_ttl.contains("cli-base-v1"),
+        "merged shapes.ttl must include both YAML and native shapes"
+    );
+
+    // 2. `pv extract --check contracts` exits 0 on fresh extraction.
+    let (code, out, err) = run_pv_in(dir.path(), &["extract", "--check", "contracts"]);
+    assert_eq!(
+        code, 0,
+        "fresh --check must pass: stderr={err}\nstdout={out}"
+    );
+
+    // 3. Mutating shapes.ttl causes `pv extract --check` to exit 1.
+    std::fs::write(contracts.join("shapes.ttl"), "# drifted\n").expect("drift shapes.ttl");
+    let (code, _out, _err) = run_pv_in(dir.path(), &["extract", "--check", "contracts"]);
+    assert_eq!(code, 1, "drifted shapes.ttl must fail --check with exit 1");
+
+    // 4. Adding a cross-file IRI collision causes `pv extract` to exit 3 (Refused).
+    std::fs::write(shapes_dir.join("02-collision.ttl"), native_ttl).expect("write collision");
+    let (code, _out, err) = run_pv_in(dir.path(), &["extract", "contracts"]);
+    assert_eq!(
+        code, 3,
+        "cross-file IRI collision must be refused with exit 3; stderr={err}"
+    );
+    assert!(err.contains("collision"), "stderr={err}");
+}
