@@ -422,13 +422,14 @@ fn publish_sovereign_gate0_hardening_rejects_hygiene_spdx_and_bad_download_back(
     fs::remove_file(dir.path().join("tokenizer.json")).expect("clean secret");
 
     // Plant bad download-back receipt (rc mutating main) -> PV-PUB-004 halt
+    let eval_sha256 = hash_file_sha256(&dir.path().join("eval.receipt.json")).expect("eval sha256");
     let bad_dl = DownloadBackReceipt {
         hf_commit_sha: "2222222222222222222222222222222222222222".to_string(),
         target_branch: PublishTargetBranch::Rc,
         main_sha_before: "1111111111111111111111111111111111111111".to_string(),
         main_sha_after: "2222222222222222222222222222222222222222".to_string(),
         tags_unchanged: true,
-        eval_receipt_sha256: manifest.artifacts[0].sha256.clone(),
+        eval_receipt_sha256: eval_sha256,
         artifacts: vec![DownloadBackArtifact {
             rel_path: PathBuf::from("model.apr"),
             size_bytes: manifest.artifacts[0].size_bytes,
@@ -445,6 +446,20 @@ fn publish_sovereign_gate0_hardening_rejects_hygiene_spdx_and_bad_download_back(
         .expect_err("rc mutating main must fail PV-PUB-004");
     assert!(dl_err.to_string().contains("PV-PUB-004"));
 
+    // Malformed download-back JSON preserves PV-PUB-004 prefix
+    fs::write(dir.path().join("download-back.receipt.json"), "{bad json").expect("bad json");
+    let bad_json_err = run_check(dir.path(), Some("PV-PUB-004"), false)
+        .expect_err("malformed download-back JSON must fail PV-PUB-004");
+    assert!(bad_json_err.to_string().contains("PV-PUB-004"));
+
+    // Directory in place of download-back.receipt.json fails closed
+    fs::remove_file(dir.path().join("download-back.receipt.json")).expect("rm");
+    fs::create_dir(dir.path().join("download-back.receipt.json")).expect("mkdir");
+    let dir_err = run_check(dir.path(), Some("PV-PUB-004"), false)
+        .expect_err("directory download-back.receipt.json must fail closed");
+    assert!(dir_err.to_string().contains("PV-PUB-004"));
+    fs::remove_dir(dir.path().join("download-back.receipt.json")).expect("rmdir");
+
     // Fix download-back receipt -> full check PASS
     let mut good_dl = bad_dl;
     good_dl.main_sha_after = good_dl.main_sha_before.clone();
@@ -454,4 +469,102 @@ fn publish_sovereign_gate0_hardening_rejects_hygiene_spdx_and_bad_download_back(
     )
     .expect("write good download-back");
     run_check(dir.path(), None, false).expect("full check with valid download-back passes");
+}
+
+#[test]
+fn publish_sovereign_push_and_dataset_enforce_gate0_spdx_hygiene_and_download_back() {
+    use aprender::publish_sovereign::{
+        DownloadBackArtifact, DownloadBackReceipt, PublishTargetBranch, SpdxProvenance,
+        TrainingShardLicense,
+    };
+
+    // run_push enforces SPDX, hygiene, and download-back
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manifest = write_bundle_fixture(dir.path(), HubRepoKind::Model, "paiml/push-hardened");
+    manifest.base_model = Some("Qwen/Qwen2.5-Coder-7B".to_string());
+    manifest.spdx_provenance = Some(SpdxProvenance {
+        base_model_spdx: Some("Apache-2.0".to_string()),
+        training_shards: vec![TrainingShardLicense {
+            shard_id: "paiml/shard-1".to_string(),
+            spdx_id: "MIT".to_string(),
+            attribution_required: true,
+        }],
+    });
+    fs::write(
+        dir.path().join("provenance.receipt.json"),
+        manifest.to_json_pretty().expect("json"),
+    )
+    .expect("rewrite manifest");
+    run_card(dir.path(), &dir.path().join("README.md"), false).expect("card");
+
+    // Missing LICENSE/NOTICE halts run_push
+    assert!(run_push(dir.path(), "paiml/push-hardened", "v0.85.0", false, false).is_err());
+    fs::write(dir.path().join("LICENSE"), "Apache-2.0\n").expect("license");
+    fs::write(dir.path().join("NOTICE"), "Attribution\n").expect("notice");
+
+    // Hygiene secret leak halts run_push
+    let fake_tok = format!("{}AbCdEfGhIjKlMnOpQrStUvWx", "hf_");
+    fs::write(
+        dir.path().join(".env.prod"),
+        format!("HF_TOKEN={fake_tok}\n"),
+    )
+    .expect("secret");
+    assert!(run_push(dir.path(), "paiml/push-hardened", "v0.85.0", false, false).is_err());
+    fs::remove_file(dir.path().join(".env.prod")).expect("rm secret");
+
+    // Unbound eval_receipt_sha256 in download-back halts run_push
+    let bad_dl = DownloadBackReceipt {
+        hf_commit_sha: "2222222222222222222222222222222222222222".to_string(),
+        target_branch: PublishTargetBranch::Rc,
+        main_sha_before: "1111111111111111111111111111111111111111".to_string(),
+        main_sha_after: "1111111111111111111111111111111111111111".to_string(),
+        tags_unchanged: true,
+        eval_receipt_sha256: "f".repeat(64),
+        artifacts: vec![DownloadBackArtifact {
+            rel_path: PathBuf::from("model.apr"),
+            size_bytes: manifest.artifacts[0].size_bytes,
+            sha256: manifest.artifacts[0].sha256.clone(),
+            lfs_oid: manifest.artifacts[0].sha256.clone(),
+        }],
+    };
+    fs::write(
+        dir.path().join("download-back.receipt.json"),
+        serde_json::to_string_pretty(&bad_dl).expect("dl json"),
+    )
+    .expect("write bad dl");
+    assert!(run_push(dir.path(), "paiml/push-hardened", "v0.85.0", false, false).is_err());
+    fs::remove_file(dir.path().join("download-back.receipt.json")).expect("rm dl");
+    run_push(dir.path(), "paiml/push-hardened", "v0.85.0", false, false)
+        .expect("clean run_push succeeds");
+
+    // run_dataset enforces hygiene and SPDX
+    let ds_dir = tempfile::tempdir().expect("tempdir");
+    write_bundle_fixture(ds_dir.path(), HubRepoKind::Dataset, "paiml/ds-hardened");
+    run_card(ds_dir.path(), &ds_dir.path().join("README.md"), false).expect("ds card");
+    fs::write(
+        ds_dir.path().join("notes.log"),
+        r#"{"src":"\/home\/builder\/data"}"#,
+    )
+    .expect("leak");
+    let ds_err = run_dataset(ds_dir.path(), "paiml/ds-hardened", "v0.85.0", false, false)
+        .expect_err("hygiene leak must halt run_dataset");
+    assert!(ds_err.to_string().contains("LEAK_LOCAL_PATH"));
+    fs::remove_file(ds_dir.path().join("notes.log")).expect("clean");
+    run_dataset(ds_dir.path(), "paiml/ds-hardened", "v0.85.0", false, false)
+        .expect("clean run_dataset succeeds");
+}
+
+#[cfg(unix)]
+#[test]
+fn publish_sovereign_rejects_symlink_download_back_receipt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_bundle_fixture(dir.path(), HubRepoKind::Model, "paiml/sym-dl");
+    run_card(dir.path(), &dir.path().join("README.md"), false).expect("card");
+    let target = dir.path().join("other.json");
+    fs::write(&target, "{}").expect("write");
+    std::os::unix::fs::symlink(&target, dir.path().join("download-back.receipt.json"))
+        .expect("symlink");
+    let err = run_check(dir.path(), Some("PV-PUB-004"), false)
+        .expect_err("symlink download-back.receipt.json must fail PV-PUB-004");
+    assert!(err.to_string().contains("PV-PUB-004"));
 }

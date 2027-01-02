@@ -67,7 +67,7 @@ fn valid_model_manifest() -> PublishManifest {
             top1_agreement: 0.995,
             min_top1_agreement: 0.98,
             nan_or_inf_count: 0,
-            apr_eval_receipt_blake3: VALID_BLAKE3.to_string(),
+            apr_eval_receipt_blake3: VALID_SHA256.to_string(),
             gguf_eval_receipt_blake3: VALID_BLAKE3.to_string(),
         }),
         spdx_provenance: None,

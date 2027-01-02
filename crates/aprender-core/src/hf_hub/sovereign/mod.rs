@@ -17,7 +17,8 @@ use std::path::PathBuf;
 pub use card::{verify_card_matches, ModelCardRenderer};
 pub use hardening::{
     is_allowed_spdx_id, is_valid_git_commit_sha, scan_bundle_hygiene, validate_dual_format_parity,
-    validate_spdx_provenance, verify_download_back, DownloadBackArtifact, DownloadBackReceipt,
+    validate_dual_format_parity_in_dir, validate_spdx_provenance, verify_download_back,
+    verify_download_back_in_dir, DownloadBackArtifact, DownloadBackReceipt,
     DualFormatParityReceipt, PublishTargetBranch, SpdxProvenance, TrainingShardLicense,
     ALLOWED_SPDX_IDS, MAX_DUAL_FORMAT_LOGIT_DIFF_CAP, MIN_DUAL_FORMAT_TOP1_FLOOR,
 };
