@@ -114,10 +114,106 @@ theorem dpo_gradient_scale_nonpos (β Δ : ℝ) (hβ : 0 ≤ β) : -β * sigmoid
   have := (sigmoid_bounded (-β * Δ)).1
   nlinarith
 
+/-- Per-token log-probability ratio `log π_θ(y_t) - log π_ref(y_t)`. -/
+noncomputable def tokenLogRatio (p_theta p_ref : ℝ) : ℝ :=
+  Real.log p_theta - Real.log p_ref
+
+/-- Sequence-level log-probability ratio summed over token positions. -/
+noncomputable def seqLogRatio (ps_theta ps_ref : List ℝ) : ℝ :=
+  (List.zipWith tokenLogRatio ps_theta ps_ref).sum
+
+-- Status: proved
+/-- DL-BND-001: For positive policy and reference probabilities, the log-ratio is well-defined
+    (`exp(r) = p_theta / p_ref`), and equals `0` whenever `π_θ = π_ref` (token- and sequence-level). -/
+theorem log_ratio_well_defined_and_zero_at_ref
+    (p_theta p_ref : ℝ) (hθ : 0 < p_theta) (href : 0 < p_ref) (ps : List ℝ) :
+    Real.exp (tokenLogRatio p_theta p_ref) = p_theta / p_ref ∧
+    tokenLogRatio p_ref p_ref = 0 ∧
+    seqLogRatio ps ps = 0 := by
+  refine ⟨?_, ?_, ?_⟩
+  · unfold tokenLogRatio
+    rw [Real.exp_sub, Real.exp_log hθ, Real.exp_log href]
+  · unfold tokenLogRatio
+    ring
+  · unfold seqLogRatio
+    induction ps with
+    | nil => simp
+    | cons x xs ih =>
+      simp only [List.zipWith_cons_cons, List.sum_cons, ih, add_zero]
+      unfold tokenLogRatio
+      ring
+
+-- Status: proved
+/-- DL-MON-002: For `β > 0`, DPO loss strictly decreases as the preferred log-ratio increases. -/
+theorem dpo_loss_strictly_decreasing_in_preferred
+    (β lrw₁ lrw₂ lrl : ℝ) (hβ : 0 < β) (hlt : lrw₁ < lrw₂) :
+    dpo_loss β lrw₂ lrl < dpo_loss β lrw₁ lrl := by
+  rw [dpo_loss_eq_log, dpo_loss_eq_log]
+  have h1 : 0 < 1 + Real.exp (-(β * (lrw₂ - lrl))) := by
+    linarith [Real.exp_pos (-(β * (lrw₂ - lrl)))]
+  have hexp : Real.exp (-(β * (lrw₂ - lrl))) < Real.exp (-(β * (lrw₁ - lrl))) := by
+    apply Real.exp_lt_exp.mpr
+    nlinarith
+  exact Real.log_lt_log h1 (by linarith)
+
+-- Status: proved
+/-- DL-INV-003: At the reference policy (`log π_θ(y_w) = log π_ref(y_w)` and
+    `log π_θ(y_l) = log π_ref(y_l)` at `θ₀`), the chain-rule derivative of `L_DPO` with
+    respect to `θ` equals `-(β / 2) · (g_w - g_l)`, where `g_w, g_l` are the derivatives of
+    `log π_θ(y_w)` and `log π_θ(y_l)` at `θ₀`. -/
+theorem dpo_gradient_at_reference_policy
+    (β θ₀ log_ref_w log_ref_l g_w g_l : ℝ)
+    (log_p_w log_p_l : ℝ → ℝ)
+    (hw_eq : log_p_w θ₀ = log_ref_w)
+    (hl_eq : log_p_l θ₀ = log_ref_l)
+    (hw_deriv : HasDerivAt log_p_w g_w θ₀)
+    (hl_deriv : HasDerivAt log_p_l g_l θ₀) :
+    HasDerivAt (fun θ => dpo_loss β (log_p_w θ - log_ref_w) (log_p_l θ - log_ref_l))
+      (-(β / 2) * (g_w - g_l)) θ₀ := by
+  have hmargin : HasDerivAt (fun θ => (log_p_w θ - log_ref_w) - (log_p_l θ - log_ref_l))
+      (g_w - g_l) θ₀ :=
+    (hw_deriv.sub_const log_ref_w).sub (hl_deriv.sub_const log_ref_l)
+  have hzero : (log_p_w θ₀ - log_ref_w) - (log_p_l θ₀ - log_ref_l) = 0 := by
+    rw [hw_eq, hl_eq]
+    ring
+  have houter : HasDerivAt (fun d => dpo_loss β d 0) (-(β / 2)) 0 := by
+    have h := dpo_gradient_formula β 0
+    have hs0 : sigmoid (-β * 0) = 1 / 2 := by
+      unfold sigmoid
+      simp only [mul_zero, neg_zero, Real.exp_zero]
+      norm_num
+    rw [hs0] at h
+    convert h using 1
+    ring
+  have houter' : HasDerivAt (fun d => dpo_loss β d 0) (-(β / 2))
+      ((log_p_w θ₀ - log_ref_w) - (log_p_l θ₀ - log_ref_l)) := by
+    rw [hzero]
+    exact houter
+  have hcomp := houter'.comp θ₀ hmargin
+  have hfun : (fun θ => dpo_loss β ((log_p_w θ - log_ref_w) - (log_p_l θ - log_ref_l)) 0) =
+      (fun θ => dpo_loss β (log_p_w θ - log_ref_w) (log_p_l θ - log_ref_l)) := by
+    funext θ
+    unfold dpo_loss
+    ring_nf
+  rw [Function.comp_def, hfun] at hcomp
+  exact hcomp
+
+-- Status: proved
+/-- DL-EQ-005: At the reference policy (`lrw = lrl = 0`), DPO loss equals `log 2` for any `β`. -/
+theorem dpo_loss_at_reference_eq_log_two (β : ℝ) :
+    dpo_loss β 0 0 = Real.log 2 := by
+  rw [dpo_loss_eq_log]
+  simp only [sub_self, mul_zero, neg_zero, Real.exp_zero]
+  norm_num
+
 #check @sigmoid_bounded
 #check @dpo_loss_nonneg
 #check @dpo_gradient_formula
 #check @dpo_loss_tendsto_zero
 #check @dpo_gradient_scale_nonpos
+#check @log_ratio_well_defined_and_zero_at_ref
+#check @dpo_loss_strictly_decreasing_in_preferred
+#check @dpo_gradient_at_reference_policy
+#check @dpo_loss_at_reference_eq_log_two
 
 end ProvableContracts.DPO

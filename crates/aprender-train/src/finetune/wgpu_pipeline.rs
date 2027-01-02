@@ -1309,11 +1309,4 @@ impl WgpuInstructPipeline {
 
 /// DPO loss from preference log-prob margin `delta = chosen - rejected` (#8542).
 #[cfg(any(feature = "gpu", test))]
-pub(crate) fn dpo_loss_from_delta(delta: f32, beta: f32) -> f32 {
-    let sig = 1.0 / (1.0 + (-(beta * delta)).exp());
-    if delta.is_finite() && sig.is_finite() {
-        -(sig.max(1e-7)).ln()
-    } else {
-        f32::NAN
-    }
-}
+pub(crate) use crate::train::dpo_loss_from_delta;
