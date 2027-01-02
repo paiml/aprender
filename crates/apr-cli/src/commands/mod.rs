@@ -55,6 +55,7 @@ pub(crate) mod debug;
 pub(crate) mod diff;
 pub(crate) mod diff_quant_roundtrip;
 pub(crate) mod distill;
+pub(crate) mod distill_extract;
 #[cfg(all(feature = "cuda", feature = "training", feature = "inference"))]
 pub(crate) mod distill_q4k_teacher;
 pub mod modelfile;

@@ -322,6 +322,7 @@ commands:
     requires_model: true
     kinds: {generative: receipt, embedding: receipt}
     side_effects: [filesystem, gpu]
+    subcommands: [extract]
 
   # APR-LEARN-001: `apr learn` (clap: ModelOpsCommands::Learn, commands/learn.rs).
   - name: learn

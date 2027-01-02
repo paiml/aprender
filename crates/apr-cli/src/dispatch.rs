@@ -1564,6 +1564,11 @@ fn dispatch_model_commands(cli: &Cli) -> Option<Result<(), CliError>> {
             )
         }),
         Commands::ModelOps(ModelOpsCommands::Distill {
+            action: Some(DistillAction::Extract(args)),
+            ..
+        }) => commands::distill_extract::run(args, cli.json),
+        Commands::ModelOps(ModelOpsCommands::Distill {
+            action: None,
             teacher,
             student,
             data,
