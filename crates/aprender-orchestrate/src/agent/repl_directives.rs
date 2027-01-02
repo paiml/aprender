@@ -329,5 +329,9 @@ mod tests {
 
         assert!(parse_model_switch_directive("/model badproto:foo").expect("some").is_err());
         assert!(parse_model_switch_directive("/model missing_colon").expect("some").is_err());
+        assert!(
+            parse_model_switch_directive("/model openai:gpt-4o --extra").expect("some").is_err(),
+            "internal whitespace in model_id must be rejected"
+        );
     }
 }

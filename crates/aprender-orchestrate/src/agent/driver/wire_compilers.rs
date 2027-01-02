@@ -11,8 +11,9 @@
 
 use crate::agent::driver::ToolDefinition;
 use crate::agent::llm_ir::{
-    parse_wire_stop_reason, AssistantBlock, AssistantTurn, ContentPart, ConversationItem, IrError,
-    IrToolCall, TargetModel, ToolNameAliasTable, WireProtocol, WireStopReason,
+    parse_wire_stop_reason, sanitize_anthropic_tool_call_id, AssistantBlock, AssistantTurn,
+    ContentPart, ConversationItem, IrError, IrToolCall, TargetModel, ToolNameAliasTable,
+    WireProtocol, WireStopReason,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -51,6 +52,9 @@ fn sorted_tools(tools: &[ToolDefinition]) -> Vec<&ToolDefinition> {
 }
 
 fn compile_user_parts_openai(parts: &[ContentPart]) -> Value {
+    if parts.is_empty() {
+        return Value::String(String::new());
+    }
     if parts.len() == 1 {
         if let ContentPart::Text(t) = &parts[0] {
             return Value::String(t.clone());
@@ -138,9 +142,11 @@ pub fn compile_chat_completions(
             ConversationItem::Assistant(turn) => {
                 messages.push(compile_assistant_chat(turn, target, aliases));
             }
-            ConversationItem::ToolOutput { tool_call_id, content, .. } => {
+            ConversationItem::ToolOutput { tool_call_id, content, is_error, .. } => {
+                let body_content =
+                    if *is_error { format!("ERROR: {content}") } else { content.clone() };
                 messages.push(json!({
-                    "content": content,
+                    "content": body_content,
                     "role": "tool",
                     "tool_call_id": tool_call_id,
                 }));
@@ -187,6 +193,32 @@ pub fn compile_chat_completions(
     Ok(canonicalize_json(&Value::Object(body)))
 }
 
+fn compile_responses_reasoning_item(
+    text: Option<&str>,
+    opaque_signature: Option<&str>,
+    redacted: bool,
+) -> Option<Value> {
+    let summary = if !redacted {
+        match text {
+            Some(t) if !t.is_empty() => json!([{ "text": t, "type": "summary_text" }]),
+            _ => json!([]),
+        }
+    } else {
+        json!([])
+    };
+    let has_summary = summary.as_array().is_some_and(|a| !a.is_empty());
+    if opaque_signature.is_none() && !has_summary {
+        return None;
+    }
+    let mut item = Map::new();
+    if let Some(sig) = opaque_signature {
+        item.insert("encrypted_content".to_string(), Value::String(sig.to_string()));
+    }
+    item.insert("summary".to_string(), summary);
+    item.insert("type".to_string(), Value::String("reasoning".to_string()));
+    Some(Value::Object(item))
+}
+
 fn push_assistant_responses_items(
     turn: &AssistantTurn,
     target: &TargetModel,
@@ -198,20 +230,13 @@ fn push_assistant_responses_items(
         match block {
             AssistantBlock::Reasoning { text, opaque_signature, redacted } => {
                 if same_model {
-                    let mut item = Map::new();
-                    if let Some(sig) = opaque_signature {
-                        item.insert("encrypted_content".to_string(), Value::String(sig.clone()));
+                    if let Some(item) = compile_responses_reasoning_item(
+                        text.as_deref(),
+                        opaque_signature.as_deref(),
+                        *redacted,
+                    ) {
+                        input.push(item);
                     }
-                    if !redacted {
-                        if let Some(t) = text {
-                            item.insert(
-                                "summary".to_string(),
-                                json!([{ "text": t, "type": "summary_text" }]),
-                            );
-                        }
-                    }
-                    item.insert("type".to_string(), Value::String("reasoning".to_string()));
-                    input.push(Value::Object(item));
                 }
             }
             AssistantBlock::Text(t) => {
@@ -249,16 +274,22 @@ pub fn compile_openai_responses(
         match item {
             ConversationItem::System(s) => instructions.push(s.as_str()),
             ConversationItem::User { parts } => {
-                let content: Vec<Value> = parts
-                    .iter()
-                    .map(|p| match p {
-                        ContentPart::Text(t) => json!({ "text": t, "type": "input_text" }),
-                        ContentPart::Image { media_type, base64_data } => json!({
-                            "image_url": format!("data:{media_type};base64,{base64_data}"),
-                            "type": "input_image",
-                        }),
-                    })
-                    .collect();
+                let content = if parts.is_empty() {
+                    Value::String(String::new())
+                } else {
+                    Value::Array(
+                        parts
+                            .iter()
+                            .map(|p| match p {
+                                ContentPart::Text(t) => json!({ "text": t, "type": "input_text" }),
+                                ContentPart::Image { media_type, base64_data } => json!({
+                                    "image_url": format!("data:{media_type};base64,{base64_data}"),
+                                    "type": "input_image",
+                                }),
+                            })
+                            .collect(),
+                    )
+                };
                 input.push(json!({
                     "content": content,
                     "role": "user",
@@ -268,10 +299,12 @@ pub fn compile_openai_responses(
             ConversationItem::Assistant(turn) => {
                 push_assistant_responses_items(turn, target, aliases, &mut input);
             }
-            ConversationItem::ToolOutput { tool_call_id, content, .. } => {
+            ConversationItem::ToolOutput { tool_call_id, content, is_error, .. } => {
+                let output_content =
+                    if *is_error { format!("ERROR: {content}") } else { content.clone() };
                 input.push(json!({
                     "call_id": tool_call_id,
-                    "output": content,
+                    "output": output_content,
                     "type": "function_call_output",
                 }));
             }
@@ -308,6 +341,10 @@ pub fn compile_openai_responses(
     Ok(canonicalize_json(&Value::Object(body)))
 }
 
+fn is_anthropic_thinking_block(block: &Value) -> bool {
+    matches!(block.get("type").and_then(Value::as_str), Some("thinking" | "redacted_thinking"))
+}
+
 fn push_anthropic_role_blocks(
     messages: &mut Vec<(String, Vec<Value>)>,
     role: &str,
@@ -318,40 +355,63 @@ fn push_anthropic_role_blocks(
     }
     if let Some((last_role, last_blocks)) = messages.last_mut() {
         if last_role == role {
-            last_blocks.extend(blocks);
+            if role == "assistant" && last_blocks.iter().any(|b| !is_anthropic_thinking_block(b)) {
+                last_blocks.extend(blocks.into_iter().filter(|b| !is_anthropic_thinking_block(b)));
+            } else {
+                last_blocks.extend(blocks);
+            }
             return;
         }
     }
     messages.push((role.to_string(), blocks));
 }
 
+fn compile_anthropic_reasoning_block(
+    text: Option<&str>,
+    opaque_signature: Option<&str>,
+    redacted: bool,
+) -> Option<Value> {
+    let sig = opaque_signature.filter(|s| !s.is_empty())?;
+    if redacted {
+        return Some(json!({ "data": sig, "type": "redacted_thinking" }));
+    }
+    let t = text?;
+    Some(json!({ "signature": sig, "thinking": t, "type": "thinking" }))
+}
+
 fn compile_assistant_anthropic_blocks(
     turn: &AssistantTurn,
     target: &TargetModel,
     aliases: &ToolNameAliasTable,
-) -> Vec<Value> {
+) -> Result<Vec<Value>, IrError> {
     let same_model = turn.matches_target(target);
     let mut blocks = Vec::new();
+    let mut seen_non_thinking = false;
     for block in &turn.blocks {
         match block {
             AssistantBlock::Reasoning { text, opaque_signature, redacted } => {
-                if !same_model {
-                    continue;
-                }
-                if *redacted {
-                    if let Some(sig) = opaque_signature {
-                        blocks.push(json!({ "data": sig, "type": "redacted_thinking" }));
+                if same_model && !seen_non_thinking {
+                    if let Some(v) = compile_anthropic_reasoning_block(
+                        text.as_deref(),
+                        opaque_signature.as_deref(),
+                        *redacted,
+                    ) {
+                        blocks.push(v);
                     }
-                } else if let (Some(t), Some(sig)) = (text, opaque_signature) {
-                    blocks.push(json!({ "signature": sig, "thinking": t, "type": "thinking" }));
                 }
             }
             AssistantBlock::Text(t) => {
+                if t.is_empty() {
+                    continue;
+                }
+                seen_non_thinking = true;
                 blocks.push(json!({ "text": t, "type": "text" }));
             }
             AssistantBlock::ToolCall(tc) => {
+                seen_non_thinking = true;
+                let safe_id = sanitize_anthropic_tool_call_id(&tc.id)?;
                 blocks.push(json!({
-                    "id": tc.id,
+                    "id": safe_id,
                     "input": canonicalize_json(&tc.arguments),
                     "name": aliases.to_wire(&tc.name),
                     "type": "tool_use",
@@ -359,7 +419,7 @@ fn compile_assistant_anthropic_blocks(
             }
         }
     }
-    blocks
+    Ok(blocks)
 }
 
 /// Compile `ConversationIr` to an Anthropic Messages request body (merging adjacent
@@ -379,44 +439,47 @@ pub fn compile_anthropic_messages(
             ConversationItem::User { parts } => {
                 let blocks: Vec<Value> = parts
                     .iter()
-                    .map(|p| match p {
-                        ContentPart::Text(t) => json!({ "text": t, "type": "text" }),
-                        ContentPart::Image { media_type, base64_data } => json!({
+                    .filter_map(|p| match p {
+                        ContentPart::Text(t) if t.is_empty() => None,
+                        ContentPart::Text(t) => Some(json!({ "text": t, "type": "text" })),
+                        ContentPart::Image { media_type, base64_data } => Some(json!({
                             "source": {
                                 "data": base64_data,
                                 "media_type": media_type,
                                 "type": "base64",
                             },
                             "type": "image",
-                        }),
+                        })),
                     })
                     .collect();
                 push_anthropic_role_blocks(&mut grouped, "user", blocks);
             }
             ConversationItem::Assistant(turn) => {
-                let blocks = compile_assistant_anthropic_blocks(turn, target, aliases);
+                let blocks = compile_assistant_anthropic_blocks(turn, target, aliases)?;
                 push_anthropic_role_blocks(&mut grouped, "assistant", blocks);
             }
             ConversationItem::ToolOutput { tool_call_id, content, is_error, .. } => {
+                let safe_id = sanitize_anthropic_tool_call_id(tool_call_id)?;
                 push_anthropic_role_blocks(
                     &mut grouped,
                     "user",
                     vec![json!({
                         "content": content,
                         "is_error": is_error,
-                        "tool_use_id": tool_call_id,
+                        "tool_use_id": safe_id,
                         "type": "tool_result",
                     })],
                 );
             }
             ConversationItem::ToolRejected { tool_call_id, reason, .. } => {
+                let safe_id = sanitize_anthropic_tool_call_id(tool_call_id)?;
                 push_anthropic_role_blocks(
                     &mut grouped,
                     "user",
                     vec![json!({
                         "content": reason,
                         "is_error": true,
-                        "tool_use_id": tool_call_id,
+                        "tool_use_id": safe_id,
                         "type": "tool_result",
                     })],
                 );
@@ -449,6 +512,27 @@ pub fn compile_anthropic_messages(
         body.insert("tools".to_string(), Value::Array(compiled_tools));
     }
     Ok(canonicalize_json(&Value::Object(body)))
+}
+
+fn require_non_empty_id(raw: Option<&str>, field: &str) -> Result<String, IrError> {
+    match raw {
+        Some(id) if !id.trim().is_empty() => Ok(id.to_string()),
+        _ => Err(IrError::WireError(format!("missing or empty {field}"))),
+    }
+}
+
+fn validate_tool_arguments_object(val: Value, context: &str) -> Result<Value, IrError> {
+    if val.is_object() {
+        Ok(val)
+    } else {
+        Err(IrError::WireError(format!("{context} arguments must be a JSON object")))
+    }
+}
+
+fn parse_tool_arguments_object(raw: &str, context: &str) -> Result<Value, IrError> {
+    let val: Value = serde_json::from_str(raw)
+        .map_err(|e| IrError::WireError(format!("invalid {context} arguments JSON: {e}")))?;
+    validate_tool_arguments_object(val, context)
 }
 
 /// Parse an OpenAI Chat Completions JSON response into [`ParsedWireResponse`].
@@ -491,16 +575,14 @@ pub fn parse_chat_completions_response(
     }
     if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
         for tc in tcs {
-            let id = tc.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let id = require_non_empty_id(tc.get("id").and_then(Value::as_str), "tool_call id")?;
             let wire_name = tc
                 .pointer("/function/name")
                 .and_then(Value::as_str)
                 .ok_or_else(|| IrError::WireError("missing tool_call function.name".to_string()))?;
             let args_raw =
                 tc.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("{}");
-            let arguments: Value = serde_json::from_str(args_raw).map_err(|e| {
-                IrError::WireError(format!("invalid tool_call arguments JSON: {e}"))
-            })?;
+            let arguments = parse_tool_arguments_object(args_raw, "tool_call")?;
             blocks.push(AssistantBlock::ToolCall(IrToolCall {
                 id,
                 name: aliases.to_canonical(wire_name).to_string(),
@@ -564,16 +646,16 @@ pub fn parse_anthropic_messages_response(
                 }
             }
             Some("tool_use") => {
-                let id = item
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| IrError::WireError("missing tool_use id".to_string()))?
-                    .to_string();
+                let id =
+                    require_non_empty_id(item.get("id").and_then(Value::as_str), "tool_use id")?;
                 let wire_name = item
                     .get("name")
                     .and_then(Value::as_str)
                     .ok_or_else(|| IrError::WireError("missing tool_use name".to_string()))?;
-                let arguments = item.get("input").cloned().unwrap_or_else(|| json!({}));
+                let arguments = validate_tool_arguments_object(
+                    item.get("input").cloned().unwrap_or_else(|| json!({})),
+                    "tool_use",
+                )?;
                 blocks.push(AssistantBlock::ToolCall(IrToolCall {
                     id,
                     name: aliases.to_canonical(wire_name).to_string(),
@@ -594,52 +676,85 @@ pub fn parse_anthropic_messages_response(
     })
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct ResponsesItemFlags {
+    saw_tool_call: bool,
+    saw_refusal: bool,
+}
+
 fn parse_responses_output_item(
     item: &Value,
     aliases: &ToolNameAliasTable,
     blocks: &mut Vec<AssistantBlock>,
-) -> Result<bool, IrError> {
+) -> Result<ResponsesItemFlags, IrError> {
+    let mut flags = ResponsesItemFlags::default();
     match item.get("type").and_then(Value::as_str) {
         Some("reasoning") => {
+            let summary_parts: Vec<&str> = item
+                .get("summary")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.get("text").and_then(Value::as_str))
+                .filter(|t| !t.is_empty())
+                .collect();
+            let text = if summary_parts.is_empty() { None } else { Some(summary_parts.join("\n")) };
             blocks.push(AssistantBlock::Reasoning {
-                text: item.pointer("/summary/0/text").and_then(Value::as_str).map(String::from),
+                text,
                 opaque_signature: item
                     .get("encrypted_content")
                     .and_then(Value::as_str)
                     .map(String::from),
                 redacted: false,
             });
-            Ok(false)
+            Ok(flags)
         }
         Some("message") => {
             if let Some(parts) = item.get("content").and_then(Value::as_array) {
                 for p in parts {
-                    if p.get("type").and_then(Value::as_str) == Some("output_text") {
-                        if let Some(t) = p.get("text").and_then(Value::as_str) {
-                            blocks.push(AssistantBlock::Text(t.to_string()));
+                    match p.get("type").and_then(Value::as_str) {
+                        Some("output_text") => {
+                            if let Some(t) = p.get("text").and_then(Value::as_str) {
+                                blocks.push(AssistantBlock::Text(t.to_string()));
+                            }
                         }
+                        Some("refusal") => {
+                            flags.saw_refusal = true;
+                            let refusal_text = p
+                                .get("refusal")
+                                .and_then(Value::as_str)
+                                .or_else(|| p.get("text").and_then(Value::as_str))
+                                .unwrap_or("");
+                            if !refusal_text.is_empty() {
+                                blocks.push(AssistantBlock::Text(refusal_text.to_string()));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
-            Ok(false)
+            Ok(flags)
         }
         Some("function_call") => {
-            let id = item.get("call_id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let id = require_non_empty_id(
+                item.get("call_id").and_then(Value::as_str),
+                "function_call call_id",
+            )?;
             let wire_name = item
                 .get("name")
                 .and_then(Value::as_str)
                 .ok_or_else(|| IrError::WireError("missing function_call name".to_string()))?;
             let args_raw = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
-            let arguments: Value = serde_json::from_str(args_raw)
-                .map_err(|e| IrError::WireError(format!("invalid function_call JSON: {e}")))?;
+            let arguments = parse_tool_arguments_object(args_raw, "function_call")?;
             blocks.push(AssistantBlock::ToolCall(IrToolCall {
                 id,
                 name: aliases.to_canonical(wire_name).to_string(),
                 arguments,
             }));
-            Ok(true)
+            flags.saw_tool_call = true;
+            Ok(flags)
         }
-        _ => Ok(false),
+        _ => Ok(flags),
     }
 }
 
@@ -656,7 +771,20 @@ pub fn parse_openai_responses_response(
         .get("status")
         .and_then(Value::as_str)
         .ok_or_else(|| IrError::WireError("missing status".to_string()))?;
-    let mut stop_reason = parse_wire_stop_reason(WireProtocol::OpenAiResponses, status)?;
+    let mut stop_reason = if status == "incomplete" {
+        match raw.pointer("/incomplete_details/reason").and_then(Value::as_str) {
+            Some("max_output_tokens") | None => WireStopReason::MaxTokens,
+            Some("content_filter") => WireStopReason::ContentFilter,
+            Some(other) => {
+                return Err(IrError::UnknownStopReason {
+                    protocol: WireProtocol::OpenAiResponses,
+                    raw: format!("incomplete:{other}"),
+                });
+            }
+        }
+    } else {
+        parse_wire_stop_reason(WireProtocol::OpenAiResponses, status)?
+    };
     let output = raw
         .get("output")
         .and_then(Value::as_array)
@@ -664,10 +792,15 @@ pub fn parse_openai_responses_response(
 
     let mut blocks = Vec::new();
     let mut saw_tool_call = false;
+    let mut saw_refusal = false;
     for item in output {
-        saw_tool_call |= parse_responses_output_item(item, aliases, &mut blocks)?;
+        let flags = parse_responses_output_item(item, aliases, &mut blocks)?;
+        saw_tool_call |= flags.saw_tool_call;
+        saw_refusal |= flags.saw_refusal;
     }
-    if saw_tool_call && stop_reason == WireStopReason::EndTurn {
+    if saw_refusal && stop_reason == WireStopReason::EndTurn {
+        stop_reason = WireStopReason::Refusal;
+    } else if saw_tool_call && stop_reason == WireStopReason::EndTurn {
         stop_reason = WireStopReason::ToolUse;
     }
 
@@ -686,8 +819,10 @@ pub fn parse_openai_responses_response(
 pub enum WireStreamDelta {
     /// Incremental reasoning text delta.
     ReasoningDelta(String),
-    /// Reasoning signature attached to current reasoning block.
+    /// Incremental reasoning signature delta appended to the active reasoning block.
     ReasoningSignature(String),
+    /// Opaque `redacted_thinking` block (`redacted: true`).
+    RedactedReasoning(String),
     /// Incremental assistant text delta.
     TextDelta(String),
     /// Start of a streamed tool call.
@@ -715,21 +850,20 @@ pub enum WireStreamDelta {
     },
 }
 
-#[derive(Debug, Default)]
-struct PendingToolCall {
-    id: String,
-    wire_name: String,
-    args_buf: String,
+#[derive(Debug)]
+enum StreamBlock {
+    Reasoning { text: String, signature: String },
+    RedactedReasoning { data: String },
+    Text(String),
+    ToolCall { id: String, wire_name: String, args_buf: String },
 }
 
 /// Deterministic streaming accumulator for interleaved text/reasoning/tool deltas.
 #[derive(Debug)]
 pub struct WireStreamAccumulator {
     protocol: WireProtocol,
-    reasoning_buf: String,
-    reasoning_sig: Option<String>,
-    text_buf: String,
-    tool_calls: BTreeMap<usize, PendingToolCall>,
+    blocks: Vec<StreamBlock>,
+    tool_call_positions: BTreeMap<usize, usize>,
     finalized: Option<(String, WireStopReason)>,
 }
 
@@ -737,14 +871,40 @@ impl WireStreamAccumulator {
     /// Create a new accumulator for `protocol`.
     #[must_use]
     pub fn new(protocol: WireProtocol) -> Self {
-        Self {
-            protocol,
-            reasoning_buf: String::new(),
-            reasoning_sig: None,
-            text_buf: String::new(),
-            tool_calls: BTreeMap::new(),
-            finalized: None,
+        Self { protocol, blocks: Vec::new(), tool_call_positions: BTreeMap::new(), finalized: None }
+    }
+
+    fn push_tool_call_start(
+        &mut self,
+        index: usize,
+        id: String,
+        wire_name: String,
+    ) -> Result<(), IrError> {
+        let id = require_non_empty_id(Some(id.as_str()), "streamed tool_call id")?;
+        if wire_name.trim().is_empty() {
+            return Err(IrError::WireError(
+                "missing or empty streamed tool_call wire_name".to_string(),
+            ));
         }
+        if self.tool_call_positions.contains_key(&index) {
+            return Err(IrError::WireError(format!("duplicate ToolCallStart for index {index}")));
+        }
+        let pos = self.blocks.len();
+        self.tool_call_positions.insert(index, pos);
+        self.blocks.push(StreamBlock::ToolCall { id, wire_name, args_buf: String::new() });
+        Ok(())
+    }
+
+    fn push_tool_call_args_delta(&mut self, index: usize, fragment: &str) -> Result<(), IrError> {
+        let Some(&pos) = self.tool_call_positions.get(&index) else {
+            return Err(IrError::WireError(format!(
+                "orphan ToolCallArgsDelta for unknown tool index {index}"
+            )));
+        };
+        if let Some(StreamBlock::ToolCall { args_buf, .. }) = self.blocks.get_mut(pos) {
+            args_buf.push_str(fragment);
+        }
+        Ok(())
     }
 
     /// Feed one delta event; ignores duplicate `Done` frames after finalization.
@@ -753,16 +913,41 @@ impl WireStreamAccumulator {
             return Ok(());
         }
         match delta {
-            WireStreamDelta::ReasoningDelta(s) => self.reasoning_buf.push_str(&s),
-            WireStreamDelta::ReasoningSignature(sig) => self.reasoning_sig = Some(sig),
-            WireStreamDelta::TextDelta(s) => self.text_buf.push_str(&s),
+            WireStreamDelta::ReasoningDelta(s) => {
+                if let Some(StreamBlock::Reasoning { text, .. }) = self.blocks.last_mut() {
+                    text.push_str(&s);
+                } else {
+                    self.blocks.push(StreamBlock::Reasoning { text: s, signature: String::new() });
+                }
+            }
+            WireStreamDelta::ReasoningSignature(sig) => {
+                if let Some(StreamBlock::Reasoning { signature, .. }) = self.blocks.last_mut() {
+                    signature.push_str(&sig);
+                } else {
+                    self.blocks
+                        .push(StreamBlock::Reasoning { text: String::new(), signature: sig });
+                }
+            }
+            WireStreamDelta::RedactedReasoning(data) => {
+                if data.is_empty() {
+                    return Err(IrError::WireError(
+                        "redacted_thinking data must not be empty".to_string(),
+                    ));
+                }
+                self.blocks.push(StreamBlock::RedactedReasoning { data });
+            }
+            WireStreamDelta::TextDelta(s) => {
+                if let Some(StreamBlock::Text(buf)) = self.blocks.last_mut() {
+                    buf.push_str(&s);
+                } else {
+                    self.blocks.push(StreamBlock::Text(s));
+                }
+            }
             WireStreamDelta::ToolCallStart { index, id, wire_name } => {
-                self.tool_calls
-                    .insert(index, PendingToolCall { id, wire_name, args_buf: String::new() });
+                self.push_tool_call_start(index, id, wire_name)?;
             }
             WireStreamDelta::ToolCallArgsDelta { index, fragment } => {
-                let entry = self.tool_calls.entry(index).or_default();
-                entry.args_buf.push_str(&fragment);
+                self.push_tool_call_args_delta(index, &fragment)?;
             }
             WireStreamDelta::Done { resolved_model_id, raw_stop_reason } => {
                 let stop = parse_wire_stop_reason(self.protocol, &raw_stop_reason)?;
@@ -774,29 +959,51 @@ impl WireStreamAccumulator {
 
     /// Finalize accumulated deltas into a [`ParsedWireResponse`].
     pub fn finish(self, aliases: &ToolNameAliasTable) -> Result<ParsedWireResponse, IrError> {
-        let (resolved_model_id, stop_reason) = self.finalized.ok_or_else(|| {
+        let (resolved_model_id, mut stop_reason) = self.finalized.ok_or_else(|| {
             IrError::WireError("stream ended before terminal Done frame".to_string())
         })?;
         let mut blocks = Vec::new();
-        if !self.reasoning_buf.is_empty() || self.reasoning_sig.is_some() {
-            blocks.push(AssistantBlock::Reasoning {
-                text: (!self.reasoning_buf.is_empty()).then_some(self.reasoning_buf),
-                opaque_signature: self.reasoning_sig,
-                redacted: false,
-            });
+        let mut saw_tool_call = false;
+        for block in self.blocks {
+            match block {
+                StreamBlock::Reasoning { text, signature } => {
+                    if !text.is_empty() || !signature.is_empty() {
+                        blocks.push(AssistantBlock::Reasoning {
+                            text: (!text.is_empty()).then_some(text),
+                            opaque_signature: (!signature.is_empty()).then_some(signature),
+                            redacted: false,
+                        });
+                    }
+                }
+                StreamBlock::RedactedReasoning { data } => {
+                    blocks.push(AssistantBlock::Reasoning {
+                        text: None,
+                        opaque_signature: Some(data),
+                        redacted: true,
+                    });
+                }
+                StreamBlock::Text(t) => {
+                    if !t.is_empty() {
+                        blocks.push(AssistantBlock::Text(t));
+                    }
+                }
+                StreamBlock::ToolCall { id, wire_name, args_buf } => {
+                    let raw = if args_buf.trim().is_empty() { "{}" } else { args_buf.as_str() };
+                    let arguments = parse_tool_arguments_object(raw, "streamed tool")?;
+                    blocks.push(AssistantBlock::ToolCall(IrToolCall {
+                        id,
+                        name: aliases.to_canonical(&wire_name).to_string(),
+                        arguments,
+                    }));
+                    saw_tool_call = true;
+                }
+            }
         }
-        if !self.text_buf.is_empty() {
-            blocks.push(AssistantBlock::Text(self.text_buf));
-        }
-        for (_, tc) in self.tool_calls {
-            let raw = if tc.args_buf.trim().is_empty() { "{}" } else { tc.args_buf.as_str() };
-            let arguments: Value = serde_json::from_str(raw)
-                .map_err(|e| IrError::WireError(format!("invalid streamed tool JSON: {e}")))?;
-            blocks.push(AssistantBlock::ToolCall(IrToolCall {
-                id: tc.id,
-                name: aliases.to_canonical(&tc.wire_name).to_string(),
-                arguments,
-            }));
+        if self.protocol == WireProtocol::OpenAiResponses
+            && saw_tool_call
+            && stop_reason == WireStopReason::EndTurn
+        {
+            stop_reason = WireStopReason::ToolUse;
         }
         Ok(ParsedWireResponse {
             turn: AssistantTurn { provider: self.protocol, resolved_model_id, blocks },

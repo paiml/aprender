@@ -5,6 +5,7 @@
 //! persistence/journal frames so wire compilers never emit bookkeeping records.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -58,7 +59,7 @@ impl TargetModel {
     /// Construct and validate a target model.
     pub fn new(provider: WireProtocol, model_id: impl Into<String>) -> Result<Self, IrError> {
         let model_id = model_id.into();
-        if model_id.trim().is_empty() || model_id.chars().any(char::is_control) {
+        if model_id.is_empty() || model_id.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(IrError::InvalidModelId(model_id));
         }
         Ok(Self { provider, model_id })
@@ -273,6 +274,10 @@ fn is_valid_wire_tool_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
+fn is_valid_wire_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_WIRE_TOOL_NAME_LEN && s.bytes().all(is_valid_wire_tool_char)
+}
+
 fn sanitize_wire_name(canonical: &str) -> String {
     let mut cleaned: String = canonical
         .bytes()
@@ -284,12 +289,37 @@ fn sanitize_wire_name(canonical: &str) -> String {
     cleaned
 }
 
-fn disambiguate_wire_name(canonical: &str, base: &str) -> String {
-    let hash = blake3::hash(canonical.as_bytes()).to_hex();
+fn disambiguate_wire_name(canonical: &str, base: &str, attempt: u64) -> String {
+    let hash = if attempt == 0 {
+        blake3::hash(canonical.as_bytes()).to_hex()
+    } else {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(canonical.as_bytes());
+        hasher.update(&[0u8]);
+        hasher.update(&attempt.to_le_bytes());
+        hasher.finalize().to_hex()
+    };
     let suffix = &hash.as_str()[..8];
     let prefix_max = MAX_WIRE_TOOL_NAME_LEN - 9;
     let prefix_len = base.len().min(prefix_max);
     format!("{}_{suffix}", &base[..prefix_len])
+}
+
+/// Validate and deterministically sanitize a tool call ID for Anthropic's
+/// `^[a-zA-Z0-9_-]+$` constraint, failing closed on empty/whitespace-only IDs.
+pub fn sanitize_anthropic_tool_call_id(id: &str) -> Result<String, IrError> {
+    if id.trim().is_empty() {
+        return Err(IrError::WireError("tool_call_id must not be empty".to_string()));
+    }
+    if id.bytes().all(is_valid_wire_tool_char) {
+        return Ok(id.to_string());
+    }
+    let cleaned: String =
+        id.bytes().map(|b| if is_valid_wire_tool_char(b) { b as char } else { '_' }).collect();
+    let hash = blake3::hash(id.as_bytes()).to_hex();
+    let suffix = &hash.as_str()[..12];
+    let prefix_len = cleaned.len().min(51);
+    Ok(format!("{}_{suffix}", &cleaned[..prefix_len]))
 }
 
 /// Deterministic bidirectional alias table mapping canonical tool names (e.g.
@@ -301,7 +331,28 @@ pub struct ToolNameAliasTable {
 }
 
 impl ToolNameAliasTable {
+    fn allocate_wire_name(&self, canonical: &str) -> String {
+        let base =
+            if canonical.is_empty() { "tool".to_string() } else { sanitize_wire_name(canonical) };
+        if is_valid_wire_name(&base) && !self.wire_to_canonical.contains_key(&base) {
+            return base;
+        }
+        let mut attempt = 0u64;
+        loop {
+            let probed = disambiguate_wire_name(canonical, &base, attempt);
+            if !self.wire_to_canonical.contains_key(&probed) {
+                return probed;
+            }
+            attempt = attempt.saturating_add(1);
+        }
+    }
+
     /// Build a deterministic alias table from canonical tool names.
+    ///
+    /// Already-valid wire names are reserved in a first pass so adding an MCP tool
+    /// whose sanitized name matches an existing tool never renames the valid tool.
+    /// Collisions probe deterministically until an unoccupied wire slot is found,
+    /// guaranteeing a strict bijection.
     pub fn build<I, S>(names: I) -> Result<Self, IrError>
     where
         I: IntoIterator<Item = S>,
@@ -311,27 +362,46 @@ impl ToolNameAliasTable {
         sorted.sort();
         sorted.dedup();
 
-        let mut table = Self::default();
+        let mut already_valid = Vec::new();
+        let mut needs_alias = Vec::new();
         for canonical in sorted {
             if canonical.trim().is_empty() || canonical.chars().any(char::is_control) {
                 return Err(IrError::InvalidToolName(canonical));
             }
-            let candidate = sanitize_wire_name(&canonical);
-            let wire = if !table.wire_to_canonical.contains_key(&candidate) {
-                candidate
+            if is_valid_wire_name(&canonical) {
+                already_valid.push(canonical);
             } else {
-                disambiguate_wire_name(&canonical, &candidate)
-            };
+                needs_alias.push(canonical);
+            }
+        }
+
+        let mut table = Self::default();
+        for canonical in already_valid {
+            table.canonical_to_wire.insert(canonical.clone(), canonical.clone());
+            table.wire_to_canonical.insert(canonical.clone(), canonical);
+        }
+
+        for canonical in needs_alias {
+            let wire = table.allocate_wire_name(&canonical);
             table.canonical_to_wire.insert(canonical.clone(), wire.clone());
             table.wire_to_canonical.insert(wire, canonical);
         }
         Ok(table)
     }
 
-    /// Map a canonical tool name to its wire-safe name.
+    /// Map a canonical tool name to its wire-safe `[A-Za-z0-9_-]{1,64}` name.
+    ///
+    /// Historical tool names no longer registered in the table are deterministically
+    /// sanitized and disambiguated away from occupied entries rather than emitted raw.
     #[must_use]
-    pub fn to_wire<'a>(&'a self, canonical: &'a str) -> &'a str {
-        self.canonical_to_wire.get(canonical).map(String::as_str).unwrap_or(canonical)
+    pub fn to_wire<'a>(&'a self, canonical: &'a str) -> Cow<'a, str> {
+        if let Some(wire) = self.canonical_to_wire.get(canonical) {
+            return Cow::Borrowed(wire.as_str());
+        }
+        if is_valid_wire_name(canonical) && !self.wire_to_canonical.contains_key(canonical) {
+            return Cow::Borrowed(canonical);
+        }
+        Cow::Owned(self.allocate_wire_name(canonical))
     }
 
     /// Map a wire tool name back to its canonical name.
@@ -396,10 +466,10 @@ impl TransportRetryPolicy {
 }
 
 /// Persisted per-turn semantic validation retry budget (never refunded by resume or `/model`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationRetryBudget {
     /// Remaining semantic validation retries for the current turn.
-    pub remaining: u32,
+    remaining: u32,
 }
 
 impl ValidationRetryBudget {
@@ -407,6 +477,12 @@ impl ValidationRetryBudget {
     #[must_use]
     pub const fn new(remaining: u32) -> Self {
         Self { remaining }
+    }
+
+    /// Return the remaining semantic validation retry count.
+    #[must_use]
+    pub const fn remaining(&self) -> u32 {
+        self.remaining
     }
 
     /// Consume one validation retry unit, failing closed when exhausted.
