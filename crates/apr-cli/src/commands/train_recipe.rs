@@ -505,31 +505,37 @@ impl TrainRecipe {
         let mut bad = Vec::new();
         let mut raw = raw;
         if let Some(preset_name) = raw.preset.as_deref() {
-            match finetune_preset::lookup_preset(preset_name) {
-                Ok(spec) => {
-                    if raw.model_size.is_none() {
-                        raw.model_size = Some(spec.model_size.to_string());
-                    }
-                    if raw.method.is_none() {
-                        raw.method = Some(spec.default_method.to_string());
-                    }
-                    if raw.training.rank.is_none() {
-                        raw.training.rank = Some(spec.default_rank);
-                    }
-                    if raw.training.epochs.is_none() {
-                        raw.training.epochs = Some(spec.default_epochs);
-                    }
-                    if raw.training.learning_rate.is_none() {
-                        raw.training.learning_rate = Some(spec.default_lr);
-                    }
-                    if raw.training.max_seq_len.is_none() {
-                        raw.training.max_seq_len = Some(spec.default_max_seq_len);
-                    }
-                }
-                Err(_) => bad.push(format!(
+            if finetune_preset::lookup_preset(preset_name).is_err() {
+                bad.push(format!(
                     "field `preset` is unknown ('{preset_name}'); valid presets: {}",
                     finetune_preset::valid_preset_names()
-                )),
+                ));
+            } else {
+                let overrides = finetune_preset::PresetOverrides {
+                    method: raw.method.clone(),
+                    vram_gb: None,
+                    rank: raw.training.rank,
+                    lora_alpha: raw.lora.as_ref().and_then(|l| l.alpha),
+                    learning_rate: raw.training.learning_rate,
+                    max_seq_len: raw.training.max_seq_len,
+                    epochs: raw.training.epochs,
+                    model_size: raw.model_size.clone(),
+                    gpu_backend: None,
+                    quantize_nf4: None,
+                };
+                match finetune_preset::resolve_preset_plan(preset_name, &overrides) {
+                    Ok(resolved) => {
+                        raw.model_size = Some(resolved.model_size);
+                        raw.method = Some(resolved.method);
+                        raw.training.rank = Some(resolved.rank);
+                        raw.training.epochs = Some(resolved.epochs);
+                        raw.training.learning_rate = Some(resolved.learning_rate);
+                        raw.training.max_seq_len = Some(resolved.max_seq_len);
+                        raw.lora.get_or_insert_with(Default::default).alpha =
+                            Some(resolved.lora_alpha);
+                    }
+                    Err(e) => bad.push(format!("field `preset`: {e}")),
+                }
             }
         }
         check_schema_id(&raw, &mut bad);

@@ -940,7 +940,7 @@
         let cases: [(&str, &[&str]); 23] = [
             ("file", &["model.apr"]),
             ("method", &["--method", "lora"]),
-            ("preset", &["--preset", "qwen2.5-coder-7b-qlora"]),
+            ("preset", &["--preset", "qwen2.5-coder-7b"]),
             ("rank", &["--rank", "8"]),
             ("lora_alpha", &["--lora-alpha", "8"]),
             ("lora_dropout", &["--lora-dropout", "0.05"]),

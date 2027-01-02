@@ -289,6 +289,12 @@ pub(crate) fn resolve_preset_plan(
     let (model_size, size_src) = pick_or_preset(custom_size, spec.model_size.to_string());
 
     check_pos_f64("--vram", vram_gb)?;
+    if vram_gb < spec.min_vram_gb {
+        return Err(CliError::ValidationFailed(format!(
+            "preset '{}' requires at least {:.1} GiB VRAM (min_vram_gb), got {:.1} GiB",
+            spec.name, spec.min_vram_gb, vram_gb
+        )));
+    }
     check_pos_u64("--rank", u64::from(rank))?;
     check_pos_f64("--lora-alpha", lora_alpha)?;
     check_pos_f64("--learning-rate", learning_rate)?;

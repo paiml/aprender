@@ -55,9 +55,9 @@ pub enum ModelOpsCommands {
         /// LoRA target modules (comma-separated, e.g. `q_proj,v_proj` or `all-linear`; default: `q_proj,v_proj`)
         #[arg(long, value_name = "MODULES")]
         target_modules: Option<FreeText>,
-        /// Available VRAM in GB
-        #[arg(long, default_value = "16.0")]
-        vram: f64,
+        /// Available VRAM in GB (default: 16.0 when `--preset` is omitted)
+        #[arg(long)]
+        vram: Option<f64>,
         /// Plan mode (estimate only); `--dry-run` is the same flag
         #[arg(long, alias = "dry-run")]
         plan: bool,
@@ -73,9 +73,9 @@ pub enum ModelOpsCommands {
         /// Merge adapter into base model
         #[arg(long)]
         merge: bool,
-        /// Training epochs
-        #[arg(long, default_value = "3")]
-        epochs: u32,
+        /// Training epochs (default: 3 when `--preset` is omitted)
+        #[arg(long)]
+        epochs: Option<u32>,
         /// Learning rate. Default is rank-aware: the classic 2e-4 diverges at
         /// the high LoRA ranks auto-selected to fill VRAM (e.g. rank 256), so
         /// when omitted the recommendation is auto-lowered (2e-4 at rank<=32
@@ -327,9 +327,15 @@ mod target_modules_parse_tests {
 
     #[test]
     fn target_modules_cli_parses_defaults_and_conflicts_with_recipe() {
-        assert_eq!(parse_tm(&["--target-modules", "q_proj,v_proj"]).unwrap().as_deref(), Some("q_proj,v_proj"));
+        assert_eq!(
+            parse_tm(&["--target-modules", "q_proj,v_proj"])
+                .unwrap()
+                .as_deref(),
+            Some("q_proj,v_proj")
+        );
         assert_eq!(parse_tm(&[]).unwrap(), None);
-        let err = parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
+        let err =
+            parse_tm(&["--recipe", "r.yaml", "--target-modules", "q_proj,v_proj"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
         assert!(FINETUNE_RECIPE_CARRIES.contains(&"target_modules"));
     }
