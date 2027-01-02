@@ -3,6 +3,8 @@
 //! and predicate+class anti-laundering authority boundary.
 
 pub mod ast;
+pub mod eval;
+pub mod infer;
 pub mod parse;
 pub mod stratify;
 
