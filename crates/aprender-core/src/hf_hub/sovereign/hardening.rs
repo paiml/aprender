@@ -1071,7 +1071,7 @@ fn index_download_back_artifacts(
     for item in &receipt.artifacts {
         if !is_safe_rel_path(&item.rel_path) {
             return Err(PublishError::LineageMismatch(format!(
-                "unsafe download-back artifact path '{}'",
+                "disallowed download-back artifact path '{}'",
                 item.rel_path.display()
             )));
         }

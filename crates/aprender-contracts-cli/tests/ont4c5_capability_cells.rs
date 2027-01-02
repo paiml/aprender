@@ -253,23 +253,69 @@ fn measured_at(r: &Run, v_star: &str) {
     );
 }
 
-/// A scratch copy of the repository in which `rel` (and only it) is a real, writable file.
+fn copy_dir_all(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("create_dir_all");
+    for entry in std::fs::read_dir(src).expect("read_dir copy") {
+        let entry = entry.expect("entry copy");
+        let meta = std::fs::metadata(entry.path()).expect("metadata copy");
+        let target = dst.join(entry.file_name());
+        if meta.is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy file");
+        }
+    }
+}
+
+fn materialize_contracts_dir(src_contracts: &Path, dst_contracts: &Path) {
+    std::fs::create_dir_all(dst_contracts).expect("create_dir_all contracts");
+    for entry in std::fs::read_dir(src_contracts).expect("read_dir contracts") {
+        let entry = entry.expect("entry contracts");
+        let name = entry.file_name();
+        if name == "shapes" {
+            copy_dir_all(&entry.path(), &dst_contracts.join(&name));
+        } else {
+            std::os::unix::fs::symlink(entry.path(), dst_contracts.join(&name))
+                .expect("symlink contracts sibling");
+        }
+    }
+}
+
+/// A scratch copy of the repository in which `rel` is a real, writable file and repo-root
+/// `contracts/shapes/` is unconditionally materialized as a real directory (not symlinked) to
+/// satisfy native SHACL symlink rejection.
 fn scratch_with(rel: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("scratch");
     let repo = repo_root().canonicalize().expect("repo root");
+    let contracts_root = dir.path().join("contracts");
+    let shapes_root = contracts_root.join("shapes");
     let rel = Path::new(rel);
     let mut src = repo.clone();
     let mut dst = dir.path().to_path_buf();
     let comps: Vec<_> = rel.components().collect();
     for (i, comp) in comps.iter().enumerate() {
-        // at this level: symlink every sibling, descend into (or copy) the one on the path
+        // at this level: symlink every sibling (except repo-root contracts/shapes, which must be
+        // real files/dirs), descend into (or copy) the one on the path
         for entry in std::fs::read_dir(&src).expect("read_dir") {
             let entry = entry.expect("entry");
             let name = entry.file_name();
             if name == comp.as_os_str() || name == ".git" || name == "target" || name == ".pv" {
                 continue;
             }
-            std::os::unix::fs::symlink(entry.path(), dst.join(&name)).expect("symlink");
+            if dst == dir.path() && name == "contracts" {
+                materialize_contracts_dir(&entry.path(), &dst.join(&name));
+            } else if dst == contracts_root && name == "shapes" {
+                copy_dir_all(&entry.path(), &dst.join(&name));
+            } else if dst.starts_with(&shapes_root) {
+                let meta = std::fs::metadata(entry.path()).expect("metadata sibling");
+                if meta.is_dir() {
+                    copy_dir_all(&entry.path(), &dst.join(&name));
+                } else {
+                    std::fs::copy(entry.path(), dst.join(&name)).expect("copy sibling");
+                }
+            } else {
+                std::os::unix::fs::symlink(entry.path(), dst.join(&name)).expect("symlink");
+            }
         }
         src = src.join(comp);
         dst = dst.join(comp);
