@@ -43,6 +43,8 @@ fn sample_asr_manifest() -> PublishManifest {
                 receipt_blake3: HEX64.to_string(),
             }],
         },
+        dual_format_parity: None,
+        spdx_provenance: None,
     }
 }
 
