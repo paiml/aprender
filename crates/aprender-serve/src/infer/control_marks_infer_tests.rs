@@ -89,6 +89,8 @@ fn a_batch_prompt_that_spells_a_control_mark_is_an_error_row() {
         no_gpu: true,
         verbose: false,
         stop_tokens: vec![],
+        thinking: None,
+        constraint: None,
     };
     let input = serde_json::json!({ "prompt": MARKED }).to_string();
     let mut output = Vec::new();

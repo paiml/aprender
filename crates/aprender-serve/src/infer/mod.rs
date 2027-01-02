@@ -1125,6 +1125,10 @@ mod tests_batch_loop_5691;
 #[cfg(test)]
 #[path = "tests_batch_apr_tokenizer.rs"]
 mod tests_batch_apr_tokenizer;
+// #10159: --thinking and --json-schema on --batch-jsonl.
+#[cfg(test)]
+#[path = "tests_batch_thinking_schema.rs"]
+mod tests_batch_thinking_schema;
 
 #[cfg(test)]
 #[path = "control_marks_infer_tests.rs"]

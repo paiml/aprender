@@ -53,6 +53,8 @@ fn config(model_path: PathBuf) -> BatchInferenceConfig {
         no_gpu: true,
         verbose: false,
         stop_tokens: vec![7],
+        thinking: None,
+        constraint: None,
     }
 }
 

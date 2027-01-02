@@ -21,6 +21,10 @@ pub struct BatchInferenceConfig {
     pub verbose: bool,
     /// Additional stop tokens
     pub stop_tokens: Vec<u32>,
+    /// #10159: `--thinking on|off` (`None` preserves the default batch ChatML rendering)
+    pub thinking: Option<bool>,
+    /// #10159: optional `--json-schema` / `--grammar` constraint applied per prompt
+    pub constraint: Option<crate::constrain::ConstraintRequest>,
 }
 
 /// Single prompt in a batch
@@ -90,6 +94,9 @@ struct BatchModel {
 // GH-560: wgpu batch state extracted to batch_wgpu.rs (< 500 line gate)
 #[cfg(feature = "gpu")]
 include!("batch_wgpu.rs");
+
+// #10159: constrained & --thinking batch helpers extracted to batch_constrained.rs
+include!("batch_constrained.rs");
 
 impl BatchModel {
     fn generate(
@@ -184,11 +191,43 @@ where
     let model = OwnedQuantizedModel::from_mapped(&mapped)?;
 
     let mut stop_tokens: Vec<u32> = model.config.eos_token_id.into_iter().collect();
+    if let Some(eos) = mapped.model.eos_token_id() {
+        if !stop_tokens.contains(&eos) {
+            stop_tokens.push(eos);
+        }
+    }
     for &t in &config.stop_tokens {
         if !stop_tokens.contains(&t) {
             stop_tokens.push(t);
         }
     }
+
+    let model_name = config
+        .model_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let format_prompt = |prompt: &str| -> Result<String> {
+        if config.thinking.is_some() {
+            let messages = [crate::chat_template::ChatMessage::user(prompt)];
+            gguf_chat_text(&mapped.model, model_name, &messages, config.thinking)
+        } else {
+            batch_chatml_prompt(prompt)
+        }
+    };
+    // #10159: fail-closed upfront if --thinking on is requested on an incompatible template.
+    if config.thinking.is_some() {
+        let _ = format_prompt("")?;
+    }
+
+    let constraint_env = if let Some(ref req) = config.constraint {
+        let env = mapped.constraint_env().map_err(RealizarError::Constraint)?;
+        // Preflight-compile once so SchemaUnsupported / NotCompiled fails closed before loading.
+        let _ = req.compile(&env).map_err(RealizarError::Constraint)?;
+        Some(env)
+    } else {
+        None
+    };
 
     let num_layers = model.config.num_layers;
     let vocab_size = model.config.vocab_size;
@@ -227,7 +266,19 @@ where
     let decode = |tokens: &[u32]| -> String { mapped.model.decode(tokens) };
 
     let marks = ControlMarks::from_gguf(&mapped.model);
-    run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode, &marks)
+    run_batch_loop_with(
+        config,
+        reader,
+        &mut writer,
+        &stop_tokens,
+        model_load_ms,
+        batch_model,
+        &encode,
+        &decode,
+        &marks,
+        &format_prompt,
+        constraint_env.as_deref(),
+    )
 }
 
 /// Batch inference for APR models.
@@ -242,6 +293,45 @@ where
 {
     use crate::apr::MappedAprModel;
     use crate::gguf::OwnedQuantizedModel;
+
+    // #10159: APR has no ConstraintEnv yet — fail closed, never run unconstrained.
+    if config.constraint.is_some() {
+        return Err(RealizarError::Constraint(
+            crate::constrain::ConstraintError::UnsupportedPath {
+                path: "apr-batch".to_string(),
+                removed_by: "not scheduled: APR format has no ConstraintEnv yet; use GGUF for \
+                             constrained --batch-jsonl"
+                    .to_string(),
+            },
+        ));
+    }
+
+    let model_name = config
+        .model_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let (apr_arch_meta, own_template) = if config.thinking.is_some() {
+        load_apr_chat_template(&config.model_path)
+    } else {
+        (String::new(), None)
+    };
+    let format_prompt = |prompt: &str| -> Result<String> {
+        if config.thinking.is_some() {
+            format_apr_batch_prompt(
+                model_name,
+                &apr_arch_meta,
+                own_template.as_deref(),
+                prompt,
+                config.thinking,
+            )
+        } else {
+            batch_chatml_prompt(prompt)
+        }
+    };
+    if config.thinking.is_some() {
+        let _ = format_prompt("")?;
+    }
 
     let load_start = Instant::now();
     if config.verbose {
@@ -303,7 +393,19 @@ where
     };
 
     let marks = ControlMarks::from_model_file(&config.model_path);
-    run_batch_loop(config, reader, &mut writer, &stop_tokens, model_load_ms, batch_model, &encode, &decode, &marks)
+    run_batch_loop_with(
+        config,
+        reader,
+        &mut writer,
+        &stop_tokens,
+        model_load_ms,
+        batch_model,
+        &encode,
+        &decode,
+        &marks,
+        &format_prompt,
+        None,
+    )
 }
 
 
@@ -355,8 +457,10 @@ fn batch_from_cuda(
 #[cfg(feature = "cuda")]
 fn batch_wgpu_or_cpu(model: crate::gguf::OwnedQuantizedModel, config: &BatchInferenceConfig) -> BatchModel {
     #[cfg(feature = "gpu")]
-    if let Some(wgpu_state) = try_init_wgpu_batch(&model, config) {
-        return BatchModel { gpu: None, wgpu: Some(wgpu_state), cpu: None };
+    if config.constraint.is_none() {
+        if let Some(wgpu_state) = try_init_wgpu_batch(&model, config) {
+            return BatchModel { gpu: None, wgpu: Some(wgpu_state), cpu: None };
+        }
     }
     #[cfg(not(feature = "gpu"))]
     let _ = config;
@@ -412,6 +516,7 @@ fn init_batch_model(
     // Disable with WGPU_BATCH=0 to skip wgpu and go straight to CUDA.
     #[cfg(feature = "gpu")]
     if !config.no_gpu
+        && config.constraint.is_none()
         && std::env::var("WGPU_BATCH").map(|v| v != "0").unwrap_or(true)
         && trueno::backends::gpu::GpuDevice::is_available()
     {
@@ -442,7 +547,7 @@ fn init_batch_model(
 
 use crate::control_marks::{refuse_control_marks, ControlMarks};
 
-/// Core batch processing loop.
+/// Core batch processing loop (default ChatML prompt formatter, no constraint).
 #[allow(clippy::too_many_arguments)]
 fn run_batch_loop<R, W, E, D>(
     config: &BatchInferenceConfig,
@@ -450,7 +555,7 @@ fn run_batch_loop<R, W, E, D>(
     writer: &mut W,
     stop_tokens: &[u32],
     model_load_ms: f64,
-    mut batch_model: BatchModel,
+    batch_model: BatchModel,
     encode: &E,
     decode: &D,
     marks: &ControlMarks,
@@ -461,8 +566,60 @@ where
     E: Fn(&str) -> Option<Vec<u32>>,
     D: Fn(&[u32]) -> String,
 {
+    if config.constraint.is_some() {
+        return Err(RealizarError::Constraint(
+            crate::constrain::ConstraintError::UnsupportedPath {
+                path: "batch-loop-unconstrained".to_string(),
+                removed_by: "use run_batch_loop_with with a compiled ConstraintEnv".to_string(),
+            },
+        ));
+    }
+    if config.thinking.is_some() {
+        return Err(RealizarError::UnsupportedOperation {
+            operation: "run_batch_loop".to_string(),
+            reason: "--thinking requires run_batch_loop_with with a chat-template formatter"
+                .to_string(),
+        });
+    }
+    run_batch_loop_with(
+        config,
+        reader,
+        writer,
+        stop_tokens,
+        model_load_ms,
+        batch_model,
+        encode,
+        decode,
+        marks,
+        &batch_chatml_prompt,
+        None,
+    )
+}
+
+/// Core batch processing loop with pluggable prompt formatter (`--thinking`) and optional
+/// compiled vocabulary `ConstraintEnv` (`--json-schema` / `--grammar`).
+#[allow(clippy::too_many_arguments)]
+fn run_batch_loop_with<R, W, E, D, F>(
+    config: &BatchInferenceConfig,
+    reader: R,
+    writer: &mut W,
+    stop_tokens: &[u32],
+    model_load_ms: f64,
+    mut batch_model: BatchModel,
+    encode: &E,
+    decode: &D,
+    marks: &ControlMarks,
+    format_prompt: &F,
+    constraint_env: Option<&crate::constrain::ConstraintEnv>,
+) -> Result<BatchStats>
+where
+    R: std::io::BufRead,
+    W: std::io::Write,
+    E: Fn(&str) -> Option<Vec<u32>>,
+    D: Fn(&[u32]) -> String,
+    F: Fn(&str) -> Result<String>,
+{
     use crate::gguf::QuantizedGenerateConfig;
-    use std::io::Write as _;
 
     let mut stats = BatchStats {
         total_prompts: 0, successful: 0, failed: 0,
@@ -482,43 +639,30 @@ where
         let batch_prompt: BatchPrompt = match serde_json::from_str(&line) {
             Ok(p) => p,
             Err(e) => {
-                let result = BatchResult {
-                    task_id: None, text: String::new(), tokens_generated: 0,
-                    tok_per_sec: 0.0, inference_ms: 0.0, used_gpu: false,
-                    error: Some(format!("JSON parse error: {}", e)),
-                };
                 stats.failed += 1;
-                writeln!(writer, "{}", serde_json::to_string(&result).unwrap_or_default())
-                    .map_err(|e| RealizarError::IoError { message: format!("Write error: {}", e) })?;
+                let result = batch_error_result(None, format!("JSON parse error: {e}"), 0.0);
+                write_batch_result(writer, &result, false)?;
                 continue;
             }
         };
 
         let max_tokens = batch_prompt.max_tokens.unwrap_or(config.max_tokens);
 
-        let chat_prompt = format!(
-            "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
-            batch_prompt.prompt
-        );
         let message = [vec!["user", batch_prompt.prompt.as_str()]];
         let encoded = refuse_control_marks(marks, &message, "").and_then(|()| {
-            encode(&chat_prompt).ok_or_else(|| "Tokenizer encode failed".to_string())
+            let chat_prompt = format_prompt(&batch_prompt.prompt).map_err(|e| e.to_string())?;
+            let tokens = encode(&chat_prompt).ok_or_else(|| "Tokenizer encode failed".to_string())?;
+            Ok((chat_prompt, tokens))
         });
-        let input_tokens = match encoded {
-            Ok(tokens) => tokens,
+        let (chat_prompt, input_tokens) = match encoded {
+            Ok(pair) => pair,
             Err(error) => {
-                let result = BatchResult {
-                    task_id: batch_prompt.task_id, text: String::new(), tokens_generated: 0,
-                    tok_per_sec: 0.0, inference_ms: 0.0, used_gpu: false,
-                    error: Some(error),
-                };
                 stats.failed += 1;
-                writeln!(writer, "{}", serde_json::to_string(&result).unwrap_or_default())
-                    .map_err(|e| RealizarError::IoError { message: format!("Write error: {}", e) })?;
+                let result = batch_error_result(batch_prompt.task_id, error, 0.0);
+                write_batch_result(writer, &result, false)?;
                 continue;
             }
         };
-        let input_token_count = input_tokens.len();
 
         let gen_config = QuantizedGenerateConfig {
             max_tokens, temperature: config.temperature, top_k: config.top_k,
@@ -527,44 +671,19 @@ where
         };
 
         let infer_start = Instant::now();
-        let gen_result = batch_model.generate(&input_tokens, &gen_config);
+        let outcome = execute_batch_prompt(
+            &mut batch_model,
+            config,
+            &chat_prompt,
+            &input_tokens,
+            &gen_config,
+            constraint_env,
+            decode,
+        );
         let inference_ms = infer_start.elapsed().as_secs_f64() * 1000.0;
+        let result = record_batch_outcome(&mut stats, batch_prompt.task_id, outcome, inference_ms);
 
-        let result = match gen_result {
-            Ok((tokens, used_gpu)) => {
-                let generated = &tokens[input_token_count..];
-                let raw_text = decode(generated);
-                let text = clean_model_output(&raw_text);
-                let generated_count = generated.len();
-                let tps = tok_per_sec(generated_count, inference_ms);
-
-                stats.successful += 1;
-                stats.total_tokens_generated += generated_count;
-                stats.total_inference_ms += inference_ms;
-
-                BatchResult {
-                    task_id: batch_prompt.task_id, text,
-                    tokens_generated: generated_count,
-                    tok_per_sec: (tps * 10.0).round() / 10.0,
-                    inference_ms: (inference_ms * 100.0).round() / 100.0,
-                    used_gpu, error: None,
-                }
-            }
-            Err(e) => {
-                stats.failed += 1;
-                BatchResult {
-                    task_id: batch_prompt.task_id, text: String::new(),
-                    tokens_generated: 0, tok_per_sec: 0.0,
-                    inference_ms: (inference_ms * 100.0).round() / 100.0,
-                    used_gpu: false, error: Some(format!("{}", e)),
-                }
-            }
-        };
-
-        writeln!(writer, "{}", serde_json::to_string(&result).unwrap_or_default())
-            .map_err(|e| RealizarError::IoError { message: format!("Write error: {}", e) })?;
-        writer.flush()
-            .map_err(|e| RealizarError::IoError { message: format!("Flush error: {}", e) })?;
+        write_batch_result(writer, &result, true)?;
 
         if prompt_idx % 10 == 0 {
             eprintln!("[batch] {prompt_idx}/? processed ({} ok, {} failed)",

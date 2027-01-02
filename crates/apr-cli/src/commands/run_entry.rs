@@ -1125,6 +1125,7 @@ pub(crate) fn write_stream_output<W: std::io::Write>(
 /// Eliminates per-invocation model load + CUDA JIT overhead by keeping the
 /// model resident across all prompts. Input/output are JSONL.
 #[cfg(feature = "inference")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_batch(
     source: &str,
     batch_file: &Path,
@@ -1133,27 +1134,14 @@ pub(crate) fn run_batch(
     top_k: usize,
     no_gpu: bool,
     verbose: bool,
-    // #3793: the batch loop applies no constraint, so a constrained batch is refused
+    thinking: Option<bool>,
     constraint: &super::run::ConstraintArgs,
 ) -> Result<()> {
     use realizar::{run_batch_inference, BatchInferenceConfig};
     // #7331: before the constraint check, the parse and `resolve_model` (the download).
     refuse_known_checkpoint(source)?;
-    if constraint.is_set() {
-        return Err(crate::error::CliError::ConstraintRefused(
-            crate::error::ConstraintRefusal {
-                kind: "SchemaUnsupportedPath",
-                message: "SchemaUnsupportedPath: the batch generation path (--batch-jsonl) does \
-                          not apply a constraint yet, so it refuses rather than running \
-                          unconstrained"
-                    .to_string(),
-                removed_by: Some(
-                    "not scheduled: #3568 constrains `apr run` on one prompt".to_string(),
-                ),
-                finish_reason: None,
-            },
-        ));
-    }
+    // #10159: validate --json-schema / --grammar before resolving or loading the model.
+    let constraint_req = super::constrained_run::constraint_request(constraint)?;
 
     // Resolve model path (same logic as regular run)
     let model_source = ModelSource::parse(source)?;
@@ -1173,6 +1161,8 @@ pub(crate) fn run_batch(
         no_gpu,
         verbose,
         stop_tokens: vec![],
+        thinking,
+        constraint: constraint_req,
     };
 
     let file = std::fs::File::open(batch_file)
@@ -1182,7 +1172,7 @@ pub(crate) fn run_batch(
     let writer = std::io::BufWriter::new(stdout.lock());
 
     let stats = run_batch_inference(&config, reader, writer)
-        .map_err(|e| CliError::InferenceFailed(format!("Batch inference failed: {e}")))?;
+        .map_err(super::constrained_run::inference_or_refusal)?;
 
     eprintln!(
         "[batch] Summary: {} prompts, {} ok, {} failed, {:.1} total tokens, {:.1}s model load",

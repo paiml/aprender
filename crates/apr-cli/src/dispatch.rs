@@ -367,32 +367,23 @@ or drop `--backend`."
     Ok(())
 }
 
-/// Batch JSONL mode: load the model once and process every prompt. #3723: the batch path
-/// renders its own prompts, so `--thinking`, which it cannot honour, is refused by name
-/// rather than ignored. Extracted from `dispatch_runtime_commands` unchanged. #4026: the
-/// batch path records no per-step logprobs, so `--logprobs K` > 0 is refused the same way.
+/// Batch JSONL mode: load the model once and process every prompt. #10159: forwards
+/// `--thinking on|off` and `--json-schema`/`--grammar` into the batch path. #4026: the
+/// batch path records no per-step logprobs, so `--logprobs K` > 0 is refused by name.
 #[cfg(feature = "inference")]
 #[allow(clippy::too_many_arguments)]
 fn run_batch_jsonl(
     source: &str,
     batch_file: &std::path::Path,
-    thinking_requested: bool,
+    thinking: Option<bool>,
     logprobs_top_k: usize,
     max_tokens: usize,
     temperature: f32,
     top_k: usize,
     no_gpu: bool,
     verbose: bool,
-    // #3793: the batch path refuses a constraint by name
     constraint: &commands::run::ConstraintArgs,
 ) -> Result<(), CliError> {
-    if thinking_requested {
-        return Err(CliError::ValidationFailed(
-            "--thinking is not supported with --batch-jsonl (#3723): the batch path \
-renders its own prompts. Run the prompts through `apr run --thinking` instead."
-                .to_string(),
-        ));
-    }
     if logprobs_top_k > 0 {
         return Err(CliError::ValidationFailed(format!(
             "--logprobs {logprobs_top_k} is not supported with --batch-jsonl (#4026): the \
@@ -408,6 +399,7 @@ batch path records no per-step logprobs. Run each prompt through \
         top_k,
         no_gpu,
         verbose,
+        thinking,
         constraint,
     )
 }
@@ -558,7 +550,7 @@ fn dispatch_run_command(cli: &Cli) -> Option<Result<(), CliError>> {
         return Some(run_batch_jsonl(
             source,
             batch_file,
-            thinking.mode().is_some(),
+            thinking.mode(),
             *logprobs,
             *max_tokens,
             *temperature,
@@ -1713,7 +1705,7 @@ mod batch_jsonl_logprobs_4026 {
         let err = run_batch_jsonl(
             "/nonexistent-4026/model.gguf",
             Path::new("/nonexistent-4026/prompts.jsonl"),
-            false,
+            None,
             4,
             8,
             0.0,
@@ -1735,7 +1727,7 @@ mod batch_jsonl_logprobs_4026 {
         let err = run_batch_jsonl(
             "/nonexistent-4026/model.gguf",
             Path::new("/nonexistent-4026/prompts.jsonl"),
-            false,
+            None,
             0,
             8,
             0.0,
@@ -1746,6 +1738,53 @@ mod batch_jsonl_logprobs_4026 {
         )
         .expect_err("missing files");
         assert!(!err.to_string().contains("--logprobs"), "{err}");
+    }
+
+    /// #10159: `--thinking on|off` is forwarded through `run_batch_jsonl` (no longer
+    /// refused upfront at dispatch) and malformed `--json-schema` fails closed with
+    /// `SchemaInvalid` (exit 15) before resolving the model.
+    #[test]
+    fn thinking_and_json_schema_reach_batch_jsonl_10159() {
+        for mode in [Some(true), Some(false)] {
+            let err = run_batch_jsonl(
+                "/nonexistent-10159/model.gguf",
+                Path::new("/nonexistent-10159/prompts.jsonl"),
+                mode,
+                0,
+                8,
+                0.0,
+                1,
+                true,
+                false,
+                &super::commands::run::ConstraintArgs::default(),
+            )
+            .expect_err("missing model");
+            let msg = err.to_string();
+            assert!(
+                !msg.contains("--thinking is not supported"),
+                "dispatch must forward --thinking {mode:?}: {msg}"
+            );
+        }
+
+        let bad_schema = super::commands::run::ConstraintArgs {
+            json_schema: Some("{not-valid-json".to_string()),
+            grammar: None,
+        };
+        let err = run_batch_jsonl(
+            "/nonexistent-10159/model.gguf",
+            Path::new("/nonexistent-10159/prompts.jsonl"),
+            Some(false),
+            0,
+            8,
+            0.0,
+            1,
+            true,
+            false,
+            &bad_schema,
+        )
+        .expect_err("malformed schema refused before model load");
+        assert_eq!(err.exit_code_value(), 15, "{err}");
+        assert!(err.to_string().contains("SchemaInvalid"), "{err}");
     }
 
     #[cfg(feature = "visualization")]
