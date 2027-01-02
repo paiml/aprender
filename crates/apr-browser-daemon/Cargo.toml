@@ -1,0 +1,25 @@
+[package]
+name = "apr-browser-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Sovereign per-profile browser daemon: 1-profile=1-process=1-cgroup, peer_cred sessions, non-self HITL, Ed25519 PUBLISH FREE receipts, and hash-chained audit"
+publish = false
+
+[dependencies]
+aprender-browser = { path = "../aprender-browser" }
+aprender-cdp = { path = "../aprender-cdp" }
+blake3 = "1.8.5"
+ed25519-dalek = "3.0.0"
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true
