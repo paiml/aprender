@@ -15,6 +15,7 @@
 //! - Dettmers et al. (2023) "QLoRA: Efficient Finetuning of Quantized LLMs"
 //! - Popper (1959) "The Logic of Scientific Discovery"
 
+pub mod atomic_checkpoint;
 mod backward_graph;
 pub mod block_packing;
 pub mod classification;
@@ -62,6 +63,13 @@ mod tests_classification_contract_falsify;
 #[cfg(test)]
 mod tests_ssc_contract_falsify;
 
+pub use atomic_checkpoint::{
+    cleanup_orphan_checkpoints, commit_atomic_checkpoint, install_cooperative_stop_handler,
+    latest_valid_generation, prune_old_generations, verify_checkpoint_manifest,
+    CheckpointFileEntry, CheckpointManifest, TrainerCheckpointState,
+    CHECKPOINT_MANIFEST_SCHEMA_VERSION, DEFAULT_RETAIN_GENERATIONS,
+    OPTIMIZER_STATE_FORMAT_ADAMW_STEP_ONLY,
+};
 pub use block_packing::{
     BlockPackedSequence, BlockPackingError, PackableSequence, MAX_DENSE_MASK_TOKENS,
 };

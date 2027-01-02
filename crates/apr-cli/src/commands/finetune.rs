@@ -516,10 +516,15 @@ fn execute_training(
         .map_err(|e| CliError::ValidationFailed(format!("Failed to create pipeline: {e}")))?;
     let actual_backend = if pipeline.is_cuda() { "cuda" } else { "cpu" };
 
-    // 4. Create trainer and run
+    // 4. Create trainer, wire cooperative SIGTERM/SIGINT stop handler, and run
     let train_config = instruct_training_config(epochs, corpus.len(), output_path);
 
-    let mut trainer = build_instruct_trainer(pipeline, corpus, train_config)?;
+    let stop_flag = entrenar::finetune::instruct_trainer::install_cooperative_stop_handler()
+        .map_err(|e| {
+            CliError::ValidationFailed(format!("Failed to install signal handler: {e}"))
+        })?;
+    let mut trainer =
+        build_instruct_trainer(pipeline, corpus, train_config)?.with_stop_flag(stop_flag);
 
     let result = trainer
         .train()
@@ -531,6 +536,10 @@ fn execute_training(
 
     display_training_result(&result, json_output);
 
+    if result.interrupted {
+        report_interrupted_checkpoint_output(output_path, json_output)?;
+        return Ok(());
+    }
     report_checkpoint_output(output_path, json_output)?;
 
     use super::finetune_recipe_run::{record_run, RunMeasurements};
@@ -695,6 +704,9 @@ fn display_training_result(
     if result.stopped_early {
         println!("  Early stopping triggered");
     }
+    if result.interrupted {
+        println!("  Interrupted by signal (atomic checkpoint committed)");
+    }
 }
 
 /// What a finished instruct run leaves on disk (#8635 D1): the LoRA adapter the trainer wrote under
@@ -738,6 +750,34 @@ fn report_checkpoint_output(output_path: &Path, json_output: bool) -> Result<()>
         }
         println!();
         println!("  Training complete. Loss metrics reported above.");
+    }
+    Ok(())
+}
+
+/// Verify and report the committed atomic generation after a cooperative signal interrupt.
+#[cfg(feature = "training")]
+fn report_interrupted_checkpoint_output(output_path: &Path, json_output: bool) -> Result<()> {
+    let checkpoint_dir = resolve_checkpoint_dir(output_path);
+    let latest = entrenar::finetune::instruct_trainer::latest_valid_generation(&checkpoint_dir)
+        .map_err(|e| CliError::ValidationFailed(format!("Failed to verify checkpoint: {e}")))?
+        .ok_or_else(|| {
+            CliError::ValidationFailed(format!(
+                "training interrupted but no valid atomic generation found under {}",
+                checkpoint_dir.display()
+            ))
+        })?;
+    if json_output {
+        let payload = serde_json::json!({
+            "status": "interrupted",
+            "interrupted": true,
+            "checkpoint": latest.display().to_string(),
+            "checkpoint_dir": checkpoint_dir.display().to_string(),
+        });
+        println!("{payload}");
+    } else {
+        output::pipeline_stage("Saving", output::StageStatus::Done);
+        println!("  Atomic checkpoint committed: {}", latest.display());
+        println!("  Checkpoints: {}", checkpoint_dir.display());
     }
     Ok(())
 }
