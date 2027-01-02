@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,7 +34,61 @@ pub const GENESIS_PREV_HASH: &str =
 /// Maximum byte length of a single serialized WAL frame line.
 pub const MAX_WAL_FRAME_BYTES: usize = 1024 * 1024;
 
+/// Maximum JSON nesting depth permitted during WAL canonicalization.
+pub const MAX_CANONICAL_JSON_DEPTH: usize = 64;
+
 const WAL_HASH_DOMAIN: &[u8] = b"aprender.wal.v1\0";
+
+#[cfg(target_os = "linux")]
+const O_NOFOLLOW: i32 = 0x20000;
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0x0800;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly"
+))]
+const O_NONBLOCK: i32 = 0x0004;
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const O_NOFOLLOW: i32 = 0;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))
+))]
+const O_NONBLOCK: i32 = 0;
 
 /// Verified external cryptographic receipt (e.g. `apr-browser-mcp` Ed25519 receipt).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +102,36 @@ pub struct VerifiedExternalReceipt {
     pub signature_hex: String,
     /// Lowercase hex pinned Ed25519 public key that verified the signature.
     pub public_key_hex: String,
+}
+
+fn is_lower_hex_len(s: &str, expected_len: usize) -> bool {
+    s.len() == expected_len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl VerifiedExternalReceipt {
+    fn validate_invariants(&self) -> Result<(), JournalError> {
+        if self.server_id.is_empty() {
+            return Err(JournalError::InvalidRecord(
+                "external_receipt.server_id must not be empty".to_string(),
+            ));
+        }
+        if !is_lower_hex_len(&self.receipt_sha256, 64) {
+            return Err(JournalError::InvalidRecord(
+                "external_receipt.receipt_sha256 must be 64 lowercase hex chars".to_string(),
+            ));
+        }
+        if !is_lower_hex_len(&self.signature_hex, 128) {
+            return Err(JournalError::InvalidRecord(
+                "external_receipt.signature_hex must be 128 lowercase hex chars".to_string(),
+            ));
+        }
+        if !is_lower_hex_len(&self.public_key_hex, 64) {
+            return Err(JournalError::InvalidRecord(
+                "external_receipt.public_key_hex must be 64 lowercase hex chars".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Terminal outcome of a tool call; invalid receipt combinations are unrepresentable.
@@ -181,13 +265,68 @@ impl SessionRecord {
         }
     }
 
-    fn validate_invariants(&self) -> Result<(), JournalError> {
-        if let Self::TurnBegin { is_provider_turn: true, prompt_receipt: None, .. } = self {
+    fn validate_turn_begin(
+        epoch: u64,
+        is_provider_turn: bool,
+        prompt_receipt: Option<&PromptReceipt>,
+        frame_turn_epoch: Option<u64>,
+    ) -> Result<(), JournalError> {
+        if is_provider_turn && prompt_receipt.is_none() {
             return Err(JournalError::InvalidRecord(
                 "provider-backed TurnBegin requires prompt_receipt".to_string(),
             ));
         }
+        if frame_turn_epoch.is_some_and(|fe| epoch != fe) {
+            return Err(JournalError::InvalidRecord(format!(
+                "TurnBegin epoch {epoch} does not match frame turn_epoch {}",
+                frame_turn_epoch.unwrap_or(epoch)
+            )));
+        }
         Ok(())
+    }
+
+    fn validate_executed_outcome(
+        output_sha256: &str,
+        content: &str,
+        external_receipt: Option<&VerifiedExternalReceipt>,
+    ) -> Result<(), JournalError> {
+        if output_sha256 != sha256_hex(content.as_bytes()) {
+            return Err(JournalError::InvalidRecord(
+                "ToolOutcome output_sha256 does not match content".to_string(),
+            ));
+        }
+        if let Some(ext) = external_receipt {
+            ext.validate_invariants()?;
+        }
+        Ok(())
+    }
+
+    fn validate_invariants(&self, frame_turn_epoch: Option<u64>) -> Result<(), JournalError> {
+        match self {
+            Self::TurnBegin { epoch, is_provider_turn, prompt_receipt, .. } => {
+                Self::validate_turn_begin(
+                    *epoch,
+                    *is_provider_turn,
+                    prompt_receipt.as_ref(),
+                    frame_turn_epoch,
+                )
+            }
+            Self::ConversationItem { content_sha256, payload, .. } => {
+                if *content_sha256 != sha256_hex(payload.as_bytes()) {
+                    return Err(JournalError::InvalidRecord(
+                        "ConversationItem content_sha256 does not match payload".to_string(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::ToolOutcome {
+                kind: ToolOutcomeKind::Executed { output_sha256, content, external_receipt, .. },
+                ..
+            } => {
+                Self::validate_executed_outcome(output_sha256, content, external_receipt.as_deref())
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -246,7 +385,7 @@ impl WalFrame {
                 detail: format!("unsupported schema_version {}", self.schema_version),
             });
         }
-        self.record.validate_invariants()?;
+        self.record.validate_invariants(Some(self.turn_epoch))?;
         let payload =
             serde_json::to_value(&self.record).map_err(|e| JournalError::Io(e.to_string()))?;
         Ok(EventEnvelopeV1 {
@@ -304,6 +443,8 @@ pub enum JournalError {
     InvalidRecord(String),
     /// Frame exceeded [`MAX_WAL_FRAME_BYTES`].
     FrameTooLarge(usize),
+    /// Writer handle was poisoned after an unrecoverable write/sync failure.
+    WriterPoisoned(String),
     /// Corrupt record or hash-chain violation in a committed frame.
     ChainCorrupted {
         /// 1-based line/frame number.
@@ -327,6 +468,7 @@ impl fmt::Display for JournalError {
             Self::FrameTooLarge(n) => {
                 write!(f, "WAL frame size {n} exceeds limit {MAX_WAL_FRAME_BYTES}")
             }
+            Self::WriterPoisoned(msg) => write!(f, "WAL writer poisoned: {msg}"),
             Self::ChainCorrupted { line, detail } => {
                 write!(f, "WAL chain corrupted at frame {line}: {detail}")
             }
@@ -348,27 +490,42 @@ pub fn validate_session_id(id: &str) -> Result<(), JournalError> {
     Ok(())
 }
 
-fn canonicalize_json(val: &Value) -> Value {
+fn canonicalize_json_bounded(val: &Value, depth: usize) -> Result<Value, JournalError> {
+    if depth > MAX_CANONICAL_JSON_DEPTH {
+        return Err(JournalError::InvalidRecord(format!(
+            "JSON nesting depth {depth} exceeds limit {MAX_CANONICAL_JSON_DEPTH}"
+        )));
+    }
     match val {
         Value::Object(map) => {
-            let sorted: BTreeMap<&String, Value> =
-                map.iter().map(|(k, v)| (k, canonicalize_json(v))).collect();
+            let mut sorted: BTreeMap<&String, Value> = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k, canonicalize_json_bounded(v, depth + 1)?);
+            }
             let mut out = Map::new();
             for (k, v) in sorted {
                 out.insert(k.clone(), v);
             }
-            Value::Object(out)
+            Ok(Value::Object(out))
         }
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize_json).collect()),
-        other => other.clone(),
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(canonicalize_json_bounded(item, depth + 1)?);
+            }
+            Ok(Value::Array(out))
+        }
+        other => Ok(other.clone()),
     }
 }
 
 /// Compute lowercase SHA-256 hex digest of a canonical JSON argument value.
 #[must_use]
 pub fn canonical_args_sha256(val: &Value) -> String {
-    let canon = canonicalize_json(val);
-    let encoded = serde_json::to_string(&canon).unwrap_or_default();
+    let encoded = match canonicalize_json_bounded(val, 0) {
+        Ok(canon) => serde_json::to_string(&canon).unwrap_or_default(),
+        Err(_) => serde_json::to_string(val).unwrap_or_default(),
+    };
     sha256_hex(encoded.as_bytes())
 }
 
@@ -389,8 +546,8 @@ pub fn compute_frame_hash(
     record: &SessionRecord,
 ) -> Result<String, JournalError> {
     let rec_val = serde_json::to_value(record).map_err(|e| JournalError::Io(e.to_string()))?;
-    let rec_bytes = serde_json::to_vec(&canonicalize_json(&rec_val))
-        .map_err(|e| JournalError::Io(e.to_string()))?;
+    let canon = canonicalize_json_bounded(&rec_val, 0)?;
+    let rec_bytes = serde_json::to_vec(&canon).map_err(|e| JournalError::Io(e.to_string()))?;
     let mut h = blake3::Hasher::new();
     h.update(WAL_HASH_DOMAIN);
     h.update(&schema_version.to_le_bytes());
@@ -404,27 +561,47 @@ pub fn compute_frame_hash(
 }
 
 #[cfg(unix)]
-fn set_dir_mode_0700(path: &Path) -> Result<(), JournalError> {
+fn set_fd_mode(file: &File, mode: u32) -> Result<(), JournalError> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    file.set_permissions(fs::Permissions::from_mode(mode))
         .map_err(|e| JournalError::Io(e.to_string()))
 }
 
 #[cfg(not(unix))]
-fn set_dir_mode_0700(_path: &Path) -> Result<(), JournalError> {
+fn set_fd_mode(_file: &File, _mode: u32) -> Result<(), JournalError> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn set_file_mode_0600(path: &Path) -> Result<(), JournalError> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|e| JournalError::Io(e.to_string()))
+fn is_symlink_loop_error(e: &std::io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    if e.raw_os_error() == Some(40) {
+        return true;
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    if e.raw_os_error() == Some(62) {
+        return true;
+    }
+    let _ = e;
+    false
 }
 
-#[cfg(not(unix))]
-fn set_file_mode_0600(_path: &Path) -> Result<(), JournalError> {
-    Ok(())
+fn map_open_err(path: &Path, e: std::io::Error) -> JournalError {
+    if is_symlink_loop_error(&e) {
+        return JournalError::UnsafePath(format!("symlink forbidden: {}", path.display()));
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return JournalError::UnsafePath(format!("symlink forbidden: {}", path.display()));
+        }
+    }
+    JournalError::Io(e.to_string())
 }
 
 fn reject_if_symlink(path: &Path) -> Result<(), JournalError> {
@@ -444,15 +621,64 @@ fn verify_regular_handle(file: &File, path: &Path) -> Result<(), JournalError> {
     Ok(())
 }
 
+fn open_nofollow_dir(dir: &Path) -> Result<File, JournalError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    let file = opts.open(dir).map_err(|e| map_open_err(dir, e))?;
+    let meta = file.metadata().map_err(|e| JournalError::Io(e.to_string()))?;
+    if !meta.is_dir() {
+        return Err(JournalError::UnsafePath(format!("not a directory: {}", dir.display())));
+    }
+    Ok(file)
+}
+
+fn create_or_open_private_dir(path: &Path) -> Result<bool, JournalError> {
+    reject_if_symlink(path)?;
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let created = match builder.create(path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(map_open_err(path, e)),
+    };
+    let dir_fd = open_nofollow_dir(path)?;
+    set_fd_mode(&dir_fd, 0o700)?;
+    Ok(created)
+}
+
+fn open_regular_file_nofollow(path: &Path, opts: &mut OpenOptions) -> Result<File, JournalError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| map_open_err(path, e))?;
+    verify_regular_handle(&file, path)?;
+    Ok(file)
+}
+
+fn open_private_regular_file(path: &Path, opts: &mut OpenOptions) -> Result<File, JournalError> {
+    let file = open_regular_file_nofollow(path, opts)?;
+    set_fd_mode(&file, 0o600)?;
+    Ok(file)
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 fn sync_parent_dir(dir: &Path) -> Result<(), JournalError> {
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
-    }
-    Ok(())
+    let d = open_nofollow_dir(dir)?;
+    d.sync_all().map_err(|e| JournalError::Io(format!("sync dir {}: {e}", dir.display())))
 }
 
 /// Exclusive-writer handle for one session's BLAKE3-chained write-ahead journal.
@@ -465,6 +691,54 @@ pub struct WalSessionJournal {
     next_seq: u64,
     last_hash: String,
     last_epoch: u64,
+    open_intents: BTreeMap<String, (u64, String)>,
+    poisoned: bool,
+}
+
+type OpenJournalState = (u64, String, u64, BTreeMap<String, (u64, String)>);
+
+fn check_journal_exists_no_symlink(journal_path: &Path) -> Result<bool, JournalError> {
+    match fs::symlink_metadata(journal_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(JournalError::UnsafePath(format!("symlink forbidden: {}", journal_path.display())))
+        }
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(JournalError::Io(e.to_string())),
+    }
+}
+
+fn recover_existing_journal_state(
+    canonical_dir: &Path,
+    journal_path: &Path,
+    session_id: &str,
+) -> Result<OpenJournalState, JournalError> {
+    let rec = recover_journal(journal_path)?;
+    if let Some(first) = rec.frames.first() {
+        if first.session_id != session_id {
+            return Err(JournalError::ChainCorrupted {
+                line: 1,
+                detail: format!(
+                    "journal session_id '{}' does not match requested '{session_id}'",
+                    first.session_id
+                ),
+            });
+        }
+    }
+    if rec.had_corrupt_tail {
+        let mut trunc_opts = OpenOptions::new();
+        trunc_opts.write(true);
+        let trunc = open_private_regular_file(journal_path, &mut trunc_opts)?;
+        trunc.set_len(rec.valid_byte_len).map_err(|e| JournalError::Io(e.to_string()))?;
+        trunc.sync_data().map_err(|e| JournalError::Io(e.to_string()))?;
+        sync_parent_dir(canonical_dir)?;
+    }
+    let intents = rec
+        .interrupted_tools
+        .into_iter()
+        .map(|t| (t.tool_call_id, (t.turn_id, t.tool_name)))
+        .collect();
+    Ok((rec.frames.len() as u64 + 1, rec.last_hash, rec.last_epoch, intents))
 }
 
 impl WalSessionJournal {
@@ -476,9 +750,9 @@ impl WalSessionJournal {
             fs::canonicalize(sessions_root).map_err(|e| JournalError::Io(e.to_string()))?;
 
         let session_dir = canonical_root.join(session_id);
-        reject_if_symlink(&session_dir)?;
-        fs::create_dir_all(&session_dir).map_err(|e| JournalError::Io(e.to_string()))?;
-        set_dir_mode_0700(&session_dir)?;
+        if create_or_open_private_dir(&session_dir)? {
+            sync_parent_dir(&canonical_root)?;
+        }
 
         let canonical_dir =
             fs::canonicalize(&session_dir).map_err(|e| JournalError::Io(e.to_string()))?;
@@ -491,43 +765,31 @@ impl WalSessionJournal {
         }
 
         let lock_path = canonical_dir.join(".writer.lock");
-        reject_if_symlink(&lock_path)?;
-        let lock_file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|e| JournalError::Io(e.to_string()))?;
-        verify_regular_handle(&lock_file, &lock_path)?;
-        set_file_mode_0600(&lock_path)?;
-        lock_file.try_lock().map_err(|_| JournalError::AlreadyLocked(session_id.to_string()))?;
+        let mut lock_opts = OpenOptions::new();
+        lock_opts.create(true).read(true).write(true).truncate(false);
+        let lock_file = open_private_regular_file(&lock_path, &mut lock_opts)?;
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(JournalError::AlreadyLocked(session_id.to_string()));
+            }
+            Err(TryLockError::Error(e)) => return Err(JournalError::Io(e.to_string())),
+        }
 
         let journal_path = canonical_dir.join("journal.jsonl");
-        reject_if_symlink(&journal_path)?;
-        let (next_seq, last_hash, last_epoch) = if journal_path.exists() {
-            let rec = recover_journal(&journal_path)?;
-            if rec.had_corrupt_tail {
-                let trunc = OpenOptions::new()
-                    .write(true)
-                    .open(&journal_path)
-                    .map_err(|e| JournalError::Io(e.to_string()))?;
-                trunc.set_len(rec.valid_byte_len).map_err(|e| JournalError::Io(e.to_string()))?;
-                trunc.sync_data().map_err(|e| JournalError::Io(e.to_string()))?;
-                sync_parent_dir(&canonical_dir)?;
-            }
-            (rec.frames.len() as u64 + 1, rec.last_hash, rec.last_epoch)
+        let journal_existed = check_journal_exists_no_symlink(&journal_path)?;
+        let (next_seq, last_hash, last_epoch, open_intents) = if journal_existed {
+            recover_existing_journal_state(&canonical_dir, &journal_path, session_id)?
         } else {
-            (1, GENESIS_PREV_HASH.to_string(), 0)
+            (1, GENESIS_PREV_HASH.to_string(), 0, BTreeMap::new())
         };
 
-        let writer = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&journal_path)
-            .map_err(|e| JournalError::Io(e.to_string()))?;
-        verify_regular_handle(&writer, &journal_path)?;
-        set_file_mode_0600(&journal_path)?;
+        let mut writer_opts = OpenOptions::new();
+        writer_opts.create(true).append(true);
+        let writer = open_private_regular_file(&journal_path, &mut writer_opts)?;
+        if !journal_existed {
+            sync_parent_dir(&canonical_dir)?;
+        }
 
         Ok(Self {
             session_id: session_id.to_string(),
@@ -538,6 +800,8 @@ impl WalSessionJournal {
             next_seq,
             last_hash,
             last_epoch,
+            open_intents,
+            poisoned: false,
         })
     }
 
@@ -547,19 +811,39 @@ impl WalSessionJournal {
         &self.journal_path
     }
 
+    /// Returns true if the writer handle has been poisoned by an unrecoverable I/O failure.
+    #[must_use]
+    pub const fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    fn rollback_failed_append(&mut self, pre_offset: u64) {
+        let trunc_ok = self.writer.set_len(pre_offset).is_ok() && self.writer.sync_data().is_ok();
+        if !trunc_ok {
+            self.poisoned = true;
+        }
+    }
+
     /// Durably append one [`SessionRecord`] wrapped in a [`WalFrame`] and `fdatasync`.
     pub fn append_durable(
         &mut self,
         turn_epoch: u64,
         record: &SessionRecord,
     ) -> Result<WalFrame, JournalError> {
-        record.validate_invariants()?;
+        if self.poisoned {
+            return Err(JournalError::WriterPoisoned(
+                "writer handle poisoned after previous write/sync failure".to_string(),
+            ));
+        }
+        record.validate_invariants(Some(turn_epoch))?;
         if turn_epoch < self.last_epoch {
             return Err(JournalError::InvalidRecord(format!(
                 "non-monotonic turn_epoch {turn_epoch} < {}",
                 self.last_epoch
             )));
         }
+        validate_intent_transition(record, &self.open_intents)?;
+
         let seq = self.next_seq;
         let ts_unix_ms = now_unix_ms();
         let frame_hash = compute_frame_hash(
@@ -587,8 +871,17 @@ impl WalSessionJournal {
         if line.len() > MAX_WAL_FRAME_BYTES {
             return Err(JournalError::FrameTooLarge(line.len()));
         }
-        self.writer.write_all(line.as_bytes()).map_err(|e| JournalError::Io(e.to_string()))?;
-        self.writer.sync_data().map_err(|e| JournalError::Io(e.to_string()))?;
+
+        let pre_offset = self.writer.metadata().map_err(|e| JournalError::Io(e.to_string()))?.len();
+
+        if let Err(e) =
+            self.writer.write_all(line.as_bytes()).and_then(|()| self.writer.sync_data())
+        {
+            self.rollback_failed_append(pre_offset);
+            return Err(JournalError::Io(e.to_string()));
+        }
+
+        apply_intent_transition(record, &mut self.open_intents);
         self.next_seq += 1;
         self.last_hash = frame_hash;
         self.last_epoch = turn_epoch;
@@ -598,22 +891,37 @@ impl WalSessionJournal {
     /// Truncate ONLY proven unterminated trailing bytes after the last verified `\n`.
     pub fn truncate_uncommitted_tail(&mut self) -> Result<u64, JournalError> {
         let rec = recover_journal(&self.journal_path)?;
-        if !rec.had_corrupt_tail {
-            return Ok(rec.valid_byte_len);
+        if let Some(first) = rec.frames.first() {
+            if first.session_id != self.session_id {
+                return Err(JournalError::ChainCorrupted {
+                    line: 1,
+                    detail: format!(
+                        "journal session_id '{}' does not match writer session_id '{}'",
+                        first.session_id, self.session_id
+                    ),
+                });
+            }
         }
-        let f = OpenOptions::new()
-            .write(true)
-            .open(&self.journal_path)
-            .map_err(|e| JournalError::Io(e.to_string()))?;
-        verify_regular_handle(&f, &self.journal_path)?;
-        f.set_len(rec.valid_byte_len).map_err(|e| JournalError::Io(e.to_string()))?;
-        f.sync_data().map_err(|e| JournalError::Io(e.to_string()))?;
-        sync_parent_dir(&self.session_dir)?;
-        self.writer = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.journal_path)
-            .map_err(|e| JournalError::Io(e.to_string()))?;
+        if rec.had_corrupt_tail {
+            let mut trunc_opts = OpenOptions::new();
+            trunc_opts.write(true);
+            let f = open_private_regular_file(&self.journal_path, &mut trunc_opts)?;
+            f.set_len(rec.valid_byte_len).map_err(|e| JournalError::Io(e.to_string()))?;
+            f.sync_data().map_err(|e| JournalError::Io(e.to_string()))?;
+            sync_parent_dir(&self.session_dir)?;
+            let mut reopen_opts = OpenOptions::new();
+            reopen_opts.create(true).append(true);
+            self.writer = open_private_regular_file(&self.journal_path, &mut reopen_opts)?;
+        }
+        self.next_seq = rec.frames.len() as u64 + 1;
+        self.last_hash = rec.last_hash;
+        self.last_epoch = rec.last_epoch;
+        self.open_intents = rec
+            .interrupted_tools
+            .into_iter()
+            .map(|t| (t.tool_call_id, (t.turn_id, t.tool_name)))
+            .collect();
+        self.poisoned = false;
         Ok(rec.valid_byte_len)
     }
 }
@@ -624,6 +932,63 @@ struct ChainState {
     session_id: Option<String>,
     last_epoch: u64,
     open_intents: BTreeMap<String, (u64, String)>,
+}
+
+fn validate_intent_transition(
+    record: &SessionRecord,
+    open_intents: &BTreeMap<String, (u64, String)>,
+) -> Result<(), JournalError> {
+    match record {
+        SessionRecord::ToolIntent { tool_call_id, .. } => {
+            if open_intents.contains_key(tool_call_id) {
+                return Err(JournalError::InvalidRecord(format!(
+                    "duplicate open ToolIntent '{tool_call_id}'"
+                )));
+            }
+        }
+        SessionRecord::ToolOutcome { turn_id, tool_call_id, .. } => {
+            let Some((intent_turn_id, _)) = open_intents.get(tool_call_id) else {
+                return Err(JournalError::InvalidRecord(format!(
+                    "ToolOutcome for unknown or already-resolved tool_call_id '{tool_call_id}'"
+                )));
+            };
+            if intent_turn_id != turn_id {
+                return Err(JournalError::InvalidRecord(format!(
+                    "ToolOutcome turn_id {turn_id} does not match ToolIntent turn_id {intent_turn_id} for '{tool_call_id}'"
+                )));
+            }
+        }
+        SessionRecord::TurnEnd { turn_id, .. } => {
+            let unresolved: BTreeSet<&str> = open_intents
+                .iter()
+                .filter(|(_, (tid, _))| tid == turn_id)
+                .map(|(id, _)| id.as_str())
+                .collect();
+            if !unresolved.is_empty() {
+                return Err(JournalError::InvalidRecord(format!(
+                    "TurnEnd for turn {turn_id} with unresolved ToolIntent(s): {:?}",
+                    unresolved
+                )));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn apply_intent_transition(
+    record: &SessionRecord,
+    open_intents: &mut BTreeMap<String, (u64, String)>,
+) {
+    match record {
+        SessionRecord::ToolIntent { turn_id, tool_call_id, tool_name, .. } => {
+            open_intents.insert(tool_call_id.clone(), (*turn_id, tool_name.clone()));
+        }
+        SessionRecord::ToolOutcome { tool_call_id, .. } => {
+            open_intents.remove(tool_call_id);
+        }
+        _ => {}
+    }
 }
 
 fn verify_frame_line(raw_line: &[u8], state: &mut ChainState) -> Result<WalFrame, JournalError> {
@@ -698,7 +1063,7 @@ fn verify_frame_invariants(
     }
     frame
         .record
-        .validate_invariants()
+        .validate_invariants(Some(frame.turn_epoch))
         .map_err(|e| JournalError::ChainCorrupted { line: line_no, detail: e.to_string() })?;
     let expected_hash = compute_frame_hash(
         frame.schema_version,
@@ -715,51 +1080,72 @@ fn verify_frame_invariants(
             detail: "frame_hash mismatch".to_string(),
         });
     }
-    update_intent_state(&frame.record, &mut state.open_intents, line_no)?;
+    validate_intent_transition(&frame.record, &state.open_intents)
+        .map_err(|e| JournalError::ChainCorrupted { line: line_no, detail: e.to_string() })?;
+    apply_intent_transition(&frame.record, &mut state.open_intents);
     state.expected_seq += 1;
     state.expected_prev = frame.frame_hash.clone();
     state.last_epoch = frame.turn_epoch;
     Ok(())
 }
 
-fn update_intent_state(
-    record: &SessionRecord,
-    open_intents: &mut BTreeMap<String, (u64, String)>,
-    line_no: usize,
-) -> Result<(), JournalError> {
-    match record {
-        SessionRecord::ToolIntent { turn_id, tool_call_id, tool_name, .. } => {
-            open_intents.insert(tool_call_id.clone(), (*turn_id, tool_name.clone()));
+enum LineRead {
+    Eof,
+    CompleteLine,
+    UnterminatedTail,
+    LineTooLong(usize),
+}
+
+enum ChunkStep {
+    Continue(usize),
+    Done(LineRead, usize),
+}
+
+fn process_line_chunk(avail: &[u8], buf: &mut Vec<u8>, max_line_bytes: usize) -> ChunkStep {
+    if let Some(nl_pos) = avail.iter().position(|&b| b == b'\n') {
+        let total = buf.len() + nl_pos;
+        if total > max_line_bytes {
+            return ChunkStep::Done(LineRead::LineTooLong(total), 0);
         }
-        SessionRecord::ToolOutcome { tool_call_id, .. } => {
-            open_intents.remove(tool_call_id);
+        buf.extend_from_slice(&avail[..nl_pos]);
+        return ChunkStep::Done(LineRead::CompleteLine, nl_pos + 1);
+    }
+    let total = buf.len() + avail.len();
+    if total > max_line_bytes {
+        return ChunkStep::Done(LineRead::LineTooLong(total), 0);
+    }
+    buf.extend_from_slice(avail);
+    ChunkStep::Continue(avail.len())
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_line_bytes: usize,
+) -> Result<LineRead, JournalError> {
+    buf.clear();
+    loop {
+        let avail = reader.fill_buf().map_err(|e| JournalError::Io(e.to_string()))?;
+        if avail.is_empty() {
+            return Ok(if buf.is_empty() { LineRead::Eof } else { LineRead::UnterminatedTail });
         }
-        SessionRecord::TurnEnd { turn_id, .. } => {
-            let unresolved: BTreeSet<&str> = open_intents
-                .iter()
-                .filter(|(_, (tid, _))| tid == turn_id)
-                .map(|(id, _)| id.as_str())
-                .collect();
-            if !unresolved.is_empty() {
-                return Err(JournalError::ChainCorrupted {
-                    line: line_no,
-                    detail: format!(
-                        "TurnEnd for turn {turn_id} with unresolved ToolIntent(s): {:?}",
-                        unresolved
-                    ),
-                });
+        match process_line_chunk(avail, buf, max_line_bytes) {
+            ChunkStep::Continue(n) => reader.consume(n),
+            ChunkStep::Done(res, n) => {
+                reader.consume(n);
+                return Ok(res);
             }
         }
-        _ => {}
     }
-    Ok(())
 }
 
 /// Recover committed frames and identify any interrupted `ToolIntent`s without
 /// mutating the original journal file.
 pub fn recover_journal(journal_path: &Path) -> Result<RecoveredJournal, JournalError> {
-    reject_if_symlink(journal_path)?;
-    let bytes = fs::read(journal_path).map_err(|e| JournalError::Io(e.to_string()))?;
+    let mut read_opts = OpenOptions::new();
+    read_opts.read(true);
+    let file = open_regular_file_nofollow(journal_path, &mut read_opts)?;
+    let mut reader = BufReader::new(file);
 
     let mut state = ChainState {
         expected_seq: 1,
@@ -770,19 +1156,30 @@ pub fn recover_journal(journal_path: &Path) -> Result<RecoveredJournal, JournalE
     };
 
     let mut frames = Vec::new();
-    let mut offset = 0usize;
+    let mut line_buf = Vec::new();
+    let mut valid_byte_len = 0u64;
     let mut had_corrupt_tail = false;
 
-    while offset < bytes.len() {
-        let Some(rel_nl) = bytes[offset..].iter().position(|&b| b == b'\n') else {
-            // Unterminated trailing bytes after the last verified `\n` commit boundary.
-            had_corrupt_tail = true;
-            break;
-        };
-        let line_bytes = &bytes[offset..offset + rel_nl];
-        let frame = verify_frame_line(line_bytes, &mut state)?;
-        frames.push(frame);
-        offset += rel_nl + 1;
+    loop {
+        match read_bounded_line(&mut reader, &mut line_buf, MAX_WAL_FRAME_BYTES)? {
+            LineRead::Eof => break,
+            LineRead::UnterminatedTail => {
+                // Unterminated trailing bytes after the last verified `\n` commit boundary.
+                had_corrupt_tail = true;
+                break;
+            }
+            LineRead::LineTooLong(len) => {
+                return Err(JournalError::ChainCorrupted {
+                    line: state.expected_seq as usize,
+                    detail: format!("frame size {len} exceeds {MAX_WAL_FRAME_BYTES} bytes"),
+                });
+            }
+            LineRead::CompleteLine => {
+                let frame = verify_frame_line(&line_buf, &mut state)?;
+                valid_byte_len += line_buf.len() as u64 + 1;
+                frames.push(frame);
+            }
+        }
     }
 
     let interrupted_tools = state
@@ -798,7 +1195,7 @@ pub fn recover_journal(journal_path: &Path) -> Result<RecoveredJournal, JournalE
     Ok(RecoveredJournal {
         frames,
         had_corrupt_tail,
-        valid_byte_len: offset as u64,
+        valid_byte_len,
         last_hash: state.expected_prev,
         last_epoch: state.last_epoch,
         interrupted_tools,

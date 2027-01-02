@@ -13,14 +13,18 @@
 
 use crate::agent::driver::ToolDefinition;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Number, Value};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Maximum raw JSON input bytes accepted by [`repair_tool_json`].
 pub const MAX_REPAIR_INPUT_BYTES: usize = 256 * 1024;
 
-/// Maximum JSON nesting depth permitted during validation.
+/// Maximum raw JSON input bytes accepted by [`reject_duplicate_json_keys`].
+pub const MAX_JSON_KEY_SCAN_BYTES: usize = 1024 * 1024;
+
+/// Maximum JSON container nesting depth permitted during validation.
 pub const MAX_JSON_DEPTH: usize = 64;
 
 /// Maximum JSON Schema nesting depth permitted by [`compile_schema`].
@@ -46,6 +50,9 @@ const ALLOWED_SCHEMA_KEYWORDS: &[&str] = &[
     "title",
     "default",
 ];
+
+const VALID_JSON_SCHEMA_TYPES: &[&str] =
+    &["object", "array", "string", "integer", "number", "boolean", "null"];
 
 /// Audit record capturing exact original vs repaired input digests and transforms.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +81,7 @@ pub struct RepairedJson {
 /// Errors returned by [`repair_tool_json`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepairError {
-    /// Input exceeded [`MAX_REPAIR_INPUT_BYTES`].
+    /// Input exceeded size limit.
     InputTooLarge(usize),
     /// Nesting depth exceeded [`MAX_JSON_DEPTH`].
     DepthExceeded(usize),
@@ -104,14 +111,14 @@ impl std::error::Error for RepairError {}
 fn strip_markdown_fence(raw: &str) -> (&str, bool) {
     let trimmed = raw.trim();
     if !trimmed.starts_with("```") {
-        return (trimmed, false);
+        return (raw, false);
     }
     let Some(first_nl) = trimmed.find('\n') else {
-        return (trimmed, false);
+        return (raw, false);
     };
     let after_open = &trimmed[first_nl + 1..];
     let Some(stripped) = after_open.trim_end().strip_suffix("```") else {
-        return (trimmed, false);
+        return (raw, false);
     };
     (stripped.trim(), true)
 }
@@ -270,8 +277,11 @@ fn record_object_key(stack: &mut [Frame], key: String) -> Result<(), RepairError
     Ok(())
 }
 
-/// Pure-Rust single-pass JSON duplicate-object-key checker.
+/// Pure-Rust single-pass JSON duplicate-object-key checker (size- and depth-bounded).
 pub fn reject_duplicate_json_keys(raw: &str) -> Result<(), RepairError> {
+    if raw.len() > MAX_JSON_KEY_SCAN_BYTES {
+        return Err(RepairError::InputTooLarge(raw.len()));
+    }
     let bytes = raw.as_bytes();
     let mut pos = 0usize;
     let mut stack: Vec<Frame> = Vec::new();
@@ -292,19 +302,24 @@ pub fn reject_duplicate_json_keys(raw: &str) -> Result<(), RepairError> {
     Ok(())
 }
 
-fn check_depth(val: &Value, depth: usize) -> Result<(), RepairError> {
-    if depth > MAX_JSON_DEPTH {
-        return Err(RepairError::DepthExceeded(depth));
-    }
+fn check_depth(val: &Value, container_depth: usize) -> Result<(), RepairError> {
     match val {
         Value::Array(items) => {
+            let next = container_depth + 1;
+            if next > MAX_JSON_DEPTH {
+                return Err(RepairError::DepthExceeded(next));
+            }
             for item in items {
-                check_depth(item, depth + 1)?;
+                check_depth(item, next)?;
             }
         }
         Value::Object(map) => {
+            let next = container_depth + 1;
+            if next > MAX_JSON_DEPTH {
+                return Err(RepairError::DepthExceeded(next));
+            }
             for v in map.values() {
-                check_depth(v, depth + 1)?;
+                check_depth(v, next)?;
             }
         }
         _ => {}
@@ -337,7 +352,7 @@ pub fn repair_tool_json(raw: &str) -> Result<RepairedJson, RepairError> {
     reject_duplicate_json_keys(&step3)?;
     let value: Value =
         serde_json::from_str(&step3).map_err(|e| RepairError::InvalidJson(e.to_string()))?;
-    check_depth(&value, 1)?;
+    check_depth(&value, 0)?;
 
     let repaired_blake3 = blake3::hash(step3.as_bytes()).to_hex().to_string();
     let modified = step3 != raw;
@@ -353,6 +368,81 @@ pub fn repair_tool_json(raw: &str) -> Result<RepairedJson, RepairError> {
     })
 }
 
+fn validate_schema_type_keyword(type_val: &Value, path: &str) -> Result<(), String> {
+    match type_val {
+        Value::String(s) => {
+            if !VALID_JSON_SCHEMA_TYPES.contains(&s.as_str()) {
+                return Err(format!("{path}.type: invalid JSON Schema type '{s}'"));
+            }
+            Ok(())
+        }
+        Value::Array(arr) => {
+            if arr.is_empty() {
+                return Err(format!("{path}.type: type array must not be empty"));
+            }
+            for (i, item) in arr.iter().enumerate() {
+                let Some(s) = item.as_str() else {
+                    return Err(format!("{path}.type[{i}]: must be a type name string"));
+                };
+                if !VALID_JSON_SCHEMA_TYPES.contains(&s) {
+                    return Err(format!("{path}.type[{i}]: invalid JSON Schema type '{s}'"));
+                }
+            }
+            Ok(())
+        }
+        _ => Err(format!("{path}.type: must be a string or array of type strings")),
+    }
+}
+
+fn compile_required_and_enum(
+    obj: &serde_json::Map<String, Value>,
+    path: &str,
+) -> Result<(), String> {
+    if let Some(req) = obj.get("required") {
+        let arr = req.as_array().ok_or_else(|| format!("{path}.required: must be an array"))?;
+        if let Some((i, _)) = arr.iter().enumerate().find(|(_, item)| !item.is_string()) {
+            return Err(format!("{path}.required[{i}]: must be a string"));
+        }
+    }
+    if let Some(en) = obj.get("enum") {
+        let arr = en.as_array().ok_or_else(|| format!("{path}.enum: must be an array"))?;
+        if arr.is_empty() {
+            return Err(format!("{path}.enum: must not be empty"));
+        }
+    }
+    Ok(())
+}
+
+fn compile_bound_and_meta_keywords(
+    obj: &serde_json::Map<String, Value>,
+    path: &str,
+) -> Result<(), String> {
+    for kw in ["minLength", "maxLength", "minItems", "maxItems"] {
+        if obj.get(kw).is_some_and(|v| v.as_u64().is_none()) {
+            return Err(format!("{path}.{kw}: must be a non-negative integer"));
+        }
+    }
+    for kw in ["minimum", "maximum"] {
+        if obj.get(kw).is_some_and(|v| !v.is_number() || v.as_f64().is_none()) {
+            return Err(format!("{path}.{kw}: must be a finite number"));
+        }
+    }
+    for kw in ["description", "title"] {
+        if obj.get(kw).is_some_and(|v| !v.is_string()) {
+            return Err(format!("{path}.{kw}: must be a string"));
+        }
+    }
+    Ok(())
+}
+
+fn compile_schema_keywords(obj: &serde_json::Map<String, Value>, path: &str) -> Result<(), String> {
+    if let Some(type_val) = obj.get("type") {
+        validate_schema_type_keyword(type_val, path)?;
+    }
+    compile_required_and_enum(obj, path)?;
+    compile_bound_and_meta_keywords(obj, path)
+}
+
 fn compile_schema_subnodes(
     obj: &serde_json::Map<String, Value>,
     depth: usize,
@@ -365,6 +455,19 @@ fn compile_schema_subnodes(
             compile_schema_at(sub, depth + 1, &format!("{path}.properties.{k}"))?;
         }
     }
+    if let Some(add_props) = obj.get("additionalProperties") {
+        match add_props {
+            Value::Bool(_) => {}
+            Value::Object(_) => {
+                compile_schema_at(add_props, depth + 1, &format!("{path}.additionalProperties"))?;
+            }
+            _ => {
+                return Err(format!(
+                    "{path}.additionalProperties: must be a boolean or schema object"
+                ));
+            }
+        }
+    }
     if let Some(items) = obj.get("items") {
         compile_schema_at(items, depth + 1, &format!("{path}.items"))?;
     }
@@ -372,6 +475,9 @@ fn compile_schema_subnodes(
         if let Some(branches) = obj.get(kw) {
             let arr =
                 branches.as_array().ok_or_else(|| format!("{path}.{kw}: must be an array"))?;
+            if arr.is_empty() {
+                return Err(format!("{path}.{kw}: must not be empty"));
+            }
             for (i, sub) in arr.iter().enumerate() {
                 compile_schema_at(sub, depth + 1, &format!("{path}.{kw}[{i}]"))?;
             }
@@ -393,6 +499,7 @@ fn compile_schema_at(schema: &Value, depth: usize, path: &str) -> Result<(), Str
             return Err(format!("{path}: unsupported JSON Schema keyword '{key}'"));
         }
     }
+    compile_schema_keywords(obj, path)?;
     compile_schema_subnodes(obj, depth, path)
 }
 
@@ -414,6 +521,37 @@ fn matches_json_type(val: &Value, expected: &str) -> bool {
     }
 }
 
+fn validate_type_array(val: &Value, types: &[Value], path: &str) -> Result<(), String> {
+    if types.is_empty() {
+        return Err(format!("{path}.type: type array must not be empty"));
+    }
+    for item in types {
+        let s =
+            item.as_str().ok_or_else(|| format!("{path}.type: non-string entry in type array"))?;
+        if !VALID_JSON_SCHEMA_TYPES.contains(&s) {
+            return Err(format!("{path}.type: invalid JSON Schema type '{s}'"));
+        }
+    }
+    let matched = types.iter().any(|t| t.as_str().is_some_and(|s| matches_json_type(val, s)));
+    if !matched {
+        return Err(format!("{path}: value did not match any expected type in {types:?}"));
+    }
+    Ok(())
+}
+
+fn validate_type_constraint(val: &Value, type_val: &Value, path: &str) -> Result<(), String> {
+    match type_val {
+        Value::String(expected_type) => {
+            if !matches_json_type(val, expected_type) {
+                return Err(format!("{path}: expected type '{expected_type}'"));
+            }
+            Ok(())
+        }
+        Value::Array(types) => validate_type_array(val, types, path),
+        _ => Err(format!("{path}.type: invalid type specification")),
+    }
+}
+
 fn validate_string_bounds(s: &str, schema: &Value, path: &str) -> Result<(), String> {
     let len = s.chars().count() as u64;
     if let Some(min_l) = schema.get("minLength").and_then(Value::as_u64) {
@@ -429,14 +567,30 @@ fn validate_string_bounds(s: &str, schema: &Value, path: &str) -> Result<(), Str
     Ok(())
 }
 
-fn validate_number_bounds(n: f64, schema: &Value, path: &str) -> Result<(), String> {
-    if let Some(min_v) = schema.get("minimum").and_then(Value::as_f64) {
-        if n < min_v {
+fn compare_json_numbers(a: &Number, b: &Number) -> Option<Ordering> {
+    if let (Some(ai), Some(bi)) = (a.as_i64(), b.as_i64()) {
+        return Some(ai.cmp(&bi));
+    }
+    if let (Some(au), Some(bu)) = (a.as_u64(), b.as_u64()) {
+        return Some(au.cmp(&bu));
+    }
+    if let (Some(ai), Some(bu)) = (a.as_i64(), b.as_u64()) {
+        return if ai < 0 { Some(Ordering::Less) } else { Some((ai as u64).cmp(&bu)) };
+    }
+    if let (Some(au), Some(bi)) = (a.as_u64(), b.as_i64()) {
+        return if bi < 0 { Some(Ordering::Greater) } else { Some(au.cmp(&(bi as u64))) };
+    }
+    a.as_f64().zip(b.as_f64()).and_then(|(af, bf)| af.partial_cmp(&bf))
+}
+
+fn validate_number_bounds(n: &Number, schema: &Value, path: &str) -> Result<(), String> {
+    if let Some(Value::Number(min_v)) = schema.get("minimum") {
+        if matches!(compare_json_numbers(n, min_v), Some(Ordering::Less) | None) {
             return Err(format!("{path}: number {n} < minimum {min_v}"));
         }
     }
-    if let Some(max_v) = schema.get("maximum").and_then(Value::as_f64) {
-        if n > max_v {
+    if let Some(Value::Number(max_v)) = schema.get("maximum") {
+        if matches!(compare_json_numbers(n, max_v), Some(Ordering::Greater) | None) {
             return Err(format!("{path}: number {n} > maximum {max_v}"));
         }
     }
@@ -447,7 +601,7 @@ fn validate_scalar_bounds(val: &Value, schema: &Value, path: &str) -> Result<(),
     if let Some(s) = val.as_str() {
         validate_string_bounds(s, schema, path)?;
     }
-    if let Some(n) = val.as_f64() {
+    if let Value::Number(n) = val {
         validate_number_bounds(n, schema, path)?;
     }
     Ok(())
@@ -484,13 +638,26 @@ fn validate_object_schema(
         }
     }
     let props = schema.get("properties").and_then(Value::as_object);
-    let forbid_extra = schema.get("additionalProperties").and_then(Value::as_bool) == Some(false);
+    let add_props = schema.get("additionalProperties");
     for (k, v) in val {
         let child_path = format!("{path}.{k}");
         if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
             validate_node(v, prop_schema, &child_path)?;
-        } else if forbid_extra {
-            return Err(format!("{child_path}: additional property '{k}' is forbidden"));
+        } else {
+            match add_props {
+                None | Some(Value::Bool(true)) => {}
+                Some(Value::Bool(false)) => {
+                    return Err(format!("{child_path}: additional property '{k}' is forbidden"));
+                }
+                Some(sub @ Value::Object(_)) => {
+                    validate_node(v, sub, &child_path)?;
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "{path}.additionalProperties: must be a boolean or schema object"
+                    ));
+                }
+            }
         }
     }
     Ok(())
@@ -517,10 +684,8 @@ fn validate_array_items(items: &[Value], schema: &Value, path: &str) -> Result<(
 }
 
 fn validate_node(val: &Value, schema: &Value, path: &str) -> Result<(), String> {
-    if let Some(expected_type) = schema.get("type").and_then(Value::as_str) {
-        if !matches_json_type(val, expected_type) {
-            return Err(format!("{path}: expected type '{expected_type}'"));
-        }
+    if let Some(type_val) = schema.get("type") {
+        validate_type_constraint(val, type_val, path)?;
     }
     if let Some(const_val) = schema.get("const") {
         if val != const_val {
@@ -621,13 +786,6 @@ fn validate_single_call(
     validation_remaining: &mut u32,
     budget_exhausted: &mut bool,
 ) -> CallVerdict {
-    if *budget_exhausted {
-        return CallVerdict::Rejected {
-            tool_call_id: call.id.clone(),
-            tool_name: call.name.clone(),
-            reason: "validation retry budget exhausted".to_string(),
-        };
-    }
     if !seen_ids.insert(call.id.clone()) {
         return reject_with_budget(
             call,
@@ -669,12 +827,14 @@ pub fn validate_tool_batch(
     defs: &[ToolDefinition],
     validation_remaining: &mut u32,
 ) -> BatchValidationOutcome {
-    let by_name: BTreeMap<&str, &ToolDefinition> =
-        defs.iter().map(|d| (d.name.as_str(), d)).collect();
+    let mut by_name: BTreeMap<&str, &ToolDefinition> = BTreeMap::new();
+    for def in defs {
+        by_name.entry(def.name.as_str()).or_insert(def);
+    }
     let valid_list: Vec<&str> = by_name.keys().copied().collect();
     let mut seen_ids = BTreeSet::new();
     let mut verdicts = Vec::with_capacity(calls.len());
-    let mut budget_exhausted = *validation_remaining == 0;
+    let mut budget_exhausted = false;
 
     for call in calls {
         verdicts.push(validate_single_call(
