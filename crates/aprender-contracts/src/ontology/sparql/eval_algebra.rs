@@ -44,10 +44,40 @@ pub fn eval_select_with_modifiers(
     mods: &SolutionModifiers,
     max: usize,
 ) -> Res<Vec<Row>> {
-    let mut ctx = EvalCtx::with_prebound(idx, pre, max);
-    let rows = ctx.eval_patterns(&q.body, vec![pre.clone()])?;
-    let projected = eval_group_order_project(&mut ctx, q, rows, &mods.order_by)?;
-    apply_distinct_slice(&mut ctx, projected, mods)
+    let mut remaining = max;
+    eval_select_with_modifiers_budgeted(idx, q, pre, mods, &mut remaining)
+}
+
+pub(crate) fn eval_select_with_modifiers_budgeted(
+    idx: &TripleIndex,
+    q: &Query,
+    pre: &Row,
+    mods: &SolutionModifiers,
+    remaining: &mut usize,
+) -> Res<Vec<Row>> {
+    if *remaining == 0 {
+        return Err(super::EvalError::BudgetExhausted);
+    }
+    let mut ctx = EvalCtx::with_prebound(idx, pre, *remaining);
+    let res = (|| {
+        let rows = ctx.eval_patterns(&q.body, vec![pre.clone()])?;
+        let projected = eval_group_order_project(&mut ctx, q, rows, &mods.order_by)?;
+        apply_distinct_slice(&mut ctx, projected, mods)
+    })();
+    match res {
+        Ok(rows) => {
+            *remaining = remaining.saturating_sub(ctx.steps.max(1));
+            Ok(rows)
+        }
+        Err(super::EvalError::BudgetExhausted) => {
+            *remaining = 0;
+            Err(super::EvalError::BudgetExhausted)
+        }
+        Err(err) => {
+            *remaining = remaining.saturating_sub(ctx.steps.max(1));
+            Err(err)
+        }
+    }
 }
 
 /// Apply `ORDER BY`, `DISTINCT`, `OFFSET`, and `LIMIT` to a solution sequence.
