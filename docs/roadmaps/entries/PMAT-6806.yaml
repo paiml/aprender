@@ -2,7 +2,7 @@
   github_issue: 6806
   item_type: task
   title: 'release bump: edit workspace version without cargo-edit (Release Rehearsal 42478090078)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: null
   created: 2026-11-08T16:51:47Z

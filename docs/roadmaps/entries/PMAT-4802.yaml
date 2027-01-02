@@ -2,7 +2,7 @@
   github_issue: 4802
   item_type: task
   title: 'PY-PORT: crux-judge — retire the Python CRUX judge, oracles and certifier for tools/aprender-crux-judge'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-wprodmodels
   created: 2026-10-05T14:52:00Z

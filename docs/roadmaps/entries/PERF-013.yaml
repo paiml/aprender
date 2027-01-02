@@ -1,0 +1,18 @@
+- id: PERF-013
+  github_issue: 2706
+  item_type: task
+  title: Dedicated single-agent intel label; forjar apply + deploy + verify
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-08-27 00:00:00+00:00
+  updated: 2026-08-29 00:00:00+00:00
+  spec: docs/specifications/PP-LLAMA-001-MASTER.md
+  acceptance_criteria: []
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - perf
+  - receipt-rule
+  notes: 'CORRECTED from planned 2026-08-29. paiml/infra#338 is MERGED - the perf-solo label ships at cardinality 1 on intel-clean-room-16 - but it closed with one item explicitly unproven: no job has ever run on the label. Open PR #2720 (branch perf/perf-solo-lane-receipt, pushed) puts perf-solo on the BEAT speed lane runs-on and records RUNNER_NAME. PP cross-ref (master Appendix A): PP-19 (one global concurrency group per host, cancel-in-progress false, no foreign compute PID). Master section 12 row 12.'

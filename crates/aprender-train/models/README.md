@@ -4,7 +4,7 @@ Mock models for testing and development purposes only.
 
 ## Files
 
-- `mock.gguf` - Mock GGUF model used in unit tests, integration tests, and CLI examples
+- `invalid_empty_mock.gguf` - Mock GGUF model used in unit tests, integration tests, and CLI examples
 
 ## Usage
 

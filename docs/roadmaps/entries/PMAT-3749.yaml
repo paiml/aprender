@@ -2,7 +2,7 @@
   github_issue: 3749
   item_type: task
   title: '#3745 S1: apr emits its own clap surface as JSON; arg roles come from typed markers; a model loaded through an unmarked arg is RED'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-fc
   created: 2026-09-21T17:27:26Z

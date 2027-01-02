@@ -96,7 +96,7 @@ cargo run --example cluster_training -- --config cluster.yaml
 
 ## Data Files
 
-- `example-model.gguf` — Mock GGUF model for integration tests
+- `invalid_empty_example_model.gguf` — Mock GGUF model for integration tests
 - `train.parquet` — Sample training data for YAML config examples
 - `tokenizer.json` — Tokenizer for examples that need token IDs
 - `yaml/` — YAML training configs for Toyota Way QA scenarios

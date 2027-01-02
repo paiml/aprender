@@ -3,7 +3,7 @@
   item_type: task
   kind: code
   title: 'Published tarballs of aprender-train, aprender-contracts, aprender-contracts-cli, aprender-present-terminal cannot compile their tests: include! of files outside the .crate'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-09-24T01:44:20.650601111+00:00

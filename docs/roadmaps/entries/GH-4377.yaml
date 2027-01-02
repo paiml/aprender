@@ -2,7 +2,7 @@
   github_issue: 4377
   item_type: task
   title: Adopt dogfood-receipt-v1 in apr-dogfood, and remove python3 from it (ARB-SELF-001 ASL-05)
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: null
   created: 2026-10-10T13:24:25.785855612+00:00

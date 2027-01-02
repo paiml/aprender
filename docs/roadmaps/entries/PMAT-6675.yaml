@@ -2,7 +2,7 @@
   github_issue: 6675
   item_type: task
   title: 'C4: CI bot opens the version-bump PR from the green nightly (--to X.Y.Z, --workflow, CRB_NEXT)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: f20-a1
   created: 2026-11-09T08:40:05Z

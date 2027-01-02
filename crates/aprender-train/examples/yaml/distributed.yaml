@@ -17,7 +17,7 @@
 # Or specify distributed config inline in the YAML:
 
 model:
-  path: ./models/mock.gguf
+  path: ./models/invalid_empty_mock.gguf
   architecture:
     hidden_size: 1024
     num_layers: 24

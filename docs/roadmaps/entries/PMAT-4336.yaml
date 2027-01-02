@@ -2,7 +2,7 @@
   github_issue: 4336
   item_type: task
   title: 'ci(cuda-unit): the clippy --features cuda step runs on apr-cli-only diffs (cuda_lint output)'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-x4233
   created: 2026-09-25T00:00:00Z

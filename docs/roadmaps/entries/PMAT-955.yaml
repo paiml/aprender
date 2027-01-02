@@ -1,0 +1,14 @@
+- id: PMAT-955
+  github_issue: null
+  item_type: bug
+  title: 'publish cycle: five sibling dev-dependencies carried a version (workspace alias), so aprender-core (needs aprender-data) could not be uploaded before aprender-test-lib (needs aprender-core); 0.65.0 cascade STUCK at 48/74'
+  status: in_progress
+  priority: high
+  assigned_to: null
+  created: 2026-09-04 16:40:00+00:00
+  updated: 2026-09-04 16:40:00+00:00
+  spec: null
+  acceptance_criteria:
+  - 'every sibling dev-dependency in a publishable crate is path-only (cargo metadata req "*"); preflight R6 refuses a versioned sibling dev-dependency, with a fixture row on both polarities and the R6 mutation RED'
+  - '0.65.1 cut from the fixed tree publishes all 74 crates (the 48 already at 0.65.0 move to 0.65.1); v0.65.0 is never moved'
+  notes: 'Memory rule feedback_crates_io_devdep_publish_cycles existed since 0.60.0 but had no guard; R6 is that guard, on the surface where the publish decision is made.'

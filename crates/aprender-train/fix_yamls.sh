@@ -6,7 +6,7 @@ mkdir -p examples/yaml_fixed
 
 cat <<EOF > examples/yaml_fixed/mnist_cpu.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -23,7 +23,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/csv_data.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -38,7 +38,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/parquet_data.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -52,7 +52,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/deterministic.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -70,7 +70,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/multiworker.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -85,7 +85,7 @@ EOF
 # Section C
 cat <<EOF > examples/yaml_fixed/llama2_mock.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -102,7 +102,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/custom_arch.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -116,7 +116,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/dropout.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -139,7 +139,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/grad_clip.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -158,7 +158,7 @@ EOF
 # Section D
 cat <<EOF > examples/yaml_fixed/lora.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -177,7 +177,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/qlora.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -202,7 +202,7 @@ EOF
 cat <<EOF > examples/yaml_fixed/distillation.yaml
 # 'entrenar distill' command doesn't exist, but creating yaml anyway
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -216,7 +216,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/grad_accum.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -230,7 +230,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/lr_schedule.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -250,7 +250,7 @@ EOF
 # Section E
 cat <<EOF > examples/yaml_fixed/andon.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -265,7 +265,7 @@ EOF
 cat <<EOF > examples/yaml_fixed/outlier.yaml
 # 'entrenar inspect' doesn't exist
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 data:
   train: "data/train.parquet"
@@ -278,7 +278,7 @@ EOF
 # Section F
 cat <<EOF > examples/yaml_fixed/checkpoint.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -297,7 +297,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/config.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -311,7 +311,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/long_run.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -328,7 +328,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/locked.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -344,7 +344,7 @@ EOF
 cat <<EOF > examples/yaml_fixed/latency.yaml
 # 'entrenar bench' doesn't exist
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 data:
   train: "data/train.parquet"
@@ -356,7 +356,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/json_output.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -371,7 +371,7 @@ EOF
 # Section H
 cat <<EOF > examples/yaml_fixed/dp.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -386,7 +386,7 @@ EOF
 cat <<EOF > examples/yaml_fixed/bias.yaml
 # 'entrenar audit' doesn't exist
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 data:
   train: "data/train.parquet"
@@ -399,7 +399,7 @@ EOF
 # Section I
 cat <<EOF > examples/yaml_fixed/session.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -414,7 +414,7 @@ EOF
 # Section J
 cat <<EOF > examples/yaml_fixed/soak.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:
@@ -429,7 +429,7 @@ EOF
 cat <<EOF > examples/yaml_fixed/drift.yaml
 # 'entrenar monitor' doesn't exist
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 data:
   train: "data/train.parquet"
@@ -441,7 +441,7 @@ EOF
 
 cat <<EOF > examples/yaml_fixed/release.yaml
 model:
-  path: "model.gguf"
+  path: "invalid_empty_model.gguf"
   layers: []
 
 data:

@@ -2,7 +2,7 @@
   github_issue: 4228
   item_type: task
   title: 'perf(cpu): multi-row K-quant GEMM + batched Qwen3.5 prefill (CRUX #4223 T1)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-88
   created: 2026-09-24T17:44:32Z

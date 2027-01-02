@@ -2,7 +2,7 @@
   github_issue: 4797
   item_type: task
   title: 'PY-PORT-2d: port tarball_build_errors.py to aprender-ci-tools tarball-build-errors (C301)'
-  status: inprogress
+  status: in_progress
   priority: high
   assigned_to: aprender-0d
   created: 2026-10-05T13:47:26Z

@@ -2,7 +2,7 @@
   github_issue: 4633
   item_type: task
   title: 'fix(deps): wasmtime 47.0.4 -> 48.0.3 for RUSTSEC-2026-0315/0316 (security job red on main and every PR)'
-  status: inprogress
+  status: in_progress
   priority: critical
   assigned_to: aprender-00
   created: 2026-09-29T12:17:38Z

@@ -2,7 +2,7 @@
   github_issue: 4179
   item_type: task
   title: 'binary-debt: qwen3_moe live falsifier nightly, fail-closed'
-  status: inprogress
+  status: in_progress
   priority: medium
   assigned_to: aprender-88
   created: 2026-09-24T16:20:28Z
