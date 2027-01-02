@@ -325,11 +325,33 @@ impl<'a> NodeExprParser<'a> {
         }
     }
 
+    fn parse_child_acc(
+        &mut self,
+        term: &Term,
+        depth: usize,
+        first_err: &mut Option<AfError>,
+    ) -> Result<Option<NodeExpr>, AfError> {
+        match self.parse(term, depth + 1) {
+            Ok(expr) => Ok(Some(expr)),
+            Err(e) if e.exit_code() == 3 => Err(e),
+            Err(e) => {
+                record_slot_err(first_err, e);
+                Ok(None)
+            }
+        }
+    }
+
     fn parse_expr_list(&mut self, head: &Term, depth: usize) -> Result<Vec<NodeExpr>, AfError> {
         let items = read_rdf_list(self.idx, head)?;
         let mut exprs = Vec::with_capacity(items.len());
+        let mut first_err: Option<AfError> = None;
         for item in &items {
-            exprs.push(self.parse(item, depth + 1)?);
+            if let Some(expr) = self.parse_child_acc(item, depth, &mut first_err)? {
+                exprs.push(expr);
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
         }
         Ok(exprs)
     }
@@ -374,8 +396,13 @@ impl<'a> NodeExprParser<'a> {
         if !self.idx.objects_of(node, &sh("nodes")).is_empty() {
             self.mark(node, "nodes");
         }
-        let Some(path_node) = one_opt(self.idx, node, "path")? else {
-            return Ok(None);
+        let path_node = match one_opt(self.idx, node, "path") {
+            Ok(Some(p)) => p,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                self.visit_pred_children(node, "nodes", depth)?;
+                return Err(e);
+            }
         };
         let path = parse_property_path(self.idx, path_node).map_err(|e| {
             AfError::new(
@@ -620,43 +647,66 @@ impl<'a> NodeExprParser<'a> {
         Ok(None)
     }
 
+    fn try_parse_if_expr(
+        &mut self,
+        node: &Term,
+        depth: usize,
+    ) -> Result<Option<NodeExpr>, AfError> {
+        if self.idx.objects_of(node, &sh("if")).is_empty() {
+            return Ok(None);
+        }
+        self.mark_node_expr(node);
+        self.mark(node, "if");
+        self.mark(node, "then");
+        self.mark(node, "else");
+        let cond_res = one_opt(self.idx, node, "if");
+        let then_res = one_opt(self.idx, node, "then");
+        let else_res = one_opt(self.idx, node, "else");
+        if let (Ok(Some(c)), Ok(Some(t)), Ok(Some(e))) = (cond_res, then_res, else_res) {
+            let mut first_err: Option<AfError> = None;
+            let cond = self.parse_child_acc(c, depth, &mut first_err)?;
+            let then_branch = self.parse_child_acc(t, depth, &mut first_err)?;
+            let else_branch = self.parse_child_acc(e, depth, &mut first_err)?;
+            if let Some(err) = first_err {
+                return Err(err);
+            }
+            if let (Some(cond), Some(then_branch), Some(else_branch)) =
+                (cond, then_branch, else_branch)
+            {
+                return Ok(Some(NodeExpr::If {
+                    cond: Box::new(cond),
+                    then_branch: Box::new(then_branch),
+                    else_branch: Box::new(else_branch),
+                }));
+            }
+        }
+        self.visit_pred_children(node, "if", depth)?;
+        self.visit_pred_children(node, "then", depth)?;
+        self.visit_pred_children(node, "else", depth)?;
+        let _ = one_opt(self.idx, node, "if")?;
+        let _ = one_opt(self.idx, node, "then")?.ok_or_else(|| {
+            AfError::new(
+                AfRefusalKind::MalformedAfDeclaration,
+                format!("sh:if at {node} missing sh:then"),
+            )
+        })?;
+        let _ = one_opt(self.idx, node, "else")?.ok_or_else(|| {
+            AfError::new(
+                AfRefusalKind::MalformedAfDeclaration,
+                format!("sh:if at {node} missing sh:else"),
+            )
+        })?;
+        Ok(None)
+    }
+
     fn try_parse_if_or_call(
         &mut self,
         node: &Term,
         outgoing: &[&crate::ontology::rdf::Triple],
         depth: usize,
     ) -> Result<Option<NodeExpr>, AfError> {
-        if !self.idx.objects_of(node, &sh("if")).is_empty() {
-            self.mark_node_expr(node);
-            self.mark(node, "if");
-            self.mark(node, "then");
-            self.mark(node, "else");
-            let cond_res = one_opt(self.idx, node, "if");
-            let then_res = one_opt(self.idx, node, "then");
-            let else_res = one_opt(self.idx, node, "else");
-            if let (Ok(Some(c)), Ok(Some(t)), Ok(Some(e))) = (cond_res, then_res, else_res) {
-                return Ok(Some(NodeExpr::If {
-                    cond: Box::new(self.parse(c, depth + 1)?),
-                    then_branch: Box::new(self.parse(t, depth + 1)?),
-                    else_branch: Box::new(self.parse(e, depth + 1)?),
-                }));
-            }
-            self.visit_pred_children(node, "if", depth)?;
-            self.visit_pred_children(node, "then", depth)?;
-            self.visit_pred_children(node, "else", depth)?;
-            let _ = one_opt(self.idx, node, "if")?;
-            let _ = one_opt(self.idx, node, "then")?.ok_or_else(|| {
-                AfError::new(
-                    AfRefusalKind::MalformedAfDeclaration,
-                    format!("sh:if at {node} missing sh:then"),
-                )
-            })?;
-            let _ = one_opt(self.idx, node, "else")?.ok_or_else(|| {
-                AfError::new(
-                    AfRefusalKind::MalformedAfDeclaration,
-                    format!("sh:if at {node} missing sh:else"),
-                )
-            })?;
+        if let Some(expr) = self.try_parse_if_expr(node, depth)? {
+            return Ok(Some(expr));
         }
         let func_candidates: Vec<_> = outgoing
             .iter()
@@ -889,7 +939,7 @@ fn parse_one_function(
     idx: &TripleIndex,
     fid: &Term,
     ctx: &mut AfParseCtx,
-) -> Result<ShaclFunction, AfError> {
+) -> Result<Option<ShaclFunction>, AfError> {
     ctx.function_nodes.insert(fid.clone());
     if !idx.objects_of(fid, &sh("returnType")).is_empty() {
         ctx.mark_af(fid, "returnType");
@@ -898,15 +948,41 @@ fn parse_one_function(
     if !body_expr_objs.is_empty() {
         ctx.mark_af(fid, "bodyExpression");
     }
-    let params = parse_function_params(idx, fid)?;
-    let return_type = one_opt(idx, fid, "returnType")?.and_then(|t| t.as_iri().map(str::to_owned));
-    let body = parse_function_body(idx, fid, &body_expr_objs, ctx)?;
-    Ok(ShaclFunction {
-        id: fid.clone(),
-        params,
-        return_type,
-        body,
-    })
+    let mut meta_err: Option<AfError> = None;
+    let params = match parse_function_params(idx, fid) {
+        Ok(p) => p,
+        Err(e) if e.exit_code() == 3 => return Err(e),
+        Err(e) => {
+            record_slot_err(&mut meta_err, e);
+            Vec::new()
+        }
+    };
+    let return_type = match one_opt(idx, fid, "returnType") {
+        Ok(t) => t.and_then(|v| v.as_iri().map(str::to_owned)),
+        Err(e) if e.exit_code() == 3 => return Err(e),
+        Err(e) => {
+            record_slot_err(&mut meta_err, e);
+            None
+        }
+    };
+    match parse_function_body(idx, fid, &body_expr_objs, ctx) {
+        Ok(body) => {
+            if let Some(err) = meta_err {
+                ctx.record_item_err(err)?;
+            }
+            Ok(Some(ShaclFunction {
+                id: fid.clone(),
+                params,
+                return_type,
+                body,
+            }))
+        }
+        Err(e) if e.exit_code() == 3 => Err(e),
+        Err(e) => {
+            ctx.record_item_err(meta_err.unwrap_or(e))?;
+            Ok(None)
+        }
+    }
 }
 
 fn parse_functions(
@@ -926,11 +1002,8 @@ fn parse_functions(
 
     let mut out = BTreeMap::new();
     for fid in func_ids {
-        match parse_one_function(idx, &fid, ctx) {
-            Ok(func) => {
-                out.insert(fid, func);
-            }
-            Err(e) => ctx.record_item_err(e)?,
+        if let Some(func) = parse_one_function(idx, &fid, ctx)? {
+            out.insert(fid, func);
         }
     }
     Ok(out)
@@ -1109,12 +1182,36 @@ fn parse_triple_rule_body(
     }
 }
 
+fn parse_rule_metadata(
+    idx: &TripleIndex,
+    rule_id: &Term,
+) -> Result<(i64, bool, Option<AfError>), AfError> {
+    let mut meta_err: Option<AfError> = None;
+    let order_micros = match opt_order_micros(idx, rule_id) {
+        Ok(v) => v,
+        Err(e) if e.exit_code() == 3 => return Err(e),
+        Err(e) => {
+            record_slot_err(&mut meta_err, e);
+            0
+        }
+    };
+    let deactivated = match opt_deactivated(idx, rule_id) {
+        Ok(v) => v,
+        Err(e) if e.exit_code() == 3 => return Err(e),
+        Err(e) => {
+            record_slot_err(&mut meta_err, e);
+            false
+        }
+    };
+    Ok((order_micros, deactivated, meta_err))
+}
+
 fn parse_one_rule(
     idx: &TripleIndex,
     owning_shape: Term,
     rule_id: Term,
     ctx: &mut AfParseCtx,
-) -> Result<AfRule, AfError> {
+) -> Result<Option<AfRule>, AfError> {
     let rdf_type = Term::iri(RDF_TYPE);
     let triple_rule_cls = sh("TripleRule");
     let sparql_rule_cls = sh("SPARQLRule");
@@ -1151,36 +1248,49 @@ fn parse_one_rule(
         ctx.mark_af(&rule_id, "object");
     }
 
-    let order_micros = opt_order_micros(idx, &rule_id)?;
-    let deactivated = opt_deactivated(idx, &rule_id)?;
-    let body = if is_sparql_rule {
-        let construct_t = one_opt(idx, &rule_id, "construct")?.ok_or_else(|| {
-            AfError::new(
-                AfRefusalKind::MalformedAfDeclaration,
-                format!("sh:SPARQLRule {rule_id} missing sh:construct"),
-            )
-        })?;
-        RuleBody::SparqlRule {
-            construct: req_str_lit(construct_t, "construct")?,
-            prefixes: collect_prefixes(idx, &rule_id),
-        }
+    let (order_micros, deactivated, meta_err) = parse_rule_metadata(idx, &rule_id)?;
+    let body_res = if is_sparql_rule {
+        one_opt(idx, &rule_id, "construct").and_then(|opt| {
+            let construct_t = opt.ok_or_else(|| {
+                AfError::new(
+                    AfRefusalKind::MalformedAfDeclaration,
+                    format!("sh:SPARQLRule {rule_id} missing sh:construct"),
+                )
+            })?;
+            Ok(RuleBody::SparqlRule {
+                construct: req_str_lit(construct_t, "construct")?,
+                prefixes: collect_prefixes(idx, &rule_id),
+            })
+        })
     } else if is_triple_rule {
-        parse_triple_rule_body(idx, &rule_id, ctx)?
+        parse_triple_rule_body(idx, &rule_id, ctx)
     } else {
-        return Err(AfError::new(
+        Err(AfError::new(
             AfRefusalKind::MalformedAfDeclaration,
             format!("sh:rule {rule_id} is neither a valid sh:TripleRule nor sh:SPARQLRule"),
-        ));
+        ))
     };
 
-    Ok(AfRule {
-        id: rule_id,
-        owning_shape,
-        order_micros,
-        deactivated,
-        conditions,
-        body,
-    })
+    match body_res {
+        Ok(body) => {
+            if let Some(err) = meta_err {
+                ctx.record_item_err(err)?;
+            }
+            Ok(Some(AfRule {
+                id: rule_id,
+                owning_shape,
+                order_micros,
+                deactivated,
+                conditions,
+                body,
+            }))
+        }
+        Err(e) if e.exit_code() == 3 => Err(e),
+        Err(e) => {
+            ctx.record_item_err(meta_err.unwrap_or(e))?;
+            Ok(None)
+        }
+    }
 }
 
 fn parse_rules(idx: &TripleIndex, ctx: &mut AfParseCtx) -> Result<Vec<AfRule>, AfError> {
@@ -1190,9 +1300,8 @@ fn parse_rules(idx: &TripleIndex, ctx: &mut AfParseCtx) -> Result<Vec<AfRule>, A
         let rule_id = triple.object.clone();
         ctx.shape_af_owners.insert(owning_shape.clone());
         ctx.mark_af(&owning_shape, "rule");
-        match parse_one_rule(idx, owning_shape, rule_id, ctx) {
-            Ok(rule) => out.push(rule),
-            Err(e) => ctx.record_item_err(e)?,
+        if let Some(rule) = parse_one_rule(idx, owning_shape, rule_id, ctx)? {
+            out.push(rule);
         }
     }
     Ok(out)

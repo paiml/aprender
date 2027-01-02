@@ -793,3 +793,131 @@ fn disjoint_af_roles_and_exit_lattice_dominance_in_parse_and_stratify() {
         "sh:if missing sh:then with valid children must stay exit 2 (not falsely escalated); err={err}"
     );
 }
+
+#[test]
+fn exit_lattice_no_early_short_circuit_across_all_child_parsers() {
+    use provable_contracts::ontology::shacl_af::parse_and_stratify_af;
+
+    // F1A: duplicate sh:path + self-loop sh:nodes -> exit 3.
+    let f1a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ; sh:expression ex:SelfLoop .
+        ex:SelfLoop sh:path ex:a , ex:b ; sh:nodes ex:SelfLoop .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f1a).expect_err("F1A").exit_code(), 3);
+
+    // F1B: duplicate sh:path + valid sh:nodes child -> exit 2 (not falsely escalated).
+    let f1b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:expression [ sh:path ex:a , ex:b ; sh:nodes [ sh:exists [ sh:path ex:c ] ] ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f1b).expect_err("F1B").exit_code(), 2);
+
+    // F2A: malformed sh:if branch + cyclic sh:then branch -> exit 3.
+    let f2a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ; sh:expression ex:IfLoop .
+        ex:IfLoop sh:if [ sh:filterShape ex:S ] ; sh:then ex:IfLoop ; sh:else sh:this .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f2a).expect_err("F2A").exit_code(), 3);
+
+    // F2B: malformed sh:if branch + valid sh:then branch -> exit 2.
+    let f2b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:expression [ sh:if [ sh:filterShape ex:S ] ; sh:then [ sh:exists [ sh:path ex:a ] ] ; sh:else sh:this ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f2b).expect_err("F2B").exit_code(), 2);
+
+    // F3A: duplicate sh:order + cyclic TripleRule sh:object -> exit 3.
+    let f3a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:rule [ a sh:TripleRule ; sh:order 1 , 2 ; sh:subject sh:this ; sh:predicate ex:p ; sh:object [ sh:path _:cyc ] ] .
+        _:cyc sh:inversePath _:cyc .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f3a).expect_err("F3A").exit_code(), 3);
+
+    // F3B: duplicate sh:order + valid TripleRule sh:object -> exit 2.
+    let f3b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:rule [ a sh:TripleRule ; sh:order 1 , 2 ; sh:subject sh:this ; sh:predicate ex:p ; sh:object [ sh:exists [ sh:path ex:q ] ] ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f3b).expect_err("F3B").exit_code(), 2);
+
+    // F4A: duplicate sh:returnType + recursive function self-call -> exit 3 via parse_and_stratify_af.
+    let f4a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget .
+        ex:fn1 a sh:Function ;
+            sh:returnType xsd:boolean , xsd:string ;
+            sh:bodyExpression [ ex:fn1 ( sh:this ) ] .
+        "#,
+    );
+    let parsed_f4a = parse_rdf_shapes(&f4a).expect("parse shapes f4a");
+    assert_eq!(
+        parse_and_stratify_af(&f4a, &parsed_f4a, &AuthorityPolicy::default())
+            .expect_err("F4A")
+            .exit_code(),
+        3
+    );
+
+    // F4B: duplicate sh:returnType + valid sh:bodyExpression -> exit 2.
+    let f4b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget .
+        ex:fn1 a sh:Function ;
+            sh:returnType xsd:boolean , xsd:string ;
+            sh:bodyExpression [ sh:exists [ sh:path ex:p ] ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f4b).expect_err("F4B").exit_code(), 2);
+
+    // F5A: sh:union with malformed item #1 + cyclic item #2 -> exit 3.
+    let f5a = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ; sh:expression ex:UnionLoop .
+        ex:UnionLoop sh:union ( [ sh:filterShape ex:S ] ex:UnionLoop ) .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f5a).expect_err("F5A").exit_code(), 3);
+
+    // F5B: sh:union with malformed item #1 + valid item #2 -> exit 2.
+    let f5b = parse_ttl(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/ex#> .
+        ex:S a sh:NodeShape ; sh:targetClass ex:Widget ;
+            sh:expression [ sh:union ( [ sh:filterShape ex:S ] [ sh:exists [ sh:path ex:a ] ] ) ] .
+        "#,
+    );
+    assert_eq!(parse_af_document(&f5b).expect_err("F5B").exit_code(), 2);
+}
