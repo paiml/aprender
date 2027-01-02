@@ -223,23 +223,11 @@ pub fn wilson_lower_bound(successes: usize, total: usize, z: f64) -> f64 {
     res.clamp(0.0, 1.0)
 }
 
-/// Fit per-class selective classification thresholds `t_c` as the smallest threshold
-/// achieving `wilson_lower_bound(tp, predicted, WILSON_Z_95) >= target_precision`.
-///
-/// Cold classes (`count < min_samples`) and classes that never reach `target_precision`
-/// fail closed with `t_c = 1.0`.
-///
-/// # Errors
-///
-/// Returns [`TwoHeadError::InvalidInput`] on empty `num_classes`, out-of-range
-/// `target_precision`, out-of-range sample class indices, or non-finite/out-of-range
-/// sample probabilities.
-pub fn fit_per_class_thresholds(
+fn validate_threshold_params(
     num_classes: usize,
-    samples: &[CalibrationSample],
     target_precision: f64,
     min_samples: usize,
-) -> Result<Vec<f32>, TwoHeadError> {
+) -> Result<(), TwoHeadError> {
     if num_classes == 0 {
         return Err(TwoHeadError::InvalidInput(
             "num_classes must be positive".into(),
@@ -250,6 +238,32 @@ pub fn fit_per_class_thresholds(
             "target_precision must be in (0.0, 1.0], got {target_precision}"
         )));
     }
+    if min_samples == 0 {
+        return Err(TwoHeadError::InvalidInput(
+            "min_samples must be >= 1".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Fit per-class selective classification thresholds `t_c` as the smallest threshold
+/// achieving `wilson_lower_bound(tp, predicted, WILSON_Z_95) >= target_precision`.
+///
+/// Cold classes (`count < min_samples`) and classes that never reach `target_precision`
+/// fail closed with `t_c = 1.0`.
+///
+/// # Errors
+///
+/// Returns [`TwoHeadError::InvalidInput`] on empty `num_classes`, zero `min_samples`,
+/// out-of-range `target_precision`, out-of-range sample class indices, or
+/// non-finite/out-of-range sample probabilities.
+pub fn fit_per_class_thresholds(
+    num_classes: usize,
+    samples: &[CalibrationSample],
+    target_precision: f64,
+    min_samples: usize,
+) -> Result<Vec<f32>, TwoHeadError> {
+    validate_threshold_params(num_classes, target_precision, min_samples)?;
     let mut per_class: Vec<Vec<(f32, bool)>> = vec![Vec::new(); num_classes];
     for (idx, s) in samples.iter().enumerate() {
         if s.predicted_class >= num_classes {
@@ -358,15 +372,6 @@ pub fn apply_logit_adjustment(
     Ok(adjusted)
 }
 
-/// Fit per-family temperature scalars in `[0.5, 5.0]` by minimizing held-out NLL.
-///
-/// Families with fewer than `min_samples` rows receive the neutral fallback `1.0`
-/// (cold families are never over-fitted).
-///
-/// # Errors
-///
-/// Returns [`TwoHeadError::InvalidInput`] if `families` is empty or any row has
-/// empty/non-finite logits or an out-of-range `target_idx`.
 fn build_family_buckets<'a>(
     families: &'a [String],
     rows: &'a [FamilyCalibrationRow],
@@ -395,6 +400,15 @@ fn build_family_buckets<'a>(
     Ok(grouped)
 }
 
+/// Fit per-family temperature scalars in `[0.5, 5.0]` by minimizing held-out NLL.
+///
+/// Families with fewer than `min_samples` rows receive the neutral fallback `1.0`
+/// (cold families are never over-fitted).
+///
+/// # Errors
+///
+/// Returns [`TwoHeadError::InvalidInput`] if `families` is empty, `min_samples == 0`,
+/// or any row has `< 2`/non-finite logits, an unknown family, or an out-of-range `target_idx`.
 pub fn fit_per_family_temperatures(
     families: &[String],
     rows: &[FamilyCalibrationRow],
@@ -446,25 +460,30 @@ fn validate_family_row(idx: usize, row: &FamilyCalibrationRow) -> Result<(), Two
     Ok(())
 }
 
+fn row_nll(row: &FamilyCalibrationRow, tc: f64) -> f64 {
+    let mut argmax = 0usize;
+    let mut max_logit = row.logits[0];
+    for (j, &v) in row.logits.iter().enumerate().skip(1) {
+        if v > max_logit {
+            max_logit = v;
+            argmax = j;
+        }
+    }
+    let z_max = f64::from(row.logits[argmax]) / tc;
+    let other_sum: f64 = row
+        .logits
+        .iter()
+        .enumerate()
+        .filter(|&(j, _)| j != argmax)
+        .map(|(_, &v)| ((f64::from(v) / tc) - z_max).exp())
+        .sum();
+    let z_y = f64::from(row.logits[row.target_idx]) / tc;
+    (z_max - z_y) + other_sum.ln_1p()
+}
+
 fn mean_nll(rows: &[&FamilyCalibrationRow], t: f64) -> f64 {
     let tc = clamp_temperature(t);
-    let mut sum = 0.0_f64;
-    for row in rows {
-        let z_max = row
-            .logits
-            .iter()
-            .map(|&v| f64::from(v) / tc)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let log_sum_exp = z_max
-            + row
-                .logits
-                .iter()
-                .map(|&v| ((f64::from(v) / tc) - z_max).exp())
-                .sum::<f64>()
-                .ln();
-        let z_y = f64::from(row.logits[row.target_idx]) / tc;
-        sum += log_sum_exp - z_y;
-    }
+    let sum: f64 = rows.iter().map(|row| row_nll(row, tc)).sum();
     sum / (rows.len().max(1) as f64)
 }
 
@@ -488,7 +507,7 @@ fn fit_temperature_golden_section(rows: &[&FamilyCalibrationRow]) -> f32 {
     let mut fd = mean_nll(rows, d);
 
     for _ in 0..48 {
-        if fc < fd {
+        if fc <= fd {
             hi = d;
             d = c;
             fd = fc;
@@ -701,6 +720,15 @@ fn is_lower_hex_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn validate_non_empty_field(field: &str, val: &str) -> Result<(), TwoHeadError> {
+    if val.trim().is_empty() || val.chars().any(char::is_control) {
+        return Err(TwoHeadError::InvalidMetadata(format!(
+            "{field} must be non-empty and control-char-free"
+        )));
+    }
+    Ok(())
+}
+
 /// Validate all schema, uniqueness, calibration, and digest invariants of [`TwoHeadMetadata`].
 ///
 /// # Errors
@@ -725,6 +753,8 @@ pub fn validate_two_head_metadata(meta: &TwoHeadMetadata) -> Result<(), TwoHeadE
             meta.model_type, meta.method
         )));
     }
+    validate_non_empty_field("model_version", &meta.model_version)?;
+    validate_non_empty_field("recipe_id", &meta.recipe_id)?;
     if !is_lower_hex_sha256(&meta.criteria_sha256) {
         return Err(TwoHeadError::InvalidMetadata(
             "criteria_sha256 must be 64 lowercase hex characters".into(),

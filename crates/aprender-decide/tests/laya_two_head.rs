@@ -643,3 +643,62 @@ fn b4_wilson_and_container_and_poisoning_edge_cases() {
         Err(TwoHeadError::InvalidInput(_))
     ));
 }
+
+#[test]
+fn b1_r4_confident_correct_families_converge_to_temp_min_without_cancellation() {
+    let families = vec!["confident".to_string()];
+    let cases: &[(&str, Vec<f32>)] = &[
+        ("[60, 0]", vec![60.0_f32, 0.0_f32]),
+        ("[100, 0]", vec![100.0_f32, 0.0_f32]),
+        ("[200, 0]", vec![200.0_f32, 0.0_f32]),
+        ("[1e9, 1e9 - 128]", vec![1e9_f32, 1e9_f32 - 128.0_f32]),
+    ];
+
+    for (label, logits) in cases {
+        let rows = vec![
+            FamilyCalibrationRow {
+                family: "confident".into(),
+                logits: logits.clone(),
+                target_idx: 0,
+            };
+            10
+        ];
+        let temps = fit_per_family_temperatures(&families, &rows, 5).expect("fit succeeds");
+        let t = temps["confident"];
+        assert!(
+            (0.5..0.55).contains(&t),
+            "100%-correct confident case {label} must converge near TEMP_MIN=0.5, got {t}"
+        );
+    }
+
+    // Constant logits still return neutral 1.0 even with <= tie-breaking
+    let const_rows = vec![
+        FamilyCalibrationRow {
+            family: "confident".into(),
+            logits: vec![1e9_f32, 1e9_f32],
+            target_idx: 0,
+        };
+        10
+    ];
+    let const_temps = fit_per_family_temperatures(&families, &const_rows, 5).expect("const ok");
+    assert_eq!(const_temps["confident"], 1.0);
+
+    // Minor nits: fit_per_class_thresholds rejects min_samples == 0,
+    // and metadata rejects empty/control-char model_version and recipe_id.
+    assert!(matches!(
+        fit_per_class_thresholds(1, &[], 0.95, 0),
+        Err(TwoHeadError::InvalidInput(_))
+    ));
+    let mut bad_ver = sample_metadata();
+    bad_ver.model_version = "0.1.0\n".into();
+    assert!(matches!(
+        pack_decide_apr_v2(&bad_ver),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+    let mut bad_recipe = sample_metadata();
+    bad_recipe.recipe_id = "   ".into();
+    assert!(matches!(
+        pack_decide_apr_v2(&bad_recipe),
+        Err(TwoHeadError::InvalidMetadata(_))
+    ));
+}
