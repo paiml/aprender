@@ -13,7 +13,7 @@ use provable_contracts::ontology::extract;
 use provable_contracts::ontology::extract::release_inputs::Subject;
 
 use crate::contract_walk::ReleaseArgsRefused;
-use provable_contracts::ontology::shapes::to_turtle;
+use provable_contracts::ontology::shacl_merge::merge_contract_dir_shapes;
 use sha2::{Digest, Sha256};
 
 #[derive(serde::Serialize)]
@@ -96,15 +96,22 @@ pub fn run(
         std::process::exit(2);
     }
     let nt = graph.to_ntriples();
-    let (shapes, _) = match collect_shapes(contract_dir) {
+    let (declared_shapes, _) = match collect_shapes(contract_dir) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: {e}");
             std::process::exit(3);
         }
     };
-    let shapes: Vec<_> = shapes.into_iter().map(|(s, _)| s).collect();
-    let ttl = to_turtle(&shapes);
+    let unified = match merge_contract_dir_shapes(contract_dir, &declared_shapes) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(e.exit_code());
+        }
+    };
+    let ttl = unified.merged_turtle;
+    let shapes_n = unified.total_shapes_n;
     let mut hasher = Sha256::new();
     hasher.update(nt.as_bytes());
     let sha256 = format!("{:x}", hasher.finalize());
@@ -130,7 +137,7 @@ pub fn run(
     let report = ExtractReport {
         triples: graph.len(),
         sha256,
-        shapes_n: shapes.len(),
+        shapes_n,
         written,
         check: check.then(|| drift.clone()),
     };

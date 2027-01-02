@@ -41,10 +41,17 @@ use crate::ontology::extract::{
     self, apr_model, binary, cli_surface, code, csv, example, ggplot2_core, gguf, json, kernel,
     lean, llm_context, parity_receipt, pv_contract, readme, release_evidence, ExtractFailure,
 };
+use crate::ontology::index::TripleIndex;
 use crate::ontology::measured_sets;
 use crate::ontology::rdf::{iri, Graph, Term, RDF_TYPE};
 use crate::ontology::receipts;
 use crate::ontology::run_memo;
+use crate::ontology::shacl_known::SH_NS;
+use crate::ontology::shacl_merge::{self, UnifiedShapes};
+use crate::ontology::shacl_parse_rdf::parse_rdf_shapes;
+use crate::ontology::shacl_report::Severity as RdfSeverity;
+use crate::ontology::shacl_sparql_eval::validate_shacl_full;
+use crate::ontology::shacl_targets::resolve_targets;
 use crate::ontology::shapes::{self, NodeShape, Report, Severity, ShapeError};
 use crate::ontology::verdict::Reason;
 use crate::ontology::w3c;
@@ -295,16 +302,22 @@ fn run_or_answer(
     opts: &ShapesOptions,
 ) -> Result<ShapesOutcome, ShapesOutcome> {
     let start = Instant::now();
-    let (shapes, arming, checked) = prepare(contract_dir, opts)?;
+    let (shapes, arming, checked, unified) = prepare(contract_dir, opts)?;
+    let total_shapes_n = shapes.len()
+        + if opts.only.is_none() {
+            unified.native_node_shape_iris.len()
+        } else {
+            0
+        };
 
-    let extraction = extract_gradeable(contract_dir, opts, shapes.len())?;
+    let extraction = extract_gradeable(contract_dir, opts, total_shapes_n)?;
     // ONT-4c5: the validator's half runs on the gate's own copy — `pv extract` keeps writing what was found
     let mut owned = extraction.graph.clone();
     if let Some(data) = &opts.data {
         // aprender#8854: the external graph must be reached by some shape, or it judged nothing.
-        if focus_of(data, &shapes).iter().all(|(_, n)| *n == 0) {
+        if focus_of(data, &shapes).iter().all(|(_, n)| *n == 0) && unified.native_files.is_empty() {
             return Err(ShapesOutcome::NoFocus {
-                shapes_n: shapes.len(),
+                shapes_n: total_shapes_n,
             });
         }
         owned.extend(data);
@@ -313,9 +326,18 @@ fn run_or_answer(
     let graph = &owned;
 
     // #3610: the per-shape reach, computed BEFORE any verdict — did this shape grade anything at all?
-    let focus_of = focus_of(graph, &shapes);
-    let (vacuous_any, armed_vacuity) = vacuities(&focus_of, &shapes, &arming);
+    let mut focus_of = focus_of(graph, &shapes);
     let (mut report, plant_violations) = validate_with_plant(graph, &shapes, &arming);
+    if !unified.native_files.is_empty() {
+        evaluate_native_shapes(
+            graph,
+            &unified,
+            opts.only.as_deref(),
+            &mut report,
+            &mut focus_of,
+        )?;
+    }
+    let (vacuous_any, armed_vacuity) = vacuities(&focus_of, &shapes, &arming);
     if opts.only.is_some() {
         order_by_family(&mut report, &shapes);
     }
@@ -368,9 +390,9 @@ fn run_or_answer(
     // A shape that graded nothing appears in NEITHER list: `armed_shapes` is the tool's claim about
     // what it MEASURED, and `not_armed_shapes` means "not armed by policy". Filing a vacuity as a
     // policy choice is how this defect hid, so it is named in `declines` only.
-    let (armed_names, not_armed): (Vec<String>, Vec<String>) = shapes
+    let (armed_names, not_armed): (Vec<String>, Vec<String>) = focus_of
         .iter()
-        .map(|s| s.id.clone())
+        .map(|(id, _)| id.clone())
         .filter(|id| !vacuous_any.contains(id))
         .partition(|id| arming.is_armed(id));
     let by_entity_type = by_entity_type(&extraction, &sigma_implemented(contract_dir))
@@ -394,7 +416,7 @@ fn run_or_answer(
                 .collect(),
         },
         extra: Some(GateExtra::Shapes {
-            shapes_n: shapes.len(),
+            shapes_n: total_shapes_n,
             focus_nodes_n: report.focus_nodes_n,
             pc_shape: "fired".into(),
             plant_violations,
@@ -548,9 +570,15 @@ fn cells_controls(
 fn prepare(
     contract_dir: &Path,
     opts: &ShapesOptions,
-) -> Result<(Vec<NodeShape>, ArmedShapes, usize), ShapesOutcome> {
+) -> Result<(Vec<NodeShape>, ArmedShapes, usize, UnifiedShapes), ShapesOutcome> {
     let (declared, checked) = collect_shapes(contract_dir).map_err(ShapesOutcome::Unsupported)?;
-    if declared.is_empty() {
+    let unified = shacl_merge::merge_contract_dir_shapes(contract_dir, &declared).map_err(|e| {
+        ShapesOutcome::Unsupported(ShapeError::Malformed {
+            shape: "contracts/shapes".into(),
+            what: e.to_string(),
+        })
+    })?;
+    if declared.is_empty() && unified.native_node_shape_iris.is_empty() {
         return Err(ShapesOutcome::NoShapes {
             contracts_checked: checked,
         });
@@ -563,7 +591,117 @@ fn prepare(
     };
     let shapes =
         select_family(declared, opts.only.as_deref()).map_err(ShapesOutcome::Unsupported)?;
-    Ok((shapes, arming, checked))
+    Ok((shapes, arming, checked, unified))
+}
+
+fn native_shape_stem(term: &Term) -> String {
+    let raw = term
+        .as_iri()
+        .map_or_else(|| term.to_string(), str::to_owned);
+    raw.rsplit_once(['/', '#'])
+        .map_or(raw.as_str(), |(_, local)| local)
+        .to_owned()
+}
+
+fn native_prop_owner_map(native_idx: &TripleIndex) -> BTreeMap<Term, String> {
+    let sh_prop = Term::iri(format!("{SH_NS}property"));
+    let mut map = BTreeMap::new();
+    for t in native_idx.match_pattern(None, Some(&sh_prop), None) {
+        if t.subject.as_iri().is_some() {
+            map.insert(t.object.clone(), native_shape_stem(&t.subject));
+        }
+    }
+    map
+}
+
+fn matches_only_filter(stem: &str, only: Option<&str>) -> bool {
+    let Some(only_id) = only else {
+        return true;
+    };
+    stem == only_id
+        || stem
+            .strip_prefix(only_id)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn push_native_result(
+    r: crate::ontology::shacl_report::ValidationResult,
+    prop_owners: &BTreeMap<Term, String>,
+    only: Option<&str>,
+    results: &mut Vec<shapes::ValidationResult>,
+) {
+    let stem = prop_owners
+        .get(&r.source_shape)
+        .cloned()
+        .unwrap_or_else(|| native_shape_stem(&r.source_shape));
+    if !matches_only_filter(&stem, only) {
+        return;
+    }
+    let severity = match r.severity {
+        RdfSeverity::Violation => Severity::Violation,
+        RdfSeverity::Warning => Severity::Warning,
+        RdfSeverity::Info => Severity::Info,
+    };
+    let focus = r
+        .focus_node
+        .as_iri()
+        .map_or_else(|| r.focus_node.to_string(), str::to_owned);
+    let path = r
+        .result_path
+        .as_ref()
+        .map(|p| p.as_iri().map_or_else(|| p.to_string(), str::to_owned));
+    results.push(shapes::ValidationResult {
+        severity,
+        focus,
+        shape: stem,
+        path,
+        component: "shacl-ttl",
+        message: r
+            .message
+            .unwrap_or_else(|| format!("violates {}", r.source_constraint_component)),
+        details: Vec::new(),
+    });
+}
+
+fn evaluate_native_shapes(
+    graph: &Graph,
+    unified: &UnifiedShapes,
+    only: Option<&str>,
+    report: &mut Report,
+    focus_counts: &mut Vec<(String, usize)>,
+) -> Result<(), ShapesOutcome> {
+    let data_idx = TripleIndex::from_graph(graph);
+    let native_parsed = parse_rdf_shapes(&unified.native_index).map_err(|e| {
+        ShapesOutcome::Unsupported(ShapeError::Malformed {
+            shape: "contracts/shapes".into(),
+            what: e.to_string(),
+        })
+    })?;
+    let prop_owners = native_prop_owner_map(&unified.native_index);
+
+    for shape in native_parsed
+        .shapes
+        .values()
+        .filter(|s| !s.deactivated && !s.targets.is_empty())
+    {
+        let stem = native_shape_stem(&shape.id);
+        if matches_only_filter(&stem, only) {
+            let count = resolve_targets(&data_idx, &shape.targets).len();
+            report.focus_nodes_n += count;
+            focus_counts.push((stem, count));
+        }
+    }
+
+    let native_report = validate_shacl_full(&data_idx, &unified.native_index).map_err(|e| {
+        ShapesOutcome::Unsupported(ShapeError::Malformed {
+            shape: "contracts/shapes".into(),
+            what: e.to_string(),
+        })
+    })?;
+    for r in native_report.results {
+        push_native_result(r, &prop_owners, only, &mut report.results);
+    }
+    Ok(())
 }
 
 /// A named family reports in the order its contract declares it: the release, its hosts, its context, its
@@ -1315,7 +1453,7 @@ mod tests {
     #[test]
     fn subsumption_of_reports_inherited_shapes() {
         let dir = fixture("subsumption-inherit");
-        let (shapes, _, _) = prepare(&dir, &ShapesOptions::default()).expect("shapes");
+        let (shapes, _, _, _) = prepare(&dir, &ShapesOptions::default()).expect("shapes");
         let extraction = extract::all_with(&dir, None).expect("extract");
         let sigma = extract::sigma_of(&dir).expect("Σ");
         let want = crate::lint::subsumption::inherited(&extraction.graph, &shapes, &sigma);
@@ -1334,7 +1472,7 @@ mod tests {
     #[test]
     fn subsumption_of_counts_one_violation_per_weakening() {
         let dir = fixture("subsumption-weaken");
-        let (shapes, _, _) = prepare(&dir, &ShapesOptions::default()).expect("shapes");
+        let (shapes, _, _, _) = prepare(&dir, &ShapesOptions::default()).expect("shapes");
         let extraction = extract::all_with(&dir, None).expect("extract");
         let sigma = extract::sigma_of(&dir).expect("Σ");
         let n = crate::lint::subsumption::weakenings(&shapes, &sigma).len();
@@ -1350,7 +1488,7 @@ mod tests {
     #[test]
     fn subsumption_of_without_sigma_is_empty() {
         let dir = fixture("shapes-ok");
-        let (shapes, _, _) = prepare(&dir, &ShapesOptions::default()).expect("shapes");
+        let (shapes, _, _, _) = prepare(&dir, &ShapesOptions::default()).expect("shapes");
         let extraction = extract::all_with(&dir, None).expect("extract");
         let mut c = empty_counted();
         assert_eq!(

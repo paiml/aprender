@@ -40,6 +40,7 @@ pub mod shacl_bridge;
 pub mod shacl_controls;
 pub mod shacl_core_eval;
 pub mod shacl_known;
+pub mod shacl_merge;
 pub mod shacl_meta;
 pub mod shacl_parse_rdf;
 pub mod shacl_pattern;
