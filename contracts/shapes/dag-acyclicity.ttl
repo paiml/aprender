@@ -1,0 +1,52 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ont: <https://ont.paiml.dev/v1alpha1/> .
+@prefix shape: <https://ont.paiml.dev/v1alpha1/shape/> .
+
+# PVSHACL-002 Phase 2 — Native bounded-path DAG acyclicity shapes shadowing Gate 11 relations cycle checks.
+
+shape:DagPrefixes
+    sh:declare [
+        sh:prefix "ont" ;
+        sh:namespace "https://ont.paiml.dev/v1alpha1/"^^xsd:anyURI ;
+    ] .
+
+shape:DagDependsOnAcyclicShape a sh:NodeShape ;
+    sh:targetClass ont:Contract ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Contract depends_on graph must be acyclic (no 1..4-hop directed cycle back to focus contract)" ;
+        sh:prefixes shape:DagPrefixes ;
+        sh:select """
+            SELECT $this
+            WHERE {
+                { $this ont:depends_on $this . }
+                UNION
+                { $this ont:depends_on ?a . ?a ont:depends_on $this . }
+                UNION
+                { $this ont:depends_on ?a . ?a ont:depends_on ?b . ?b ont:depends_on $this . }
+                UNION
+                { $this ont:depends_on ?a . ?a ont:depends_on ?b . ?b ont:depends_on ?c . ?c ont:depends_on $this . }
+            }
+        """ ;
+    ] .
+
+shape:DagRefinesAcyclicShape a sh:NodeShape ;
+    sh:targetClass ont:Contract ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Contract refines graph must be acyclic (no 1..4-hop directed cycle back to focus contract)" ;
+        sh:prefixes shape:DagPrefixes ;
+        sh:select """
+            SELECT $this
+            WHERE {
+                { $this ont:refines $this . }
+                UNION
+                { $this ont:refines ?a . ?a ont:refines $this . }
+                UNION
+                { $this ont:refines ?a . ?a ont:refines ?b . ?b ont:refines $this . }
+                UNION
+                { $this ont:refines ?a . ?a ont:refines ?b . ?b ont:refines ?c . ?c ont:refines $this . }
+            }
+        """ ;
+    ] .
