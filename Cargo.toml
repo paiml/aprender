@@ -10,6 +10,9 @@ members = [
     "crates/aprender-scene-ir",
     # --- #9784: the lander rules in whole numbers, publish = false ---
     "crates/aprender-world",
+    # --- APR-BROWSER-001 Track A PR-1: sovereign CDP transport & browser core, publish = false ---
+    "crates/aprender-cdp",
+    "crates/aprender-browser",
     # --- #4219: shared build.rs helper that stamps APR_GIT_SHA into every [[bin]] ---
     "crates/aprender-build-sha",
     # --- Pre-existing aprender crates ---

@@ -382,6 +382,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aprender-browser"
+version = "0.83.3"
+dependencies = [
+ "aprender-cdp",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "aprender-build-sha"
 version = "0.83.3"
 dependencies = [
@@ -409,6 +423,16 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "aprender-cdp"
+version = "0.83.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
 ]
 
 [[package]]
