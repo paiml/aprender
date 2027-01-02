@@ -11,3 +11,5 @@ Canonical pure-Rust Chrome DevTools Protocol (CDP) transport shared by `aprender
 - `transport`: `CdpTransport` trait, `PipeTransport` (bounded NUL-framed multiplexer), and `TcpFallbackConfig`.
 - `dialog`: `tokio::select!` load-time dialog race resolver preventing `Page.navigate` deadlocks on `alert()`/`confirm()`/`prompt()` (`BR-006`).
 - `chrome_args`: Strict allowlist builder for Chrome launch arguments.
+
+Part of the [aprender](https://github.com/paiml/aprender) monorepo.

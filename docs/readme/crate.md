@@ -171,7 +171,7 @@ The `apr` commands:
 | `apr unshard` | Reconstruct a single safetensors file from a sharded directory (CRUX-B-05) |
 | `apr showcase` | Qwen2.5-Coder showcase demo |
 | `apr rosetta` | Rosetta Stone - Universal model format converter (PMAT-ROSETTA-001) |
-| `apr publish` | Publish model to HuggingFace Hub (APR-PUB-001) |
+| `apr publish` | Publish model to HuggingFace Hub (APR-PUB-001 / APR-PUBLISH-001) |
 | `apr oracle` | Model Oracle: identify family, size, constraints, and contract compliance |
 | `apr encrypt` | Encrypt model weights at rest using BLAKE3-derived keystream + MAC |
 | `apr decrypt` | Decrypt model weights encrypted with `apr encrypt` |
@@ -240,8 +240,10 @@ Workspace crates:
 | `aprender-bench-compute` | Head-to-head compute benchmarks: aprender/trueno vs ndarray for LLM inference hotspots |
 | `aprender-bench-tokenizer` | Head-to-head BPE tokenizer benchmarks: aprender vs HuggingFace tokenizers v0.22 |
 | `aprender-bio` | Bioinformatics formats and sequence kernels for aprender (first-party, no C dependency) |
+| `aprender-browser` | Sovereign pure-Rust browser automation core: policy, Fetch egress gating, canonical redactor, priority A11y pruner, SPA nav_epoch, and anti-clickjacking |
 | `aprender-build-sha` | Build-script helper that stamps APR_GIT_SHA into every aprender binary's --version |
 | `aprender-cbtop` | Compute Block Top - Real-time load testing and hardware monitoring TUI |
+| `aprender-cdp` | Canonical Chrome DevTools Protocol transport (--remote-debugging-pipe primary) shared by aprender-browser and probar |
 | `aprender-cgp` | Compute-GPU-Profile: Unified performance analysis CLI for scalar, SIMD, wgpu, and CUDA workloads |
 | `aprender-ci-tools` | CI and build helpers ported from scripts/**/*.py (C301: no Python in the build) |
 | `aprender-common` | Shared utilities for the Batuta stack: formatting, system info, display helpers |
