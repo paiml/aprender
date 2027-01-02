@@ -6,7 +6,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
 use url::{Host, Url};
 
 /// Profile security classification.
@@ -156,16 +155,27 @@ impl ActionCtx {
     }
 }
 
-/// Returns `true` iff `url` has an IP-literal loopback host (`127.0.0.1` or `::1`).
+/// Returns `true` iff `url` has an IP-literal loopback host (`127.0.0.0/8`, `::1`,
+/// or IPv4-mapped IPv6 `[::ffff:127.0.0.0/8]`).
 ///
 /// Explicitly returns `false` for DNS `"localhost"` or any domain name.
 #[must_use]
 pub fn is_loopback_host(url: &Url) -> bool {
     match url.host() {
-        Some(Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
         Some(Host::Domain(_)) | None => false,
     }
+}
+
+fn is_dns_localhost(host: Option<Host<&str>>) -> bool {
+    let Some(Host::Domain(d)) = host else {
+        return false;
+    };
+    let lower = d.strip_suffix('.').unwrap_or(d).to_ascii_lowercase();
+    lower == "localhost" || lower.ends_with(".localhost")
 }
 
 /// Classify a parsed `Url` into a canonical `ActionCtx`.
@@ -178,10 +188,7 @@ pub fn action_ctx_from_url(profile: ProfileKind, action: ActionKind, url: &Url) 
         _ => Scheme::Other,
     };
     let is_ip_loopback = is_loopback_host(url);
-    let is_dns_localhost = matches!(
-        url.host(),
-        Some(Host::Domain(d)) if d.eq_ignore_ascii_case("localhost") || d.eq_ignore_ascii_case("localhost.")
-    );
+    let is_dns_localhost = is_dns_localhost(url.host());
     let port = url.port_or_known_default();
     let origin = match scheme {
         Scheme::Https | Scheme::Http => Some(url.origin().ascii_serialization()),

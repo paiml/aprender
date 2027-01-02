@@ -7,6 +7,7 @@
 use crate::BrowserError;
 use regex::Regex;
 use sha2::{Digest, Sha256};
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use url::Url;
@@ -49,7 +50,7 @@ pub struct RedactedHeader {
 pub struct CanonicalRedactor {
     patterns: Vec<Regex>,
     untrusted_tag_re: Regex,
-    dynamic_secrets: BTreeSet<String>,
+    dynamic_secrets: BTreeSet<(Reverse<usize>, String)>,
     issued_nonces: VecDeque<String>,
     session_secret: [u8; 32],
 }
@@ -110,8 +111,9 @@ impl CanonicalRedactor {
             r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
             // Common API key prefixes (OpenAI/Anthropic/GitHub/HF/Google/AWS)
             r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b",
-            // Key-value assignments in postData / console / fragments / WS payloads
-            r#"(?i)\b(access_token|id_token|refresh_token|api_key|apikey|password|passwd|secret|session_id|token)\s*[:=]\s*[^\s&;,"']+"#,
+            // Key-value assignments in JSON, postData, console, fragments, and WS payloads
+            // (matches unquoted, single-quoted, double-quoted values and JSON key-value pairs)
+            r#"(?i)(?:["']?\b(?:access_token|id_token|refresh_token|api_key|apikey|password|passwd|secret|session_id|token)\b["']?)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s&;,"'}]+)"#,
         ];
         let patterns = raw_patterns
             .iter()
@@ -137,7 +139,8 @@ impl CanonicalRedactor {
                 "tab secret must be at least 4 characters".to_string(),
             ));
         }
-        self.dynamic_secrets.insert(secret.to_string());
+        self.dynamic_secrets
+            .insert((Reverse(secret.len()), secret.to_string()));
         Ok(())
     }
 
@@ -146,7 +149,8 @@ impl CanonicalRedactor {
     #[must_use]
     pub fn redact_text(&self, input: &str) -> String {
         let mut out = input.to_string();
-        for secret in &self.dynamic_secrets {
+        // Iterate longest-first (Reverse<usize>) so prefix secrets cannot leak suffixes.
+        for (_, secret) in &self.dynamic_secrets {
             if out.contains(secret.as_str()) {
                 out = out.replace(secret.as_str(), REDACTED);
             }
@@ -243,7 +247,7 @@ impl CanonicalRedactor {
             return Err(BrowserError::UntrustedEcho);
         }
         for nonce in &self.issued_nonces {
-            if outbound_text.contains(nonce.as_str()) {
+            if lower.contains(nonce.as_str()) {
                 return Err(BrowserError::UntrustedEcho);
             }
         }
@@ -251,12 +255,39 @@ impl CanonicalRedactor {
     }
 }
 
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn scrub_kv_pairs(segment: &str, redactor: &CanonicalRedactor) -> String {
     segment
         .split('&')
         .map(|part| {
             if let Some((k, v)) = part.split_once('=') {
-                let kl = k.to_ascii_lowercase();
+                let kl = percent_decode(k).to_ascii_lowercase();
                 let key_sensitive = SENSITIVE_PARAM_KEYS
                     .iter()
                     .any(|s| kl == *s || kl.contains(s));

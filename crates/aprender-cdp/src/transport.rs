@@ -11,6 +11,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 /// Maximum single CDP frame size (16 MiB) to prevent unbounded memory growth.
 pub const MAX_CDP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum consecutive empty (`0x00`) frames before poisoning the transport against spin DoS.
+pub const MAX_CONSECUTIVE_EMPTY_FRAMES: usize = 64;
+
 /// Transport-level failures for CDP I/O and fallback validation.
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -29,6 +32,15 @@ pub enum TransportError {
         /// Configured byte limit.
         limit: usize,
     },
+    /// Peer streamed too many consecutive empty NUL frames.
+    #[error("CDP transport exceeded max consecutive empty frames ({limit})")]
+    TooManyEmptyFrames {
+        /// Configured consecutive empty frame limit.
+        limit: usize,
+    },
+    /// Transport was poisoned by a prior framing violation and must not be reused.
+    #[error("CDP transport poisoned: {0}")]
+    Poisoned(String),
     /// Rejected non-loopback, malformed, or forged fallback endpoint.
     #[error("CDP fallback validation rejected: {0}")]
     InvalidFallback(String),
@@ -60,6 +72,7 @@ pub struct PipeTransport<R, W> {
     writer: W,
     max_frame_bytes: usize,
     partial_frame: Vec<u8>,
+    poisoned: Option<&'static str>,
 }
 
 impl<R, W> PipeTransport<R, W>
@@ -81,6 +94,7 @@ where
             writer,
             max_frame_bytes: max_frame_bytes.max(128),
             partial_frame: Vec::new(),
+            poisoned: None,
         }
     }
 
@@ -99,6 +113,7 @@ where
                 Ok(None) => {}
                 Err(err) => {
                     self.partial_frame.clear();
+                    self.poisoned = Some("frame exceeded max_frame_bytes; stream desynchronized");
                     return Err(err);
                 }
             }
@@ -142,6 +157,9 @@ where
     W: tokio::io::AsyncWrite + Unpin + Send,
 {
     async fn send(&mut self, cmd: &CdpCommand) -> Result<(), TransportError> {
+        if let Some(reason) = self.poisoned {
+            return Err(TransportError::Poisoned(reason.to_string()));
+        }
         let mut encoded = serde_json::to_vec(cmd)?;
         if encoded.len() > self.max_frame_bytes {
             return Err(TransportError::FrameTooLarge {
@@ -155,10 +173,21 @@ where
     }
 
     async fn recv(&mut self) -> Result<CdpMessage, TransportError> {
+        if let Some(reason) = self.poisoned {
+            return Err(TransportError::Poisoned(reason.to_string()));
+        }
+        let mut empty_frames = 0usize;
         loop {
             let frame = self.read_frame_bytes().await?;
             if !frame.is_empty() {
                 return Ok(CdpMessage::from_json_slice(&frame)?);
+            }
+            empty_frames += 1;
+            if empty_frames > MAX_CONSECUTIVE_EMPTY_FRAMES {
+                self.poisoned = Some("exceeded consecutive empty NUL frames");
+                return Err(TransportError::TooManyEmptyFrames {
+                    limit: MAX_CONSECUTIVE_EMPTY_FRAMES,
+                });
             }
         }
     }
@@ -170,9 +199,9 @@ where
 #[derive(Clone, PartialEq, Eq)]
 pub struct TcpFallbackConfig {
     /// Bound loopback socket address (must satisfy `addr.ip().is_loopback()`).
-    pub bind_addr: SocketAddr,
+    bind_addr: SocketAddr,
     /// Per-launch random origin token passed via `--remote-allow-origins=<token>`.
-    pub allow_origin_token: String,
+    allow_origin_token: String,
 }
 
 impl std::fmt::Debug for TcpFallbackConfig {
@@ -187,19 +216,30 @@ impl std::fmt::Debug for TcpFallbackConfig {
 impl TcpFallbackConfig {
     /// Construct and validate an opt-in loopback fallback config.
     pub fn new(bind_addr: SocketAddr, allow_origin_token: String) -> Result<Self, TransportError> {
-        if !bind_addr.ip().is_loopback() {
+        let cfg = Self {
+            bind_addr,
+            allow_origin_token,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Re-validate loopback bind address, non-zero port, and origin token invariants.
+    pub fn validate(&self) -> Result<(), TransportError> {
+        if !self.bind_addr.ip().is_loopback() {
             return Err(TransportError::InvalidFallback(format!(
                 "non-loopback bind address forbidden: {}",
-                bind_addr.ip()
+                self.bind_addr.ip()
             )));
         }
-        if bind_addr.port() == 0 {
+        if self.bind_addr.port() == 0 {
             return Err(TransportError::InvalidFallback(
                 "ephemeral port 0 forbidden without explicit pre-bound socket".to_string(),
             ));
         }
-        if allow_origin_token.len() < 16
-            || !allow_origin_token
+        if self.allow_origin_token.len() < 16
+            || !self
+                .allow_origin_token
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
@@ -207,24 +247,38 @@ impl TcpFallbackConfig {
                 "allow_origin_token must be >=16 ASCII alphanumeric/-/_ chars".to_string(),
             ));
         }
-        Ok(Self {
-            bind_addr,
-            allow_origin_token,
-        })
+        Ok(())
+    }
+
+    /// Validated loopback bind address.
+    #[must_use]
+    pub const fn bind_addr(&self) -> SocketAddr {
+        self.bind_addr
+    }
+
+    /// Validated per-launch origin token.
+    #[must_use]
+    pub fn allow_origin_token(&self) -> &str {
+        &self.allow_origin_token
     }
 
     /// Reject any pre-existing `DevToolsActivePort` file in `user_data_dir` (BR-001b).
     ///
     /// Primary pipe transport ignores `DevToolsActivePort`; TCP fallback refuses a
     /// pre-populated/forged file unless it was freshly unlinked prior to spawn.
+    /// Fails closed on any `symlink_metadata()` error other than `ErrorKind::NotFound`.
     pub fn refuse_stale_devtools_active_port(user_data_dir: &Path) -> Result<(), TransportError> {
         let port_file = user_data_dir.join("DevToolsActivePort");
-        if port_file.exists() || port_file.symlink_metadata().is_ok() {
-            return Err(TransportError::InvalidFallback(format!(
+        match std::fs::symlink_metadata(&port_file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(_) => Err(TransportError::InvalidFallback(format!(
                 "refusing pre-existing or forged DevToolsActivePort at {}",
                 port_file.display()
-            )));
+            ))),
+            Err(e) => Err(TransportError::InvalidFallback(format!(
+                "cannot verify absence of DevToolsActivePort at {}: {e}",
+                port_file.display()
+            ))),
         }
-        Ok(())
     }
 }

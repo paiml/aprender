@@ -3,6 +3,7 @@
 
 use crate::nav::NavState;
 use crate::policy::{ActionKind, BrowserPolicy, DenyReason, PolicyDecision, ProfileKind};
+use crate::redactor::CanonicalRedactor;
 use aprender_cdp::{CdpCommand, SessionId};
 use serde::{Deserialize, Serialize};
 
@@ -100,8 +101,9 @@ impl FetchEgressGate {
         landed_url: &str,
         session_id: Option<SessionId>,
         nav_state: &mut NavState,
+        redactor: &CanonicalRedactor,
     ) -> Vec<CdpCommand> {
-        nav_state.on_frame_navigated(landed_url);
+        nav_state.on_frame_navigated(landed_url, redactor);
         match self
             .policy
             .evaluate_url(self.profile, ActionKind::Navigate, landed_url)

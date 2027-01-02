@@ -62,18 +62,18 @@ impl NavState {
         }
     }
 
-    /// Handle `Page.frameNavigated`: bump epoch and record redacted URL.
-    pub fn on_frame_navigated(&mut self, url: &str) -> u64 {
+    /// Handle `Page.frameNavigated`: bump epoch and record redacted URL using the tab's redactor.
+    pub fn on_frame_navigated(&mut self, url: &str, redactor: &CanonicalRedactor) -> u64 {
         self.nav_epoch = self.nav_epoch.saturating_add(1);
-        self.current_url = CanonicalRedactor::new().redact_url(url);
+        self.current_url = redactor.redact_url(url);
         self.nav_epoch
     }
 
     /// Handle `Page.navigatedWithinDocument` (`history.pushState` / hash SPA route):
     /// bump epoch and record redacted URL so prior SPA view refs cannot act on the new route.
-    pub fn on_navigated_within_document(&mut self, url: &str) -> u64 {
+    pub fn on_navigated_within_document(&mut self, url: &str, redactor: &CanonicalRedactor) -> u64 {
         self.nav_epoch = self.nav_epoch.saturating_add(1);
-        self.current_url = CanonicalRedactor::new().redact_url(url);
+        self.current_url = redactor.redact_url(url);
         self.nav_epoch
     }
 
